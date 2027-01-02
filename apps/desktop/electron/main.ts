@@ -13165,7 +13165,7 @@ ipcMain.handle('hermes:connections:set-primary', async (_event, id) => {
   assertConnectionAllowed(id)
   assertCanMutateManagedPrimaryRouting()
   const registry = setPrimaryConnection(readDesktopConnectionsRegistry(), String(id || ''))
-  localAgentPrimaryChosen(done => writeDesktopConnectionsRegistry(registry, undefined, done))
+  localAgentPrimaryChosen(registry, done => writeDesktopConnectionsRegistry(registry, undefined, done))
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })

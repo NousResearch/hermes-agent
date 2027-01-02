@@ -1,6 +1,7 @@
 /** Installs, updates and removes the agent Hermes Light can add. One job runs at a time. */
 import fs from 'node:fs'
 
+import { LOCAL_CONNECTION_ID } from '../connection-registry'
 import { releaseTagVersion } from '../feature-flags'
 import type { LocalChoice } from '../install-stamp'
 import type { PayloadInfo } from '../payload-backend'
@@ -103,6 +104,10 @@ export class LocalAgent {
   private background: AbortController | null = null
   private settled: Promise<void> = Promise.resolve()
   private sourceLost = false
+  /** The borrowed build that cannot read the saved data, with nothing to replace it. */
+  private rejected: null | string = null
+  /** Builds found usable in this launch: every backend start asks for the payload. */
+  private readonly usable = new Map<string, Promise<boolean>>()
 
   constructor(private readonly host: LocalAgentHost) {
     this.record = readRecord(host.root)
@@ -172,7 +177,7 @@ export class LocalAgent {
       return this.sourceLost ? null : { version: null }
     }
 
-    const found = readPayload(record.borrowed)
+    const found = record.borrowed === this.rejected ? null : readPayload(record.borrowed)
 
     return found && { version: releaseTagVersion(found.stamp.tag) }
   }
@@ -188,16 +193,22 @@ export class LocalAgent {
     await this.settled
     const { record } = this
 
-    if (record?.borrowed === '') {
-      return null
-    }
-
     if (record?.borrowed) {
       await this.followBorrowed(record)
     }
 
     const now = this.record
-    const found = !now ? null : now.borrowed === null ? readBuild(this.host.root, now.build) : readPayload(now.borrowed)
+
+    if (now?.borrowed === '') {
+      return null
+    }
+
+    const found =
+      !now || (now.borrowed !== null && now.borrowed === this.rejected)
+        ? null
+        : now.borrowed === null
+          ? readBuild(this.host.root, now.build)
+          : readPayload(now.borrowed)
 
     if (!found) {
       throw new Error(DAMAGED)
@@ -206,50 +217,84 @@ export class LocalAgent {
     return found.payload
   }
 
-  /** Another install's agent, unless it is known not to read the saved data. */
-  private async findUsable(): Promise<null | string> {
+  private async canRead(dir: string, payload: PayloadInfo): Promise<boolean> {
+    try {
+      await this.host.checkCompatible(payload)
+    } catch (error) {
+      const { error: code, detail } = failureOf(error)
+      this.host.log(`[local-agent] ${dir}: ${detail}`)
+
+      // Older installs have no such check.
+      return code !== 'incompatible'
+    }
+
+    return true
+  }
+
+  private usableNow(dir: string, payload: PayloadInfo): Promise<boolean> {
+    let known = this.usable.get(dir)
+
+    if (!known) {
+      known = this.canRead(dir, payload)
+      this.usable.set(dir, known)
+      void known.then(ok => ok || this.usable.delete(dir))
+    }
+
+    return known
+  }
+
+  /** Another install's agent, unless it is known not to read the saved data. `previous`, the build in use,
+   *  can outlive its AppImage and comes before a source install. */
+  private async findUsable(previous?: string): Promise<null | string> {
     const refused: string[] = []
 
     for (;;) {
-      const existing = await this.host.findExisting(refused)
+      let existing = await this.host.findExisting(refused)
+
+      if (!existing && previous && !refused.includes(previous) && readPayload(previous)) {
+        existing = previous
+      }
+
       const found = existing ? readPayload(existing) : null
 
       if (!existing || !found) {
         return existing
       }
 
-      try {
-        await this.host.checkCompatible(found.payload)
-      } catch (error) {
-        const { error: code, detail } = failureOf(error)
-        this.host.log(`[local-agent] ${existing}: ${detail}`)
-
-        // Older installs have no such check.
-        if (code === 'incompatible') {
-          refused.push(existing)
-
-          continue
-        }
+      if (await (previous ? this.usableNow(existing, found.payload) : this.canRead(existing, found.payload))) {
+        return existing
       }
 
-      return existing
+      refused.push(existing)
     }
   }
 
   /** The other app moves to a new folder when it updates. */
   private async followBorrowed(record: AgentRecord): Promise<void> {
-    let dir = (await this.host.findExisting()) || record.borrowed || ''
+    const dir = await this.findUsable(record.borrowed || '')
 
-    if (dir !== record.borrowed) {
-      dir = (await this.findUsable()) || record.borrowed || ''
+    if (this.record !== record) {
+      return
     }
 
-    if (dir !== record.borrowed && this.record === record) {
+    this.rejected = dir === null ? record.borrowed : null
+
+    if (dir === null) {
+      if (!this.job && this.state.status === 'ready') {
+        this.publish({ status: 'damaged' })
+      }
+
+      return
+    }
+
+    if (dir !== record.borrowed) {
       this.save({ ...record, borrowed: dir })
       this.host.forget()
     }
 
-    await this.host.holdBorrowed(dir)
+    if (dir) {
+      await this.host.holdBorrowed(dir)
+    }
   }
 
   lostSourceInstall(): void {
@@ -381,6 +426,7 @@ export class LocalAgent {
 
       if (existing !== null) {
         this.sourceLost = false
+        this.rejected = null
         this.save({ ...kept(), build: '', borrowed: existing })
         this.host.forget()
         this.host.added()
@@ -515,6 +561,7 @@ export class LocalAgent {
 
       this.offer = null
       this.sourceLost = false
+      this.rejected = null
       this.host.forget()
       try {
         await this.host.removed(record.fallback)
@@ -579,17 +626,17 @@ export class LocalAgent {
     await this.host.start()
   }
 
-  /** The user picked a primary themselves. */
-  forgetFallback(): void {
+  /** The user picked a primary in Light. Only picking this agent makes a local primary Light's own. */
+  primaryChosen(id: string): void {
     if (this.record?.fallback) {
-      this.save({ ...this.record, fallback: '' })
+      this.save({ ...this.record, fallback: id === LOCAL_CONNECTION_ID ? '' : id })
     }
   }
 
   /** Runs a change of primary that needs the fallback gone, and puts it back if the change fails. */
   async withoutFallback(change: () => Promise<void>): Promise<void> {
     const fallback = this.record?.fallback
-    this.forgetFallback()
+    this.primaryChosen(LOCAL_CONNECTION_ID)
 
     try {
       await change()

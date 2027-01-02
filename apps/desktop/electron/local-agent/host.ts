@@ -319,8 +319,11 @@ export async function runnablePayload(
   return payload
 }
 
-export function localAgentPrimaryChosen(write: (onCommitted: () => void) => unknown): void {
-  write(() => active?.agent.forgetFallback())
+export function localAgentPrimaryChosen(
+  { primary }: ConnectionRegistry,
+  write: (onCommitted: () => void) => unknown
+): void {
+  write(() => active?.agent.primaryChosen(primary))
 }
 
 export function localAgentUsed(registry: ConnectionRegistry): ConnectionRegistry {

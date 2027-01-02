@@ -158,8 +158,8 @@ export function localAgentSupported(stamp: Readonly<InstallStamp> | null = INSTA
 }
 
 export interface AddedLocalAgent {
-  /** The remote Light opened when the agent was added. A remote stays in front while the shared list
-   *  still names local, until the user picks a primary. Empty once they have. */
+  /** The remote Light opened when the agent was added, or last made primary. A remote stays in front
+   *  while the shared list still names local. Empty once the user made the agent primary in Light. */
   fallback: string
   /** Local preferences the user set in Light since adding it. Any other came from a full build. */
   chosen?: readonly LocalChoice[]

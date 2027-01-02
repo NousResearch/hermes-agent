@@ -487,6 +487,33 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(third.seen.record?.borrowed).toBe(kept)
   })
 
+  test.each(['', null])('a rejected previous build stays rejected with fallback %j', async source => {
+    const builds = [payload(path.join(tmp, 'previous'), OLD)]
+    const first = launch(OLD, { findExisting: async () => builds[0] })
+    await first.install()
+
+    // Another install wrote newer data while Light was closed. Neither bundle can read it now.
+    builds.unshift(payload(path.join(tmp, 'other'), NEW))
+    const checkCompatible = vi.fn(async () => {
+      throw new LocalAgentFailure('incompatible', 'newer data')
+    })
+    const { agent, host } = launch(NEW, {
+      findExisting: async (skip = []) => builds.find(dir => !skip.includes(dir)) ?? source,
+      checkCompatible,
+      holdBorrowed: vi.fn(async () => true)
+    })
+    const result = agent.payload()
+    if (source === '') {
+      await expect(result).resolves.toBeNull()
+      expect(launch().seen.record?.borrowed).toBe('')
+    } else {
+      await expect(result).rejects.toThrow(/damaged|incompatible/i)
+      expect((await agent.act('state')).status).toBe('damaged')
+    }
+    expect(checkCompatible).toHaveBeenCalledWith(expect.objectContaining({ root: path.join(builds[1], 'agent-payload') }))
+    expect(host.holdBorrowed).not.toHaveBeenCalled()
+  })
+
   test('builds stay while the record of what was installed cannot be read', async () => {
     publish(OLD)
     await launch().install()
@@ -571,5 +598,25 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     const unpacked = path.join(fs.realpathSync(tmp), 'squashfs-root', 'resources')
     link(unpacked)
     expect(linkedInPlace(bin, cache)).toBe(unpacked)
+  })
+
+  test('only choosing the agent as primary ends the fallback to a remote', async () => {
+    publish(OLD)
+    const run = launch()
+    await run.install()
+    run.agent.primaryChosen('home')
+    expect(launch().seen.record?.fallback).toBe('home')
+    run.agent.primaryChosen('local')
+    expect(launch().seen.record?.fallback).toBe('')
+  })
+
+  test('a retained build is checked once per launch and kept ahead of a source install', async () => {
+    const kept = payload(path.join(tmp, 'kept'), OLD)
+    await launch(OLD, { findExisting: async () => kept }).install()
+    const checkCompatible = vi.fn(async () => undefined)
+    const { agent } = launch(OLD, { findExisting: async () => '', checkCompatible })
+    await Promise.all([agent.payload(), agent.payload()])
+    expect((await agent.payload())!.root).toBe(path.join(kept, 'agent-payload'))
+    expect(checkCompatible).toHaveBeenCalledOnce()
   })
 })

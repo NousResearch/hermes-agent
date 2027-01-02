@@ -13,6 +13,7 @@ import shutil
 import sys
 
 from agent.i18n import t
+from gateway.session_context import resolve_session_source_hint
 from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
@@ -666,7 +667,7 @@ class CLISessionMixin:
                     self.agent._session_db_created = False
                     self._session_db.create_session(
                         session_id=self.session_id,
-                        source=os.environ.get("HERMES_SESSION_SOURCE", "cli"),
+                        source=resolve_session_source_hint(),
                         model=self.model,
                         model_config={
                             "max_iterations": self.max_turns, "reasoning_config": self.reasoning_config,

@@ -1405,8 +1405,12 @@ Services.legacy_data_dir: Path
 One folder for this plugin across every profile of the install. Not created.
 
 Only for data that is the same in all profiles, such as one install-wide key. Processes of several
-profiles can write here at once, so lock or replace files atomically. Raises `PermissionError`
-unless the plugin is bundled with Hermes or installed from its catalog at tier verified or official.
+profiles can write here at once, so lock or replace files atomically.
+
+Use this path rather than building it from the plugin ID. Profiles normally share a folder when their
+plugins use the same data directory name. Native and portable packages with the same ID can use
+different names, and renamed catalog plugins may keep an older folder. Other installs that share your
+folder can read and change its files, so check what you read from it.
 
 ```python
 Services.shared_data_dir: Path
@@ -1636,11 +1640,12 @@ when taken. `platform` is needed only by a plugin that registered several.
 The gateway serving the profile writes it, so this works from its process, `hermes send` and
 standalone cron alike. It can wait several seconds: in async code, call it from a thread.
 
-Raises `PermissionError` unless the plugin is bundled or a verified or official catalog install
-and registered the platform, `ValueError` for empty text or text over 1 MiB, and
-`SessionStoreError` when no gateway serves the profile, its store failed, or the save is
-unconfirmed. The message says whether the delivery was not saved, was saved but could not be
-read back, or is unconfirmed. Repeat the call only when it was not saved.
+Raises `PermissionError` unless this plugin registered the platform and still holds it, or when
+the platform has a name Hermes uses for its own sessions, such as `cli` or `cron`;
+`ValueError` for empty text or text over 1 MiB, and `SessionStoreError` when no gateway serves
+the profile, its store failed, or the save is unconfirmed. The message says whether the delivery
+was not saved, was saved but could not be read back, or is unconfirmed. Repeat the call
+only when it was not saved.
 
 ```python
 SessionReader.record_delivery(text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None) -> SessionInfo

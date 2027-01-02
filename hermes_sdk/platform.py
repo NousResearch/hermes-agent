@@ -206,7 +206,9 @@ def webhook_path(text: str) -> str:
 class WebhookSpec:
     """An HTTP endpoint that Hermes opens for the transport, which must implement `WebhookTransport`.
 
-    Hermes accepts POST requests on one path and passes them on unchecked: the transport verifies each one.
+    Hermes accepts POST requests on one path and does not authenticate them: the transport must check the
+    signature or token of each one before it trusts anything in it.
+
     The host and path come from the platform's `extra` settings under `host_key` and `path_key`, the port
     from `PlatformTraits.listen_port`. `Platform.seed` can fill all three from the environment. An unset or
     empty setting uses its default.
@@ -215,9 +217,6 @@ class WebhookSpec:
     their webhooks at `/p/<profile><path>` on the default profile's API server or webhook listener, and
     `connect` fails when another platform of that profile already uses the path. Paths that listener serves
     itself, such as `/v1/...` and `/webhooks/...`, stay with it.
-
-    Only plugins bundled with Hermes and official or verified catalog plugins installed at the reviewed
-    version may declare one. Any other plugin that does fails to load.
     """
 
     host_key: str
@@ -267,7 +266,8 @@ class PlatformTraits:
     may run a transport that opens its own port. `Platform.binds_port` narrows this to the settings that
     open the port."""
     webhook: WebhookSpec | None = None
-    """Lets Hermes open the port and pass requests to the transport, for every profile. Needs `listen_port`."""
+    """Lets Hermes open the port and pass requests to the transport, for every profile. Needs `listen_port`.
+    Hermes does not authenticate the requests; the transport must."""
     supports_code_blocks: bool = False
     """Whether chats show fenced code blocks as code."""
     serial_receive_loop: bool = False

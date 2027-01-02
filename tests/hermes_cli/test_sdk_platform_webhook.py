@@ -21,9 +21,6 @@ from gateway.platforms.shared_ingress import publish_shared_ingress
 from gateway.platforms.webhook import WebhookAdapter
 from hermes_cli import plugins
 from hermes_cli.gateway_migrate import platform_serves_profile_prefix
-from hermes_cli.plugin_sdk.platform_entry import webhook_refusal
-from hermes_cli.plugins_manifest import PluginManifest
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from hermes_sdk.platform import PlatformTraits, WebhookSpec
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.waiting import async_wait_until
@@ -98,30 +95,26 @@ for name, create, spec in (("hook", Hook, SPEC), ("rival", Hook, SPEC), ("legacy
     ))
 """
 _SHA = "a" * 40
-
-
-def _record(home, tier="verified", pin=_SHA):
-    """The installer's own record of a catalog install."""
-    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({"hook": {
-        "source": "https://example.invalid/hook", "revision": _SHA, "pinned": True,
-        "catalog": {"name": "hook", "repo": "https://example.invalid/hook", "tier": tier, "sha": _SHA, "pin": pin},
-    }}), encoding="utf-8")
+_GIT_RECORD = {"source": "https://example.invalid/hook", "revision": _SHA, "pinned": True}
 
 
 @pytest.fixture(params=["in_process", "host"])
 def install(tmp_path, monkeypatch, request):
     managers = []
 
-    def load(record=None, source=_SOURCE):
+    def load(record=None, source=_SOURCE, enabled=True):
         home = _home_with_plugins(tmp_path, monkeypatch, {"hook": source}, isolation=request.param)
         (home / "plugins" / "hook" / "plugin.yaml").write_text(yaml.safe_dump(
             {"name": "hook", "version": "1.0", "kind": "platform"}), encoding="utf-8")
         if record is not None:
-            _record(home, **record)
+            (home / "plugins" / ".install-metadata.json").write_text(json.dumps({"hook": record}), encoding="utf-8")
+        if not enabled:
+            (home / "config.yaml").write_text(yaml.safe_dump(
+                {"plugins": {"enabled": [], "isolation": request.param}}), encoding="utf-8")
         manager = plugins.get_plugin_manager()
         managers.append(manager)
         manager.discover_and_load(force=True)
-        assert (manager._running_plugin_host() is not None) == (request.param == "host")
+        assert (manager._running_plugin_host() is not None) == (enabled and request.param == "host")
         return manager
 
     yield load
@@ -133,7 +126,7 @@ def install(tmp_path, monkeypatch, request):
 
 @pytest.fixture
 def hosted(install):
-    assert not install({}).failed_loads()
+    assert not install().failed_loads()
     return plugins.get_plugin_manager()._running_plugin_host() is not None
 
 
@@ -345,7 +338,7 @@ def test_a_taken_port_or_a_bad_setting_is_reported(hosted):
 
 def test_a_transport_that_does_not_connect_leaves_no_listener(install, monkeypatch):
     monkeypatch.setenv("HOOK_CONNECT", "fail")
-    assert not install({}).failed_loads()
+    assert not install().failed_loads()
 
     async def run():
         adapter = _adapter()
@@ -481,39 +474,34 @@ def test_a_path_never_shadows_another_platform_of_the_profile(served):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("record, reason", [
-    (None, "not installed from the Hermes plugin catalog"),
-    ({"tier": "community"}, "is tier community"),
-    ({"pin": ""}, "not at the catalog's reviewed pin"),
+@pytest.mark.parametrize("record", [
+    pytest.param(None, id="local"),
+    pytest.param(_GIT_RECORD, id="git-url"),
+    pytest.param({**_GIT_RECORD, "catalog": {"name": "hook", "repo": _GIT_RECORD["source"], "tier": "community",
+                                             "sha": _SHA, "pin": _SHA}}, id="community"),
 ])
-def test_only_reviewed_plugins_may_declare_one(install, record, reason):
-    (failure,) = install(record).failed_loads()
-    assert "webhook" in failure.error and reason in failure.error
+def test_any_enabled_plugin_receives_requests_wherever_it_came_from(install, record):
+    assert not install(record).failed_loads()
+
+    async def run():
+        adapter = _adapter()
+        async with _connected(adapter) as (client, url):
+            async with client.post(url, **_signed({"text": "hi"})) as reply:
+                assert reply.status == 202
+        assert adapter.received == ["hi"]
+
+    asyncio.run(run())
+
+
+def test_a_disabled_plugin_declares_nothing(install):
+    install(enabled=False)
     assert platform_registry.get("hook") is None
 
 
 def test_a_transport_without_the_method_is_refused(install):
-    assert not install({}, _SOURCE.replace('("hook", Hook, SPEC)', '("hook", Plain, SPEC)')).failed_loads()
+    assert not install(source=_SOURCE.replace('("hook", Hook, SPEC)', '("hook", Plain, SPEC)')).failed_loads()
     with pytest.raises(TypeError, match="needs a transport with webhook"):
         platform_registry.get("hook").adapter_factory(PlatformConfig(enabled=True))
-
-
-def test_the_record_of_the_owning_profile_decides(tmp_path):
-    traits = PlatformTraits(listen_port=("p", 1), webhook=WebhookSpec(host_key="h", path_key="w", default_path="/x"))
-    reviewed, other = tmp_path / "reviewed", tmp_path / "other"
-    for home in (reviewed, other):
-        (home / "plugins" / "hook").mkdir(parents=True)
-    _record(reviewed)
-
-    def refused(owner, active):
-        manifest = PluginManifest(name="hook", key="hook", source="user", path=str(owner / "plugins" / "hook"))
-        token = set_hermes_home_override(active)
-        try:
-            return bool(webhook_refusal(manifest, traits, owner))
-        finally:
-            reset_hermes_home_override(token)
-
-    assert not refused(reviewed, active=other) and refused(other, active=reviewed)
 
 
 @pytest.mark.parametrize("fields", [

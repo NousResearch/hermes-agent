@@ -2,8 +2,9 @@
 
 A notification channel that keeps a transcript per delivery sends a short preview and links the full text by
 session id. A notice with no session behind it (a script-only cron job, a failure notice, ``hermes send``) has
-nothing to link, so its plugin asks for one here (``SessionReader.record_delivery``). The caller checks who may
-ask (``hermes_cli.plugin_sdk.delivery_record``); this side checks the request and owns every write.
+nothing to link, so its plugin asks for one here (``SessionReader.record_delivery``). The caller checks that
+the plugin registered the platform (``hermes_cli.plugin_sdk.delivery_record``); this side checks the request
+and owns every write.
 """
 
 from __future__ import annotations
@@ -154,6 +155,16 @@ def _saved_answer(store: Persistence, session_id: SessionId) -> dict[str, object
     return {"session": _info(record, last_active)}
 
 
+def _names_own_sessions(platform: str) -> bool:
+    """Whether *platform* is a ``source`` Hermes gives its own sessions. Lookups such as ``hermes --continue``
+    would take a delivery stored under it for the user's chat, a worker's run or a subagent's transcript."""
+    from gateway.session_listing import _LOCAL_SOURCES
+    from hermes_cli.session_listing import SUBAGENT_SOURCE
+    from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+    from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
+    return platform.lower() in {*LEGACY_LOCAL_SOURCES, *_LOCAL_SOURCES, *INTERNAL_LISTING_SOURCES, SUBAGENT_SOURCE}
+
+
 def _write(home: Path, platform: str, text: str, title: Optional[str], scheduled: bool) -> dict[str, object]:
     from gateway.session_ingress_media import native_inputs_root
     from persistence.conversation.messages import NewMessage
@@ -182,7 +193,7 @@ def _write(home: Path, platform: str, text: str, title: Optional[str], scheduled
 
 def record_delivery(runner: Any, params: dict) -> dict[str, object]:
     """Return a session or an error. An error means nothing was saved unless ``outcome`` is ``saved``
-    or ``unconfirmed``. Any thread; blocks on the store."""
+    or ``unconfirmed``; ``refused`` is the caller's ``PermissionError``. Any thread; blocks on the store."""
     from gateway.run_platform_reconcile import requested_profile
     from hermes_cli.plugin_sdk.policy import owner_profile_scope
     home, platform, title = params.get("home"), params.get("platform"), params.get("title")
@@ -190,6 +201,9 @@ def record_delivery(runner: Any, params: dict) -> dict[str, object]:
         return {"error": "this gateway does not serve the profile"}
     if not isinstance(platform, str) or not _PLATFORM.fullmatch(platform):
         return {"error": "a platform name is required"}
+    if _names_own_sessions(platform):
+        return {"error": f"Hermes uses the name {platform!r} for its own sessions, so no delivery can be saved "
+                         "for a platform called that", "outcome": "refused"}
     if title is not None and not isinstance(title, str):
         return {"error": "title must be a string"}
     try:

@@ -1,4 +1,4 @@
-"""`SessionReader.record_delivery`, the calling side: who may record, then the gateway that serves the profile.
+"""`SessionReader.record_delivery`, the calling side: for which platform, then the gateway that serves the profile.
 
 The gateway owns the write. Inside it the call is direct, since asking its own control socket from the event loop
 would wait on itself; a CLI, a standalone cron run or a dashboard asks over the socket.
@@ -12,8 +12,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from hermes_cli.plugins_context import PluginContext
 
-RECORD_RULE = ("saving deliveries as sessions is accepted only from plugins bundled with Hermes or installed from "
-               "the Hermes plugin catalog at tier verified or official")
 _WAIT_SECONDS = 10.0
 _OUTCOMES = {"saved": "The delivery was saved", "unconfirmed": "The save of the delivery is unconfirmed"}
 
@@ -63,16 +61,13 @@ def _ask_gateway(home: Path, params: dict[str, object], data: bytes) -> dict[str
 def record(ctx: "PluginContext", home: Path, text: str, title: str | None, scheduled: bool,
            platform: str | None) -> dict[str, object]:
     from gateway.delivery_record import MAX_TITLE_CHARS, text_bytes
-    from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
     from hermes_sdk.services import SessionStoreError
     from .policy import owner_profile_scope
 
     if title is not None and not isinstance(title, str):
         raise TypeError("title must be a string or None")
     data = text_bytes(text)
-    with owner_profile_scope(home):  # the install record and the gateway are the owning profile's
-        if refusal := login_backend_provenance_error(ctx.manifest, rule=RECORD_RULE):
-            raise PermissionError(refusal)
+    with owner_profile_scope(home):  # the gateway is the owning profile's
         params: dict[str, object] = {
             "home": str(home), "platform": _own_platform(ctx, platform),
             "title": title[:MAX_TITLE_CHARS] if title is not None else None, "scheduled": bool(scheduled),
@@ -80,6 +75,8 @@ def record(ctx: "PluginContext", home: Path, text: str, title: str | None, sched
         answer = _ask_gateway(home, params, data)
     session = answer.get("session")
     if not isinstance(session, dict):
+        if answer.get("outcome") == "refused":
+            raise PermissionError(str(answer.get("error")))
         outcome = _OUTCOMES.get(str(answer.get("outcome")), "The delivery was not saved")
         raise SessionStoreError(f"{outcome}: {answer.get('error') or 'unexpected gateway answer'}")
     return session

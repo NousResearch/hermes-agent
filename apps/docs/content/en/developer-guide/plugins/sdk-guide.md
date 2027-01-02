@@ -129,12 +129,15 @@ uses the full description.
 Writes go only to the first location. Use `services.profile_home` to reopen legacy files
 in the serving profile. New plugin files belong in `services.data_dir`.
 
-`services.shared_data_dir` is one folder for your plugin across every profile of the install,
-`<install root>/shared-plugin-data/<plugin id>`. Use it only for data that must be the same everywhere,
+`services.shared_data_dir` is one folder for your plugin across every profile of the install, normally under
+`<install root>/shared-plugin-data`. Use it only for data that must be the same everywhere,
 such as one install-wide key. Create it before writing, and lock or atomically replace files, because
-several profiles can write at once. Hermes raises `PermissionError` unless the plugin is bundled or
-installed from the catalog at tier verified or official and at the reviewed commit. `ModelServices` has no
-shared folder.
+several profiles can write at once. Any enabled plugin can use it. `ModelServices` has no shared folder.
+
+Use `services.shared_data_dir` rather than building the path from the plugin ID. Profiles normally share a
+folder when their plugins use the same data directory name. Native and portable packages with the same ID can
+use different names, and renamed catalog plugins may keep an older folder. Other installs that share your
+folder can read and change its files.
 
 ## Work in the serving profile
 
@@ -145,7 +148,7 @@ describes the parent process even when your code runs in a plugin host.
 | Task | Where to start | Boundary |
 | --- | --- | --- |
 | Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
-| Keep a transcript per notification | `services.sessions.record_delivery(text, title=...)` | For a bundled plugin, or a verified or official catalog install, that registered a platform. Needs a running gateway; without one it raises and saves nothing. |
+| Keep a transcript per notification | `services.sessions.record_delivery(text, title=...)` | Saves a new session in this profile, for a platform your plugin registered. Needs a running gateway; without one it raises and saves nothing. |
 | Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
 | Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
 | Ask for approval during a tool call | `ctx.request_approval(action, reason, rule_key=...)` on the `register(ctx)` context | `True` only when a person allowed it. See [Ask for approval while a tool runs](./index.md#ask-for-approval-while-a-tool-runs). |
@@ -263,8 +266,7 @@ you trust anything in it, and compare secrets with `hmac.compare_digest`. Leave 
 platform always uses webhooks. The user sets the host, port and path in the platform's `extra` settings;
 return them from `seed` to also accept environment variables. The default profile listens on that port.
 Another profile's address is `/p/<profile>/courier/webhook` on the default profile's API server or webhook
-listener. Only bundled plugins and official or verified catalog plugins at the reviewed version may declare
-a webhook.
+listener.
 
 On the platform's own port, `request.body` holds the bytes as they were sent. If `content-encoding` says the
 body is compressed, verify the signature first, then decompress it with a size limit of your own. The shared

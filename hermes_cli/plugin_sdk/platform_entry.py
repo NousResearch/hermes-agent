@@ -2,7 +2,6 @@
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gateway.platform_adapter import AdapterFactory, PlatformSettings, PolicyEnv, Receipt, platform_settings
@@ -25,22 +24,6 @@ def required_env_names(manifest: "PluginManifest", declared: Sequence[str]) -> l
     for name in declared:
         require_declared_env(manifest, name)
     return list(declared)
-
-
-_WEBHOOK_RULE = ("platform webhooks are accepted only from plugins bundled with Hermes or installed from the Hermes "
-                 "plugin catalog at tier verified or official")
-
-
-def webhook_refusal(manifest: "PluginManifest", traits: object, owner_home: Path) -> str:
-    """Why this plugin may not declare ``PlatformTraits.webhook``, or "" when it may or does not. The install
-    record is the owning profile's, whichever profile is active."""
-    from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
-    from hermes_cli.plugins_loader import _plugin_home_scope
-
-    if restore(traits, PlatformTraits).webhook is None:
-        return ""
-    with _plugin_home_scope(owner_home):
-        return login_backend_provenance_error(manifest, rule=_WEBHOOK_RULE)
 
 
 def _webhook(traits: PlatformTraits, binds: Callable[[Any], bool] | None,

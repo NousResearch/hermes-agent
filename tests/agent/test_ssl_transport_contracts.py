@@ -19,7 +19,9 @@ from agent import model_metadata, process_bootstrap, ssl_verify
 
 
 @pytest.fixture
-def local_tls(tmp_path, monkeypatch):
+def local_tls(tmp_path, monkeypatch, request):
+    host = getattr(request, "param", "127.0.0.1")
+    san = x509.DNSName(host) if host == "localhost" else x509.IPAddress(ip_address(host))
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test loopback")])
     now = datetime.now(UTC)
@@ -27,7 +29,7 @@ def local_tls(tmp_path, monkeypatch):
             .public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([san]), critical=False)
             .sign(key, hashes.SHA256()))
     bundle = tmp_path / "loopback.pem"
     bundle.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
@@ -41,6 +43,8 @@ def local_tls(tmp_path, monkeypatch):
 
         def do_GET(self):
             body = b'{"data":[{"id":"test-model","context_length":2048}]}'
+            if self.path == "/api/v1/models":
+                body = b'{"models":[{"key":"test-model","loaded_instances":[{"config":{"context_length":65536}}]}]}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -59,12 +63,25 @@ def local_tls(tmp_path, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     process_bootstrap.close_shared_transports()
     try:
-        yield f"https://127.0.0.1:{server.server_port}", bundle
+        yield f"https://{host}:{server.server_port}", bundle
     finally:
         process_bootstrap.close_shared_transports()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("local_tls", ["localhost"], indirect=True)
+def test_localhost_metadata_verifies_the_configured_name(local_tls, monkeypatch):
+    url, bundle = local_tls
+    literal = url.replace("localhost", "127.0.0.1")
+    monkeypatch.setattr("hermes_cli.config.get_custom_provider_tls_settings",
+                        lambda base_url: {"ssl_ca_cert": str(bundle)})
+    assert model_metadata.detect_local_server_type(url) == "lm-studio"
+    assert model_metadata.get_model_context_length("test-model", url, provider="custom") == 65536
+    # Same trusted certificate, but no IP SAN. The literal must still fail verification.
+    assert model_metadata.detect_local_server_type(literal) is None
+    assert model_metadata.fetch_endpoint_model_metadata(literal, force_refresh=True) == {}
 
 
 @pytest.mark.parametrize("probe", ["metadata", "catalog"])

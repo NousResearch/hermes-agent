@@ -36,8 +36,8 @@ def query_ollama_served_context(model: str, base_url: str, api_key: Any = "") ->
     bare = _strip_provider_prefix(model)
     server_url = _server_root(base_url)
     try:
-        with httpx.Client(timeout=3.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(server_url)) as client:
-            resp = model_metadata_http.LocalhostProbe(client).get(f"{server_url}/api/ps")
+        with model_metadata_http.probe_client(base_url, timeout=3.0, headers=_auth_headers(api_key, base_url)) as client:
+            resp = client.get(f"{server_url}/api/ps")
             if resp.status_code != 200:
                 return None
             models = resp.json().get("models") or []

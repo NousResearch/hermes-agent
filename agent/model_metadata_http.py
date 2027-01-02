@@ -7,10 +7,9 @@ probe (an idle session's status-bar meter) gets the resolver's answer from what 
 from __future__ import annotations
 
 import contextvars
-import errno
 import functools
-import re
-from contextlib import ExitStack, contextmanager
+import time
+from contextlib import contextmanager
 from typing import Optional
 
 # None outside offline(); inside it, the config dict the resolution reads (None = the ambient profile's).
@@ -53,80 +52,6 @@ def offline_skip(answer=None):
 # Wall-clock cap on one probe (headers + whole body), on top of the per-op httpx timeouts.
 TOTAL_DEADLINE_S = 15.0
 
-_LOCALHOST_HOST = re.compile(r"^(https?://)localhost(?=[:/]|$)")
-
-
-def localhost_to_ipv4(url: str) -> str:
-    """Keep the fast IPv4-first probe for the exact localhost host."""
-    if not url or not isinstance(url, str):
-        return url
-    return _LOCALHOST_HOST.sub(r"\g<1>127.0.0.1", url, count=1)
-
-
-def _connection_refused(exc: BaseException, attempted_url: str) -> bool:
-    """Only retry a refused TCP connection, never TLS, HTTP or read errors."""
-    import httpx
-
-    if not isinstance(exc, httpx.ConnectError):
-        return False
-    # A refused redirect target is not a refusal at the loopback endpoint.
-    try:
-        failed, attempted = exc.request.url, httpx.URL(attempted_url)
-    except RuntimeError:
-        return False
-    if (failed.scheme, failed.host, failed.port) != (attempted.scheme, attempted.host, attempted.port):
-        return False
-    current: BaseException | None = exc
-    while current is not None:
-        if isinstance(current, OSError) and (
-            isinstance(current, ConnectionRefusedError)
-            or current.errno in (errno.ECONNREFUSED, 10061)
-        ):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-class LocalhostProbe:
-    """A bounded IPv4-first probe with an IPv6 fallback on connection refusal.
-
-    The chosen family lasts only for this probe's sibling requests. Explicit
-    IP literals, remote hosts, timeouts and HTTP responses never fall back.
-    """
-
-    def __init__(self, client=None):
-        self._client = client
-        self._ipv6 = False
-
-    def url(self, url: str) -> str:
-        return _LOCALHOST_HOST.sub(r"\g<1>[::1]", url, count=1) if self._ipv6 else localhost_to_ipv4(url)
-
-    def request(self, call, url: str, **kwargs):
-        import httpx
-
-        target = self.url(url)
-        try:
-            return call(target, **kwargs)
-        except httpx.ConnectError as exc:
-            if self._ipv6 or not _LOCALHOST_HOST.match(url) or not _connection_refused(exc, target):
-                raise
-            response = call(_LOCALHOST_HOST.sub(r"\g<1>[::1]", url, count=1), **kwargs)
-            self._ipv6 = True
-            return response
-
-    def get(self, url: str, **kwargs):
-        assert self._client is not None
-        return self.request(self._client.get, url, **kwargs)
-
-    def post(self, url: str, **kwargs):
-        assert self._client is not None
-        return self.request(self._client.post, url, **kwargs)
-
-    @contextmanager
-    def stream(self, url: str, **kwargs):
-        with ExitStack() as stack:
-            yield self.request(lambda target: stack.enter_context(stream(target, **kwargs)), url)
-
 
 def resolve_verify(base_url: str = ""):
     from agent.ssl_verify import resolve_httpx_verify
@@ -144,6 +69,53 @@ def resolve_verify(base_url: str = ""):
         ssl_verify=settings.get("ssl_verify"),
         base_url=base_url,
     )
+
+
+def probe_client(url: str, *, verify=None, **kwargs):
+    """Pick the loopback address at TCP connect, leaving Host, TLS and redirect origins intact."""
+    import httpx
+
+    if verify is None:
+        verify = resolve_verify(url)
+    if httpx.URL(url).raw_host != b"localhost":
+        return httpx.Client(verify=verify, **kwargs)
+
+    import httpcore
+
+    class LocalhostBackend(httpcore.SyncBackend):
+        def __init__(self):
+            self.connected: dict[int, str] = {}
+
+        def connect_tcp(self, host, port, timeout=None, **options):
+            if host != "localhost":  # a redirect
+                return super().connect_tcp(host, port, timeout=timeout, **options)
+            # A server can close after each response. Keep sibling requests on the same
+            # listener for this client only, even if the first response was a rejection.
+            if port in self.connected:
+                return super().connect_tcp(self.connected[port], port, timeout=timeout, **options)
+            # Windows can spend the entire timeout on a refused loopback connect. Give IPv4
+            # the first 250 ms at most, reserving the rest of this same deadline for ::1.
+            budget = TOTAL_DEADLINE_S if timeout is None else timeout
+            deadline = time.monotonic() + budget
+            address = "127.0.0.1"
+            try:
+                stream = super().connect_tcp(address, port, timeout=min(0.25, budget / 2), **options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise httpcore.ConnectTimeout("localhost connect timed out")
+                address = "::1"
+                stream = super().connect_tcp(address, port, timeout=remaining, **options)
+            self.connected[port] = address
+            return stream
+
+    # Only localhost goes direct. Redirects keep httpx's normal proxy selection.
+    # As in process_bootstrap, replace only the direct HTTP transport's TCP backend.
+    client = httpx.Client(verify=verify, mounts={"all://localhost": None}, **kwargs)
+    pool = getattr(getattr(client, "_transport", None), "_pool", None)
+    if pool is not None and isinstance(getattr(pool, "_network_backend", None), httpcore.SyncBackend):
+        pool._network_backend = LocalhostBackend()
+    return client
 
 
 @contextmanager
@@ -171,7 +143,8 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     if isinstance(timeout, tuple):
         connect, read = timeout
         timeout = httpx.Timeout(read, connect=connect)
-    with httpx.Client(
+    with probe_client(
+        url,
         verify=resolve_verify() if verify is None else verify,
         timeout=timeout,
         follow_redirects=True,

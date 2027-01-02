@@ -61,10 +61,10 @@ class _IPv6Only(ThreadingHTTPServer):
 
 
 @contextmanager
-def _server(family, kind="ollama"):
+def _server(family, kind="ollama", *, port=0, handler=_Handler):
     cls, bind = (_IPv6Only, "::1") if family == 6 else (ThreadingHTTPServer, "127.0.0.1")
     try:
-        server = cls((bind, 0), _Handler)
+        server = cls((bind, port), handler)
     except OSError as exc:
         pytest.skip(f"Loopback listener unavailable: {exc}")
     server.hits = []
@@ -143,38 +143,98 @@ def test_llamacpp_props_followup_stays_on_ipv6(monkeypatch):
         assert "/v1/props" in server.hits
 
 
+
 def test_ipv4_http_rejection_is_not_retried_on_another_address():
-    calls = []
+    class Reject(_Handler):
+        def do_GET(self):
+            self.server.hits.append(self.path)
+            self.reply({}, 401)
 
-    def request(url, **kwargs):
-        calls.append(url)
-        return httpx.Response(401)
-
-    reply = model_metadata_http.LocalhostProbe().request(request, "http://localhost:9000/v1/models")
-    assert reply.status_code == 401
-    assert calls == ["http://127.0.0.1:9000/v1/models"]
-
-
-@pytest.mark.parametrize("error_type", [httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError])
-def test_non_refused_errors_do_not_retry(error_type):
-    calls = []
-
-    def request(url, **kwargs):
-        calls.append(url)
-        raise error_type("test failure", request=httpx.Request("GET", url))
-
-    with pytest.raises(error_type):
-        model_metadata_http.LocalhostProbe().request(request, "http://localhost:9000/v1/models")
-    assert calls == ["http://127.0.0.1:9000/v1/models"]
+    with _server(4, handler=Reject) as ipv4, _server(
+        6, port=ipv4.server_address[1]
+    ) as ipv6:
+        url = f"http://localhost:{ipv4.server_address[1]}/v1/models"
+        with model_metadata_http.probe_client(url, verify=True, timeout=2, trust_env=False) as client:
+            assert client.get(url).status_code == 401
+            assert client.get(url).status_code == 401
+        assert ipv4.hits == ["/v1/models", "/v1/models"]
+        assert not ipv6.hits
 
 
-def test_refused_redirect_target_is_not_retried_on_loopback():
-    calls = []
+def test_ipv4_connect_timeout_retries_ipv6_with_remaining_budget(monkeypatch):
+    with _server(6) as ipv6:
+        url = f"http://localhost:{ipv6.server_address[1]}/v1/models"
+        connect = socket.create_connection
+        attempts = []
 
-    def request(url, **kwargs):
-        calls.append(url)
-        raise httpx.ConnectError("refused", request=httpx.Request("GET", "http://127.0.0.1:9001/redirect")) from ConnectionRefusedError()
+        def timeout_ipv4(address, timeout=None, *args, **kwargs):
+            attempts.append((address[0], timeout))
+            if address[0] == "127.0.0.1":
+                raise TimeoutError("simulated Windows IPv4 connection timeout")
+            return connect(address, timeout, *args, **kwargs)
 
-    with pytest.raises(httpx.ConnectError):
-        model_metadata_http.LocalhostProbe().request(request, "http://localhost:9000/v1/models")
-    assert calls == ["http://127.0.0.1:9000/v1/models"]
+        monkeypatch.setattr(socket, "create_connection", timeout_ipv4)
+        with model_metadata_http.probe_client(url, verify=True, timeout=2, trust_env=False) as client:
+            response = client.get(url)
+        assert response.status_code == 200
+        assert [host for host, _ in attempts] == ["127.0.0.1", "::1"]
+        assert 0 < attempts[0][1] <= 0.25
+        assert 0 < attempts[1][1] < 2
+        assert ipv6.hits == ["/v1/models"]
+
+
+def test_read_timeout_is_not_retried_on_another_address():
+    release = threading.Event()
+
+    class Slow(_Handler):
+        def do_GET(self):
+            self.server.hits.append(self.path)
+            release.wait(timeout=3)
+
+    with _server(4, handler=Slow) as ipv4, _server(
+        6, port=ipv4.server_address[1]
+    ) as ipv6:
+        try:
+            url = f"http://localhost:{ipv4.server_address[1]}/v1/models"
+            with model_metadata_http.probe_client(
+                url, verify=True, timeout=httpx.Timeout(0.2, connect=2), trust_env=False
+            ) as client:
+                with pytest.raises(httpx.ReadTimeout):
+                    client.get(url)
+            assert ipv4.hits == ["/v1/models"]
+            assert not ipv6.hits
+        finally:
+            release.set()
+
+
+def test_refused_explicit_ipv4_redirect_target_is_not_retried(monkeypatch):
+    with socket.socket() as target:
+        target.bind(("127.0.0.1", 0))
+        target_port = target.getsockname()[1]
+
+        class Redirect(_Handler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target_port}/redirect")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        with _server(4, handler=Redirect) as source:
+            connect = socket.create_connection
+            attempts = []
+
+            def record(address, timeout=None, *args, **kwargs):
+                attempts.append(address)
+                return connect(address, timeout, *args, **kwargs)
+
+            monkeypatch.setattr(socket, "create_connection", record)
+            url = f"http://localhost:{source.server_address[1]}/v1/models"
+            with model_metadata_http.probe_client(
+                url, verify=True, timeout=2, trust_env=False, follow_redirects=True
+            ) as client:
+                with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+                    client.get(url)
+            assert attempts == [
+                ("127.0.0.1", source.server_address[1]),
+                ("127.0.0.1", target_port),
+            ]

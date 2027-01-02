@@ -7,11 +7,14 @@ Covers:
 
 from __future__ import annotations
 
-from tests.agent.metadata_transport import metadata_transport
+import socket
+from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
+from tests.agent.metadata_transport import metadata_transport
 
 
 @pytest.fixture(autouse=True)
@@ -133,39 +136,59 @@ class TestDetectLocalServerTypeCache:
             assert detect_local_server_type("http://127.0.0.1:11434") == "lm-studio"
 
 
-class TestLocalhostIPv4SiblingSites:
-    """#37595 widened: every probe helper rewrites localhost→127.0.0.1,
-    not just detect_local_server_type."""
+class TestLocalhostProbes:
+    """Keep the IPv4 fast path (#37595) without losing the HTTP authority (#182035)."""
 
-    def test_rewrite_is_host_only_not_substring(self):
-        """A URL that merely EMBEDS 'http://localhost' in its path/query must
-        not be corrupted — only the URL's own host is rewritten."""
-        from agent.model_metadata import _localhost_to_ipv4
+    @pytest.mark.parametrize("url", [
+        "https://proxy.example.com/route?upstream=http://localhost:11434",
+        "http://localhost.example.com/v1",
+    ])
+    def test_localhost_must_be_the_entire_host(self, url, monkeypatch):
+        from agent import model_metadata_http
 
-        proxied = "https://proxy.example.com/route?upstream=http://localhost:11434"
-        assert _localhost_to_ipv4(proxied) == proxied
-        # Host must be a full label: localhost.example.com is NOT localhost.
-        assert _localhost_to_ipv4("http://localhost.example.com/v1") == (
-            "http://localhost.example.com/v1"
-        )
+        monkeypatch.setenv("NO_PROXY", "*")
+        with patch("socket.create_connection", side_effect=ConnectionRefusedError) as connect:
+            with pytest.raises(httpx.ConnectError):
+                model_metadata_http.get(url)
+        assert connect.call_args.args[0][0] == httpx.URL(url).host
 
-    def test_ollama_api_show_probes_ipv4(self):
+    def test_unavailable_localhost_tries_both_families_within_one_budget(self):
+        from agent import model_metadata_http
+
+        # Reserve a port without listening so no other process can answer.
+        with ExitStack() as sockets:
+            v4 = sockets.enter_context(socket.socket())
+            v4.bind(("127.0.0.1", 0))
+            port = v4.getsockname()[1]
+            try:
+                v6 = sockets.enter_context(socket.socket(socket.AF_INET6))
+                v6.bind(("::1", port))
+            except OSError as exc:
+                pytest.skip(f"IPv6 loopback port unavailable: {exc}")
+            with patch("socket.create_connection", wraps=socket.create_connection) as connect:
+                with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+                    model_metadata_http.get(f"http://localhost:{port}/models", timeout=2)
+        assert [call.args[0][0] for call in connect.call_args_list] == ["127.0.0.1", "::1"]
+        first, second = (call.args[1] for call in connect.call_args_list)
+        assert 0 < first <= 0.25
+        assert 0 < second < 2
+
+    def test_ollama_api_show_preserves_authority(self):
         from agent.model_metadata import _query_ollama_api_show
 
         client = _client_mock(_mock_show_response(131072))
         with patch("httpx.Client", return_value=client):
             _query_ollama_api_show("llama3", "http://localhost:11434")
 
-        assert client.post.call_args[0][0].startswith("http://127.0.0.1:11434")
+        assert client.post.call_args[0][0] == "http://localhost:11434/api/show"
 
     @pytest.mark.parametrize("llamacpp", [False, True])
-    def test_endpoint_and_props_followup_use_ipv4(self, metadata_transport, llamacpp):
-        import httpx
+    def test_endpoint_and_props_followup_preserve_authority(self, request, llamacpp):
         from agent import model_metadata as mm
 
         mm._endpoint_model_metadata_cache.clear()
         mm._endpoint_model_metadata_cache_time.clear()
-        responses, requests = metadata_transport
+        responses, requests = request.getfixturevalue("metadata_transport")
         models = [{"id": "llama-3-8b", "owned_by": "llamacpp"}] if llamacpp else []
         responses.extend([
             httpx.Response(200, json={"data": models}),
@@ -173,7 +196,7 @@ class TestLocalhostIPv4SiblingSites:
         ])
         result = mm.fetch_endpoint_model_metadata("http://localhost:8000/v1", force_refresh=True)
         assert len(requests) == (2 if llamacpp else 1)
-        assert all(request.url.host == "127.0.0.1" for request in requests)
+        assert all(request.url.host == "localhost" for request in requests)
         if llamacpp:
             assert requests[1].url.path == "/v1/props"
             assert result["llama-3-8b"]["context_length"] == 32768

@@ -2,7 +2,7 @@ import { host, randomUuid } from '@hermes/plugin-sdk'
 
 import { canonicalApprovalPreview } from './canonical-group-approval'
 import type { CanonicalGroupMessages } from './canonical-group-locales'
-import type { GroupMember } from './types'
+import type { GroupMember, RosterRow } from './types'
 
 export interface CanonicalGroupRoute {
   connectionId: string
@@ -190,6 +190,11 @@ export function onCanonicalConnection(route: CanonicalGroupRoute, member: GroupM
   return !((connectionId !== undefined && connectionId !== route.connectionId) ||
     (member.connectionId !== undefined && member.connectionId !== route.connectionId) ||
     (connectionId === undefined && member.remoteSource))
+}
+
+/** A legacy unscoped roster row belongs to the local connection. */
+export function onCanonicalRosterConnection(route: CanonicalGroupRoute, row: RosterRow): boolean {
+  return (row.route?.connectionId ?? row.connectionId ?? 'local') === route.connectionId && onCanonicalConnection(route, row)
 }
 
 /** The gateway a Bot from another connection joins through, as `groups.capabilities` there names

@@ -6,10 +6,11 @@ import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonica
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { ASSIGNMENT_EVENT_KIND, CanonicalGroupAssignmentRow } from './canonical-group-lead'
 import { isWholeLog } from './canonical-group-log'
+import { canonicalMentionHandles, canonicalMentionSpans, recordedTitleMentions } from './canonical-group-mentions'
 import { type ShownRoomMember, useShownMembers } from './canonical-group-names'
 import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow, type CanonicalGroupPausedRowProps, CanonicalGroupRoutedRow, CONTINUED_EVENT_KIND, isBoundedActivity, pausedDiscussions, ROUTED_EVENT_KIND } from './canonical-group-routed'
 import type { CanonicalGroupBinding, CanonicalRoomMember } from './canonical-groups'
-import { groupMentionText } from './group-mention-text'
+import { mentionTextDecorator } from './group-mention-text'
 import type { GroupReasonMessages } from './group-reason-locales'
 import { groupReasonText } from './group-reason-text'
 import { type RoomHandoff, roomHandoffs, type RoomLogEvent } from './group-room-status'
@@ -360,13 +361,21 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = NO
   const mentionText = useMemo(() => {
     if (!members.length) {return undefined}
 
-    return groupMentionText(
-      members.map(member => ({ name: member.handle || member.profile || member.member_id })),
-      { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you },
-      // A name that fits two members would read as the other one's address: those keep the handle.
-      new Map(shownMembers.flatMap(member => member.agent_name && !member.ambiguous && member.handle ? [[member.handle.toLowerCase(), member.agent_name]] : []))
-    )
-  }, [b.group.mentionBot, b.group.mentionEveryone, labels.you, members, shownMembers])
+    const names = new Map(shownMembers.flatMap(member => member.agent_name && !member.ambiguous && member.handle ? [[member.handle.toLowerCase(), member.agent_name] as const] : []))
+    const handles = canonicalMentionHandles(members)
+    const mentionLabels = { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you }
+    const decorate = (titles: string[]) => mentionTextDecorator(text => canonicalMentionSpans(text, handles, titles), mentionLabels, names)
+    const handlesOnly = decorate([])
+    const byEvent = new Map<number, ReturnType<typeof decorate>>()
+
+    for (const event of events) {
+      const titles = recordedTitleMentions(event.payload)
+
+      if (titles.length) {byEvent.set(event.seq, decorate(titles))}
+    }
+
+    return (event: CanonicalGroupEvent) => byEvent.get(event.seq) ?? handlesOnly
+  }, [b.group.mentionBot, b.group.mentionEveryone, events, labels.you, members, shownMembers])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(drawn, maxContinues) : undefined, [drawn, maxContinues])
   const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(drawn) : undefined, [drawn])
@@ -407,7 +416,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = NO
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
           : pause && pauses?.has(event.seq)
             ? pausedRow(event)
-            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
+            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText?.(event)} disabled={disabled || !downloads} event={event} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
     {handoffsAfter.get(event.seq)?.map(handoff =>
       <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
   </Fragment>)}</>

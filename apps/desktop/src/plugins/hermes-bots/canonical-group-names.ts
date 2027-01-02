@@ -3,7 +3,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 
 import type { CanonicalRoomMember } from './canonical-groups'
 import { $botMeta, $lastRoster } from './data'
-import { displayName } from './labels'
+import { displayName, heldOrRowTitle } from './labels'
 import { botRosterMeta, resolveBotConnectionRoute } from './routing'
 import type { BotMeta, RosterRow } from './types'
 
@@ -35,7 +35,7 @@ export function seatedAgent(
   return roster.find(row => {
     const { route, status } = resolveBotConnectionRoute(row)
     // Rows of a window with one machine carry no connection: they are that machine's.
-    const connection = status === 'not_scoped' ? host.state?.connectionId?.get?.() || 'local' : route?.connectionId
+    const connection = status === 'not_scoped' ? row.connectionId || host.state?.connectionId?.get?.() || 'local' : route?.connectionId
 
     return connection === connectionId && (route?.targetProfile ?? row.name) === profile
   })
@@ -50,6 +50,9 @@ export function agentMemberName(
   roster: readonly RosterRow[]
 ): string | undefined {
   const agent = seatedAgent(connectionId, member, roster)
+  if (agent?.display_name_from_machine && member.target?.kind !== 'peer' && !heldOrRowTitle(agent, botRosterMeta(agent, meta))) {
+    return undefined
+  }
   const name = agent && displayName(agent, botRosterMeta(agent, meta))
 
   if (!name || member.target?.kind !== 'peer') {return name || undefined}

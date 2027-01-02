@@ -15,12 +15,14 @@ const TRAILING_CLICK_MS = 1000
 /** Text-entry attributes for the composer editor. Desktop keeps them off: the
  *  composer takes paths, code and commands, and Chromium's macOS
  *  text-replacement path shares the autocorrect gate (spellcheck stays off, so
- *  smart quotes and dashes stay out). A touch host types prose on a soft
- *  keyboard and gets the platform's casing, correction and spelling. */
-export function composerTextEntryProps(touch: boolean) {
+ *  smart quotes and dashes stay out). Settings can turn spelling marks on; the
+ *  autocorrect gate then closes, so macOS still rewrites nothing. A touch host
+ *  types prose on a soft keyboard and gets the platform's casing, correction
+ *  and spelling. */
+export function composerTextEntryProps(touch: boolean, spellCheck = false) {
   return touch
     ? ({ autoCapitalize: 'sentences', autoCorrect: 'on', spellCheck: true } as const)
-    : ({ autoCapitalize: 'off', autoCorrect: isMacPlatform() ? 'on' : 'off', spellCheck: false } as const)
+    : ({ autoCapitalize: 'off', autoCorrect: isMacPlatform() && !spellCheck ? 'on' : 'off', spellCheck } as const)
 }
 
 const stillAt = (from: { x: number; y: number }, touch: { clientX: number; clientY: number }) =>

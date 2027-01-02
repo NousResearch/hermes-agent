@@ -4,6 +4,7 @@ import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { recordComposerUndoPoint } from '@/app/chat/composer/hooks/use-composer-undo'
 import { searchAddress } from '@/app/chat/right-rail/preview-address'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
@@ -369,7 +370,14 @@ function domSections(
   }
 
   const spellcheckAction = (action: { kind: 'add' | 'replace'; word: string }) => {
-    withEditableFocus(() => void window.hermesDesktop?.contextMenuSpellcheck?.(action))
+    withEditableFocus(() => {
+      // Chromium swaps the word itself, which the message box's own undo history does not see.
+      if (action.kind === 'replace' && target.editable) {
+        recordComposerUndoPoint(target.editable)
+      }
+
+      void window.hermesDesktop?.contextMenuSpellcheck?.(action)
+    })
   }
 
   if (linkUrl) {
@@ -841,7 +849,14 @@ export function AppContextMenu() {
       }
 
       claimContextMenuGesture(event)
-      openDomContextMenu(event.clientX, event.clientY, target)
+      // Open on the next task. Chromium hit-tests for its own context-menu
+      // params (isEditable, misspelledWord, dictionarySuggestions) after this
+      // listener returns; opening the modal menu synchronously sets
+      // `pointer-events: none` on <body> first, so Chromium reported <html>
+      // and the spell-check forward never fired. The facts may now arrive
+      // before the menu exists; the store buffers them (augmentSpellcheck).
+      const { clientX, clientY } = event
+      window.setTimeout(() => openDomContextMenu(clientX, clientY, target), 0)
     }
 
     window.addEventListener('contextmenu', onContextMenu, true)

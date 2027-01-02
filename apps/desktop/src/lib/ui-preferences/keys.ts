@@ -78,6 +78,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.composerAutopredict.v1',
   'hermes.desktop.composerPopout.enabled',
   'hermes.desktop.composerPopout.gesturesEnabled',
+  'hermes.desktop.composerSpellcheck.v1',
   'hermes.desktop.files.showIgnored',
   'hermes.desktop.keybinds',
   'hermes.desktop.layoutPresets.v2',

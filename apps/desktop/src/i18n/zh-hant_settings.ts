@@ -373,6 +373,8 @@ export const zhHantSettings = {
       edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
       composerAutopredictTitle: '輸入框自動預測',
       composerAutopredictDesc: '輸入時以內聯幽靈文字顯示來自歷史提示的補全與下一則訊息建議。',
+      composerSpellcheckTitle: '檢查拼字',
+      composerSpellcheckDesc: '在輸入框中為拼字錯誤的單字加上底線，按右鍵可查看建議。不會自動更改你的文字。',
       userBubbleTitle: '訊息氣泡',
       userBubbleDesc: '你自己的訊息有多透明。0 為不透明，100 時只保留邊框。',
       textDirectionTitle: '文字方向',

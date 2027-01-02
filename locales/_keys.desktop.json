@@ -5423,6 +5423,8 @@
     "settings.appearance.composerAutopredictTitle",
     "settings.appearance.composerPopoutDesc",
     "settings.appearance.composerPopoutTitle",
+    "settings.appearance.composerSpellcheckDesc",
+    "settings.appearance.composerSpellcheckTitle",
     "settings.appearance.edgeHoverRevealDesc",
     "settings.appearance.edgeHoverRevealTitle",
     "settings.appearance.embedsAlways",

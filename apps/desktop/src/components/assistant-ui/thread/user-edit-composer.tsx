@@ -86,6 +86,7 @@ import { Loader2Icon } from '@/lib/icons'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import type { ComposerAttachment } from '@/store/composer'
+import { $composerSpellcheck } from '@/store/composer-spellcheck'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { $terminalBackend } from '@/store/session'
 import { ambientRequestFor } from '@/store/session-gone-latch'
@@ -111,6 +112,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   useLayoutEffect(() => (rootRef.current ? registerInlineEditor(rootRef.current) : undefined), [])
   const editorRef = useRef<HTMLDivElement | null>(null)
   const touchPointer = useStore($touchPointer)
+  const spellcheck = useStore($composerSpellcheck)
   const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])
   // Capture the original draft immediately before the first edit. The runtime
   // may hydrate composer.text after this component's first render, so taking a
@@ -946,7 +948,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
               aria-label={copy.editMessage}
               aria-multiline
               // The main composer's text entry: off on desktop, the platform's on touch.
-              {...composerTextEntryProps(touchPointer)}
+              {...composerTextEntryProps(touchPointer, spellcheck)}
               {...tapFocus}
               className={cn(
                 'ui-prompt-input-editor__input max-h-48 w-full resize-none overflow-y-auto bg-transparent p-0 pr-7 text-[length:var(--conversation-text-font-size)] text-foreground/95 outline-none',

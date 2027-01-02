@@ -1,8 +1,10 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useRef } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionOwnerResolver } from '@/api/client'
+import { useComposerUndo } from '@/app/chat/composer/hooks/use-composer-undo'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
@@ -645,6 +647,58 @@ describe('AppContextMenu', () => {
 
     expect(await screen.findByText('Add to dictionary')).toBeTruthy()
     expect(screen.getByText('the')).toBeTruthy()
+  })
+
+  // Chromium reads the misspelled word after the DOM listener returns. A menu
+  // opened inside the gesture takes focus and pointer events first, so no
+  // suggestion ever arrived. Facts that beat the deferred menu wait for it.
+  it('opens after the gesture, so spell-check facts still reach the menu', async () => {
+    installBridge()
+    mountMenu()
+    const host = attach('<textarea></textarea>')
+
+    fireEvent.contextMenu(host.querySelector('textarea')!)
+    expect($contextMenu.get()).toBeNull()
+
+    augmentSpellcheck({ misspelledWord: 'teh', suggestions: ['the', 'ten'] })
+
+    expect(await screen.findByText('Add to dictionary')).toBeTruthy()
+    expect(screen.getByText('ten')).toBeTruthy()
+  })
+
+  // Chromium swaps the word itself, where the composer's own undo history cannot see it.
+  it('a spelling correction in the message box can be undone', async () => {
+    let undo = () => false
+
+    function MessageBox() {
+      const editorRef = useRef<HTMLDivElement>(null)
+      undo = useComposerUndo({ editorRef, syncDraftFromEditor: () => '' }).undo
+
+      return <div contentEditable data-testid="box" ref={editorRef} suppressContentEditableWarning />
+    }
+
+    render(<MessageBox />)
+    const box = screen.getByTestId('box')
+    // jsdom lacks the browser's isContentEditable.
+    Object.defineProperty(box, 'isContentEditable', { value: true })
+    box.textContent = 'fix teh word'
+
+    const contextMenuSpellcheck = vi.fn(async () => {
+      box.textContent = 'fix the word'
+    })
+
+    installBridge({
+      contextMenuSpellcheck: contextMenuSpellcheck as unknown as Window['hermesDesktop']['contextMenuSpellcheck']
+    })
+    mountMenu()
+    fireEvent.contextMenu(box)
+    await screen.findByText('Select all')
+    augmentSpellcheck({ misspelledWord: 'teh', suggestions: ['the'] })
+    fireEvent.click(await screen.findByText('the'))
+    await waitFor(() => expect(contextMenuSpellcheck).toHaveBeenCalledWith({ kind: 'replace', word: 'the' }))
+
+    act(() => void undo())
+    expect(box.textContent).toBe('fix teh word')
   })
 
   // A browser host whose bridge can run the edit verbs keeps the app menu too, cancelling its own.

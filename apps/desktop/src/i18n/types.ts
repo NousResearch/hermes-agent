@@ -19,6 +19,7 @@ import type { CatalogTranslations } from './types_catalog'
 import type { CatalogInstallTranslations } from './types_catalog_install'
 import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
+import type { ComposerPrefsTranslations } from './types_composer_prefs'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
 import type { CronControlCopy } from './types_cron_control'
 import type { DataPolicyErrorCopy } from './types_data_policy'
@@ -884,7 +885,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sections: Record<string, string>
     searchPlaceholder: Record<'about' | 'config' | 'gateway' | 'keys' | 'mcp' | 'sessions', string>
     modeOptions: Record<'light' | 'dark' | 'system', ModeOptionCopy>
-    appearance: {
+    appearance: ComposerPrefsTranslations & {
       redesign: {
         toolViewTitle: string
         toolViewDesc: string
@@ -958,8 +959,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
-      composerAutopredictTitle: string
-      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string

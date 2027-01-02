@@ -305,6 +305,11 @@ export const SETTINGS_MANIFEST = {
       ],
       'composerAutopredict'
     ),
+    composerSpellcheck: appearanceSetting(
+      'chat-display',
+      ['spell', 'spelling', 'spellcheck', 'spell check', 'spellchecker', 'typo', 'misspelled', 'dictionary', 'composer'],
+      'composerSpellcheck'
+    ),
     composerPopout: appearanceSetting(
       'window-layout',
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],

@@ -27,6 +27,7 @@ from typing import Any, Dict, Optional, Tuple
 from home_retirement import per_home
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
+from hermes_cli import config_includes
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import (
     config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
@@ -36,7 +37,8 @@ from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_f
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
 _LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = per_home({})
-# path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping);
+_LAST_GOOD_INCLUDED: dict[str, tuple[dict[str, Any], config_includes.IncludeSignatures]] = per_home({})
+# path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping, includes);
 # see utils.file_signature.
 _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = per_home({})
 # path -> (failed_file_signature, recovered_raw); caches parse-failure recovery for
@@ -62,14 +64,14 @@ def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[An
 
 def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], effective: dict[str, Any],
                            env_snapshot: dict[str, Any], root_is_mapping: Optional[bool],
-                           recovered: bool, backup: bool) -> None:
+                           recovered: bool, backup: bool, signatures: tuple[tuple[Any, ...], ...]) -> None:
     if not backup:
         return
     # A recovered result is never cached under the corrupt file's signature: a later
     # ``fail_closed`` caller must still see the parse error, not a cache hit.
     if cache_sig is not None and not recovered:
         _EFFECTIVE_CACHE[path_key] = (
-            *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping,
+            *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping, signatures,
         )
     else:
         _EFFECTIVE_CACHE.pop(path_key, None)
@@ -77,13 +79,14 @@ def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], 
 
 def _effective_cache_hit(
     path_key: str, cache_sig: tuple[Any, ...],
-) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool]]]:
-    """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
-    and every referenced env value still match, else ``None``. Never mutate ``effective``."""
+) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool], tuple[tuple[Any, ...], ...]]]:
+    """Only return a snapshot whose root, environment and include signatures still match."""
     payload = versioned_cache_entry(_EFFECTIVE_CACHE, path_key, cache_sig)
     if payload is None or not env_snapshot_current(payload[1]):
         return None
-    return payload[0], payload[1], payload[2]
+    if not config_includes.config_includes_unchanged(payload[3]):
+        return None
+    return payload[0], payload[1], payload[2], payload[3]
 
 
 def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
@@ -98,7 +101,7 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
         return None
     if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
         return None
-    effective, _, root_is_mapping = hit
+    effective, _, root_is_mapping, _ = hit
     if fail_closed and root_is_mapping is not True:
         return None
     return copy.deepcopy(effective) if want_deepcopy else effective
@@ -137,6 +140,24 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
+def _merge_user_includes(
+    config_path: Path, raw: dict[str, Any], *, recovered: bool, fail_closed: bool, backup: bool,
+) -> tuple[dict[str, Any], bool, tuple[tuple[Any, ...], ...]]:
+    """Merge includes, retaining the last complete user layer for non-strict recovery."""
+    path_key = str(config_path)
+    try:
+        merged, signatures = config_includes.merge_config_includes(config_path, raw)
+    except config_includes.ConfigIncludeError as exc:
+        if fail_closed or path_key not in _LAST_GOOD_INCLUDED:
+            raise
+        _warn_config_parse_failure(config_path, exc, fallback="last-known-good")
+        previous, signatures = _LAST_GOOD_INCLUDED[path_key]
+        return copy.deepcopy(previous), True, signatures
+    if backup and not recovered:
+        _LAST_GOOD_INCLUDED[path_key] = copy.deepcopy(merged), signatures
+    return merged, recovered, signatures
+
+
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
                                backup: bool = True, allow_backup: Optional[bool] = None,
@@ -173,14 +194,14 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
         if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig)) is not None:
-            effective, env_snapshot, root_is_mapping = hit
+            effective, env_snapshot, root_is_mapping, signatures = hit
             if fail_closed and root_is_mapping is not True:
                 # A previous non-strict read may have erased an invalid YAML root.
                 loaded = read_config_doc(config_path)
                 if loaded is not None and not isinstance(loaded, dict):
                     raise TypeError("config.yaml root is not a mapping")
                 if backup:
-                    _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
+                    _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True, signatures)
             return copy.deepcopy(effective)
 
         raw: dict[str, Any] = {}
@@ -212,14 +233,19 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 raise TypeError("config.yaml root is not a mapping")
             root_is_mapping = True
 
+        raw, recovered, signatures = _merge_user_includes(
+            config_path, raw, recovered=recovered, fail_closed=fail_closed, backup=backup)
         env_snapshot = _config._env_ref_snapshot(raw)
         managed = managed_scope.load_managed_config()
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
         effective = _effective(raw)
+        if signatures:
+            effective = config_includes.IncludedConfig(effective, signatures)
         # A ``backup=False`` read leaves the shared caches untouched so a later default read of
         # the active home still writes its last-good copy.
-        _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup)
+        _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup,
+                               signatures)
         return effective
 
 

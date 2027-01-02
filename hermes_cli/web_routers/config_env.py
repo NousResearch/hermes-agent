@@ -20,6 +20,8 @@ from hermes_cli.web_routers.save_gate import SAVE_GATE
 from agent.secret_scope import refresh_installed_secret_scope
 from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
+from hermes_cli.config_includes import CONFIG_INCLUDE_KEYS, ConfigIncludeError, IncludedConfig, without_include_keys
+from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_version_stamp import settle_form_stt, shown_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
@@ -88,7 +90,7 @@ def _env_write_errors(log_msg: str):
 
 
 @config_router.get("/api/config")
-async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
+async def get_config(profile: Optional[str] = None, include_defaults: bool = True, for_edit: bool = False):
     # load_config() reads from disk, so it runs on a worker thread. A read takes no
     # _SKILLS_PROFILE_LOCK (it exists for writers' read-modify-write): behind it, a slow
     # holder stalled every page that loads the config. SAVE_GATE only waits out a save in progress.
@@ -98,12 +100,24 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
             # ``${VAR}`` values match the config; what the secret sources supplied is kept, not pulled again.
             refresh_installed_secret_scope(get_hermes_home())
             # Opt in to saved values so clients can distinguish user choices from defaults.
-            config = shown_config(load_config()) if include_defaults else read_raw_config()
-        return _normalize_config_for_web(config)
+            # The form PUTs a JSON record; it cannot carry a snapshot of the included files.
+            raw = read_raw_config()
+            config = raw
+            if include_defaults:
+                if any(key in raw for key in CONFIG_INCLUDE_KEYS):
+                    config = without_include_keys(raw)
+                else:
+                    loaded = load_config()
+                    # Don't echo values from a concurrent include or a recovery snapshot either.
+                    if not isinstance(loaded, (IncludedConfig, FailedConfigRead)):
+                        config = shown_config(loaded)
+        visible = {k: v for k, v in _normalize_config_for_web(config).items() if not k.startswith("_")}
+        if for_edit:
+            # This bit lives outside the form values; never store it in config.yaml.
+            return {"config": visible, "using_includes": any(key in raw for key in CONFIG_INCLUDE_KEYS)}
+        return visible
 
-    config = await config_scoped_to_thread(profile, _read)
-    # Strip internal keys that the frontend shouldn't see or send back
-    return {k: v for k, v in config.items() if not k.startswith("_")}
+    return await config_scoped_to_thread(profile, _read)
 
 
 @config_router.get("/api/config/issues")
@@ -238,7 +252,8 @@ def _require_removals(paths: list[list[str]]):
 
 @router.put("/api/config")
 async def update_config(
-    body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False
+    body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False,
+    expect_includes: Optional[bool] = None,
 ):
     def _run():
         approvals_mode_changed = False
@@ -254,7 +269,19 @@ async def update_config(
                 # Strict read: the merge below builds a new dict, so a swallowed read error here
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
-                incoming = _denormalize_config_from_web(body.config)
+                using_includes = any(key in existing for key in CONFIG_INCLUDE_KEYS)
+                if expect_includes is not None and expect_includes != using_includes:
+                    raise HTTPException(status_code=409, detail="Config include mode changed. Reload before saving.")
+                form = body.config
+                if using_includes:
+                    # Even an untouched synthetic context length would cause
+                    # denormalization to copy the runtime's expanded model block.
+                    original = _normalize_config_for_web(existing)
+                    form = {k: v for k, v in form.items()
+                            if k not in ("model", "model_context_length") or v != original.get(k)}
+                    incoming = _denormalize_config_from_web(form, authored=existing)
+                else:
+                    incoming = _denormalize_config_from_web(form)
                 # One layout on both sides: the form's model block has ``api_base``/root ``base_url`` moved already.
                 merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
                 _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
@@ -285,7 +312,10 @@ async def update_config(
         return {"ok": True}
 
     with http_failure("PUT /api/config failed", 500, detail="Internal server error"):
-        return await asyncio.to_thread(_run)
+        try:
+            return await asyncio.to_thread(_run)
+        except ConfigIncludeError as exc:
+            raise HTTPException(409, "Check the included files and reload before saving.") from exc
 
 
 def _provider_card(d, description: str, url, *, is_password: bool, advanced: bool) -> dict:

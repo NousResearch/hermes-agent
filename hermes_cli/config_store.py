@@ -68,19 +68,42 @@ class OnReadError(str, Enum):
     """Return ``{}`` / ``FailedConfigRead`` on missing or unparseable raw files (legacy ``read_raw_config``)."""
 
 
-def _merge_user_config_into(
-    target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    from hermes_cli import config as _config
-    from hermes_cli.config_backend import read_config_doc
-    from hermes_cli.config_read_errors import _CONFIG_PARSE_FAILURES, section_mapping
+def _load_config_cache_hit(
+    cache: dict[str, tuple[Any, ...]], path_key: str, cache_sig: Any,
+) -> Optional[dict[str, Any]]:
+    """Check the root, includes and environment from one immutable cache entry on both read paths."""
+    from hermes_cli.config_backend import probe_config_readable, versioned_cache_entry
+    from hermes_cli.config_env_refs import env_snapshot_current
+    from hermes_cli.config_includes import config_includes_unchanged
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    payload = versioned_cache_entry(cache, path_key, cache_sig)
+    if payload is None:
+        return None
+    hit = payload[0]
+    if len(payload) > 2 and not config_includes_unchanged(payload[2]):
+        return None
+    if isinstance(hit, FailedConfigRead) and isinstance(hit.read_error, OSError):
+        # A read error (EMFILE/EIO/sharing violation) can clear without touching the file's
+        # signature: serve the fallback only while the file still cannot be read.
+        try:
+            probe_config_readable(path_key)
+        except OSError:
+            return hit
+        return None
+    env_snapshot = payload[1] if len(payload) > 1 else {}
+    return hit if env_snapshot_current(env_snapshot) else None
+
+
+def _merge_user_layer(
+    target_path: Path, config: dict[str, Any], raw: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], tuple[tuple[Any, ...], ...]]:
+    """Interpret a raw root (live or backed up) relative to its original location."""
+    from hermes_cli import config as _config, config_includes
+    from hermes_cli.config_read_errors import section_mapping
     from hermes_cli.moa_config import apply_user_moa_presets
 
-    loaded_doc = read_config_doc(target_path)
-    if loaded_doc is not None and not isinstance(loaded_doc, dict):
-        raise TypeError(f"top-level YAML must be a mapping, got {type(loaded_doc).__name__}")
-    user_config = loaded_doc or {}
-    _CONFIG_PARSE_FAILURES.pop(path_key, None)
+    user_config, signatures = config_includes.merge_config_includes(target_path, raw)
     if "agent" in user_config or "max_turns" in user_config:  # non-mapping `agent:` -> defaults (#144067)
         agent_user = user_config["agent"] = section_mapping(user_config, "agent")
         if "max_turns" in user_config and agent_user.get("max_turns") is None:
@@ -88,10 +111,24 @@ def _merge_user_config_into(
         user_config.pop("max_turns", None)
     config = _config._deep_merge(config, user_config)
     apply_user_moa_presets(config, user_config)
+    return config, user_config, signatures
+
+
+def _merge_user_config_into(
+    target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool,
+) -> tuple[dict[str, Any], dict[str, Any], tuple[tuple[Any, ...], ...]]:
+    from hermes_cli.config_backend import read_config_doc
+    from hermes_cli.config_read_errors import _CONFIG_PARSE_FAILURES
+
+    loaded_doc = read_config_doc(target_path)
+    if loaded_doc is not None and not isinstance(loaded_doc, dict):
+        raise TypeError(f"top-level YAML must be a mapping, got {type(loaded_doc).__name__}")
+    result = _merge_user_layer(target_path, config, loaded_doc or {})
+    _CONFIG_PARSE_FAILURES.pop(path_key, None)
     if write_backup:
         from hermes_cli.config_backups import backup_config
         backup_config(target_path, "good")
-    return config, user_config
+    return result
 
 
 def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
@@ -113,7 +150,8 @@ def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
         config_read_errors._CONFIG_PARSE_FAILURES,
     )
     if not keep_lkg:
-        caches = (*caches, _config._LAST_EXPANDED_CONFIG_BY_PATH, config_effective._LAST_GOOD_USER_RAW)
+        caches = (*caches, _config._LAST_EXPANDED_CONFIG_BY_PATH, config_effective._LAST_GOOD_USER_RAW,
+                  config_effective._LAST_GOOD_INCLUDED)
     with _config._CONFIG_LOCK:
         if path_key is None:
             for cache in caches:

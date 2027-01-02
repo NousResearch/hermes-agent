@@ -12,6 +12,7 @@ import hermes_yaml as yaml
 from fastapi import APIRouter, HTTPException, Query
 
 from hermes_cli.config import get_config_path, read_raw_config
+from hermes_cli.config_includes import ConfigIncludeError, RootDocument
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import config_write_allowed_or_409, corrupt_store_as_status, http_failure
 from hermes_cli.web_routers.save_gate import SAVE_GATE
@@ -73,7 +74,10 @@ async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None
             # merge omitted sections back from disk.
             # See #62723.
             approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_raw_config())
-            save_config(parsed, merge_existing=False)
+            try:
+                save_config(RootDocument(parsed), merge_existing=False)
+            except ConfigIncludeError as exc:
+                raise HTTPException(status_code=409, detail="Check the included configuration before saving.") from exc
         _invalidate_plugins_hub_cache()
         # Same indicator refresh as the schema-driven save.
         if approvals_mode_changed and not _is_other_profile(body.profile or profile):

@@ -4,6 +4,12 @@
 # This file configures CLI behavior; only documented secret environment
 # variables in .env take precedence over their corresponding settings.
 
+# Optional: load shared settings from files relative to this file.
+# Later includes override earlier ones. Settings in this file take priority.
+# include:
+#   - shared/providers.yaml
+#   - shared/display.yaml
+
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.

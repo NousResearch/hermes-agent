@@ -104,6 +104,11 @@ function CategoryIcon({
 
 export default function ConfigPage() {
   const [config, setConfig] = useState<Record<string, unknown> | null>(null);
+  const usesIncludes = useRef<boolean | undefined>(undefined);
+  const applyForm = (data: Awaited<ReturnType<typeof api.getConfigForEdit>>) => {
+    usesIncludes.current = data.using_includes;
+    setConfig(data.config);
+  };
   const [schema, setSchema] = useState<Record<
     string,
     Record<string, unknown>
@@ -164,8 +169,8 @@ export default function ConfigPage() {
 
   useEffect(() => {
     api
-      .getConfig()
-      .then(setConfig)
+      .getConfigForEdit()
+      .then(applyForm)
       .catch(() => {});
     api
       .getSchema()
@@ -281,7 +286,7 @@ export default function ConfigPage() {
     if (!config) return;
     setSaving(true);
     try {
-      await api.saveConfig(config);
+      await api.saveConfig(config, undefined, usesIncludes.current);
       showToast(t.config.configSaved, "success");
     } catch (e) {
       showToast(`${t.config.failedToSave}: ${errorMessage(e)}`, "error");
@@ -296,8 +301,8 @@ export default function ConfigPage() {
       await api.saveConfigRaw(yamlText);
       showToast(t.config.yamlConfigSaved, "success");
       api
-        .getConfig()
-        .then(setConfig)
+        .getConfigForEdit()
+        .then(applyForm)
         .catch(() => {});
     } catch (e) {
       showToast(`${t.config.failedToSaveYaml}: ${errorMessage(e)}`, "error");

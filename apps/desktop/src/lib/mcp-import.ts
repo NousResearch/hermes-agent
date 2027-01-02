@@ -54,6 +54,10 @@ function packageBasename(spec: string): string {
   return cleanupName(bare.split('/').pop() ?? bare)
 }
 
+// A README's `\${VAR}` is a shell escape only where a value starts. After a path
+// segment or a drive (`C:`) the backslash is a Windows separator.
+const VALUE_START_RE = /(?:^|[\s=/@"']|[\w}]{2}:)$/
+
 // Shell-ish tokenizer: whitespace-split with single/double quotes. Backslashes
 // not followed by `"` are literal, so Windows separators survive; a run of them
 // before `"` collapses pairs (`\\` → `\`) like a POSIX double-quoted string, so
@@ -88,7 +92,10 @@ function tokenize(line: string): null | string[] {
 
         i = end
       } else {
-        current += line.slice(i, end)
+        if (count > 1 || !line.startsWith('${', end) || !VALUE_START_RE.test(current)) {
+          current += line.slice(i, end)
+        }
+
         i = end - 1
       }
     } else if (quote) {

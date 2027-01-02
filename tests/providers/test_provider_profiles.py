@@ -90,6 +90,11 @@ class TestOpenRouterProfile:
         assert "model" not in tl
         assert p.build_extra_body(model="openai/gpt-5.6-sol", provider_preferences={"ignore": ["x"]})["provider"] == {"ignore": ["x"]}
 
+    def test_quantizations_pass_through_to_the_provider_object(self):
+        p = get_provider_profile("openrouter")
+        body = p.build_extra_body(model="openai/gpt-5.6-sol", provider_preferences={"quantizations": ["fp8", "bf16"]})
+        assert body["provider"] == {"quantizations": ["fp8", "bf16"]}
+
 
 class TestNousProfile:
 

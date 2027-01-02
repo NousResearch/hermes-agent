@@ -452,22 +452,63 @@ def _validated_openrouter_provider_sort(raw_sort: Any) -> Optional[str]:
     return None
 
 
+_OPENROUTER_PROVIDER_QUANTIZATION_VALUES = {
+    "int4", "int8", "fp4", "mxfp4", "nvfp4", "fp6",
+    "fp8", "mxfp8", "fp16", "bf16", "fp32", "unknown",
+}
+
+
+def _validated_openrouter_quantizations(raw_quantizations: Any) -> Optional[list[str]]:
+    """Return a de-duplicated OpenRouter ``provider.quantizations`` allowlist, or None.
+
+    Values are trimmed, lowercased, and filtered against OpenRouter's labels. Unknown
+    labels are logged and dropped: one typo must not turn the whole filter into a 400,
+    nor be passed through where an endpoint can ignore it and route to any precision.
+    """
+    if isinstance(raw_quantizations, str):
+        raw_quantizations = [raw_quantizations]
+    if not isinstance(raw_quantizations, (list, tuple, set)):
+        return None
+    valid: list[str] = []
+    for raw in raw_quantizations:
+        if not isinstance(raw, str):
+            logger.warning("Ignoring non-string OpenRouter provider.quantizations value %r", raw)
+            continue
+        value = raw.strip().lower()
+        if not value:
+            continue
+        if value not in _OPENROUTER_PROVIDER_QUANTIZATION_VALUES:
+            logger.warning("Ignoring invalid OpenRouter provider.quantizations value %r (allowed: %s)",
+                           raw, ", ".join(sorted(_OPENROUTER_PROVIDER_QUANTIZATION_VALUES)))
+            continue
+        if value not in valid:
+            valid.append(value)
+    return valid or None
+
+
 def _provider_preferences_for_agent(agent) -> dict[str, Any]:
     """Build the validated provider-routing object shared by request paths.
 
     ``provider_routing.models.<id>`` overlays the flat constructor values for the CURRENT
     ``agent.model`` (so ``/model`` switches, fallbacks, and delegated children on another
-    model each get their own pins without any surface re-plumbing the kwargs)."""
+    model each get their own pins without any surface re-plumbing the kwargs).
+    ``quantizations`` has no constructor field: flat and per-model values are read from
+    config here, alongside the overlay it shares."""
     flat = {"only": agent.providers_allowed, "ignore": agent.providers_ignored, "order": agent.providers_order,
         "sort": agent.provider_sort, "require_parameters": agent.provider_require_parameters,
         "data_collection": agent.provider_data_collection}
+    flat_routing: dict[str, Any] = {}
     per_model = {}
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_per_model_provider_routing
         _pr = load_config_readonly().get("provider_routing")
-        per_model = resolve_per_model_provider_routing(agent.model, (_pr or {}).get("models") if isinstance(_pr, dict) else None)
+        if isinstance(_pr, dict):
+            flat_routing = _pr
+            per_model = resolve_per_model_provider_routing(agent.model, _pr.get("models"))
     merged = {**flat, **{k: v for k, v in per_model.items() if k in flat}}
+    merged["quantizations"] = _validated_openrouter_quantizations(
+        per_model.get("quantizations", flat_routing.get("quantizations")))
     merged["sort"] = _validated_openrouter_provider_sort(merged["sort"])
     merged["require_parameters"] = True if merged["require_parameters"] else None
     return {key: value for key, value in merged.items() if value}

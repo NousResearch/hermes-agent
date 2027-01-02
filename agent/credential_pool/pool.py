@@ -210,6 +210,17 @@ def _pool_owner_lock(provider: str, timeout_seconds: float):
     return _auth_store_lock(timeout_seconds=timeout_seconds, target_path=root) if root else contextlib.nullcontext()
 
 
+def _order_with_unseen_rows(rows: list[dict[str, Any]], incoming_by_id: dict[str, dict[str, Any]]) -> dict[str, int]:
+    """Row id -> priority when a borrower that sees only some of the root's *rows* saves its order: the rows it
+    sees trade places among themselves, the ones it does not see (removed in that profile) stay where they are."""
+    def rank(row: dict[str, Any]) -> int:
+        return row["priority"] if isinstance(row.get("priority"), int) else 0
+
+    on_disk = sorted(rows, key=rank)
+    reordered = iter(sorted((r for r in on_disk if r["id"] in incoming_by_id), key=lambda r: rank(incoming_by_id[r["id"]])))
+    return {(next(reordered) if row["id"] in incoming_by_id else row)["id"]: place for place, row in enumerate(on_disk)}
+
+
 def _update_root_pool_rows(
     provider: str, payloads: list[dict[str, Any]], global_path: Path,
     *, status_cleared_ids: Optional[Iterable[str]] = None,
@@ -235,16 +246,23 @@ def _update_root_pool_rows(
         bases = token_bases or {}
         merged: list[dict[str, Any]] = []
         changed = False
+        by_id = auth_mod._entry_ids(existing_list)
+        partial = not preserve_disk_order and not by_id.keys() <= incoming_by_id.keys()
+        order = _order_with_unseen_rows(list(by_id.values()), incoming_by_id) if partial else {}
         for disk_entry in existing_list:
             did = disk_entry.get("id") if isinstance(disk_entry, dict) else None
             incoming = incoming_by_id.get(did) if did else None
             if incoming is None:
+                if did in order and order[did] != disk_entry.get("priority"):
+                    disk_entry, changed = {**disk_entry, "priority": order[did]}, True
                 merged.append(disk_entry)
                 continue
             updated = auth_mod._merge_pool_row_generation(
                 incoming, disk_entry, provider, base_pair=bases.get(did), status_cleared=did in cleared)
             if preserve_disk_order and "priority" in disk_entry:  # a runtime write keeps the root's newer order
                 updated = {**updated, "priority": disk_entry["priority"]}
+            elif did in order:
+                updated = {**updated, "priority": order[did]}
             if updated != disk_entry:
                 changed = True
             merged.append(updated)

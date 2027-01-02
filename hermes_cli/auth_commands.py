@@ -457,6 +457,10 @@ def _unsuppress_provider_sources(provider: str) -> None:
         suppressed = auth_mod._load_auth_store().get("suppressed_sources", {})
         for src in list(suppressed.get(provider, []) or []):
             auth_mod.unsuppress_credential_source(provider, src)
+        # What is left was removed in the default profile, whose markers this profile cannot lift.
+        for src in sorted(auth_mod.suppressed_credential_sources(provider)):
+            print(f"Note: {src} stays removed for {provider}: it was removed in the default profile. "
+                  f"Run `hermes -p default auth add {provider}` to use it again.")
     except Exception:
         pass
 

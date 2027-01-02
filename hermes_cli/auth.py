@@ -36,6 +36,7 @@ from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_ho
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
+from hermes_cli.suppressed_sources import borrowable_rows, in_force, may_borrow_state, without_removed
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
     ZAI_ENDPOINTS, detect_zai_endpoint)
@@ -807,7 +808,7 @@ def _load_provider_state_with_source(
     state = _provider_state_in(auth_store, provider_id)
     if state is not None:
         return state, _auth_file_path()
-    global_state = _provider_state_in(_load_global_auth_store(), provider_id)
+    global_state = _provider_state_in(_load_global_auth_store(), provider_id) if may_borrow_state(auth_store, provider_id) else None
     return (global_state, _global_auth_file_path()) if global_state is not None else (None, None)
 
 
@@ -924,7 +925,7 @@ def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
 def read_credential_pool(provider_id: str) -> list[Any]: ...
 def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
     """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
-    pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
+    pool = raw if isinstance(raw := (store := _load_auth_store()).get("credential_pool"), dict) else {}
     global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
         merged = dict(pool)
@@ -933,14 +934,14 @@ def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | 
             if not (isinstance(gp_entries, list) and gp_entries):
                 continue
             if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
-                merged[gp_key] = list(gp_entries)
+                merged[gp_key] = borrowable_rows(store, gp_key, gp_entries)
         return merged
 
     provider_entries = pool.get(provider_id)
     if isinstance(provider_entries, list) and provider_entries:
         return list(provider_entries)
     global_entries = global_pool.get(provider_id) if not pool_is_per_profile(provider_id) else None  # agent-CLI logins
-    return list(global_entries) if isinstance(global_entries, list) else []
+    return borrowable_rows(store, provider_id, global_entries) if isinstance(global_entries, list) else []
 
 
 _POOL_STATUS_FIELDS = (
@@ -1088,7 +1089,7 @@ def write_credential_pool(
                 status_cleared=e.get("id") in status_cleared,
             )
             if isinstance(e, dict) else e
-            for e in sanitized]
+            for e in without_removed(auth_store, provider_id, sanitized, existing_by_id)]
         for disk_entry in existing_list:
             disk_id = disk_entry.get("id") if isinstance(disk_entry, dict) else None
             if disk_id and disk_id not in new_ids and disk_id not in removed:
@@ -1126,7 +1127,7 @@ def suppress_credential_source(provider_id: str, source: str) -> None:
 def is_source_suppressed(provider_id: str, source: str) -> bool:
     """Check if a credential source has been suppressed by the user."""
     try:
-        return source in _load_auth_store().get("suppressed_sources", {}).get(provider_id, [])
+        return source in in_force(_load_auth_store(), _load_global_auth_store(), provider_id)
     except Exception:
         return False
 
@@ -1134,11 +1135,9 @@ def is_source_suppressed(provider_id: str, source: str) -> bool:
 def suppressed_credential_sources(provider_id: str) -> frozenset[str]:
     """Every credential source the user suppressed for *provider_id* (unreadable store = none)."""
     try:
-        section = _load_auth_store().get("suppressed_sources")
+        return in_force(_load_auth_store(), _load_global_auth_store(), provider_id)
     except OSError:  # unreadable store (logged by the loader): nothing to honour, as before
         return frozenset()
-    listed = section.get(provider_id) if isinstance(section, dict) else None
-    return frozenset(map(str, listed)) if isinstance(listed, (list, dict)) else frozenset()
 
 
 def unsuppress_credential_source(provider_id: str, source: str) -> bool:

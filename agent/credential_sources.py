@@ -68,13 +68,16 @@ def cli_login_served_by(source: str) -> str:
 
 def adopt_claude_code_login_enabled() -> bool:
     """Borrow Claude Code's login for the built-in Anthropic provider: ``auth.adopt_external_logins``
-    is on and no provider plugin (e.g. a Claude Code subscription provider) serves that login."""
-    return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
+    is on, no provider plugin (e.g. a Claude Code subscription provider) serves that login, and the
+    user has not removed it (``hermes auth remove``)."""
+    from hermes_cli.auth import is_source_suppressed
+    return (adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
+            and not is_source_suppressed("anthropic", "claude_code"))
 
 
 def claude_code_row_off(provider: str, entry) -> bool:
     """A pooled anthropic ``claude_code`` row whose login is no longer borrowed. A pool loaded before the
-    opt-out (or the serving plugin) keeps the row in memory, so leasing and refreshing ask again."""
+    opt-out (or the serving plugin, or the removal) keeps the row in memory, so leasing and refreshing ask again."""
     return provider == "anthropic" and getattr(entry, "source", "") == "claude_code" and (
         not adopt_claude_code_login_enabled())
 
@@ -229,16 +232,35 @@ def _remove_xai_oauth_device_code(provider: str, removed) -> RemovalResult:
     return result
 
 
+def _is_own_codex_sign_in(removed) -> bool:
+    """Whether an added Codex row is this profile's own main sign-in under its older source name."""
+    from agent.credential_pool.entries import _codex_entry_tracks_singleton
+    from hermes_cli.auth import _load_auth_store, _provider_state_in
+
+    tokens = (_provider_state_in(_load_auth_store(), "openai-codex") or {}).get("tokens")
+    return isinstance(tokens, dict) and (
+        tokens.get("access_token") == removed.access_token or _codex_entry_tracks_singleton(removed, tokens))
+
+
 def _remove_codex_device_code(provider: str, removed) -> RemovalResult:
     """Codex tokens also live in ~/.codex/auth.json (Codex CLI's file, kept).
 
     Suppress the canonical ``device_code`` key — not just ``removed.source`` —
-    so a ``manual:device_code`` removal still blocks the re-seed path.
+    so a ``manual:device_code`` removal still blocks the re-seed path. Not in a named
+    profile: its markers also cover the default profile's logins, and an account added
+    with ``hermes auth add`` says nothing about those.
     """
-    from hermes_cli.auth import suppress_credential_source
+    from hermes_cli.auth import _global_auth_file_path, suppress_credential_source, unsuppress_credential_source
 
+    if removed.source != "device_code" and _global_auth_file_path() is not None:
+        result = _remove_auth_store_oauth(provider, removed) if _is_own_codex_sign_in(removed) else RemovalResult()
+        result.suppress = False
+        return result
     result = _remove_auth_store_oauth(provider, removed)
     suppress_credential_source(provider, "device_code")
+    if removed.source == "device_code":
+        # Next to this marker, ``device_code`` reads as "an added account was removed" (suppressed_sources).
+        unsuppress_credential_source(provider, "manual:device_code")
     result.hints.extend([
         "Suppressed openai-codex device_code source — it will not be re-seeded.",
         "Note: Codex CLI credentials still live in ~/.codex/auth.json",

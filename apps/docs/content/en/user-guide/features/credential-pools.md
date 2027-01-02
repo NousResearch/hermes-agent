@@ -143,6 +143,17 @@ cooldowns are preserved. Reauthenticate with `hermes auth add nous --type oauth`
 to update the singleton; this does not refresh an independent account. Other
 providers retain their existing source-specific refresh support.
 
+`hermes auth remove` in a named profile also covers a credential that profile was reading from the
+default profile, when it came from an environment variable, a sign-in or another tool's login: it
+stays removed in that profile until you run `hermes auth add <provider>` there, and the default
+profile keeps using it. A credential added to the default profile with `hermes auth add` (a pasted
+key, or an extra account signed in that way) is the exception: a named profile with no credential
+of its own for that provider still reads it. A login another tool keeps for the whole computer
+(Claude Code, GitHub CLI, Qwen CLI) that you remove in the default profile stays removed in every
+named profile as well; `hermes -p default auth add <provider>` brings it back, except in a named
+profile that removed it itself. A named profile's own API keys are not affected by a removal in
+the default profile.
+
 ## Rotation Strategies
 
 Priority positions are zero-based and clamp to the pool's ends; displayed targets

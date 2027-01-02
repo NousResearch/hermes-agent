@@ -1,0 +1,41 @@
+name: flightspect
+repo: https://github.com/rodricksz4h5/flightspect
+sha: 6017cb1a7344f922ba21b7f7906913a1a230086f
+subdir: hermes
+version: "0.1.1"
+title: flightspect
+description: >-
+  Inspect PX4 flight logs (ULog .ulg) on the local disk. ulog_check finds what went
+  wrong and when: failsafes and their causes, PX4's failure detector, motors stopped by
+  the kill switch or lockdown, disarming in the air, a log that ends in flight, free
+  fall, battery warnings, vibration and accelerometer clipping, EKF faults and rejected
+  measurements, GPS loss, saturated motors and attitude beyond its limits, each with its
+  evidence and whether PX4 itself, a vehicle parameter or a stated limit flagged it;
+  ulog_info gives the vehicle, firmware, flights, flight modes, PX4's logged messages
+  and events, and every topic with its rate; ulog_stats gives exact statistics over
+  every sample; ulog_read returns a topic's fields over time, reduced to a bounded
+  number of points so spikes stay visible; ulog_export writes a topic to a new CSV
+  file. Disclosure: reads only the log you name, checked against Hermes' read denylist;
+  ulog_export writes only the .csv/.tsv file you name, checked against Hermes' write
+  denylist, never replaces a file unless asked and never the log. Never connects to a
+  vehicle and never downloads event definitions. On Windows, network (\\server) paths
+  are refused unless the server is listed in FLIGHTSPECT_UNC_HOSTS. Files whose layout
+  or record counts would make parsing unbounded are refused before parsing; results are
+  size-capped. Installs flightspect (pinned to 0.1.1) with pyulog (BSD-3-Clause) and
+  numpy (BSD-3-Clause) from PyPI. No network, no credentials, no background work, no
+  self-update.
+maintainer: rodricksz4h5
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/rodricksz4h5/flightspect/tree/6017cb1a7344f922ba21b7f7906913a1a230086f/hermes
+capabilities:
+  provides_tools:
+    - ulog_check
+    - ulog_info
+    - ulog_stats
+    - ulog_read
+    - ulog_export
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

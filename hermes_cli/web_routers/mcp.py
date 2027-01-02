@@ -174,7 +174,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
 
 @router.delete("/api/mcp/servers/{name:path}")
 async def remove_mcp_server(name: str, profile: Optional[str] = None):
-    from hermes_cli.mcp_config import _get_mcp_servers, _remove_mcp_server
+    from hermes_cli.mcp_config import _get_mcp_servers, remove_mcp_server_and_sign_out
 
     def _run():
         with config_write_scope(profile):
@@ -187,9 +187,13 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
                 raise HTTPException(
                     status_code=409, detail=f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified",
                 )
-            return _remove_mcp_server(name)
+            return remove_mcp_server_and_sign_out(name)
 
-    if not await asyncio.to_thread(_run):
+    try:
+        removed = await asyncio.to_thread(_run)
+    except RuntimeError as exc:  # removed, but still signed in: say so
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if not removed:
         raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
     return {"ok": True}
 

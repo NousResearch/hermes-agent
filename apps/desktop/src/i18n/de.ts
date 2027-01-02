@@ -214,7 +214,7 @@ export const deOverrides = {
       menuRefreshTools: 'Tools aktualisieren',
       moreActions: 'Weitere Aktionen',
       removeServerTitle: (name: string) => `${name} entfernen?`,
-      removeServerBody: 'Der Eintrag wird aus mcp.json auf diesem Computer entfernt. Sonst wird nichts gelöscht.',
+      removeServerBody: 'Der Eintrag wird aus mcp.json auf diesem Computer entfernt. Falls du bei diesem Server angemeldet bist, wird auch diese Anmeldung gelöscht.',
       appSwitch: (name: string) => `Hermes darf ${name} verwenden`,
       providedByPlugin: (plugin: string) => `Bereitgestellt vom Plugin ${plugin}`,
       openPlugins: 'Tab „Plugins“ öffnen',

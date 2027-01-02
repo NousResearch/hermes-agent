@@ -202,7 +202,7 @@ export const en: Translations = {
       menuRefreshTools: 'Refresh tools',
       moreActions: 'More actions',
       removeServerTitle: (name: string) => `Remove ${name}?`,
-      removeServerBody: 'The entry leaves mcp.json on this computer. Nothing else is deleted.',
+      removeServerBody: 'The entry leaves mcp.json on this computer. If you signed in to this server, that sign-in is deleted too.',
       appSwitch: (name: string) => `Hermes can use ${name}`,
       providedByPlugin: (plugin: string) => `Provided by plugin ${plugin}`,
       openPlugins: 'Open the Plugins tab',

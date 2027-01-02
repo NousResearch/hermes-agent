@@ -1,0 +1,71 @@
+name: hermes-commerce
+repo: https://github.com/unsulabs/hermes-commerce
+sha: 60d8d9f469749d0fe9ea98c94956e1b583c6f7b2
+maintainer: unsulabs
+tier: community
+subdir: agents/hermes-commerce
+docs_url: https://github.com/unsulabs/hermes-commerce#readme
+version: "0.2.0"
+description: Check sales, stock counts and cash drawers in English or Spanish using figures you provide in chat.
+title: Hermes Commerce
+category: operations
+tags:
+- retail
+- inventory
+- checkout
+- small-business
+toolsets:
+- skills
+job: I turn shop figures into itemized sale drafts, stock checks and shift reconciliations.
+not_my_job: I cannot access live inventory, run a register, process payments or update business records.
+instructions: Describe a sale, count or shift using anonymous figures and units. I will show the calculation and
+  what to check next. Your model provider may charge for chat. Practice checkout and connected stock checks require
+  the separate Hermes Commerce plugin. For real sales or if the plugin is unavailable, install the full project
+  from https://github.com/unsulabs/hermes-commerce.
+starters:
+- label: Check a sale
+  prompt: Draft a sale for 350 g of coffee at MXN 240/kg and two filter packs at MXN 18 each. What change is due
+    from MXN 200 cash?
+- label: Count shared stock
+  prompt: We opened with 12 kg of rice, sold 3.5 kg and moved 2 kg from the stockroom to the counter. We counted
+    8.25 kg across both locations. What is the difference?
+- label: Balance the drawer
+  prompt: We opened with MXN 300, sold MXN 820 in net cash and MXN 450 by card, and paid a supplier MXN 120 in
+    cash. We counted MXN 990. Reconcile the drawer.
+playbooks:
+- name: shop-setup
+  title: Set up a shop
+  description: Map a typical sale to stock units, payment methods and opening counts.
+- name: catalog-review
+  title: Review a catalog
+  description: Find ambiguous units, duplicate sources and missing prices before import.
+- name: shift-opening
+  title: Open a shift
+  description: Count the opening float and separate it from sales.
+- name: receive-goods
+  title: Check a delivery
+  description: Compare received quantities, invoice amounts and outstanding supplier balances.
+- name: stock-count
+  title: Reconcile stock
+  description: Trace shortages and avoid double counting shared stock.
+- name: batch-yield
+  title: Check batch yield
+  description: Account for finished goods, by-products and waste.
+- name: sale-review
+  title: Check a sale
+  description: Calculate line totals, split payments and cash change.
+- name: payment-review
+  title: Check payment evidence
+  description: Separate reported transfers from verified receipts and flag duplicates.
+- name: shift-close
+  title: Reconcile a drawer
+  description: Explain the gap between expected cash and the physical count.
+- name: sales-summary
+  title: Compare trading periods
+  description: Summarize sales, payment mix and gaps in cost records.
+- name: order-handoff
+  title: Prepare an order handoff
+  description: Track preparation, pickup and payment as separate decisions.
+- name: interrupted-checkout
+  title: Resume an interrupted checkout
+  description: Check the original receipt before anyone tries to charge again.

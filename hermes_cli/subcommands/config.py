@@ -36,6 +36,17 @@ def build_config_parser(subparsers, *, cmd_config: Callable) -> None:
     config_unset = config_subparsers.add_parser("unset", help="Remove a configuration value")
     config_unset.add_argument("key", nargs="?", help="Configuration key to remove")
 
+    config_propose = config_subparsers.add_parser(
+        "propose", help="Preview a suggested change; --yes applies it with an undo record")
+    config_propose.add_argument("key", nargs="?", help="Configuration key (e.g., agent.reasoning_effort)")
+    config_propose.add_argument("value", nargs="?", help="Suggested value")
+    config_propose.add_argument("--reason", default="", help="Why the change is suggested (shown in the preview)")
+    config_propose.add_argument("--yes", action="store_true", help="Apply after showing the preview")
+
+    config_undo = config_subparsers.add_parser(
+        "undo", help="Restore the value a 'config propose --yes' change replaced")
+    config_undo.add_argument("change_id", nargs="?", type=int, help="Change number (default: latest)")
+
     config_subparsers.add_parser("path", help="Print config file path")
     config_subparsers.add_parser("env-path", help="Print .env file path")
     config_subparsers.add_parser("check", help="Check for missing/outdated config")

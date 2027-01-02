@@ -44,6 +44,27 @@ def test_chromium_binary_and_env_survive_store_relocation(tmp_path, target, rela
     assert env == {"PLAYWRIGHT_BROWSERS_PATH": str(moved)}
 
 
+@pytest.mark.parametrize(("target", "relative"), [
+    ("linux-x64", "chrome-linux64/chrome"),
+    ("linux-arm64", "chrome-linux-arm64/chrome"),
+    ("darwin-x64", "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+    ("darwin-arm64", "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+    ("win32-x64", "chrome-win64/chrome.exe"),
+    ("win32-arm64", "chrome-win64/chrome.exe"),
+])
+def test_chromium_binary_lookup_does_not_walk_the_install(tmp_path, monkeypatch, target, relative):
+    """Readiness checks ask for the path many times per request; the install has hundreds of folders."""
+    executable = tmp_path / relative
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"browser-fixture")
+
+    def walked(self, *args, **kwargs):
+        pytest.fail(f"walked {self} to find the Chromium executable")
+
+    monkeypatch.setattr(Path, "rglob", walked)
+    assert Chromium().binary(tmp_path, target) == executable
+
+
 def test_locked_chromium_is_patched_chrome_for_testing():
     """The downloader and the lock agree, every target uses the
     Chrome-for-Testing build (linux-arm64 included), the revision and

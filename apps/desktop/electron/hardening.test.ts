@@ -1638,14 +1638,18 @@ test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without 
     fs.writeFileSync(encodedParentFile, 'not a dir')
     fs.mkdirSync(decodedParentDir)
     fs.writeFileSync(path.join(decodedParentDir, 'shot.png'), pngBytes)
-    await rejectsWithCode(
-      readFileDataUrlForIpc(path.join(encodedParentFile, 'shot.png'), {
-        maxBytes: 1024,
-        mimeType: 'image/png',
-        purpose: 'Chat image'
-      }),
-      'ENOTDIR'
-    )
+
+    // Windows reports ENOENT here, so there is no ENOTDIR to preserve.
+    if (process.platform !== 'win32') {
+      await rejectsWithCode(
+        readFileDataUrlForIpc(path.join(encodedParentFile, 'shot.png'), {
+          maxBytes: 1024,
+          mimeType: 'image/png',
+          purpose: 'Chat image'
+        }),
+        'ENOTDIR'
+      )
+    }
 
     // A8: decoded candidates must still pass rejectUnsafePathSyntax before any stat.
     const statCalls: string[] = []

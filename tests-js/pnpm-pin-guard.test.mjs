@@ -19,9 +19,11 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 // compares engines.pnpm with itself, so the root preinstall refuses any pnpm but the
 // managed one.
 function preinstall(userAgent, cwd = repo) {
+  // Windows env names ignore case and vitest upper-cases them: an inherited NPM_CONFIG_USER_AGENT would win.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_config_/i.test(name)))
   return spawnSync(root.scripts.preinstall, {
     cwd, shell: true, encoding: 'utf8',
-    env: { ...process.env, npm_config_user_agent: userAgent },
+    env: { ...env, npm_config_user_agent: userAgent },
   })
 }
 
@@ -76,7 +78,7 @@ function install(dir, cwd, args, userAgent) {
     pnpm_config_store_dir: join(dir, '.store'), pnpm_config_cache_dir: join(dir, '.cache'), pnpm_config_state_dir: join(dir, '.state') }
   // pnpm also honours an inherited upper-case twin (PNPM_CONFIG_IGNORE_SCRIPTS) beside the name set here.
   const names = new Set(Object.keys(overrides).map(name => name.toUpperCase()))
-  const inherited = Object.entries(process.env).filter(([name]) => !names.has(name.toUpperCase()))
+  const inherited = Object.entries(process.env).filter(([name]) => !names.has(name.toUpperCase()) && !/^npm_config_/i.test(name))
   try {
     execFileSync(pnpmCommand(), ['install', ...args], {
       cwd, encoding: 'utf8', stdio: 'pipe', env: { ...Object.fromEntries(inherited), ...overrides },

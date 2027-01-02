@@ -32,7 +32,8 @@ test('an app that dies before Playwright attaches leaves a failed receipt carryi
     expect(receipt.status).toBe('failed')
     expect(receipt.error).toContain('Process failed to launch!')
     expect(receipt.error).toMatch(/<process did exit: exitCode=[1-9]\d*/)
-    expect(receipt.error).toMatch(/\]\[err\] .*bad option: --no-sandbox/)
+    // Playwright passes --no-sandbox on Linux only; elsewhere node rejects the next switch.
+    expect(receipt.error).toMatch(/\]\[err\] .*bad option: --(no-sandbox|remote-debugging-port=0)/)
   } finally {
     fs.rmSync(work, { recursive: true, force: true })
   }

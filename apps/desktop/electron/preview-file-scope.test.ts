@@ -400,7 +400,8 @@ describe('pages opened from a shared folder load only themselves', () => {
     expect(await load(at('spaced', 'hermes ', 'attachments', 'other-chat.txt'), 'xhr', guest)).toBe(false)
   })
 
-  it('an empty HOME names no shared folder, so a page in the working directory keeps its siblings', async () => {
+  // os.homedir() throws on Windows when USERPROFILE is empty.
+  it.skipIf(process.platform === 'win32')('an empty HOME names no shared folder, so a page in the working directory keeps its siblings', async () => {
     write('cwd-project/index.html')
     write('cwd-project/style.css')
     stubHome('')

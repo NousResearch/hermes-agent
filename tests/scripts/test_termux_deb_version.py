@@ -120,6 +120,7 @@ def _build_deb(tmp_path, tag, *, release_commit):
         env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
 
 
+@pytest.mark.platforms("posix")  # build_deb.sh runs on a Linux builder
 @pytest.mark.parametrize("release_commit", [True, False])
 @pytest.mark.parametrize("tag,version", [
     ("v1.2.3", "1.2.3"),
@@ -134,6 +135,7 @@ def test_build_deb_stamps_the_tags_release_version(tmp_path, tag, version, relea
     assert result.returncode == 1 and "--tui-product is required" in result.stderr
 
 
+@pytest.mark.platforms("posix")
 def test_build_deb_refuses_a_malformed_tag(tmp_path):
     result = _build_deb(tmp_path, "v1.2.3+canary.20261021T064100Z", release_commit=True)
     assert result.returncode == 1 and "malformed release tag" in result.stderr

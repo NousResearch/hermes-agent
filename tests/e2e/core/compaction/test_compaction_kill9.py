@@ -39,6 +39,9 @@ from tests.e2e.core.compaction._helpers import (
     good_summary,
 )
 
+# The kill is SIGKILL and the child's return code is its negative; Windows has neither.
+pytestmark = pytest.mark.platforms("posix")
+
 REPO = Path(__file__).resolve().parents[4]
 HIGH_THRESHOLD = 60_000
 KILL_DEADLINE_SECONDS = 120.0

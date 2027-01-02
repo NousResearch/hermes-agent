@@ -518,6 +518,133 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('US$ 1,200 vs AU$ 40')).toBe('US\\$ 1,200 vs AU\\$ 40')
   })
 
+  it('escapes blank placeholder amounts instead of pairing them as math', () => {
+    // #180010: a fill-in blank follows no digit, so both `$` stayed bare and
+    // remark-math paired them across the prose between — the dollars vanished
+    // and the sentence was typeset as one equation.
+    expect(
+      preprocessMarkdown('**Materials: $________** listed separately. **Balance: $________** due at completion.')
+    ).toBe('**Materials: \\$________** listed separately. **Balance: \\$________** due at completion.')
+    // No space after the colon, so remark-math itself pairs these two.
+    expect(preprocessMarkdown('**Materials: $________** and **Balance:$________**')).toBe(
+      '**Materials: \\$________** and **Balance:\\$________**'
+    )
+    expect(preprocessMarkdown('> **Materials: $________** and **Balance: $________**')).toBe(
+      '> **Materials: \\$________** and **Balance: \\$________**'
+    )
+    // Adjacent cells: the closing blank follows `|`, so remark-math pairs the
+    // two dollars as a formula.
+    expect(preprocessMarkdown('|$________|$________|')).toBe('|\\$________|\\$________|')
+  })
+
+  it('leaves subscript and display math alone', () => {
+    expect(preprocessMarkdown('$x_1$')).toBe('$x_1$')
+    expect(preprocessMarkdown('$x_{1}$')).toBe('$x_{1}$')
+    expect(preprocessMarkdown('$a_{n}$')).toBe('$a_{n}$')
+    expect(preprocessMarkdown('$f_{k}(x)$')).toBe('$f_{k}(x)$')
+    expect(preprocessMarkdown('$5 + x$')).toBe('$5 + x$')
+    expect(preprocessMarkdown('$_a$')).toBe('$_a$')
+    expect(preprocessMarkdown('$$____$$')).toBe('$$____$$')
+  })
+
+  it('keeps math on a line that follows one without a closer', () => {
+    expect(preprocessMarkdown('Cost: $5\n$4 \\in A$ and __$x$__')).toBe('Cost: \\$5\n$4 \\in A$ and __$x$__')
+    expect(preprocessMarkdown('$$y=1$$\n$2/3$ and __$x$__')).toBe('$$y=1$$\n$2/3$ and __$x$__')
+  })
+
+  it('never steps over an escaped dollar or a display delimiter', () => {
+    expect(preprocessMarkdown('$$a$$ __$x$__')).toBe('$$a$$ __$x$__')
+    expect(preprocessMarkdown('\\$5 __$x$__')).toBe('\\$5 __$x$__')
+    expect(preprocessMarkdown('|\\$________|$________|')).toBe('|\\$________|\\$________|')
+  })
+
+  it('keeps formulas inside underline-bold, whatever their last character', () => {
+    // Two or three underscores are emphasis, never a blank amount, so every
+    // `$…$` inside `__…__` / `___…___` stays a formula.
+    expect(preprocessMarkdown('__$x$__')).toBe('__$x$__')
+    expect(preprocessMarkdown('__$5$__')).toBe('__$5$__')
+    expect(preprocessMarkdown('__$|x|$__')).toBe('__$|x|$__')
+    expect(preprocessMarkdown('__$n!$__')).toBe('__$n!$__')
+    expect(preprocessMarkdown('__$5!$__')).toBe('__$5!$__')
+    expect(preprocessMarkdown("__$f'$__")).toBe("__$f'$__")
+    expect(preprocessMarkdown('__$50\\%$__')).toBe('__$50\\%$__')
+    // A later `$…$` must not turn the first closing dollar into a currency.
+    expect(preprocessMarkdown('__$5$__ = __$7$__')).toBe('__$5$__ = __$7$__')
+    // The formula only has to sit inside the emphasis span, not hug it.
+    expect(preprocessMarkdown('__Value is $x$__')).toBe('__Value is $x$__')
+    expect(preprocessMarkdown('__Answer: $5$__')).toBe('__Answer: $5$__')
+    expect(preprocessMarkdown('__$a$ and $b$__')).toBe('__$a$ and $b$__')
+    expect(preprocessMarkdown('__$x_{1}$ and $y$__')).toBe('__$x_{1}$ and $y$__')
+    expect(preprocessMarkdown('__The value is\n$x$__')).toBe('__The value is\n$x$__')
+    expect(preprocessMarkdown('___$x$___')).toBe('___$x$___')
+  })
+
+  it('escapes prefixed and in-prose blank amounts', () => {
+    expect(preprocessMarkdown('**Materials: US$________** and **Balance: US$________**')).toBe(
+      '**Materials: US\\$________** and **Balance: US\\$________**'
+    )
+    expect(preprocessMarkdown('Deposit $5, balance US$________, fee $10')).toBe(
+      'Deposit \\$5, balance US\\$________, fee \\$10'
+    )
+    expect(preprocessMarkdown('Deposit $5 and balance US$________')).toBe('Deposit \\$5 and balance US\\$________')
+    expect(preprocessMarkdown('Total $5 vs US$________')).toBe('Total \\$5 vs US\\$________')
+    // An unmatched opener must not pair with a currency dollar that follows.
+    expect(preprocessMarkdown('$HOME and R$ 1.000')).toBe('\\$HOME and R\\$ 1.000')
+    expect(preprocessMarkdown('$HOME and US$________')).toBe('\\$HOME and US\\$________')
+    expect(preprocessMarkdown('$HOME and $PATH and R$ 1.000')).toBe('\\$HOME and \\$PATH and R\\$ 1.000')
+    expect(preprocessMarkdown('$HOME and $PATH and US$________')).toBe(
+      '\\$HOME and \\$PATH and US\\$________'
+    )
+  })
+
+  it('leaves shell variables alone when no currency shares the line', () => {
+    expect(preprocessMarkdown('$HOME and $PATH')).toBe('$HOME and $PATH')
+  })
+
+  it('keeps numeric math with commas and semicolons', () => {
+    expect(preprocessMarkdown('$1, 2, 3$')).toBe('$1, 2, 3$')
+    expect(preprocessMarkdown('$0, 1, \\dots, n-1$')).toBe('$0, 1, \\dots, n-1$')
+  })
+
+  it('keeps dollars inside URLs, link destinations and Windows paths', () => {
+    expect(preprocessMarkdown('See https://graph.example.com/v1.0/users?$filter=enabled (seat costs $5)')).toBe(
+      'See <https://graph.example.com/v1.0/users?$filter=enabled> (seat costs \\$5)'
+    )
+    expect(preprocessMarkdown('https://example.com/?q=$____&b=1')).toBe('<https://example.com/?q=$____&b=1>')
+    expect(preprocessMarkdown('[a](/repo/$dir/a.txt) costs $5')).toBe(
+      '[a](#preview/%2Frepo%2F%24dir%2Fa.txt) costs \\$5'
+    )
+    expect(preprocessMarkdown('[a](/repo/$____/a.txt)')).toBe('[a](#preview/%2Frepo%2F%24____%2Fa.txt)')
+    expect(preprocessMarkdown('[See $HOME](https://example.com) and US$________')).toBe(
+      '[See \\$HOME](https://example.com) and US\\$________'
+    )
+    // An unclosed label is prose, not a destination.
+    expect(preprocessMarkdown('[draft: $HOME and US$________')).toBe('[draft: \\$HOME and US\\$________')
+    expect(preprocessMarkdown('$env:LOCALAPPDATA\\.hermes costs $5')).toBe(
+      '$env:LOCALAPPDATA\\\\.hermes costs \\$5'
+    )
+  })
+
+  it('copies indented code verbatim but still escapes nested list prose', () => {
+    expect(preprocessMarkdown('    SELECT $__interval, US$____')).toBe('    SELECT $__interval, US$____')
+    expect(preprocessMarkdown('- Outer\n    - $HOME and US$________')).toBe(
+      '- Outer\n    - \\$HOME and US\\$________'
+    )
+  })
+
+  it('renders a formula before a count as math, not a currency prefix', () => {
+    expect(preprocessMarkdown('Repeat $x$ 2 times')).toBe('Repeat $x$ 2 times')
+    expect(preprocessMarkdown('Repeat $a + x$ 2 times')).toBe('Repeat $a + x$ 2 times')
+  })
+
+  it('leaves Grafana-style identifiers alone', () => {
+    const url = preprocessMarkdown('https://example.com/?q=$__interval')
+
+    expect(url).toContain('$__interval')
+    expect(url).not.toContain('\\$')
+    expect(preprocessMarkdown('    WHERE $__timeFilter(t)')).toBe('    WHERE $__timeFilter(t)')
+  })
+
   // Prices and shell variables stay text and real math stays math, read from
   // the parsed tree (preprocess + the chat's math parser).
   it.each<[string, string[]]>([
@@ -536,7 +663,58 @@ describe('preprocessMarkdown', () => {
     ['Saldo R$ 1.000 e diferença R$ 200.', []],
     ['R$800 mil, dos quais R$ 9.876,54 pagos.', []],
     ['US$ 1,200 vs AU$ 40', []],
+    ['**Materials: $________** and **Balance:$________**', []],
+    ['|$________|$________|', []],
+    ['$x_1$', ['x_1']],
+    ['$x_{1}$', ['x_{1}']],
+    ['$a_{n}$', ['a_{n}']],
+    ['$f_{k}(x)$', ['f_{k}(x)']],
+    ['$5 + x$', ['5 + x']],
+    ['$_a$', ['_a']],
+    ['$1, 2, 3$', ['1, 2, 3']],
+    ['$0, 1, \\dots, n-1$', ['0, 1, \\dots, n-1']],
+    ['Cost: $5\n$4 \\in A$ and __$x$__', ['4 \\in A', 'x']],
+    ['$$y=1$$\n$2/3$ and __$x$__', ['y=1', '2/3', 'x']],
+    ['$$a$$ __$x$__', ['a', 'x']],
+    ['\\$5 __$x$__', ['x']],
+    ['|\\$________|$________|', []],
+    ['Deposit $5 and balance US$________', []],
+    ['Total $5 vs US$________', []],
+    ['$HOME and R$ 1.000', []],
+    ['$HOME and US$________', []],
+    ['__$x$__', ['x']],
+    ['__$5$__', ['5']],
+    ['__$5$__ = __$7$__', ['5', '7']],
+    ['__$|x|$__', ['|x|']],
+    ['__$n!$__', ['n!']],
+    ['__$5!$__', ['5!']],
+    ["__$f'$__", ["f'"]],
+    ['__$50\\%$__', ['50\\%']],
+    ['__Value is $x$__', ['x']],
+    ['__Answer: $5$__', ['5']],
+    ['__$a$ and $b$__', ['a', 'b']],
+    ['__$x_{1}$ and $y$__', ['x_{1}', 'y']],
+    ['__The value is\n$x$__', ['x']],
+    ['[See $HOME](https://example.com) and US$________', []],
+    ['[draft: $HOME and US$________', []],
+    ['- Outer\n    - $HOME and US$________', []],
+    ['https://example.com/?q=$____&b=1', []],
+    ['[a](/repo/$____/a.txt)', []],
+    ['___$x$___', ['x']],
+    ['$HOME and $PATH and R$ 1.000', []],
+    ['$HOME and $PATH and US$________', []],
+    ['**$x$**', ['x']],
+    ['**Materials: US$________** and **Balance: US$________**', []],
+    ['Deposit $5, balance US$________, fee $10', []],
+    ['https://example.com/?q=$__interval', []],
+    ['    WHERE $__timeFilter(t)', []],
     ['$HOME and $PATH', []],
+    ['Repeat $x$ 2 times', ['x']],
+    ['Repeat $a + x$ 2 times', ['a + x']],
+    ['See https://graph.example.com/v1.0/users?$filter=enabled (seat costs $5)', []],
+    ['[a](/repo/$dir/a.txt) costs $5', []],
+    ['$env:LOCALAPPDATA\\.hermes costs $5', []],
+    ['    SELECT $__interval, US$____', []],
     ['between 5$ and 10$ each', []],
     ['Price is $5 per seat, or $ 4 per seat billed yearly', []],
     ['- $5\n- **$x$2**', []],

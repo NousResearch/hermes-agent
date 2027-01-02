@@ -1401,12 +1401,9 @@ class CreateBoardBody(BaseModel):
     icon: Optional[str] = None
     color: Optional[str] = None
     default_workdir: Optional[str] = None
-    # Kind tasks are born with when no explicit workspace is set (#123288).
-    # ``None`` = no declaration; value = validated + set. Named after the
-    # declaration, not the effective default: GET returns the effective kind
-    # under ``default_workspace_kind`` (what existing clients prefill from) and
-    # the declaration under this key, so writing a GET payload back cannot
-    # mint a declaration.
+    # Kind tasks are born with when no explicit workspace is set (#123288); None = no declaration.
+    # GET reports the EFFECTIVE kind under ``default_workspace_kind`` and this declaration
+    # separately, so writing a GET payload back cannot mint a declaration (see _annotate_board_meta).
     declared_workspace_kind: Optional[str] = None
     # Project (id or slug) scoping the board: default_workdir mirrors its primary repo, tasks inherit it.
     project_id: Optional[str] = None
@@ -1425,8 +1422,7 @@ class RenameBoardBody(BaseModel):
     default_workdir: Optional[str] = None
     project_id: Optional[str] = None
     project_profile: Optional[str] = None  # owner of project_id (see CreateBoardBody)
-    # Declared kind tasks are born with when no explicit workspace is set (#123288):
-    # ``None`` = leave unchanged; "" = clear; value = validated + set (see CreateBoardBody).
+    # None = leave unchanged; "" = clear; value = validated + set (see CreateBoardBody).
     declared_workspace_kind: Optional[str] = None
 
 
@@ -1506,14 +1502,12 @@ def _board_counts(slug: str) -> dict[str, int]:
 
 
 def _declared_workspace_kind(board: dict[str, Any]) -> Optional[str]:
-    """The kind the board declares for tasks without an explicit workspace (#123288),
-    or ``None`` when nothing is declared."""
+    """Kind the board declares for tasks without an explicit workspace (#123288); None = undeclared."""
     return str(board.get("default_workspace_kind") or "").strip() or None
 
 
 def _default_workspace_kind(board: dict[str, Any]) -> str:
-    """Effective task default: the board's declared kind when set (#123288),
-    else a non-destructive recommendation from board metadata."""
+    """Effective task default: the declared kind when set (#123288), else a metadata recommendation."""
     declared = str(board.get("default_workspace_kind") or "").strip()
     if declared:
         return declared
@@ -1527,12 +1521,10 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 
 def _annotate_board_meta(meta: dict) -> dict:
-    # ``default_workspace_kind`` keeps the meaning it has had on every client
-    # since it was introduced (Desktop's create form and the dashboard dialog
-    # prefill from it and submit the result): the kind a new task defaults to.
-    # The declaration itself is reported separately so a client can tell a
-    # pinned kind from one inherited from the project directory, and so a
-    # read-modify-write of this payload never mints a declaration.
+    # ``default_workspace_kind`` keeps the meaning every client has read since it was
+    # introduced (the create forms prefill from it and submit the result): the kind a new task
+    # defaults to. The declaration is reported separately, so a read-modify-write of this
+    # payload never mints one.
     meta["declared_workspace_kind"] = _declared_workspace_kind(meta)
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
     # Display only: an unresolved project (its owner agent gone) must not 400 a rename or re-point.
@@ -1571,8 +1563,7 @@ def list_boards(include_archived: bool = Query(False)):
         # Live cards only — archived tasks are hidden from every default board view,
         # so counting them in the switcher badge would visibly disagree.
         b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")
-        # Effective kind for existing clients, declaration under its own key —
-        # see _annotate_board_meta.
+        # Effective kind for existing clients, declaration under its own key (_annotate_board_meta).
         b["declared_workspace_kind"] = _declared_workspace_kind(b)
         b["default_workspace_kind"] = _default_workspace_kind(b)
         pid = b["project_id"] = b.get("project_id") or None
@@ -1602,8 +1593,7 @@ def create_board_endpoint(payload: CreateBoardBody):
         meta = kanban_db.create_board(
             payload.slug, default_workdir=default_workdir, project_id=project_id,
             project_profile=owner if project_id else None,
-            default_workspace_kind=payload.declared_workspace_kind,
-            **_board_display_kwargs(payload))
+            default_workspace_kind=payload.declared_workspace_kind, **_board_display_kwargs(payload))
     if payload.switch:
         with _value_error_400():
             kanban_db.set_current_board(meta["slug"])

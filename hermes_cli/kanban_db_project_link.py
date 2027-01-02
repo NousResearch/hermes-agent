@@ -85,6 +85,26 @@ def board_project_link(read_meta: Callable[[Optional[str]], dict], board: Option
     return None, None
 
 
+def board_task_link(read_meta: Callable[[Optional[str]], dict], board: Optional[str],
+                    workspace_kind: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """``(project_id, owning agent, workspace kind)`` for a task about to be created on *board*.
+
+    The project link is ``board_project_link``'s. The kind is *workspace_kind* when the caller
+    passed one, else the kind the board declares for tasks born without one (#123288): it is read
+    here, before the caller's project-inheritance check keys on ``!= "scratch"``, so a declared
+    ``scratch`` is the same no-project opt-out as an explicit one (#106342). Unlike the project
+    link this does not swallow an unreadable declaration: a board.json naming an unknown kind
+    must fail the create loudly, not birth scratch tasks. None stays None (nothing pinned)."""
+    meta: dict = {}
+    with contextlib.suppress(OSError):
+        meta = read_meta(board)  # ValueError (a garbage declaration) propagates
+    if workspace_kind is None:
+        workspace_kind = str(meta.get("default_workspace_kind") or "").strip() or None
+    project_id = (meta.get("project_id") or "").strip() or None
+    owner = (project_id and (meta.get("project_profile") or "").strip()) or None
+    return project_id, owner, workspace_kind
+
+
 class MissingProjectOwner(ValueError):
     """A board's recorded owner agent no longer holds its project (agent deleted, or the project
     archived or removed there). Refusing beats a task silently filed without the project."""

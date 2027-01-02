@@ -3,6 +3,9 @@
 Read each area's auto-loaded `AGENTS.md` before editing. `scripts/check`: 12k chars here,
 30k per chain. Long form: `apps/docs/content/en/developer-guide/`.
 
+This file is the canonical, exhaustive guide. `CLAUDE.md` (root) is a condensed
+orientation layer derived from it — keep the two in sync when conventions change.
+
 **Never give up on the right solution.**
 
 ## Design and review rules

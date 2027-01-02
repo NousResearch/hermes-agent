@@ -12,9 +12,40 @@ TOOLKIT = ("python", "node", "uv", "ripgrep", "cua-driver")
 _UNUSED = ("node-*/include", "python-*/*.pdb", "python-*/DLLs/*.pdb")
 
 
+_LIBATOMIC = "libatomic.so.1"
+# The real program keeps the name `node`, and stays one folder below the tree npm installs into. LD_LIBRARY_PATH reaches
+# what Node starts, so it is set only where the system has no copy, and its folder holds this one library.
+_NODE_LAUNCHER = """#!/bin/sh
+self=$0
+[ -L "$self" ] && self=$(readlink -f "$self")
+here=${{self%/*}}/../libexec
+for system in /lib/{triple} /usr/lib/{triple} /lib64 /usr/lib64 /usr/lib; do
+  [ -e "$system/{library}" ] && exec "$here/node" "$@"
+done
+LD_LIBRARY_PATH=$here/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}} exec "$here/node" "$@"
+"""
+
+
+def carry_libatomic(node: Path, target: str) -> None:
+    """Official Linux Node needs libatomic, which a stock Ubuntu lacks; install.sh may ask for sudo, an app may not."""
+    triple = {"linux-x64": "x86_64-linux-gnu", "linux-arm64": "aarch64-linux-gnu"}[target]
+    found = next((path for folder in (f"/lib/{triple}", f"/usr/lib/{triple}", "/lib64", "/usr/lib64", "/usr/lib")
+                  if (path := Path(folder) / _LIBATOMIC).is_file()), None)
+    if found is None:
+        raise FileNotFoundError(f"{_LIBATOMIC} is missing on this build machine; install libatomic1")
+    lib = node / "libexec/lib"
+    lib.mkdir(parents=True)
+    shutil.copyfile(found, lib / _LIBATOMIC)
+    (node / "bin/node").rename(node / "libexec/node")
+    launcher = node / "bin/node"
+    launcher.write_text(_NODE_LAUNCHER.format(triple=triple, library=_LIBATOMIC), encoding="utf-8")
+    launcher.chmod(0o755)
+
+
 def toolkit_id(lock: dict, target: str) -> str:
     """Changes exactly when a tool in the toolkit does, so an update replaces the user's copy only then."""
-    packages = {name: [lock["packages"][name]["version"], lock["packages"][name]["artifacts"][target]] for name in TOOLKIT}
+    packages: dict = {name: [lock["packages"][name]["version"], lock["packages"][name]["artifacts"][target]] for name in TOOLKIT}
+    packages["launcher"] = _NODE_LAUNCHER if target.startswith("linux-") else None
     return hashlib.sha256(json.dumps(packages, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -33,7 +64,9 @@ def stage_toolkit(source: Path, tools: Path, target: str, *, cache: Path | None 
             path.unlink()
         elif path.name.startswith((".", "fetch-")):
             shutil.rmtree(path)
-    lock = json.loads((source / "pm/lock.json").read_text(encoding="utf-8"))
+    if target.startswith("linux-"):
+        carry_libatomic(next(out.glob("node-*")), target)
+    lock = json.loads((source / "pm/lock.json").read_text(encoding="utf-8-sig"))
     (out / "toolkit.json").write_text(json.dumps({"id": toolkit_id(lock, target)}) + "\n", encoding="utf-8")
 
 

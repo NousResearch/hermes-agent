@@ -531,7 +531,7 @@ def create_workspace(params):
 
 
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
-                 client_local=False, inferred_provider=None):
+                 client_local=False, inferred_provider=None, bot_workspace=None):
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
@@ -553,7 +553,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd, cwd_named = create_workspace(params)
+    cwd, cwd_named = create_workspace(dict(params, cwd=bot_workspace) if bot_workspace else params)
     row_cwd = params.get('row_cwd')
     if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
         _refuse('row_cwd', 'must be an absolute path when set')

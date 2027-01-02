@@ -113,6 +113,68 @@ def _key(runner, authority, live):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('profile, setting', [
+    ('default', 'project'), ('peer', 'project'), ('default', 'absent'),
+    ('peer', 'missing'), ('peer', 'relative'), ('default', 'invalid'),
+])
+async def test_delivery_creates_bot_chat_in_recipient_workspace(home, tmp_path, monkeypatch, profile, setting):
+    from gateway import run
+    from gateway.session_bot import _target
+    from gateway.session_policy import policy_for_source
+
+    if profile != 'default':
+        home = home / 'profiles' / profile
+        home.mkdir(parents=True)
+        monkeypatch.setenv('HERMES_HOME', str(home))
+        monkeypatch.setattr(run, '_hermes_home', home)
+    project = tmp_path / 'project'
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    values = {'project': str(project), 'missing': str(tmp_path / 'missing'), 'relative': 'project', 'invalid': 42}
+    terminal = {} if setting == 'absent' else {'cwd': values[setting]}
+    _profile(home, 'model', 1, 'key', terminal=terminal)
+    store, runner, authority, owner = _owner(home)
+    try:
+        _, live, _ = await _target(authority, owner.actor)
+        policy = policy_for_source(runner, live.source)
+        expected = str(project if setting == 'project' else Path.home())
+        assert policy.cwd == expected
+        assert json.loads(policy.terminal_json)['TERMINAL_CWD'] == expected
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_delivery_recovers_untitled_bot_chat_after_project_removal(home, tmp_path, monkeypatch):
+    from gateway import session_local_title
+    from gateway.session_bot import _target
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    _profile(home, 'model', 1, 'key', terminal={'cwd': str(project)})
+    store, _runner, authority, owner = _owner(home)
+    interrupted = []
+
+    def fail_title(authority, ref, title):
+        interrupted.append(ref.session_id)
+        raise RuntimeError('interrupted')
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(session_local_title, 'title_new_session', fail_title)
+            with pytest.raises(RuntimeError, match='interrupted'):
+                await _target(authority, owner.actor)
+        project.rmdir()
+        ref, _, _ = await _target(authority, owner.actor)
+        assert interrupted == [ref.session_id]
+        assert authority.persistence.sessions.get_by_title('Bot Chat').session_id == ref.session_id
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('first', ['delivery', 'desktop', 'cli'])
 async def test_bot_chat_follows_profile_whoever_creates_it(home, first):
     from gateway.session_bot import _target

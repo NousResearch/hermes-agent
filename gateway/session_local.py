@@ -419,7 +419,7 @@ def stage_local_session(authority, actor, params, **launch):
 
 
 def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                   client_local=False, desktop_local=False):
+                   client_local=False, desktop_local=False, bot_workspace=None):
     """The existing session's ref on an exact retry, else ``(sid, policy, private_secrets, finish)`` where
     ``finish(policy)`` is the receipt.
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
@@ -448,7 +448,7 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
             marks, inferred = launch_marks(sent, params, config)
         # A client's session.create is the one caller whose named folder may select the coding posture.
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
-                              client_local=client_local, inferred_provider=inferred)
+                              client_local=client_local, inferred_provider=inferred, bot_workspace=bot_workspace)
         if params is not sent:  # resolved, even to a model of the alias's own name
             # Owner-stamped provenance (not create fields): a remote client cannot re-resolve the typed
             # `-m` alias against its own home, so resume and an exact retry compare a repeat against the

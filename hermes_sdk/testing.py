@@ -506,6 +506,7 @@ class FakePolicy(_Guarded):
         denied_writes: set[str] | frozenset[str] = frozenset(),
         blocked_hosts: set[str] | frozenset[str] = frozenset(),
         connected_platforms: Sequence[str] = (),
+        paused: bool = False,
     ) -> None:
         super().__init__()
         self._version = version
@@ -514,6 +515,12 @@ class FakePolicy(_Guarded):
         self._denied_writes = frozenset(denied_writes)
         self._blocked_hosts = frozenset(blocked_hosts)
         self._connected = tuple(sorted(connected_platforms))
+        self._paused = paused
+
+    def paused(self) -> bool:
+        """Return the configured emergency stop state."""
+        self._check()
+        return self._paused
 
     def version(self) -> str:
         """Return the configured version."""

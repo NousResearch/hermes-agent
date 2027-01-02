@@ -1035,6 +1035,16 @@ Would replacing this dotted setting affect an operator pin?
 PolicyService.is_managed(key: str) -> bool
 ```
 
+### PolicyService.paused [#policy-service-paused]
+
+Whether the emergency stop (`hermes pause`, `/pause`) is on, for this profile or for all.
+
+True also when it can't be checked. Ask before starting work nobody just asked for.
+
+```python
+PolicyService.paused() -> bool
+```
+
 ### PolicyService.check_read [#policy-service-check-read]
 
 Return the host's refusal or None. Pass an absolute path for a non-host workspace.

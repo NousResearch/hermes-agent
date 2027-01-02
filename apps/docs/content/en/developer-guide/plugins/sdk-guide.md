@@ -429,6 +429,8 @@ Pass a provider class or factory to `plugin.speech(Voice)`. It receives the acti
 
 `ctx.services.policy` asks the host that owns this profile. `version()` returns the base release. `is_managed("tts.provider")` checks whether writing that key would affect an operator pin, even if the effective value equals the default.
 
+Call `paused()` before starting work by yourself, such as from a timer. `True` means the emergency stop is on, or that Hermes could not check it.
+
 Before opening a file, pass its absolute path to `services.policy.check_read(path)` or `check_write(path)`. A refusal returns a message. `None` means the host did not deny that path; required approvals still apply.
 
 For a local browser, call `check_navigation(url)` before navigation. On refusal, stop and return the decision's `error`. Otherwise use its normalized `url`. The check covers known secret patterns, metadata endpoints and the profile's website blocklist. It does not grant permission to fetch a URL from a server or authorize the next redirect.

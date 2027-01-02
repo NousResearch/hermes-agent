@@ -148,6 +148,15 @@ class HostPolicy:
             for pin in managed_config_keys()
         ))
 
+    def paused(self) -> bool:
+        from agent.estop import is_engaged
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+
+        try:
+            return self._in_owner_home(is_engaged)
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- any unavailable state must hold new work
+            return True
+
     def data_dir(self) -> str:
         return self._in_owner_home(lambda: str(self._require_ctx().state.sdk_data_dir))
 
@@ -637,6 +646,13 @@ class _Policy:
     def is_managed(self, key: str) -> bool:
         self._check()
         return bool(self._ctx.policy.is_managed(key))
+
+    def paused(self) -> bool:
+        self._check()
+        try:
+            return self._ctx.policy.paused() is not False
+        except Exception:  # health: allow BLE001 -- all host read failures hold new work
+            return True
 
     def check_read(self, path: str | Path) -> str | None:
         self._check()

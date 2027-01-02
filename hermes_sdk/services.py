@@ -508,6 +508,13 @@ class PolicyService(Protocol):
         """Would replacing this dotted setting affect an operator pin?"""
         ...
 
+    def paused(self) -> bool:
+        """Whether the emergency stop (`hermes pause`, `/pause`) is on, for this profile or for all.
+
+        True also when it can't be checked. Ask before starting work nobody just asked for.
+        """
+        ...
+
     def check_read(self, path: str | Path) -> str | None:
         """Return the host's refusal or None. Pass an absolute path for a non-host workspace."""
         ...

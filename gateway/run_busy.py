@@ -20,6 +20,7 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
+from gateway.inbound_reply_context import reply_pointer
 from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -858,6 +859,10 @@ class GatewayBusySessionMixin:
         # Adapter busy callbacks can bypass the routed normal-message scope.
         with self._profile_scope_for_source(source):
             redact_pii = bool((_load_gateway_config().get("privacy") or {}).get("redact_pii", False))
+            if event.reply_to_text and event.reply_to_message_id:
+                target = (source.platform, source.chat_id, event.reply_to_message_id)
+                pointer = reply_pointer(event.reply_to_text, own_message=event.reply_to_is_own_message, replied_to=target)
+                text = f"{pointer}\n\n{text}"
         if _should_redact_pii(source.platform, redact_pii):
             # Only the model-facing copy changes; event/source remain valid routing state.
             hashers = {

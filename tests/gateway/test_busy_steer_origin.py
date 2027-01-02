@@ -11,6 +11,19 @@ from gateway.session import SessionSource
 
 
 @pytest.mark.asyncio
+async def test_busy_replies_distinguish_identical_emoji_at_steer():
+    from unittest.mock import Mock
+
+    runner = GatewayRunner(config=GatewayConfig())
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="7", thread_id="37")
+    agent = Mock()
+    for mid, body in [("42", "first answer"), ("43", "second answer")]:
+        event = MessageEvent(text="👍", source=source, reply_to_message_id=mid, reply_to_text=body)
+        await runner._resolve_busy_steer_or_redirect(event, "key", "steer", agent)
+        assert agent.steer.call_args.args[0].endswith(f'[Replying to: "{body}"]\n\n👍')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["explicit", "priority", "normal", "redirect", "priority_redirect"])
 @pytest.mark.parametrize("platform", [Platform.TELEGRAM, Platform.DISCORD])  # hashed vs. unhashed PII path
 @pytest.mark.parametrize("redact_pii", [False, True])

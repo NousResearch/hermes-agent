@@ -224,6 +224,46 @@ def test_failed_snapshot_cleans_staging_but_keeps_failure(tmp_path, monkeypatch)
         assert archive.read("config.yaml") == b"model: {}\n"
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+def test_nested_snapshot_stage_does_not_reclaim_live_archive(tmp_path, monkeypatch, automatic):
+    from hermes_cli import backup_staging
+
+    home = _home(tmp_path / "home")
+    output = home / "backups" / "hermes-backup.zip"
+    output.parent.mkdir()
+    # Docker Desktop bind mounts can grant a second flock, so model advisory-only locks.
+    monkeypatch.setattr(backup_staging, "_lock", lambda lease: None)
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+
+    _run(automatic, output, home)
+
+    with zipfile.ZipFile(output) as archive:
+        assert archive.testzip() is None
+        restored = tmp_path / "restored.db"
+        restored.write_bytes(archive.read("state.db"))
+    with sqlite3.connect(restored) as snapshot:
+        assert snapshot.execute("SELECT text FROM messages").fetchall() == [("keep me",)]
+    assert not list(home.rglob(".hermes-backup-stage-*"))
+
+
+def test_reclaim_with_advisory_only_locks_keeps_own_stage_but_reaps_abandoned(tmp_path, monkeypatch):
+    from hermes_cli import backup_staging
+
+    monkeypatch.setattr(backup_staging, "_lock", lambda lease: None)
+    with backup_staging.staged_backup_file(tmp_path, "archive.partial") as active:
+        active.write_bytes(b"live archive")
+        abandoned = tmp_path / (".hermes-backup-stage-" + "b" * 32)
+        abandoned.mkdir()
+        (abandoned / "owner.lock").write_bytes(
+            b" " + f"hermes-backup-stage-v1:{abandoned.name}\n".encode("ascii")
+        )
+        (abandoned / "archive.partial").write_bytes(b"stale archive")
+        backup_staging.reclaim_backup_staging(tmp_path)
+        assert active.read_bytes() == b"live archive"
+        assert not abandoned.exists()
+    assert not active.parent.exists()
+
+
 def test_stage_stays_on_output_filesystem_and_snapshot_preserves_wal(
     tmp_path, monkeypatch
 ):

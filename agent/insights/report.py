@@ -13,10 +13,14 @@ from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, has_known_p
 from hermes_cli.duration_format import format_duration_compact
 from hermes_cli.timefmt import coerce_epoch
 from hermes_time import safe_strftime
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES, TOOL_CALL_NAME, normalize_tool_call_entries
 import itertools
 
 _TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+_MIN_ADVICE_SESSIONS = 20  # fewer sessions than this prove nothing about which tools a platform needs
 _SKILL_TOOLS = {"skill_view", "skill_manage"}
+# Stored tool name -> the tool that answers it today, so a renamed tool keeps its use.
+_CURRENT_NAME = {**LEGACY_TOOL_ALIASES, "setup_mcp": "manage_connections"}
 
 
 def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
@@ -60,6 +64,17 @@ def _iter_functions(raw_calls: Any):
     for call in _parse_json(raw_calls, list) or []:
         if isinstance(call, dict):
             yield call.get("function", {})
+
+
+def _invoked_tool_names(raw_calls: Any):
+    """The tools a tool_calls column invoked. A deferred tool is stored as a ``tool_call`` carrying its name."""
+    for fn in _iter_functions(raw_calls):
+        name = fn.get("name")
+        if name == TOOL_CALL_NAME:
+            entries, _error = normalize_tool_call_entries(_parse_json(fn.get("arguments"), dict) or {})
+            yield from (entry["name"] for entry in entries)
+        elif name:
+            yield name
 
 
 def _hour12(hr: int) -> str:
@@ -106,12 +121,19 @@ class InsightsEngine:
             return {"days": days, "source_filter": source, "empty": True, "overview": {}, "models": [], "platforms": [], "tools": [],
                     "skills": self._compute_skill_breakdown([]), "activity": {}, "top_sessions": []}
         models = self._compute_model_breakdown(sessions, cutoff, source)
+        # The advice prices one platform's tool list, so it counts that platform's sessions only.
+        # Ask the store for them: a chat through the gateway is stored as ``local``, whatever client opened it.
+        platform = source or "cli"
+        enough = not source and len(sessions) >= _MIN_ADVICE_SESSIONS  # below that there is no advice to narrow down
+        on_platform = {s["id"] for s in (self._get_sessions(cutoff, platform) if enough else sessions)}
         return {
             "days": days, "source_filter": source, "empty": False, "generated_at": time.time(),
             "overview": self._compute_overview(sessions, message_stats, models),
             "models": models,
             "platforms": self._compute_platform_breakdown(sessions),
             "tools": self._compute_tool_breakdown(tool_usage),
+            "tool_context": {"platform": platform,
+                             "tool_sessions": {t["tool_name"]: t["session_ids"] & on_platform for t in tool_usage}},
             "skills": self._compute_skill_breakdown(skill_usage),
             "activity": self._compute_activity_patterns(sessions),
             "top_sessions": self._compute_top_sessions(sessions),
@@ -148,18 +170,21 @@ class InsightsEngine:
             tool_calls = analytics.insight_tool_call_payloads(started_since=cutoff, source=source)
         by_session_tool = Counter()
         for row in tool_names:
-            by_session_tool[(row["session_id"], row["tool_name"])] += row["count"]
+            if row["tool_name"] == TOOL_CALL_NAME:
+                continue  # the assistant row names the tool it carried
+            by_session_tool[(row["session_id"], _CURRENT_NAME.get(row["tool_name"], row["tool_name"]))] += row["count"]
         calls_by_session_tool = Counter()
         for row in tool_calls:
             try:
-                names = filter(None, (fn.get("name") for fn in _iter_functions(row["tool_calls"])))
-                calls_by_session_tool.update((row["session_id"], name) for name in names)
+                calls_by_session_tool.update((row["session_id"], _CURRENT_NAME.get(name, name))
+                                             for name in _invoked_tool_names(row["tool_calls"]))
             except (TypeError, AttributeError):
                 continue
-        tool_counts = Counter()
+        tool_counts, session_ids = Counter(), defaultdict(set)
         for key in set(by_session_tool) | set(calls_by_session_tool):
             tool_counts[key[1]] += max(by_session_tool.get(key, 0), calls_by_session_tool.get(key, 0))
-        return [{"tool_name": name, "count": count} for name, count in tool_counts.most_common()]
+            session_ids[key[1]].add(key[0])
+        return [{"tool_name": name, "count": count, "session_ids": session_ids[name]} for name, count in tool_counts.most_common()]
 
     def _get_skill_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
         """Extract per-skill usage from assistant tool calls."""
@@ -313,9 +338,12 @@ class InsightsEngine:
         return sorted(({"platform": platform, **data} for platform, data in platform_data.items()), key=lambda x: x["sessions"], reverse=True)
 
     def _compute_tool_breakdown(self, tool_usage: list[dict]) -> list[dict]:
-        """Ranked tool list with percentages."""
+        """Ranked tool list with each tool's share of the calls and its reach: the share of the sessions with tool
+        calls that used it. 500 calls in one session are a high share and a low reach."""
         total_calls = sum(t["count"] for t in tool_usage)
-        return [{"tool": t["tool_name"], "count": t["count"], "percentage": (t["count"] / total_calls * 100) if total_calls else 0} for t in tool_usage]
+        total_sessions = len(set().union(*(t["session_ids"] for t in tool_usage)))
+        return [{"tool": t["tool_name"], "count": t["count"], "percentage": (t["count"] / total_calls * 100) if total_calls else 0,
+                 "sessions": len(t["session_ids"]), "reach_pct": len(t["session_ids"]) / total_sessions * 100} for t in tool_usage]
 
     def _compute_skill_breakdown(self, skill_usage: list[dict]) -> dict[str, Any]:
         """Per-skill usage → summary + ranked list."""
@@ -424,11 +452,15 @@ class InsightsEngine:
             lines += self._section("📱 Platforms") + [f"  {'Platform':<14} {'Sessions':>8} {'Messages':>10} {'Tokens':>14}"]
             lines += [f"  {p['platform']:<14} {p['sessions']:>8} {p['messages']:>10,} {p['total_tokens']:>14,}" for p in platforms] + [""]
         if report["tools"]:
-            lines += self._section("🔧 Top Tools") + [f"  {'Tool':<28} {'Calls':>8} {'%':>8}"]
-            lines += [f"  {t['tool']:<28} {t['count']:>8,} {t['percentage']:>7.1f}%" for t in report["tools"][:15]]
+            lines += self._section("🔧 Top Tools") + [f"  {'Tool':<28} {'Calls':>8} {'%':>8} {'Reach':>8}"]
+            lines += [f"  {t['tool']:<28} {t['count']:>8,} {t['percentage']:>7.1f}% {t['reach_pct']:>7.1f}%" for t in report["tools"][:15]]
             if len(report["tools"]) > 15:
                 lines.append(f"  ... and {len(report['tools']) - 15} more tools")
-            lines.append("")
+            lines += ["  Reach: share of the sessions with tool calls that used the tool.", ""]
+            context = report["tool_context"]
+            if len(set().union(*context["tool_sessions"].values())) >= _MIN_ADVICE_SESSIONS:
+                from agent.insights.tool_context import tool_context_lines  # health: allow PLC0415 -- loads every tool module (2 s), which only this section needs
+                lines += tool_context_lines(**context, header=self._section("🧰 Tool Descriptions"))
         skills = report.get("skills", {})
         top_skills = skills.get("top_skills", [])
         if top_skills:

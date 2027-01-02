@@ -156,6 +156,14 @@ shipped curated set; the runtime fallback uses the same value.
 Per-call array caps are internal safety bounds, not configuration. Over-cap
 calls return an error so the model can retry with a smaller batch.
 
+### Choosing what to defer
+
+The description of a tool that is not deferred is sent with every request, used or not. `hermes insights` shows which ones your sessions rarely use and prints a complete `defer` list to copy into `config.yaml`. The list replaces the current one, so the printed version repeats everything that is deferred today and adds the rarely used tools.
+
+- The numbers come from one platform (`--source telegram`, or `cli` by default), but the list applies to every platform. Check the others before you copy it.
+- File and terminal tools, `clarify`, `memory` and the skill tools are never suggested. The model needs the first group at any moment, and has to think of the others by itself: with `clarify` deferred, it asked in 7 of 18 test runs instead of 18 of 18.
+- The change takes effect in new conversations.
+
 ### Why the listing exists
 
 Without it, deferred capabilities are *invisible* — live benchmarking showed

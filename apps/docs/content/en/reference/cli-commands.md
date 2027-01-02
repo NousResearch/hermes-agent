@@ -2042,6 +2042,10 @@ hermes insights [--days N] [--source platform]
 | `--days <n>` | Analyze the last `n` days (default: 30). |
 | `--source <platform>` | Filter by source such as `cli`, `telegram`, or `discord`. |
 
+**Top Tools** shows each tool's share of the calls and its reach: the share of the sessions with tool calls that used the tool at least once.
+
+**Tool Descriptions** appears once 20 sessions of the platform used tools. It measures one platform: the one given with `--source`, or `cli`. It lists tools whose description is sent with every request although under 20% of those sessions used them, what that costs in tokens, and a ready list for [`tools.tool_search.defer`](../user-guide/features/tool-search.md#choosing-what-to-defer). It changes nothing by itself.
+
 ## `hermes import-agent`
 
 ```bash

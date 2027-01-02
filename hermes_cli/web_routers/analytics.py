@@ -91,7 +91,7 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
     try:
         cutoff = time.time() - (days * 86400)
         analytics = persistence.usage_analytics
-        # Local calendar day, per-row (DST-correct), the same day /insights uses (agent/insights.py).
+        # Local calendar day, per-row (DST-correct), the same day /insights uses (agent/insights/report.py).
         daily = analytics.daily_usage(started_after=cutoff)
 
         by_model = analytics.session_usage_by_model(started_after=cutoff)

@@ -356,26 +356,101 @@ def _append_skipped_tool_results(
     return True
 
 
+def _published_memory_tool_names(agent) -> set[str]:
+    """Memory tools this session published and the live manager still owns.
+
+    The manager inventory is not a claim. A name is bridge-reachable only when injection
+    recorded it on ``_memory_provider_tool_names`` and ``has_tool`` still routes it.
+    """
+    manager = getattr(agent, "_memory_manager", None)
+    claimed = getattr(agent, "_memory_provider_tool_names", None)
+    if manager is None or not isinstance(claimed, (set, frozenset)):
+        return set()
+    has_tool = getattr(manager, "has_tool", None)
+    names = set()
+    for name in claimed:
+        if not isinstance(name, str) or not name:
+            continue
+        if callable(has_tool) and not has_tool(name):
+            continue
+        names.add(name)
+    return names
+
+
+def _provider_injected_tool_names(agent) -> set[str]:
+    """Memory-provider and context-engine tools granted here but absent from the registry.
+
+    Bridge scope is registry-backed, so ``tool_call`` otherwise rejects them as out of
+    session (#34520). Memory names are the published claim intersected with live ownership,
+    not the manager's full inventory. Context-engine names are the published
+    ``_context_engine_tool_names`` set. A name the registry owns is left to that scope.
+    """
+    names = _published_memory_tool_names(agent)
+    context_names = getattr(agent, "_context_engine_tool_names", None)
+    if context_names:
+        names.update(n for n in context_names if isinstance(n, str) and n)
+    if not names:
+        return set()
+    from tools.tool_search_catalog import _registry_entry
+
+    return {n for n in names if _registry_entry(n) is None}
+
+
+def _provider_tool_schema(agent, name: str):
+    """Schema for a published provider tool, or None when this session did not admit it."""
+    if name in _published_memory_tool_names(agent):
+        manager = getattr(agent, "_memory_manager", None)
+        get_schemas = getattr(manager, "get_all_tool_schemas", None)
+        if callable(get_schemas):
+            from agent.memory_manager_tools import normalize_tool_schema
+
+            for raw in get_schemas() or []:
+                schema = normalize_tool_schema(raw)
+                if isinstance(schema, dict) and schema.get("name") == name:
+                    return schema
+    context_names = getattr(agent, "_context_engine_tool_names", None) or set()
+    if name in context_names:
+        compressor = getattr(agent, "context_compressor", None)
+        get_schemas = getattr(compressor, "get_tool_schemas", None)
+        if callable(get_schemas):
+            from agent.memory_manager_tools import normalize_tool_schema
+
+            for raw in get_schemas() or []:
+                schema = normalize_tool_schema(raw)
+                if isinstance(schema, dict) and schema.get("name") == name:
+                    return schema
+        for tool in getattr(agent, "tools", None) or []:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            if isinstance(fn, dict) and fn.get("name") == name:
+                return fn
+    return None
+
+
 def _tool_search_scoped_names(agent) -> frozenset:
     """Deferrable tool names the session may invoke via ``tool_call``; the unwrap bypasses
     the bridge's scope check in ``tools.calls.handle_function_call``, so restricted sessions
-    validate against this set. Read through the ``get_tool_definitions`` memo on every call
-    and never copied onto the agent: the memo expires with the check_fn verdicts it was
-    filtered on, a per-agent copy keyed on registry generation would not, and a recovered
-    MCP server's tools would stay uncallable for the agent's lifetime."""
+    validate against this set. Also includes registry-invisible memory and context-engine
+    tools this session was actually granted. Read through the ``get_tool_definitions`` memo
+    on every call and never copied onto the agent: the memo expires with the check_fn
+    verdicts it was filtered on, a per-agent copy keyed on registry generation would not,
+    and a recovered MCP server's tools would stay uncallable for the agent's lifetime."""
     try:
         from tools import schemas as tool_schemas
         from tools import deferral as _ts
     except Exception:
         return frozenset()
     try:
-        return _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
+        names = _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
         ) or [])
     except Exception:
-        return frozenset()
+        names = frozenset()
+    provider_names = _provider_injected_tool_names(agent)
+    if provider_names:
+        names = frozenset(set(names) | provider_names)
+    return names
 
 
 def _canonical_tool_name(function_name: str) -> str:
@@ -402,11 +477,14 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
-        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
+        scoped = _tool_search_scoped_names(agent)
+        underlying, underlying_args, err = _ts.resolve_underlying_call(
+            function_args, allowed_names=scoped,
+        )
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
         if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None
-        if underlying not in _tool_search_scoped_names(agent):
+        if underlying not in scoped:
             if underlying.startswith("mcp__"):
                 from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
                 if lookup_parked_mcp_tool(underlying) is not None:
@@ -415,7 +493,10 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
             return function_name, function_args, _ts.scope_block_reason(underlying)
         # Validate before unwrapping: the generic bridge hides the concrete
         # parameter schema from provider-native tool-call validation.
-        scope_block = _ts.validate_deferred_call_args(underlying, underlying_args)
+        # Provider tools have no registry schema, so use the admitted one.
+        scope_block = _ts.validate_deferred_call_args(
+            underlying, underlying_args, schema=_provider_tool_schema(agent, underlying),
+        )
         if scope_block is None:
             return underlying, underlying_args, None
         if flatten_probe:

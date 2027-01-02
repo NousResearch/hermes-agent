@@ -25,6 +25,7 @@ import math
 import re
 import threading
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -169,7 +170,11 @@ def _validation_error(message: str, *, path: str, constraint: str, parameters: A
         hint="Retry tool_call with 'arguments' matching the parameters schema above.")
 
 
-def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str]:
+def validate_deferred_call_args(
+    name: str,
+    args: dict[str, Any],
+    schema: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
     """Validate ``tool_call`` arguments against the deferred tool's schema. Models invoke
     deferred tools "blind" (schema unseen) and omit required args; without this, the opaque
     downstream failure makes cheap models loop. Required-field probe first, then the same
@@ -178,14 +183,18 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     Missing/malformed schemas, no validator, and external refs all fail OPEN. Returns a JSON
     error string when invalid, ``None`` when the call should dispatch.
 
+    ``schema`` is the admitted provider schema for a registry-invisible tool. Without it,
+    those calls skip required-argument checks because the registry has no entry.
+
     This restores the concrete-schema checks that the provider cannot perform through the generic
     ``arguments: object`` bridge. See #5149.
     """
     try:
         from tools.registry import registry as _registry
         # The schema tool_describe served, dynamic overrides included (ElevenLabs drops `text`).
-        served = _registry.get_definitions({name}, quiet=True)
-        schema = served[0] if served else _registry.get_schema(name)
+        if not isinstance(schema, dict):
+            served = _registry.get_definitions({name}, quiet=True)
+            schema = served[0] if served else _registry.get_schema(name)
         if not isinstance(schema, dict):
             return None
         fn = schema.get("function") if schema.get("type") == "function" else schema
@@ -935,8 +944,26 @@ def scope_block_reason(name: str) -> str:
             or f"'{name}' is not available in this session. Use tool_search to find tools you can call.")
 
 
-def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[Iterable[str]] = None,
-                            ) -> tuple[Optional[str], dict[str, Any], Optional[str]]:
+def _scope_vouched_name(name: str, allowed_names: Optional[Collection[str]]) -> bool:
+    """True when ``name`` is a registry-invisible tool the caller already granted.
+
+    Memory-provider and context-engine tools have no registry entry, so
+    ``is_deferrable_tool_name`` is false for them. ``allowed_names`` is the
+    caller's session scope. Core, bridge, and registered names stay rejected
+    even if listed — those are invoked directly or through the registry gate.
+    """
+    if not allowed_names or name not in allowed_names:
+        return False
+    if name in BRIDGE_TOOL_NAMES or name in _core_tool_names():
+        return False
+    return _registry_entry(name) is None
+
+
+def resolve_underlying_call(
+    args: dict[str, Any],
+    session_tool_names: Optional[Iterable[str]] = None,
+    allowed_names: Optional[Collection[str]] = None,
+) -> tuple[Optional[str], dict[str, Any], Optional[str]]:
     """Parse a ``tool_call`` invocation into (underlying_name, args, error_msg).
 
     Used by:
@@ -971,6 +998,8 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     if unavailable:
         return None, {}, unavailable
     if not is_deferrable_tool_name(name, load_config_readonly().effective_defer_tools):
+        if _scope_vouched_name(name, allowed_names):
+            return name, raw_args, None
         return None, {}, not_deferrable_error(name, session_tool_names)
     return name, raw_args, None
 

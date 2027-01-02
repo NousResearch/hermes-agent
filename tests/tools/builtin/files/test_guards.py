@@ -393,6 +393,7 @@ def test_binary_document_and_remote_binary_write_guards(tmp_path, monkeypatch):
         ("exists", ".pdf"): "Refusing to overwrite existing PDF",
         ("exists", ".sqlite"): "Refusing to overwrite existing binary file",
         ("probe_fail", ".pdf"): "could not establish whether",
+        ("probe_fail", ".mid"): "could not establish whether",
     }
     for (mode, ext), refusal in expected.items():
         renv = _RemoteEnv(mode)

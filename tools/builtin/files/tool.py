@@ -27,7 +27,7 @@ from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_a
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.binary import MAX_MIDI_BYTES, MIDI_EXTENSIONS, has_binary_extension, is_sqlite_database
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -481,7 +481,7 @@ def _special_file_kind(path) -> str | None:
 
 
 def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task_id: str,
-                             tail: int | None = None) -> str | None:
+                             tail: int | None = None, *, default_limit: bool = False) -> str | None:
     """Render an extractable document (.docx/.xlsx/.pdf/...) as paginated text.
 
     Returns the JSON result, a tool_error for an actionable extraction failure
@@ -515,7 +515,14 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     # gets the path as the model gave it, like the ordinary read in read_file_tool.
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
-        binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+        suffix = _resolved.suffix.lower()
+        if not archived and suffix == ".mid" and file_ops.mid_file_state(byte_path) != "midi":
+            return None
+        is_midi = not archived and suffix in MIDI_EXTENSIONS
+        if is_midi and default_limit and tail is None:
+            limit = min(limit, 80)
+        max_bytes = MAX_MIDI_BYTES if is_midi else MAX_DOCUMENT_BYTES
+        binary = file_ops.read_file_bytes(byte_path, max_bytes=max_bytes)
         if binary._not_regular and (listing := _remote_directory_listing(path, task_id)):
             return listing
         if binary.error or binary.base64_content is None:
@@ -763,7 +770,7 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+def read_file_tool(path: str, offset: int = 1, limit: int | None = None, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
@@ -773,7 +780,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
     """
     try:
         raw_offset = offset
-        offset, limit = normalize_read_pagination(offset, limit)
+        default_limit = limit is None
+        offset, limit = normalize_read_pagination(offset, DEFAULT_READ_LIMIT if default_limit else limit)
         tail, limit = tail_request(raw_offset, limit)
 
         # On the RAW model-supplied string, before any expanduser()/resolve():
@@ -814,7 +822,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if refused_or_listed is not None:
             return refused_or_listed
 
-        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
+        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail,
+                                             default_limit=default_limit)
         if extracted is not None:
             return extracted
 
@@ -1666,7 +1675,7 @@ SEARCH_FILES_SCHEMA = {
 
 def _handle_read_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
+    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit"), task_id=tid)
 
 
 def _handle_write_file(args, **kw):

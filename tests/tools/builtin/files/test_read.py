@@ -402,6 +402,8 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     # the native read stops one byte past it and the shell read runs behind `head -c`.
     with patch.object(ops, "_probe_regular_file", lambda path: (1, "ok")):
         r_stale = ops.read_file_raw(str(big))
+        document = ops.read_file_bytes(str(big), max_bytes=64)
+    assert document.error and "too large" in document.error and document.base64_content is None
     assert r_stale.error and "too large" in r_stale.error and not r_stale.content
     r_ok = ops.read_file_raw(str(small))
     assert r_ok.error is None and r_ok.content == "ok\n"

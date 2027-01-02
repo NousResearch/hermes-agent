@@ -1036,15 +1036,20 @@ def test_oversized_text_reference_maps_host_attachment_to_container_path(
     assert "too large to inline safely" in result.message
 
 
-def test_binary_reference_block_keeps_host_path_on_local_backend(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(("name", "data", "midi"), [
+    ("archive.zip", b"PK\x03\x04binary-zip-bytes", False),
+    ("cities.mid", b'"Paris",1', True),
+    ("score.MIDI", b"MThd\x00\x00\x00\x06", True),
+])
+def test_binary_reference_block_keeps_host_path_on_local_backend(tmp_path: Path, monkeypatch, name, data, midi):
     """Local backend: no translation — the agent's tools run on the host."""
     from agent.context_references import preprocess_context_references
 
     hermes_home = tmp_path / ".hermes"
     attachments = hermes_home / "attachments"
     attachments.mkdir(parents=True)
-    payload = attachments / "archive.zip"
-    payload.write_bytes(b"PK\x03\x04binary-zip-bytes")
+    payload = attachments / name
+    payload.write_bytes(data)
 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("TERMINAL_ENV", "local")
@@ -1055,6 +1060,9 @@ def test_binary_reference_block_keeps_host_path_on_local_backend(tmp_path: Path,
         context_length=100_000,
     )
 
+    assert ("read_file with limit=80" in result.message) is midi
+    if name == "cities.mid":
+        assert "score" not in result.message and "notes" not in result.message
     assert result.expanded
     assert str(payload) in result.message
     assert "/root/.hermes/attachments/" not in result.message

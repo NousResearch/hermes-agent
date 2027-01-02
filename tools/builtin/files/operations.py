@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import secrets
 import time
 from abc import ABC, abstractmethod
-from typing import Optional, Dict
+from typing import Optional, Dict, Literal
 from pathlib import Path
 
 from pm import paths as pm_paths, user_facing
@@ -27,7 +27,7 @@ from terminal_backends.environment import FileFetchError, env_uses_host_filesyst
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
-from tools.builtin.files.binary import has_binary_extension, is_columnar_data
+from tools.builtin.files.binary import MIDI_MAGIC, has_binary_extension, is_binary_sample, is_columnar_data
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
@@ -185,6 +185,10 @@ _RAW_READ_MAX_BYTES = 50 * 1024 * 1024
 
 class _TooLarge(ExecuteResult):
     """A byte-exact read refused for exceeding its cap (a read failure, never "not found")."""
+
+    def __init__(self, path: str, limit: int):
+        super().__init__(stdout=f"{path}: file is too large (over {limit:,} bytes); read a range with offset/limit",
+                         exit_code=1)
 
 
 def _new_sentinel(prefix: str) -> str:
@@ -578,20 +582,13 @@ class ShellFileOperations(FileOperations):
         tokens = _strip_terminal_fence_leaks(size_segment).split()
         return len(tokens) == 1 and tokens[0].isdigit() and int(tokens[0]) == len(data)
 
-    def _sample_file_bytes(self, path: str, length: int = 1000):
-        """First ``length`` raw bytes, base64-wrapped so they survive the terminal
-        transport (which decodes stdout with ``errors="replace"`` and manufactures
-        U+FFFD for every undecodable byte, including a multibyte char cut in half
-        by ``head -c``). None when no clean base64 came back (no ``base64`` binary);
-        callers then fall back to the text heuristic.
-
-        Wrapping the sample in base64 lets the original bytes survive the transport, so binary detection can
-        happen at the byte layer where it is well-defined (#80308 and friends). Fenced like the
-        byte-exact read below: this sample is the binary-admission gate in FRONT of that read, so
-        backend noise decoded into it decides whether a file is editable at all.
-        """
-        segments, read_rc, _ = self._fenced_read(
-            f"head -c {length} {self._escape_shell_arg(path)} 2>/dev/null | base64")
+    def _sample_file_bytes(self, path: str, length: int = 1000) -> bytes | None:
+        """Read a bounded, fenced binary sample, using od when base64 is absent."""
+        arg = self._escape_shell_arg(path)
+        segments, read_rc, _ = self._fenced_read(self._bounded("base64", arg, length - 1))
+        if read_rc == 127:
+            segments, read_rc, _ = self._fenced_read(self._bounded("od -An -v -tx1", arg, length - 1))
+            return self._decode_hex_sample(segments[0]) if segments and read_rc == 0 else None
         if segments is None or read_rc != 0:
             return None
         return self._decode_base64_sample(segments[0])
@@ -607,9 +604,6 @@ class ShellFileOperations(FileOperations):
         rest take the shell path and its timeout, as before. Past *max_bytes* the read is refused, and
         the native read stops one byte after it, so a file that grew past its size probe never lands
         in memory whole."""
-        too_large = None if max_bytes is None else _TooLarge(
-            stdout=f"{path}: file is too large (over {max_bytes:,} bytes); read a range with offset/limit",
-            exit_code=1)
         if self._native_read_enabled():
             import stat as _stat
             full = path if os.path.isabs(path) else os.path.join(
@@ -624,15 +618,16 @@ class ShellFileOperations(FileOperations):
                     if _stat.S_ISREG(os.fstat(fd).st_mode):
                         with open(fd, "rb", closefd=False) as fh:
                             data = fh.read() if max_bytes is None else fh.read(max_bytes + 1)
-                        return (None, too_large) if max_bytes is not None and len(data) > max_bytes else (data, None)
+                        if max_bytes is not None and len(data) > max_bytes:
+                            return None, _TooLarge(path, max_bytes)
+                        return data, None
                 finally:
                     os.close(fd)
             except OSError:
                 pass  # missing/unreadable/would-block: the shell read below reports it the usual way
-        return self._read_exact_shell(path, max_bytes, too_large)
+        return self._read_exact_shell(path, max_bytes)
 
-    def _read_exact_shell(self, path: str, max_bytes: int | None, too_large: _TooLarge | None,
-                          ) -> tuple[bytes | None, ExecuteResult | None]:
+    def _read_exact_shell(self, path: str, max_bytes: int | None) -> tuple[bytes | None, ExecuteResult | None]:
         # Fenced like the compound read probe, and for the same reason: a backend whose merged
         # stdout carries login-shell noise (a remote shell announcing TERM, a banner) would
         # otherwise have it whitespace-joined onto the payload and decoded INTO the file's bytes,
@@ -653,8 +648,7 @@ class ShellFileOperations(FileOperations):
         if read_rc is None:
             return None, garbled
         if read_rc == 127:  # no base64 on this backend (busybox, distroless): try the hex transport
-            data, failed = self._read_exact_bytes_hex(path, max_bytes)
-            return (None, too_large) if isinstance(failed, _TooLarge) else (data, failed)
+            return self._read_exact_bytes_hex(path, max_bytes)
         payload, size = segments
         if read_rc != 0:
             # stderr is merged into the fenced segment, so that segment holds base64's own diagnostic
@@ -662,11 +656,11 @@ class ShellFileOperations(FileOperations):
             return None, self._failed_read(path, payload, read_rc)
         data = self._decode_base64_sample(payload)
         if data is not None and max_bytes is not None and len(data) > max_bytes:
-            return None, too_large  # before the size match: a capped read is shorter than wc -c
+            return None, _TooLarge(path, max_bytes)  # before the size match: a capped read is shorter than wc -c
         if data is not None and len(data) == chunk and size.strip().isdecimal():
             total = int(size.strip())
             if max_bytes is not None and total > max_bytes:
-                return None, too_large
+                return None, _TooLarge(path, max_bytes)
             if total > len(data):
                 try:
                     return self.env.fetch_file_chunks(path, total, data), None
@@ -719,16 +713,20 @@ class ShellFileOperations(FileOperations):
         payload, size = segments
         if read_rc != 0:
             return None, self._failed_read(path, payload, read_rc)
-        try:
-            data = bytes.fromhex("".join(_strip_terminal_fence_leaks(payload).split()))
-        except ValueError:
-            data = None
+        data = self._decode_hex_sample(payload)
         if data is not None and max_bytes is not None and len(data) > max_bytes:
-            return None, _TooLarge(exit_code=1)
+            return None, _TooLarge(path, max_bytes)
         if data is None or not self._matches_size(data, size):
             return None, ExecuteResult(stdout=f"{path}: the backend returned a garbled byte-exact read",
                                        exit_code=1)
         return data, None
+
+    @staticmethod
+    def _decode_hex_sample(text: str) -> bytes | None:
+        try:
+            return bytes.fromhex("".join(_strip_terminal_fence_leaks(text).split()))
+        except ValueError:
+            return None
 
     @staticmethod
     def _decode_base64_sample(text: str) -> Optional[bytes]:
@@ -744,42 +742,6 @@ class ShellFileOperations(FileOperations):
             return base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError):
             return None
-
-    @staticmethod
-    def _is_likely_binary_bytes(sample: bytes) -> bool:
-        """Byte-layer binary detection: text iff valid UTF-8, allowing one incomplete
-        multibyte sequence at the very end (artifact of the byte-boundary cut).
-        NUL bytes or mid-stream invalid UTF-8 stay read-only so a read→edit→write
-        round-trip never rewrites undecodable bytes as U+FFFD; a file that
-        legitimately CONTAINS U+FFFD is valid UTF-8 and reads as text.
-
-        See #80308.
-        """
-        if not sample:
-            return False
-        if b"\x00" in sample:
-            return True
-        # 0xFF/0xFE never occur in UTF-8, so a UTF-16 BOM is never a boundary cut
-        # (a BOM-only file would otherwise read as one line of U+FFFD).
-        if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
-            return True
-        try:
-            sample.decode("utf-8")
-            return False
-        except UnicodeDecodeError as exc:
-            # UTF-8 sequences are at most 4 bytes: an error starting in the
-            # last 3 bytes with a clean prefix is a boundary cut, not binary.
-            if exc.start >= len(sample) - 3:
-                try:
-                    sample[: exc.start].decode("utf-8")
-                    return False
-                except UnicodeDecodeError:
-                    pass
-            return True
-
-    @classmethod
-    def _is_binary_sample(cls, path: str, sample: bytes) -> bool:
-        return has_binary_extension(path) or is_columnar_data(path, sample) or cls._is_likely_binary_bytes(sample)
 
     def _is_likely_binary(self, path: str, content_sample: str | None = None) -> bool:
         """Legacy text-layer binary check: extension, else >30% non-printable chars."""
@@ -962,12 +924,34 @@ class ShellFileOperations(FileOperations):
         return ReadResult(error=(f"Terminal environment unavailable: could not stat {path} "
                                  "(the sandbox may still be starting or was removed). Retry shortly."))
 
+    def mid_file_state(self, path: str) -> Literal["text", "midi", "binary", "absent", "not_regular", "unavailable"]:
+        """Distinguish MapInfo text from a MIDI score on the task's own filesystem."""
+        path = self._expand_path(path)
+        size, status = self._probe_regular_file(path)
+        if status == "missing":
+            return "absent"
+        if status == "not_regular":
+            return "not_regular"
+        if status != "ok":
+            return "unavailable"
+        sample = self._sample_file_bytes(path, 1000)
+        if sample is None or len(sample) != min(size, 1000):
+            return "unavailable"
+        if sample.startswith(MIDI_MAGIC):
+            return "midi"
+        if self._keeps_utf16 and _utf16_bom_encoding(sample):
+            return "text"
+        # MapInfo also writes legacy single-byte tables. Patches preserve undecodable bytes.
+        if b"\x00" in sample or self._is_likely_binary(path, sample.decode("utf-8", "surrogateescape")):
+            return "binary"
+        return "text"
+
     def _detect_binary(self, path: str) -> tuple[bool, Optional[bytes]]:
         """``(is_binary, sample_bytes)`` — byte-layer detection when the transport
         allows (base64 sample), else the legacy text heuristic (sample is None)."""
         sample_bytes = self._sample_file_bytes(path)
         if sample_bytes is not None:
-            return self._is_binary_sample(path, sample_bytes), sample_bytes
+            return is_binary_sample(path, sample_bytes), sample_bytes
         sample_output = _strip_terminal_fence_leaks(self._head(path, 1000).stdout)
         return self._is_likely_binary(path, sample_output), None
 
@@ -1045,7 +1029,9 @@ class ShellFileOperations(FileOperations):
                               hint=f"File is empty (only a {encoding.upper()} byte-order mark).")
         end_line = offset + limit - 1
         truncated = total_lines > end_line
-        if not self._keeps_utf16:
+        if path.lower().endswith(".mid") and not (self._keeps_utf16 and has_bom):
+            edits = "This UTF-16 .mid file is read-only here. Use an encoding-aware editor to preserve its bytes."
+        elif not self._keeps_utf16:
             edits = "On this backend patch cannot edit it and write_file would re-encode it as UTF-8."
         elif has_bom:
             edits = "Text edits via patch/write_file keep the file UTF-16 with its byte-order mark."
@@ -1134,7 +1120,7 @@ class ShellFileOperations(FileOperations):
         # text heuristic over a plain sample (one extra round-trip, shells without base64).
         sample_bytes = self._decode_base64_sample(sample_seg) if sample_rc == 0 else None
         if sample_bytes is not None:
-            is_binary = self._is_binary_sample(path, sample_bytes)
+            is_binary = is_binary_sample(path, sample_bytes)
         else:
             logger.debug(
                 "read_file: no usable base64 sample for %s (base64 exit %s); "
@@ -1169,7 +1155,7 @@ class ShellFileOperations(FileOperations):
         return path_stat if tail is None else os.fstat(fh.fileno())
 
     def _native_binary_page(self, path, sample, offset, limit, file_size, tail):
-        if not self._is_binary_sample(path, sample):
+        if not is_binary_sample(path, sample):
             return None
         if tail is not None:  # Non-text tails use the ordinary counted path.
             return ReadResult(is_binary=True)
@@ -1552,15 +1538,12 @@ class ShellFileOperations(FileOperations):
             return ReadResult(
                 file_size=file_size,
                 error=f"File is too large ({file_size:,} bytes, limit is {max_bytes:,})")
-        encoded = self._exec(f"base64 < {self._escape_shell_arg(path)}")
-        if encoded.exit_code != 0:
-            return ReadResult(error=f"Failed to read binary file: {encoded.stdout}")
-        compact = "".join(_strip_terminal_fence_leaks(encoded.stdout).split())
-        try:
-            base64.b64decode(compact, validate=True)
-        except (ValueError, binascii.Error):
-            return ReadResult(error=f"Backend returned invalid binary data for: {path}")
-        return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
+        # Closing a native descriptor here would release the process's POSIX locks on open SQLite files.
+        data, failure = self._read_exact_shell(path, max_bytes)
+        if data is None:
+            assert failure is not None
+            return ReadResult(error=f"Failed to read binary file: {failure.stdout}")
+        return ReadResult(base64_content=base64.b64encode(data).decode("ascii"), file_size=len(data), is_binary=True)
 
     def entry_write_denied(self, path: str, verb: str) -> Optional[str]:
         """Why deleting or moving the directory entry ``path`` is refused, or None. An entry operation removes

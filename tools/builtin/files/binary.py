@@ -1,13 +1,18 @@
 """Binary file extensions to skip for text-based operations (ported from
 free-code src/constants/files.ts)."""
 
+# MapInfo attribute tables also use .mid, so only .midi is unconditionally binary.
+MIDI_EXTENSIONS = frozenset({".mid", ".midi"})
+MIDI_MAGIC = b"MThd"
+MAX_MIDI_BYTES = 16 * 1024 * 1024
+
 # Images, video, audio, archives, executables, documents (.pdf deliberately
 # excluded — text-based, agents may want to inspect), fonts, bytecode/VM,
 # databases, design/3D, Flash, lock/profiling data.
 BINARY_EXTENSIONS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tiff", ".tif",
     ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
-    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".aiff", ".opus",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".aiff", ".opus", ".midi",
     ".zip", ".tar", ".gz", ".bz2", ".7z", ".rar", ".xz", ".z", ".tgz", ".iso",
     ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a", ".obj", ".lib", ".app", ".msi", ".deb", ".rpm",
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp",
@@ -26,7 +31,7 @@ BINARY_EXTENSIONS = frozenset({
 OPAQUE_DOCUMENT_EXTENSIONS = frozenset({
     ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".xlsb",
     ".ppt", ".pps", ".pot", ".pptx", ".pptm", ".ppsx", ".ppsm",
-    ".odt", ".ods", ".odp", ".rtf", ".epub",
+    ".odt", ".ods", ".odp", ".rtf", ".epub", ".midi",
 })
 
 
@@ -79,6 +84,36 @@ _COLUMNAR_MAGIC: dict[str, tuple[bytes, ...]] = {
 def is_columnar_data(path: str, sample: bytes | None) -> bool:
     """True when ``path`` has a columnar-data suffix and ``sample`` opens with that format's magic."""
     return bool(sample) and sample.startswith(_COLUMNAR_MAGIC.get(_lower_suffix(path), ()))
+
+
+def _is_likely_binary_bytes(sample: bytes) -> bool:
+    """Flag NULs, UTF-16 BOMs and invalid UTF-8 while tolerating a cut-off final character."""
+    if not sample:
+        return False
+    if b"\x00" in sample:
+        return True
+    # 0xFF/0xFE never occur in UTF-8, so a UTF-16 BOM is never a boundary cut
+    # (a BOM-only file would otherwise read as one line of U+FFFD).
+    if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return True
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError as exc:
+        # UTF-8 sequences are at most 4 bytes: an error starting in the
+        # last 3 bytes with a clean prefix is a boundary cut, not binary.
+        if exc.start >= len(sample) - 3:
+            try:
+                sample[: exc.start].decode("utf-8")
+                return False
+            except UnicodeDecodeError:
+                pass
+        return True
+
+
+def is_binary_sample(path: str, sample: bytes) -> bool:
+    """Check the extension, columnar signature and byte content of a file sample."""
+    return has_binary_extension(path) or is_columnar_data(path, sample) or _is_likely_binary_bytes(sample)
 
 
 def is_sqlite_database(path: str) -> bool:

@@ -1,7 +1,4 @@
-"""Document-to-text extraction for ``read_file``: stdlib Jupyter/DOCX/XLSX (always
-authoritative for those three), plus legacy Office/OpenDocument/RTF/EPUB/PDF when the
-optional ``firecrawl-anydoc`` package (imports as ``anydoc``) is installed. Malformed
-documents raise :class:`ExtractionError`; callers fall back to text/binary handling."""
+"""Extract readable text using built-in document readers and the optional anydoc converter."""
 
 import contextlib
 import functools
@@ -22,10 +19,11 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
+from tools.builtin.files.binary import MAX_MIDI_BYTES, MIDI_EXTENSIONS
+
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
            "extract_document_text", "is_extractable_document"]
 
-EXTRACTABLE_EXTENSIONS = frozenset({".ipynb", ".docx", ".xlsx", ".db", ".sqlite", ".sqlite3"})
 ANYDOC_EXTENSIONS = frozenset({
     ".doc", ".docm", ".ppt", ".pps", ".pot", ".pptx", ".pptm", ".ppsx", ".ppsm",
     ".xls", ".xlsm", ".xlsb", ".odt", ".ods", ".odp", ".rtf", ".epub", ".pdf"})
@@ -129,6 +127,8 @@ def extract_document_bytes(data: bytes, path: str) -> str:
     """Extract a document already fetched across a file backend boundary."""
     _check_size(len(data), MAX_DOCUMENT_BYTES)
     ext = _extension(path)
+    if ext in MIDI_EXTENSIONS:
+        return _extract_midi(data)
     if ext in ANYDOC_EXTENSIONS:
         return _extract_anydoc_bytes(data, path)
     if ext not in EXTRACTABLE_EXTENSIONS:
@@ -657,7 +657,24 @@ def _sqlite_cell(value: Any) -> str:
     return text if len(text) <= _SQLITE_CELL_CHARS else text[:_SQLITE_CELL_CHARS - 1] + "…"
 
 
+def _extract_midi(source: str | bytes) -> str:
+    """Render a local score or bytes from the active file backend."""
+    # health: allow PLC0415 -- read_file loads extract on ordinary text reads; defer the score parser until MIDI
+    from tools.builtin.files.midi import MidiParseError, format_midi_text, parse_midi_bytes
+
+    try:
+        if isinstance(source, str):
+            with open(source, "rb") as fh:
+                source = fh.read(MAX_MIDI_BYTES + 1)
+        return format_midi_text(parse_midi_bytes(source))
+    except (MidiParseError, OSError) as exc:
+        raise ExtractionError(str(exc)) from exc
+
+
 # Extension -> stdlib extractor; anydoc formats fall through in extract_document_text.
 _STDLIB_EXTRACTORS: dict[str, Callable[[str], str]] = {
     ".ipynb": _extract_notebook, ".docx": _extract_docx, ".xlsx": _extract_xlsx,
-    ".db": _extract_sqlite, ".sqlite": _extract_sqlite, ".sqlite3": _extract_sqlite}
+    ".db": _extract_sqlite, ".sqlite": _extract_sqlite, ".sqlite3": _extract_sqlite,
+    **dict.fromkeys(MIDI_EXTENSIONS, _extract_midi),
+}
+EXTRACTABLE_EXTENSIONS = frozenset(_STDLIB_EXTRACTORS)

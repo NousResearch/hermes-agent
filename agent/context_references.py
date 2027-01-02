@@ -29,6 +29,7 @@ from hermes_cli._subprocess_compat import (
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.sizefmt import format_bytes
 from hermes_platform.resolver.git import inspect_git
+from tools.builtin.files.binary import MIDI_EXTENSIONS
 
 # ── Plugin context-reference provider API ────────────────────────────────────
 
@@ -977,8 +978,12 @@ def _binary_reference_block(ref: ContextReference, path: Path) -> str:
         ref, path,
         descriptor=mime,
         reason="binary file, not inlined as text.",
-        guidance="Use your tools to work with it (read or convert it, extract its text, "
-                 "or view/render it as needed); do not tell the user the file type is unsupported.",
+        guidance=(
+            "Use read_file with limit=80 for a first look, then paginate as needed."
+            if path.suffix.lower() in MIDI_EXTENSIONS else
+            "Use your tools to work with it (read or convert it, extract its text, "
+            "or view/render it as needed); do not tell the user the file type is unsupported."
+        ),
     )
 
 

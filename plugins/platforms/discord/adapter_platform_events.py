@@ -17,6 +17,9 @@ class DiscordPlatformEventsMixin:
 
     name: str
     build_source: Any
+    _platform_events_subscribed: Any
+    _refresh_live_gates: Any
+    _role_grants: Any
 
     def _thread_id_and_chat_for_channel(self, channel) -> tuple[Optional[str], Optional[str]]:
         """Return ``(thread_id, chat_id)``; for a thread chat_id is the thread id (dispatch session key)."""

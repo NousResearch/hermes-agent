@@ -677,6 +677,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             from hermes_cli.lifecycle import has_hook
             return has_hook("gateway_platform_event")
         except Exception:
+            logger.debug("gateway_platform_event subscription check failed", exc_info=True)
             return False
 
     MAX_MESSAGE_LENGTH = 2000

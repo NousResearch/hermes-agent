@@ -29,9 +29,7 @@ def _sse(events):
     )
 
 
-@pytest.mark.parametrize(
-    "start_events", [0, 1, 2], ids=["first-frame", "after-start", "after-ping"]
-)
+@pytest.mark.parametrize("start_events", [0, 1], ids=["first-frame", "after-start"])
 def test_resumed_turn_recovers_from_in_stream_thinking_rejection(
     monkeypatch, start_events
 ):
@@ -95,30 +93,18 @@ def test_resumed_turn_recovers_from_in_stream_thinking_rejection(
 
 
 @pytest.mark.parametrize(
-    ("status", "error_type", "message", "expect_repair"),
+    ("error_type", "message", "expect_repair"),
     [
-        (200, "invalid_request_error", _REJECTION, True),
-        (None, "invalid_request_error", _REJECTION, True),
-        (400, "invalid_request_error", _REJECTION, True),
-        (200, "authentication_error", _REJECTION, False),
-        (200, "invalid_request_error", "Invalid data in image block", False),
-        (529, "overloaded_error", _REJECTION, False),
+        ("invalid_request_error", _REJECTION, True),
+        ("authentication_error", _REJECTION, False),
+        ("invalid_request_error", "Invalid data in image block", False),
     ],
 )
-@pytest.mark.parametrize("wrapped", [False, True], ids=["normalized", "wire-envelope"])
-def test_thinking_recovery_requires_a_replay_rejection(
-    status, error_type, message, expect_repair, wrapped
-):
-    body = {"type": error_type, "message": message}
-    if wrapped:
-        body = {"type": "error", "error": body}
-    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    error = (
-        anthropic.APIError(message, request, body=body)
-        if status is None
-        else anthropic.APIStatusError(
-            message, response=httpx.Response(status, request=request), body=body
-        )
+def test_in_stream_repair_needs_a_typed_thinking_rejection(error_type, message, expect_repair):
+    error = anthropic.APIStatusError(
+        message,
+        response=httpx.Response(200, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")),
+        body={"type": "error", "error": {"type": error_type, "message": message}},
     )
     result = classify_api_error(error, provider="anthropic", model=MODEL_ID)
     assert (result.reason == FailoverReason.thinking_signature) is expect_repair

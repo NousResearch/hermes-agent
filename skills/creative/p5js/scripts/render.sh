@@ -47,7 +47,6 @@ done
 
 TOTAL_FRAMES=$((FPS * DURATION))
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-FRAME_DIR=$(mktemp -d)
 
 echo "=== p5.js Render Pipeline ==="
 echo "Input:      $INPUT"
@@ -56,7 +55,6 @@ echo "Resolution: ${WIDTH}x${HEIGHT}"
 echo "FPS:        $FPS"
 echo "Duration:   ${DURATION}s (${TOTAL_FRAMES} frames)"
 echo "Quality:    CRF $CRF"
-echo "Frame dir:  $FRAME_DIR"
 echo ""
 
 # Check dependencies
@@ -65,9 +63,36 @@ if [ "$FRAMES_ONLY" = false ]; then
   command -v ffmpeg >/dev/null 2>&1 || { echo "Error: ffmpeg required for MP4"; exit 1; }
 fi
 
+FRAME_DIR=$(mktemp -d)
+worker=
+cleanup() {
+  trap '' INT TERM HUP
+  if [[ -n "$worker" ]]; then
+    kill -TERM "$worker" 2>/dev/null || true
+    wait "$worker" 2>/dev/null || true
+  fi
+  if [[ -n "$FRAME_DIR" ]]; then rm -rf -- "$FRAME_DIR"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# A foreground command defers Bash's traps until it has already finished.
+run_step() {
+  local status=0
+  "$@" &
+  worker=$!
+  wait "$worker" || status=$?
+  worker=
+  return "$status"
+}
+
+echo "Frame dir:  $FRAME_DIR"
+
 # Step 1: Capture frames via Puppeteer
 echo "Step 1/2: Capturing ${TOTAL_FRAMES} frames..."
-node "$SCRIPT_DIR/export-frames.js" \
+run_step node "$SCRIPT_DIR/export-frames.js" \
   "$INPUT" \
   --output "$FRAME_DIR" \
   --width "$WIDTH" \
@@ -81,12 +106,14 @@ if [ "$FRAMES_ONLY" = true ]; then
   echo "Frames saved to: $FRAME_DIR"
   echo "To encode manually:"
   echo "  ffmpeg -framerate $FPS -i $FRAME_DIR/frame-%04d.png -c:v libx264 -crf $CRF -pix_fmt yuv420p $OUTPUT"
+  FRAME_DIR=  # The caller now owns the frames.
   exit 0
 fi
 
 # Step 2: Encode to MP4
 echo "Step 2/2: Encoding MP4..."
-ffmpeg -y \
+encoded="$FRAME_DIR/encoded-${OUTPUT##*/}"
+run_step ffmpeg -nostdin -loglevel error -y \
   -framerate "$FPS" \
   -i "$FRAME_DIR/frame-%04d.png" \
   -c:v libx264 \
@@ -94,11 +121,11 @@ ffmpeg -y \
   -crf "$CRF" \
   -pix_fmt yuv420p \
   -movflags +faststart \
-  "$OUTPUT" \
-  2>"$FRAME_DIR/ffmpeg.log"
+  "$encoded"
 
-# Cleanup
-rm -rf "$FRAME_DIR"
+# Publish only a complete encode. Writing through the path retains existing
+# file permissions, ownership and symlinks, just like ffmpeg -y.
+cat "$encoded" > "$OUTPUT"
 
 # Report
 FILE_SIZE=$(ls -lh "$OUTPUT" | awk '{print $5}')

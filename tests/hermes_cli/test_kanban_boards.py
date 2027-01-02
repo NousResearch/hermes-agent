@@ -115,11 +115,13 @@ class TestPathResolution:
         assert kb.kanban_db_path(board=None) == forced
         # Dispatched worker identity: the pin still fences explicit board intent.
         monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fence_probe")
-        assert kb.kanban_db_path(board="ignored") == forced
+        with pytest.raises(ValueError, match="not accessible"):  # refused, not redirected (#142435)
+            kb.kanban_db_path(board="other")
         # Delegated children / spawned descendants are fenced the same way.
         from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
         monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1")
-        assert kb.kanban_db_path(board="ignored") == forced
+        with pytest.raises(ValueError, match="not accessible"):
+            kb.kanban_db_path(board="other")
 
     def test_explicit_board_trumps_env_var_db_override(self, fresh_home, tmp_path, monkeypatch):
         """Documented priority (module docstring, predates this test): explicit

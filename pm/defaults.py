@@ -34,10 +34,10 @@ def canonical_default_name(name: str) -> str:
 
 
 def declined_path(project_root: Path | None = None) -> Path:
-    from pm.environments import install_state_dir
+    from pm.environments import user_choices_dir
     from pm.paths import repo_root
 
-    return install_state_dir(repo_root() if project_root is None else Path(project_root)) / DECLINED_FILENAME
+    return user_choices_dir(repo_root() if project_root is None else Path(project_root)) / DECLINED_FILENAME
 
 
 def declined(project_root: Path | None = None) -> frozenset[str]:

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import pm.cli
-from pm import extras, install
+from pm import defaults, extras, install
 from pm.package import InstallError
 from pm.paths import repo_root
 from tests.fakes.main_era_venv import main_era_venv
@@ -263,3 +263,44 @@ def test_automatic_repair_never_undoes_a_without_that_landed_after_its_read(monk
     assert extras.declined_extras() == frozenset({"matrix"})
     assert _recorded() == ["all"]
     assert all("matrix" not in built for built in package.built)
+
+
+@pytest.mark.platforms("windows")
+def test_a_store_update_keeps_what_the_user_dropped(tmp_path, monkeypatch):
+    from pm import environments
+    from pm.install_states import collect_orphan_install_states
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+
+    def payload(version, name="Hermes"):
+        return tmp_path / "WindowsApps" / f"{name}_{version}.0.0.0_x64__publisher" / "agent-payload" / "repo"
+
+    def without(root, *args):
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "pyproject.toml").write_bytes((repo_root() / "pyproject.toml").read_bytes())
+        with monkeypatch.context() as patch:
+            patch.setattr("pm.paths.repo_root", lambda: root)
+            patch.setattr(pm.cli, "repo_root", lambda: root)
+            patch.setattr(pm.cli, "_install_names", lambda *_, **__: 1)  # the opt-out outlives a failed install
+            pm.cli.cmd_install(argparse.Namespace(names=[], tools_only=False, without=list(args)))
+
+    old, new = payload(1), payload(2)
+    without(old, "matrix", "chromium")
+    state = environments.install_state_dir(old)
+    environments.record_activation_inputs(state / "inputs", {}, old, test_environment=False)
+    (old / "pyproject.toml").unlink()
+    old.rmdir()
+    assert collect_orphan_install_states(state.parent) == [state]
+
+    assert environments.install_state_dir(new) != state  # an environment never carries over
+    assert extras.declined_extras(new) == {"matrix"} and defaults.declined(new) == {"chromium"}
+    extras.record_declined_extras(remove=["matrix"], project_root=new)
+    defaults.record_declined(remove=["chromium"], project_root=new)
+    assert extras.declined_extras(payload(3)) == defaults.declined(payload(3)) == set()
+
+    without(new, "matrix", "chromium")
+    for other in (payload(3, "HermesCanary"), tmp_path / "source"):
+        assert extras.declined_extras(other) == defaults.declined(other) == set()
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "sandbox"))
+    assert extras.declined_extras_path(new).parent == tmp_path / "sandbox"

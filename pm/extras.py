@@ -336,10 +336,10 @@ DECLINED_EXTRAS_FILENAME = "declined-extras.json"
 
 
 def declined_extras_path(project_root: Path | None = None) -> Path:
-    from pm.environments import install_state_dir
+    from pm.environments import user_choices_dir
     from pm.paths import repo_root
 
-    return install_state_dir(repo_root() if project_root is None else Path(project_root)) / DECLINED_EXTRAS_FILENAME
+    return user_choices_dir(repo_root() if project_root is None else Path(project_root)) / DECLINED_EXTRAS_FILENAME
 
 
 def declined_extras(project_root: Path | None = None) -> frozenset[str]:

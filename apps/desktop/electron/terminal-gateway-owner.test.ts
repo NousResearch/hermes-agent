@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import { test, vi } from 'vitest'
 
@@ -43,7 +44,7 @@ type Start = (
 ) => Promise<{ connectionId?: null | string; id: string; shell: string; unavailable?: string }>
 
 function makeSender(id: number) {
-  return { id, isDestroyed: () => false, once: vi.fn(), send: vi.fn() }
+  return Object.assign(new EventEmitter(), { id, isDestroyed: () => false, send: vi.fn() })
 }
 
 function fakePty() {

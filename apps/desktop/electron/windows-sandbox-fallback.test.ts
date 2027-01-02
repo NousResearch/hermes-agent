@@ -10,6 +10,7 @@ import {
   alreadyHasNoSandbox,
   buildIcaclsGrantArgs,
   buildNoSandboxRelaunchArgs,
+  clearSandboxBootMarker,
   decideWindowsSandboxLaunch,
   fallbackMarker,
   GPU_CHILD_SANDBOX_SIGTERM_EXIT,
@@ -18,6 +19,7 @@ import {
   markerAfterSuccessfulBoot,
   parseSandboxMarker,
   readSandboxMarker,
+  recordSandboxBoot,
   sandboxMarkerPath,
   shouldAttemptAclRepair,
   shouldRelaunchForGpuSandboxCrash,
@@ -168,6 +170,26 @@ test('manual --no-sandbox is honored but never made sticky', () => {
   assert.equal(relaunched.nextMarker.state, 'fallback')
 })
 
+test('a clean restart mid-probe clears the boot witness but preserves sticky fallback', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-sandbox-restart-'))
+  try {
+    const fallback = fallbackMarker('boot-loop', '1')
+    writeSandboxMarker(dir, fallback)
+    clearSandboxBootMarker(dir, true)
+    assert.deepEqual(readSandboxMarker(dir), fallback)
+    const launch = () => decideWindowsSandboxLaunch({
+      platform: 'win32', argv: [], env: {}, marker: readSandboxMarker(dir), appVersion: '2'
+    })
+    const probe = launch()
+    assert.equal(probe.nextMarker.reprobe, true)
+    writeSandboxMarker(dir, probe.nextMarker)
+    clearSandboxBootMarker(dir, false)
+    assert.equal(launch().enable, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('marker transitions after a successful boot', () => {
   assert.deepEqual(markerAfterSuccessfulBoot({ fallbackActive: false }), { state: 'ok' })
   assert.deepEqual(markerAfterSuccessfulBoot({ fallbackActive: true, reason: 'gpu-breakpoint', appVersion: '1.2.3' }), {
@@ -177,11 +199,24 @@ test('marker transitions after a successful boot', () => {
   })
 })
 
+test('a secondary launch never repairs ACLs while the primary is booting or using fallback', () => {
+  assert.equal(shouldAttemptAclRepair({ state: 'booting' }, false), false)
+  assert.equal(shouldAttemptAclRepair({ state: 'fallback' }, false), false)
+})
+
+test('a failed diagnostic marker write warns without aborting startup', () => {
+  const warnings: string[] = []
+  recordSandboxBoot('userData', { state: 'booting' }, line => warnings.push(line), () => {
+    throw new Error('ENOSPC')
+  })
+  assert.match(warnings[0], /ENOSPC/)
+})
+
 test('shouldAttemptAclRepair only fires on evidence of trouble', () => {
-  assert.equal(shouldAttemptAclRepair(null), false)
-  assert.equal(shouldAttemptAclRepair({ state: 'ok' }), false)
-  assert.equal(shouldAttemptAclRepair({ state: 'booting' }), true)
-  assert.equal(shouldAttemptAclRepair({ state: 'fallback' }), true)
+  assert.equal(shouldAttemptAclRepair(null, true), false)
+  assert.equal(shouldAttemptAclRepair({ state: 'ok' }, true), false)
+  assert.equal(shouldAttemptAclRepair({ state: 'booting' }, true), true)
+  assert.equal(shouldAttemptAclRepair({ state: 'fallback' }, true), true)
 })
 
 test('sandbox marker round-trips through the userData file', () => {

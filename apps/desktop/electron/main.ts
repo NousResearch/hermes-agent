@@ -66,7 +66,7 @@ import {
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppPrompts, isAskingIn } from './app-question'
-import { createAppRelauncher, relaunchApp } from './app-relaunch'
+import { createAppRelauncher, relaunchApp, relaunchForUpdate } from './app-relaunch'
 import {
   appVersionInfo,
   type AppVersionInfo,
@@ -244,7 +244,7 @@ import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
 import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
-import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
+import { createDeepLinkReadiness, extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
@@ -491,7 +491,7 @@ import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { guestHoldsScreen, handBackScreen, previewGuestInputAction, trackGuestFullscreen } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
-import { commandFocusedGuest } from './preview-guest-offscreen'
+import { sendPreviewCommand } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { allPreviewGuests, guardBrowserWindowClose, guardDockedPages } from './preview-guest-unsaved'
@@ -562,6 +562,7 @@ import { createQuitFinalization } from './quit-finalization'
 import {
   type ActiveWork,
   backendOwnedByApp,
+  createActiveWorkTracker,
   mergeActiveWork,
   normalizeActiveWork,
   shouldGuardWindowClose,
@@ -615,7 +616,6 @@ import {
 import { enableRendererAccessibility } from './renderer-accessibility'
 import { missingRendererAssets, presentRendererIndexes } from './renderer-bundle'
 import { applyLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
-import { loadRendererLoadErrorPage } from './renderer-load-error-page'
 import { attachRendererConsoleCapture, formatRendererBoundaryReport } from './renderer-log'
 import { fetchRosterSourceData } from './roster-source-fetch'
 import { rosterSourceStatus } from './roster-source-status'
@@ -638,6 +638,7 @@ import {
   chatWindowWebPreferences,
   createSessionWindowRegistry,
   instanceWindowBounds,
+  resolveSessionWindowScope,
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
@@ -761,7 +762,7 @@ import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
 import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
-import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
+import { createRendererRecovery, installWindowRendererLifecycle, peerRendererCallbacks } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
 import { registerWindowShortcutOwnership } from './window-shortcut-ownership'
 import {
@@ -785,11 +786,13 @@ import {
 import {
   alreadyHasNoSandbox,
   buildNoSandboxRelaunchArgs,
+  clearSandboxBootMarker,
   decideWindowsSandboxLaunch,
   fallbackMarker,
   grantAllApplicationPackagesAcl,
   markerAfterSuccessfulBoot,
   readSandboxMarker,
+  recordSandboxBoot,
   type SandboxFallbackReason,
   shouldAttemptAclRepair,
   shouldRelaunchForGpuSandboxCrash,
@@ -1110,7 +1113,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
   // skip it (the installer already granted the ACE at install time). Repair
   // targets the install dir only: granting AppContainer read on userData would
   // expose Hermes sessions/config to every packaged app on the machine.
-  if (shouldAttemptAclRepair(priorMarker)) {
+  if (IS_WINDOWS && shouldAttemptAclRepair(priorMarker, isPrimaryInstance)) {
     const exeDir = path.dirname(process.execPath)
     const acl = grantAllApplicationPackagesAcl(exeDir, { execFileSync })
 
@@ -1144,7 +1147,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
   }
 
   if (isPrimaryInstance) {
-    writeSandboxMarker(windowsUserData, sandboxDecision.nextMarker)
+    recordSandboxBoot(windowsUserData, sandboxDecision.nextMarker, console.warn)
   }
 
   // One coalesced Linux GPU-child recovery (#86073, #124843, #121954): the
@@ -2774,9 +2777,8 @@ async function waitForUpdateToFinish() {
       argv: process.argv,
       running: INSTALL_STAMP,
       resourcesPath: process.resourcesPath,
-      relaunch: extraArgs =>
-        relaunchApp(relauncher, { args: [...buildNoSandboxRelaunchArgs(process.argv.slice(1)), ...extraArgs] }),
-      exit: () => void exitAfterBackendShutdown(0),
+      relaunch: extraArgs => relaunchForUpdate(relauncher, process.argv, extraArgs),
+      exit: exitForUpdate,
       log: rememberLog
     })
   ) {
@@ -5615,7 +5617,7 @@ function sendBackendExit(payload) {
   webContents.send('hermes:backend-exit', payload)
 }
 
-// ⌘W to the window it was typed in (default: main, for the menu / deep link). See close-request-route.ts.
+// ⌘W to the window it was typed in (default: main for deep links). See close-request-route.ts.
 function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
   deliverCloseRequest(isAskingIn(target?.webContents) ? null : target, {
     // A closing (or superseded) HUD must not send a second ⌘W during its 1.5s close grace.
@@ -5631,23 +5633,9 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
  * `forward` mean nothing outside the browser, so the renderer just ignores them.
  */
 function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
-  // The user is inside the page itself — main is the only party that can see
-  // that, so act here and never round-trip.
-  if (isAskingIn(target?.webContents) || commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
-    return
+  if (!isAskingIn(target?.webContents)) {
+    sendPreviewCommand(target, command, electronWebContents.getFocusedWebContents())
   }
-
-  if (!target || target.isDestroyed()) {
-    return
-  }
-
-  const { webContents } = target
-
-  if (!webContents || webContents.isDestroyed()) {
-    return
-  }
-
-  webContents.send('hermes:preview-nav', command)
 }
 
 function sendOpenFolderRequested() {
@@ -5727,7 +5715,7 @@ function sendOpenUpdatesRequested() {
   // The renderer mounts its open-updates listener in the same effect pass that
   // signals deep-link readiness. Before that (e.g. a boot-time dialog answered
   // before the window is up) queue the request; 'hermes:deep-link-ready' flushes it.
-  if (!_rendererReadyForDeepLink || !mainWindow || mainWindow.isDestroyed()) {
+  if (!deepLinkReadiness.ready() || !mainWindow || mainWindow.isDestroyed()) {
     _pendingOpenUpdates = true
 
     return
@@ -6477,7 +6465,6 @@ function openOauthLoginWindow(
         log: rememberLog,
         // #61457: mirror the fresh cookies before the jar can drop them again.
         onLanded: () => void captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl),
-        // A crashed sign-in renderer never settles the promise; log it (#81290).
         onWindowCreated: win =>
           installWindowRendererLifecycle(win as BrowserWindow, { kind: 'oauth', callbacks: { log: rememberLog } })
       }
@@ -10252,6 +10239,18 @@ async function teardownSshForQuit(): Promise<void> {
   )
 }
 
+function markSandboxCleanExit() {
+  if (isPrimaryInstance && (IS_WINDOWS || process.platform === 'linux')) {
+    clearSandboxBootMarker(app.getPath('userData'), windowsSandboxFallbackSticky)
+  }
+}
+
+function exitForUpdate() {
+  // app.exit() skips before-quit, including when the update gate interrupts a probe.
+  markSandboxCleanExit()
+  void exitAfterBackendShutdown(0)
+}
+
 async function exitAfterBackendShutdown(code) {
   nvidiaEglRecovery.cleanExit()
   crashRecovery.markCleanExit()
@@ -10841,6 +10840,18 @@ function focusWindow(win) {
   }
 }
 
+function loadPeerWindow(win: BrowserWindow, kind: 'secondary' | 'browser' | 'instance', url: string, label: string) {
+  installWindowRendererLifecycle(win, {
+    kind,
+    callbacks: peerRendererCallbacks(win, url, rememberLog),
+    isIntentionalTeardown: rendererTeardownInProgress,
+    recentReloadTimesRef: rendererReloadTimesRef,
+    reloadOnFailedLoad: true,
+    onRendererGone: kind === 'secondary' ? reason => desktopMetrics.recordRendererGone(win.webContents.id, reason) : undefined
+  })
+  loadWindowUrl(win, url, label)
+}
+
 function spawnSecondaryWindow({
   connectionId,
   sessionId,
@@ -10892,25 +10903,9 @@ function spawnSecondaryWindow({
     registryScoped: false
   })
 
-  // Renderer lifecycle diagnostics + recovery (#81290): a dead session-window
-  // renderer used to log nothing and stay black; now it logs with its window
-  // kind and reloads under the shared crash-loop budget, exactly like the
-  // primary window, without touching any other window.
-  installWindowRendererLifecycle(win, {
-    kind: 'secondary',
-    callbacks: {
-      log: rememberLog,
-      reload: () => {
-        win.webContents.reload()
-      }
-    },
-    isIntentionalTeardown: rendererTeardownInProgress,
-    recentReloadTimesRef: rendererReloadTimesRef,
-    onRendererGone: reason => desktopMetrics.recordRendererGone(win.webContents.id, reason)
-  })
-
-  loadWindowUrl(
+  loadPeerWindow(
     win,
+    'secondary',
     buildSessionWindowUrl(sessionId ?? '', {
       connectionId,
       devServer: DEV_SERVER,
@@ -10925,8 +10920,13 @@ function spawnSecondaryWindow({
 }
 
 // Open (or focus) a standalone window for a single chat session.
-function createSessionWindow(sessionId, { connectionId = null, profile = null, watch = false } = {}) {
-  return sessionWindows.openOrFocus(sessionId, () => spawnSecondaryWindow({ connectionId, sessionId, profile, watch }))
+function createSessionWindow(
+  sessionId: string,
+  options: { connectionId: null | string; profile: null | string; watch: boolean }
+) {
+  const scope = resolveSessionWindowScope(options, primaryProfileKey)
+
+  return sessionWindows.openOrFocus(sessionId, id => spawnSecondaryWindow({ ...scope, sessionId: id }), scope)
 }
 
 // Popped-out in-app Browser: same webview + address bar as a docked Browser
@@ -10970,18 +10970,6 @@ function spawnBrowserWindow(tabId) {
   wireCommonWindowHandlers(win, { ...zoomWiringForWindowKind('chat'), appMenu: false })
   attachRendererConsoleCapture(win, 'browser-window', rememberLog)
 
-  installWindowRendererLifecycle(win, {
-    kind: 'browser',
-    callbacks: {
-      log: rememberLog,
-      reload: () => {
-        win.webContents.reload()
-      }
-    },
-    isIntentionalTeardown: rendererTeardownInProgress,
-    recentReloadTimesRef: rendererReloadTimesRef
-  })
-
   minimizeToTray.registerWindow(win)
   guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
   appPrompts.addWindow(win)
@@ -10992,8 +10980,9 @@ function spawnBrowserWindow(tabId) {
     setImmediate(quitIfNoSurfaceLeft)
   })
 
-  loadWindowUrl(
+  loadPeerWindow(
     win,
+    'browser',
     buildBrowserWindowUrl(tabId, {
       devServer: DEV_SERVER,
       rendererIndexPath: DEV_SERVER ? undefined : resolveRendererIndex()
@@ -11084,28 +11073,14 @@ function createInstanceWindow(
   streamThrottle.register(win)
   wireCommonWindowHandlers(win, zoomWiringForWindowKind('chat'))
 
-  // Renderer lifecycle diagnostics + recovery (#81290), same policy as the
-  // primary and session windows: a crashed instance renderer logs with its
-  // window kind and reloads under the shared crash-loop budget.
-  installWindowRendererLifecycle(win, {
-    kind: 'instance',
-    callbacks: {
-      log: rememberLog,
-      reload: () => {
-        win.webContents.reload()
-      }
-    },
-    isIntentionalTeardown: rendererTeardownInProgress,
-    recentReloadTimesRef: rendererReloadTimesRef
-  })
-
   win.on('closed', () => {
     instanceWindows.delete(win)
   })
 
   attachRendererConsoleCapture(win, 'instance', rememberLog)
-  loadWindowUrl(
+  loadPeerWindow(
     win,
+    'instance',
     buildInstanceWindowUrl({
       ...route,
       devServer: DEV_SERVER,
@@ -12145,6 +12120,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 
   const createdMainWindow = mainWindow
+  deepLinkReadiness.bind(createdMainWindow.webContents)
   minimizeToTray.registerWindow(createdMainWindow, { closeToTray: true })
   registerChatWindow(createdMainWindow)
   const defaultRoute = desktopProfilePreferences.getDefault()
@@ -12326,8 +12302,6 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
 
     if (mainWindow === createdMainWindow) {
       mainWindow = null
-      // the replacement renderer must register before queued links can be delivered.
-      _rendererReadyForDeepLink = false
     }
   })
 
@@ -12340,13 +12314,14 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // policy this window used before it moved into the shared helper, so a
   // crashed peer renderer now logs and recovers exactly like the primary one.
   const mainContentsId = mainWindow.webContents.id
+  const showRecovery = createRendererRecovery(createdMainWindow)
   if (IS_WINDOWS) { firstPaintRecovery.watch(mainWindow) }
   installWindowRendererLifecycle(mainWindow, {
     kind: 'main',
     callbacks: {
       log: rememberLog,
       reload: () => {
-        mainWindow?.webContents.reload()
+        createdMainWindow.webContents.reload()
       },
       onCrashLoopSuppressed: details => {
         // #108047: STATUS_STACK_BUFFER_OVERRUN crash loops get a one-shot GPU
@@ -12385,25 +12360,27 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           try {
             relaunchApp(relauncher, { args: buildDisableGpuRelaunchArgs(process.argv.slice(1)) })
             void exitAfterBackendShutdown(0)
+
+            return true
           } catch (err) {
             rememberLog(`[renderer] GPU-disable relaunch failed: ${errorMessage(err)}`)
           }
 
-          return
+          return false
         }
 
         if (shouldSurfaceErrorForRendererStackCookieCrashLoop(stackCookieCrashLoop)) {
           rememberLog(
             '[renderer] Windows stack-cookie crash loop (0xC0000409) with GPU fallback unavailable; surfacing error page (#108047)'
           )
-          if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
+          showRecovery({
             errorCode: details?.exitCode,
             errorDescription: 'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.',
             repairHint: 'hermes desktop --force-build',
             reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          }) }
+          })
 
-          return
+          return true
         }
 
         // #38216 renderer flavor (same recovery as #56726, credit @Sahil-SS9):
@@ -12438,6 +12415,8 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         try {
           relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
           void exitAfterBackendShutdown(0)
+
+          return true
         } catch (err) {
           rememberLog(`[renderer] --no-sandbox relaunch failed: ${errorMessage(err)}`)
         }
@@ -12452,13 +12431,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           `[renderer:main] load-failure budget exhausted; loading visible error page` +
             `${details?.errorCode === undefined ? '' : ` code=${String(details.errorCode)}`}`
         )
-        if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
-            errorCode: details?.errorCode,
-            url: details?.url,
-            errorDescription: 'The desktop renderer failed to load repeatedly after the update.',
-            repairHint: 'hermes desktop --force-build',
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          }) }
+        showRecovery({
+          errorCode: details?.errorCode,
+          url: details?.url,
+          errorDescription: 'The desktop renderer failed to load repeatedly after the update.',
+          repairHint: 'hermes desktop --force-build',
+          reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+        })
       },
       // #116472: the OS/Chromium can kill a renderer while the window is live (memory
       // reclaim, an external SIGTERM/SIGKILL). The lifecycle reloads that under the shared
@@ -12467,18 +12446,18 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       onRendererTerminated: details => {
         // An intentional quit/handoff also tears the renderer down; never pop a
         // recovery page for it (its window may still be alive when this fires).
-        if (isQuittingForHandoff || backendShutdown.hasStarted() || !mainWindow || mainWindow.isDestroyed()) {
+        if (isQuittingForHandoff || backendShutdown.hasStarted() || createdMainWindow.isDestroyed()) {
           return
         }
 
         const reason = details?.reason ? String(details.reason) : 'unknown'
         const exit = details?.exitCode === undefined ? '' : `, exit code ${String(details.exitCode)}`
         rememberLog(`[renderer:main] renderer terminated while live (reason=${reason}${exit}); surfacing recovery page`)
-        if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
-            title: 'Hermes desktop UI was terminated',
-            errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          }) }
+        showRecovery({
+          title: 'Hermes desktop UI was terminated',
+          errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
+          reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+        })
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
@@ -12517,7 +12496,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       `[renderer] primary window: chosen renderer bundle ${rendererIndex} is incomplete ` +
         `(${tornAssets.length} missing asset(s)); loading visible repair page instead of a white screen`
     )
-    void loadRendererLoadErrorPage(mainWindow, {
+    showRecovery({
       errorCode: 'ERR_FILE_NOT_FOUND',
       errorDescription: `The desktop renderer bundle is incomplete after the last update (${tornAssets.length} missing file(s)).`,
       missingAssets: tornAssets,
@@ -14854,8 +14833,10 @@ ipcMain.handle('hermes:watchDirectory', (event, dir) => watchDirectory(event.sen
 
 ipcMain.handle('hermes:stopPreviewFileWatch', (_event, id) => stopPreviewFileWatch(String(id || '')))
 
-// Each renderer reports the turns it has in flight; the quit guard reads the
-// merged picture. Keyed by webContents id so a closed window stops counting.
+const activeWork = createActiveWorkTracker()
+
+// The audit-refactored tracker above owns the live working set; upstream's raw
+// per-webContents reports stay alongside it for the unsaved-edits checks below.
 const activeWorkByWebContents = new Map<number, ActiveWork>()
 
 // Synchronous, webContents-independent cache of what each window last reported.
@@ -14889,7 +14870,7 @@ const streamThrottle = createStreamThrottle(undefined, undefined, {
 registerStreamWorkClock(ipcMain, sender => BrowserWindow.fromWebContents(sender))
 
 function isAnyTurnInFlight() {
-  return mergeActiveWork(activeWorkByWebContents.values()).count > 0
+  return activeWork.isWorking()
 }
 
 function updateStreamThrottleFromActiveWork() {
@@ -14905,15 +14886,8 @@ ipcMain.on('hermes:active-work', (event, payload) => {
   const id = event.sender.id
   const owner = BrowserWindow.fromWebContents(event.sender)
 
-  if (!activeWorkByWebContents.has(id)) {
-    const forget = () => {
-      // Whichever fires first detaches the other, so crash/reload cycles on
-      // one webContents don't stack listeners.
-      event.sender.off('destroyed', forget)
-      event.sender.off('render-process-gone', forget)
-      activeWorkByWebContents.delete(id)
-      activeWorkCache.forget(id)
-
+  if (activeWork.report(id, payload)) {
+    const stopActivity = () => {
       if (owner) {
         streamThrottle.setVoiceActive(owner, false)
       }
@@ -14921,11 +14895,23 @@ ipcMain.on('hermes:active-work', (event, payload) => {
       updateStreamThrottleFromActiveWork()
     }
 
-    event.sender.once('destroyed', forget)
-    // A dead renderer keeps its webContents, and some exits never reload, so
-    // its last count would pin throttling and the 'while-working' blocker
-    // until quit. A reloaded renderer re-reports its live turns on mount.
-    event.sender.once('render-process-gone', forget)
+    // The tracker keeps the report across renderer crashes, so these listeners
+    // stay installed until the webContents itself is destroyed.
+    const onDestroyed = (): void => {
+      event.sender.off('render-process-gone', onRendererGone)
+      activeWork.destroyed(id)
+      activeWorkByWebContents.delete(id)
+      activeWorkCache.forget(id)
+      stopActivity()
+    }
+    const onRendererGone = (): void => {
+      activeWork.rendererGone(id)
+      activeWorkByWebContents.delete(id)
+      activeWorkCache.forget(id)
+      stopActivity()
+    }
+    event.sender.once('destroyed', onDestroyed)
+    event.sender.on('render-process-gone', onRendererGone)
   }
 
   const work = normalizeActiveWork(payload)
@@ -15607,8 +15593,8 @@ ipcMain.handle('hermes:app:relaunch', async () => {
   }
 
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
-  void exitAfterBackendShutdown(0)
+  relaunchForUpdate(relauncher, process.argv)
+  exitForUpdate()
 })
 
 const readLatestSyncReceipt = createSyncReceiptReader(HERMES_HOME)
@@ -15934,7 +15920,7 @@ const HERMES_PROTOCOL = DEV_SERVER ? 'hermes-dev' : 'hermes'
 /** Schemes accepted when parsing inbound URLs (dev accepts both). */
 const DEEPLINK_SCHEMES = DEV_SERVER ? ['hermes-dev', 'hermes'] : ['hermes']
 let _pendingDeepLink: { kind: string; name: string; params: Record<string, string> } | null = null
-let _rendererReadyForDeepLink = false
+const deepLinkReadiness = createDeepLinkReadiness(flushPendingDeepLinks)
 // Set by sendOpenUpdatesRequested() when the renderer cannot hear it yet.
 let _pendingOpenUpdates = false
 
@@ -16015,7 +16001,7 @@ function handleDeepLink(url) {
     return
   }
 
-  if (!_rendererReadyForDeepLink || !mainWindow || mainWindow.isDestroyed()) {
+  if (!deepLinkReadiness.ready() || !mainWindow || mainWindow.isDestroyed()) {
     _pendingDeepLink = payload
 
     return
@@ -16036,9 +16022,11 @@ routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, createMainWind
 
 // Renderer calls this (via IPC) once it has mounted its deep-link listener, so
 // a link that arrived during boot/install is flushed exactly once.
-ipcMain.handle('hermes:deep-link-ready', () => {
-  _rendererReadyForDeepLink = true
+ipcMain.handle('hermes:deep-link-ready', event => ({
+  ok: deepLinkReadiness.accept(event.sender, event.senderFrame)
+}))
 
+function flushPendingDeepLinks() {
   if (_pendingOpenUpdates) {
     _pendingOpenUpdates = false
     sendOpenUpdatesRequested()
@@ -16052,9 +16040,7 @@ ipcMain.handle('hermes:deep-link-ready', () => {
         (Object.keys(queued.params).length ? '?' + new URLSearchParams(queued.params).toString() : '')
     )
   }
-
-  return { ok: true }
-})
+}
 
 function registerDeepLinkProtocol() {
   registerDeepLinkProtocolWith({
@@ -16421,7 +16407,7 @@ const quitHold = createQuitHold({
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.
-  work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
+  work: () => mergeActiveWork([activeWork.forQuit(), ...activeWorkByWebContents.values(), activeWorkCache.current()])
 })
 
 // Closing the last chat window quits on Windows/Linux, and before-quit is too late to see its work (#96139).
@@ -16438,7 +16424,7 @@ function registerChatWindow(window: BrowserWindow) {
       return
     }
 
-    const work = mergeActiveWork(activeWorkByWebContents.values())
+    const work = activeWork.forQuit()
 
     if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window), quitStopsBackendWork(), browserWindows.size > 0)) {
       return
@@ -16548,13 +16534,7 @@ app.on('before-quit', event => {
   // FATAL GPU aborts skip before-quit, leaving the `booting` marker in place.
   // Keyed on sticky (not active): a manual --no-sandbox run still records a
   // clean quit, while an engaged fallback keeps its sticky marker.
-  if ((IS_WINDOWS || process.platform === 'linux') && !windowsSandboxFallbackSticky) {
-    try {
-      writeSandboxMarker(app.getPath('userData'), markerAfterSuccessfulBoot({ fallbackActive: false }))
-    } catch {
-      void 0
-    }
-  }
+  markSandboxCleanExit()
 
   // The always-on-top overlay isn't a "real" app window; close it so a stray
   // pet can't keep the process alive or float over a quit app.

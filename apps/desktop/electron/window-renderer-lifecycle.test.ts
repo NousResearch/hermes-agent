@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
+  createRendererRecovery,
   installWindowRendererLifecycle,
+  peerRendererCallbacks,
+  pruneReloadTimes,
   shouldReloadAfterFailedLoad,
   shouldReloadAfterRendererGone
 } from './window-renderer-lifecycle'
@@ -297,6 +300,105 @@ test('console-message events are NOT handled here (renderer-log.ts is the single
 
   assert.equal(win.webContents.listenerCount('console-message'), 0)
   assert.equal(logs.length, 0)
+})
+
+test('a specialized recovery page is not replaced by generic termination handling', () => {
+  const win = makeFakeWindow()
+  const pages: string[] = []
+  installWindowRendererLifecycle(win, {
+    kind: 'main',
+    reloadMax: 0,
+    callbacks: {
+      log: () => {},
+      onCrashLoopSuppressed: () => {
+        pages.push('repair')
+        return true
+      },
+      onRendererTerminated: () => pages.push('generic')
+    }
+  })
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 0xc0000409 })
+  assert.deepEqual(pages, ['repair'])
+})
+
+test.each(['secondary', 'browser', 'instance'])('%s recovers its route or releases a never-shown window', kind => {
+  for (const visible of [true, false]) {
+    const loads: string[] = []
+    const win = Object.assign(makeFakeWindow(), {
+      isVisible: () => visible,
+      once: () => {},
+      destroy: () => win.setDestroyed(true),
+      loadURL: async (url: string) => {
+        loads.push(url)
+      }
+    })
+    const route = 'file:///index.html?win=secondary&watch=1&profile=work#/chat'
+    installWindowRendererLifecycle(win, {
+      kind,
+      reloadMax: 0,
+      callbacks: peerRendererCallbacks(win, route, () => {})
+    })
+    win.webContents.emit('render-process-gone', {}, { reason: visible ? 'crashed' : 'launch-failed' })
+    assert.equal(win.isDestroyed(), !visible)
+    if (visible) {
+      assert.match(decodeURIComponent(loads[0]), /crashed/)
+      win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+      assert.equal(loads.length, 1)
+      win.webContents.emit('page-title-updated', { preventDefault: () => {} }, 'hermes-recovery:reload1')
+      assert.equal(loads[1], route)
+      win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: route })
+      win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+      assert.match(decodeURIComponent(loads[2]), /launch-failed/)
+    } else {
+      assert.equal(loads.length, 0)
+    }
+  }
+})
+
+test('a deferred reload that loses an unshown peer never destroys it twice', async () => {
+  let destroys = 0
+  const win = Object.assign(makeFakeWindow(), {
+    isVisible: () => false,
+    once: () => {},
+    destroy: () => { destroys++ },
+    loadURL: async () => {}
+  })
+  win.webContents.reload = () => {
+    win.setDestroyed(true)
+    throw new Error('Object has been destroyed')
+  }
+  installWindowRendererLifecycle(win, {
+    kind: 'secondary',
+    callbacks: peerRendererCallbacks(win, 'file:///index.html', () => {})
+  })
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+  await flushDeferred()
+  assert.equal(win.isDestroyed(), true)
+  assert.equal(destroys, 0)
+})
+
+test('main renderer recovery stays bounded until a real main-frame retry', () => {
+  const loads: string[] = []
+  const win = Object.assign(makeFakeWindow(), { loadURL: async (url: string) => loads.push(url) })
+  const recover = createRendererRecovery(win)
+  installWindowRendererLifecycle(win, {
+    kind: 'main',
+    reloadMax: 0,
+    reloadOnFailedLoad: true,
+    callbacks: {
+      log: () => {},
+      onRendererTerminated: () => recover({ title: 'Terminated' }),
+      onFailedLoadBudgetExhausted: () => recover({ title: 'Failed' })
+    }
+  })
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+  win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: loads[0] })
+  win.webContents.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', loads[0], true)
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+  assert.equal(loads.length, 1)
+  win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'file:///index.html' })
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+  assert.equal(loads.length, 2)
 })
 
 test('onCrashLoopSuppressed fires when the budget trips (main sandbox-relaunch hook)', async () => {

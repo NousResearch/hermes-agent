@@ -6,8 +6,40 @@ import path from 'node:path'
 import { buildSync } from 'esbuild'
 import { expect, test, vi } from 'vitest'
 
-import { createAppRelauncher, relaunchApp } from './app-relaunch'
+import { createAppRelauncher, relaunchApp, relaunchForUpdate } from './app-relaunch'
+import { BUNDLE_SWAP_RELAUNCH_FLAG } from './bundle-swap'
 import { LAUNCHER_READY_FD_ENV } from './linux-launcher-ready'
+import { decideWindowsSandboxLaunch, fallbackMarker } from './windows-sandbox-fallback'
+
+test('manual and automatic updates keep the launch flags without requesting sandbox recovery', () => {
+  const events: string[] = []
+  const app = recordingApp(events)
+  const argv = ['hermes', '--disable-gpu']
+
+  relaunchForUpdate(app, argv)
+  relaunchForUpdate(app, argv, ['--hermes-bundle-swap-relaunched'])
+
+  expect(events).toEqual(['relaunch --disable-gpu', 'relaunch --disable-gpu --hermes-bundle-swap-relaunched'])
+})
+
+test('update restarts discard process switches and let the new version probe the sandbox', () => {
+  const env = { ELECTRON_DISABLE_SANDBOX: '1' }
+  const argv = ['hermes', '--type=renderer', '--no-sandbox', '--profile=work', BUNDLE_SWAP_RELAUNCH_FLAG]
+  const launches: string[][] = []
+  const host = {
+    relaunch: ({ args = [] }: { args?: string[] }) => {
+      launches.push(args)
+      const decision = decideWindowsSandboxLaunch({
+        platform: 'win32', argv: args, env, marker: fallbackMarker('boot-loop', '1'), appVersion: '2'
+      })
+      expect(decision.nextMarker.reprobe).toBe(true)
+    }
+  }
+  relaunchForUpdate(host, argv, [], env)
+  relaunchForUpdate(host, argv, [BUNDLE_SWAP_RELAUNCH_FLAG], env)
+  expect(launches).toEqual([['--profile=work'], ['--profile=work', BUNDLE_SWAP_RELAUNCH_FLAG]])
+  expect(env.ELECTRON_DISABLE_SANDBOX).toBe('1')
+})
 
 test('a self-relaunch never hands the launcher ready-pipe fd number to the new process', () => {
   const env: NodeJS.ProcessEnv = { [LAUNCHER_READY_FD_ENV]: '4', KEEP: '1' }

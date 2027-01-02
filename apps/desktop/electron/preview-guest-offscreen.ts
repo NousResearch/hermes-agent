@@ -50,6 +50,28 @@ export function isPreviewGuestHidden(guest: WebContents): boolean {
   return hiddenGuests.has(guest.id)
 }
 
+export function sendPreviewCommand(
+  owner: { isDestroyed(): boolean; webContents: WebContents } | null,
+  command: GuestCommand | 'close',
+  focused?: WebContents | null
+) {
+  if (!owner || owner.isDestroyed() || owner.webContents.isDestroyed()) {
+    return
+  }
+
+  if (command === 'close') {
+    owner.webContents.send('hermes:close-preview-requested')
+
+    return
+  }
+
+  if (focused && !focused.isDestroyed() && focused.hostWebContents === owner.webContents && commandFocusedGuest(command, focused)) {
+    return
+  }
+
+  owner.webContents.send('hermes:preview-nav', command)
+}
+
 /** Stricter than "not hidden": its window said this guest is on screen. A popup and a page nobody
  *  has reported yet are not. */
 export function isPreviewGuestShown(guest: WebContents): boolean {

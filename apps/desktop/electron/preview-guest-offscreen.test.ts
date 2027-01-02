@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { commandFocusedGuest, notePreviewGuestHidden } from './preview-guest-offscreen'
+import { commandFocusedGuest, notePreviewGuestHidden, sendPreviewCommand } from './preview-guest-offscreen'
 
 let nextId = 1
 
@@ -17,6 +17,7 @@ function fakeContents(type: 'webview' | 'window', hostWebContents?: unknown) {
     hostWebContents,
     navigationHistory: history,
     reload: vi.fn(),
+    send: vi.fn(),
     getType: () => type,
     isDestroyed: () => false,
     once: vi.fn()
@@ -27,6 +28,16 @@ type Fake = ReturnType<typeof fakeContents>
 const asContents = (fake: Fake) => fake as never
 
 describe('focused preview guest gestures', () => {
+  it('routes close and reload to the originating peer even with stale guest focus', () => {
+    const peer = fakeContents('window')
+    const guest = fakeContents('webview', fakeContents('window'))
+    const owner = { isDestroyed: () => false, webContents: asContents(peer) }
+    sendPreviewCommand(owner, 'close')
+    sendPreviewCommand(owner, 'reload', asContents(guest))
+    expect(guest.reload).not.toHaveBeenCalled()
+    expect(peer.send.mock.calls).toEqual([['hermes:close-preview-requested'], ['hermes:preview-nav', 'reload']])
+  })
+
   it('navigates the focused guest its host reports on screen', () => {
     const host = fakeContents('window')
     const guest = fakeContents('webview', host)

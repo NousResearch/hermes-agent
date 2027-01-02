@@ -78,6 +78,34 @@ export function registerTerminalIpc({
   ensureGatewayBackend
 }: TerminalIpcDeps): TerminalIpcApi {
   const terminalSessions = new Map()
+  const rendererSessions = new WeakMap<Electron.WebContents, Set<string>>()
+
+  // A reload can reuse the WebContents, but its new document cannot attach to
+  // the old document's PTYs. The set also identifies pending starts across await.
+  function sessionsForRenderer(sender: Electron.WebContents) {
+    const current = rendererSessions.get(sender)
+    if (current) {
+      return current
+    }
+
+    const sessions = new Set<string>()
+    const retire = () => {
+      sender.off('destroyed', retire)
+      sender.off('render-process-gone', retire)
+      sender.off('did-navigate', retire)
+      rendererSessions.delete(sender)
+      for (const id of sessions) {
+        disposeTerminalSession(id)
+      }
+    }
+
+    rendererSessions.set(sender, sessions)
+    sender.once('destroyed', retire)
+    sender.once('render-process-gone', retire)
+    sender.once('did-navigate', retire)
+
+    return sessions
+  }
 
   function isExecutableFile(filePath) {
     if (!filePath || !path.isAbsolute(filePath)) {
@@ -285,6 +313,8 @@ export function registerTerminalIpc({
     }
 
     terminalSessions.delete(id)
+    sessionInfo.sessions.delete(id)
+    sessionInfo.outputGate.silence()
 
     try {
       killPty(sessionInfo)
@@ -322,8 +352,7 @@ export function registerTerminalIpc({
 
   // App shutdown: kill every open PTY before environment teardown.
   function disposeAllTerminalSessions() {
-    for (const [id, info] of [...terminalSessions.entries()]) {
-      info.outputGate.silence()
+    for (const id of terminalSessions.keys()) {
       disposeTerminalSession(id)
     }
   }
@@ -401,7 +430,12 @@ export function registerTerminalIpc({
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
 
     const owner = requestedTerminalGateway(payload)
+    const sessions = sessionsForRenderer(event.sender)
     const resolved = await resolveStartTarget(owner, event.sender.id)
+
+    if (event.sender.isDestroyed() || rendererSessions.get(event.sender) !== sessions) {
+      throw new Error('Terminal renderer closed during startup')
+    }
 
     // Removed gateway, or one with no shell transport: report it instead of
     // spawning a local shell the tab would label with the remote's name.
@@ -436,7 +470,7 @@ export function registerTerminalIpc({
       : nodePty.spawn(command, args, { ...ptyOptions, cwd })
 
     const send = (suffix, payload) => {
-      if (event.sender.isDestroyed()) {
+      if (!sessions.has(id) || event.sender.isDestroyed()) {
         return
       }
 
@@ -449,7 +483,9 @@ export function registerTerminalIpc({
       sendExit: payload => send('exit', payload)
     })
 
+    sessions.add(id)
     terminalSessions.set(id, {
+      sessions,
       cursorQueryOpen: isWindows,
       outputGate,
       pty: ptyProcess,
@@ -473,7 +509,6 @@ export function registerTerminalIpc({
         // Already reaped.
       }
     })
-    event.sender.once('destroyed', () => disposeTerminalSession(id))
 
     return { connectionId: spawnedOn(owner, sshTarget), cwd: sshTarget ? null : cwd, id, shell: sshTarget ? 'ssh' : name }
   })

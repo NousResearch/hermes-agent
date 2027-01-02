@@ -7,7 +7,8 @@ import {
   buildSessionWindowUrl,
   chatWindowWebPreferences,
   createSessionWindowRegistry,
-  instanceWindowBounds
+  instanceWindowBounds,
+  resolveSessionWindowScope
 } from './session-windows'
 
 // A minimal fake BrowserWindow: tracks listeners + destroyed state and lets a
@@ -55,6 +56,27 @@ function makeFakeWindow() {
     calls
   }
 }
+
+test('only the same gateway, profile, session and interaction mode share a window', () => {
+  const registry = createSessionWindowRegistry()
+  const route = { connectionId: 'nas', profile: 'worker', watch: true }
+  const watch = registry.openOrFocus('s1', makeFakeWindow, route)
+  assert.equal(registry.openOrFocus(' s1 ', makeFakeWindow, { ...route, profile: ' worker ' }), watch)
+  assert.notEqual(registry.openOrFocus('s1', makeFakeWindow, { ...route, watch: false }), watch)
+  assert.notEqual(registry.openOrFocus('s1', makeFakeWindow, { ...route, connectionId: 'local' }), watch)
+  assert.notEqual(registry.openOrFocus('s1', makeFakeWindow, { ...route, profile: 'admin' }), watch)
+  assert.equal(registry.size, 4)
+})
+
+test('only local session windows inherit the primary profile', () => {
+  const options = { connectionId: ' nas ', profile: null, watch: false }
+  const primary = () => 'work'
+  const scope = resolveSessionWindowScope(options, primary)
+  const url = buildSessionWindowUrl('s1', { ...scope, devServer: 'http://localhost:5173' })
+  assert.equal(url, 'http://localhost:5173/?win=secondary&profile=default&connectionId=nas#/s1')
+  assert.equal(resolveSessionWindowScope({ ...options, profile: ' remote ' }, primary).profile, 'remote')
+  assert.equal(resolveSessionWindowScope({ ...options, connectionId: ' ' }, primary).profile, 'work')
+})
 
 test('buildSessionWindowUrl puts the secondary flag before the hash route (dev server)', () => {
   const url = buildSessionWindowUrl('abc123', { devServer: 'http://localhost:5173' })

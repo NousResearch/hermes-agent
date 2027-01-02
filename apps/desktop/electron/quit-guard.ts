@@ -142,6 +142,35 @@ function unsavedQuitPrompt(work: ActiveWork, files: readonly string[], backendOw
   }
 }
 
+// A renderer crash stops its native activity holds, but its backend can
+// still be working. Only that window's next report can supersede its count.
+export function createActiveWorkTracker() {
+  const reports = new Map<number, ActiveWork>()
+  const working = new Set<number>()
+
+  return {
+    report(id: number, payload: unknown) {
+      const first = !reports.has(id)
+      const work = normalizeActiveWork(payload)
+      reports.set(id, work)
+      if (work.count) {
+        working.add(id)
+      } else {
+        working.delete(id)
+      }
+
+      return first
+    },
+    rendererGone: (id: number) => working.delete(id),
+    destroyed(id: number) {
+      reports.delete(id)
+      working.delete(id)
+    },
+    isWorking: () => working.size > 0,
+    forQuit: () => mergeActiveWork(reports.values())
+  }
+}
+
 const pagesLine = (pages: readonly string[], leaving = 'Quitting') =>
   pages.length === 1
     ? `${leaving} can lose what you entered on this page: ${pages[0]}`

@@ -1,6 +1,7 @@
 {
   "title": "software-development",
   "pages": [
+    "software-development-adversarial-review",
     "software-development-ast-grep",
     "software-development-code-wiki",
     "software-development-grill-me",

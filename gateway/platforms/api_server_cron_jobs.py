@@ -9,6 +9,24 @@ from aiohttp import web
 
 logger = logging.getLogger("gateway.platforms.api_server")
 
+CREATE_FIELDS = frozenset({
+    "name", "schedule", "prompt", "deliver", "skills", "repeat", "paused", "paused_reason", "timezone"})
+
+
+def body_error(body, allowed) -> web.Response | None:
+    """400 for a non-object body or for keys this route does not take, else None.
+
+    Dropping a misspelled or unsupported key and answering success left the job on its old
+    value while the caller believed the edit (or the create option) had landed."""
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Request body must be a JSON object"}, status=400)
+    unknown = sorted(set(body) - set(allowed))
+    if not unknown:
+        return None
+    return web.json_response({
+        "error": f"Unknown job field(s): {', '.join(unknown)}",
+        "unknown_fields": unknown, "allowed_fields": sorted(allowed)}, status=400)
+
 
 def job_response(adapter, fn, job_id: str, *, notify: bool, invalid_input=()) -> web.Response:
     """Run ``fn(job_id)``: 404 when falsy, else ``{"job": ...}``; an ``invalid_input`` exception
@@ -50,16 +68,15 @@ async def handle_update_job(adapter, request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError as e:  # malformed JSON, as on POST
         return web.json_response({"error": str(e)}, status=400)
-    if not isinstance(body, dict):
-        return web.json_response({"error": "Request body must be a JSON object"}, status=400)
-    # Whitelist allowed fields to prevent arbitrary key injection
-    sanitized = {k: v for k, v in body.items() if k in adapter._UPDATE_ALLOWED_FIELDS}
-    invalid = _invalid_update(adapter, sanitized)
+    rejected = body_error(body, adapter._UPDATE_ALLOWED_FIELDS)
+    if rejected is not None:
+        return rejected
+    invalid = _invalid_update(adapter, body)
     if invalid is not None:
         return invalid
     # The store's ValueError is a rejected value (zone, schedule, repeat): 400 like POST.
     cron_update = facade._cron_update
     if cron_update is None:
         return web.json_response({"error": "Cron module not available"}, status=501)
-    return job_response(adapter, lambda jid: cron_update(jid, sanitized), job_id, notify=True,
+    return job_response(adapter, lambda jid: cron_update(jid, body), job_id, notify=True,
                         invalid_input=ValueError)

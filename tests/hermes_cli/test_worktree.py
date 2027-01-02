@@ -14,6 +14,14 @@ from hermes_cli import worktree_ops
 from hermes_cli._subprocess_compat import supports_no_lazy_fetch, workspace_git
 
 
+@pytest.fixture(autouse=True)
+def _no_personal_git_config(tmp_path, monkeypatch):
+    """A developer's core.excludesFile may already ignore ``.worktrees/``."""
+    (tmp_path / "gitconfig").touch()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
 @pytest.fixture
 def git_repo(tmp_path):
     """Create a temporary git repo for testing."""

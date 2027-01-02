@@ -336,6 +336,9 @@ def ensure_worktrees_excluded(repo_root: str, git_out=None) -> None:
         logger.debug("Could not update info/exclude", exc_info=True)
 
 
+_ensure_worktrees_gitignored = ensure_worktrees_excluded  # catalog plugin jira-browser imports the old name
+
+
 def _worktreeinclude_entries(repo_root) -> list:
     """Non-blank, non-comment entries of *repo_root*/``.worktreeinclude`` (``[]`` when absent).
 

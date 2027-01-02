@@ -48,6 +48,11 @@ class SubagentWorktreeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="hermes-sw-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # A developer's core.excludesFile may already ignore ``.worktrees/``.
+        (self.tmp / "gitconfig").touch()
+        env = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+        env.start()
+        self.addCleanup(env.stop)
 
     # ── resolve_repo_root ──────────────────────────────────────────────
 

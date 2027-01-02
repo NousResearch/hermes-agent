@@ -239,6 +239,12 @@ def _reg_kanban(sp, _p, h: CliHandlers) -> None:
     build_parser(sp).set_defaults(func=h.cmd_kanban)
 
 
+def _reg_swarm(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.swarm import build_swarm_parser
+
+    build_swarm_parser(sp)
+
+
 def _reg_project(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.projects_cmd import build_parser
 
@@ -537,6 +543,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("peer",), _reg_peer),
     SubcommandEntry(("portal",), _reg_portal),
     SubcommandEntry(("kanban",), _reg_kanban),
+    SubcommandEntry(("swarm",), _reg_swarm),
     SubcommandEntry(("project",), _reg_project),
     SubcommandEntry(("hooks",), _reg_hooks),
     SubcommandEntry(("doctor",), _reg_doctor),

@@ -96,6 +96,26 @@ describe('model visibility', () => {
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'])
   })
 
+  it('keeps the exact provider spelling when differently cased variants coexist', () => {
+    const models = ['demo-Fast', 'demo-fast', 'demo', 'demo-900k', 'demo-900K']
+
+    expect(collapseModelFamilies(provider('custom', models))).toEqual([
+      { fastId: null, id: 'demo-Fast' },
+      { contextId: 'demo-900k', fastId: 'demo-fast', id: 'demo' },
+      { fastId: null, id: 'demo-900K' }
+    ])
+  })
+
+  it('keeps chained variants selectable when their immediate base is already a toggle', () => {
+    const models = ['demo', 'demo-fast', 'demo-fast-900k', 'demo-900k', 'demo-900k-fast']
+
+    for (const catalog of [models, [...models].reverse()]) {
+      const families = collapseModelFamilies(provider('custom', catalog))
+
+      expect(families.map(family => family.id)).toEqual(catalog.filter(id => id !== 'demo-fast' && id !== 'demo-900k'))
+    }
+  })
+
   it('never merges MoA presets: their names are labels, not model ids', () => {
     const families = collapseModelFamilies({ models: ['review', 'review-20261213', 'quick', 'quick-fast'], slug: 'moa' })
 

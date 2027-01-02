@@ -61,24 +61,22 @@ export function collapseModelFamilies(
   }
 
   const present = new Set(models)
+  const rows = new Set(present)
+
+  // Decide which rows own toggles before visiting their longer siblings. A toggle
+  // cannot own another toggle. Deleting from the set preserves catalog order.
+  for (const base of [...present].sort((a, b) => a.length - b.length)) {
+    if (!rows.has(base)) {
+      continue
+    }
+
+    rows.delete(`${base}-fast`)
+    rows.delete(`${base}${CONTEXT_VARIANT_SUFFIX}`)
+  }
+
   const families: ModelFamily[] = []
-  const consumed = new Set<string>()
 
-  for (const model of models) {
-    if (consumed.has(model)) {
-      continue
-    }
-
-    if (/-fast$/i.test(model) && present.has(model.replace(/-fast$/i, ''))) {
-      // Represented by its base entry — the base attaches it as `fastId`.
-      continue
-    }
-
-    if (model.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) && present.has(model.slice(0, -CONTEXT_VARIANT_SUFFIX.length))) {
-      // Represented by its base entry — the base attaches it as `contextId`.
-      continue
-    }
-
+  for (const model of rows) {
     if (/-\d{8}$/.test(model) && present.has(model.replace(/-\d{8}$/, ''))) {
       // A date-pinned snapshot superseded by its rolling alias — drop the dupe.
       continue
@@ -87,12 +85,6 @@ export function collapseModelFamilies(
     const fastId = present.has(`${model}-fast`) ? `${model}-fast` : null
     const contextId = present.has(`${model}${CONTEXT_VARIANT_SUFFIX}`) ? `${model}${CONTEXT_VARIANT_SUFFIX}` : null
     families.push(contextId ? { contextId, fastId, id: model } : { fastId, id: model })
-
-    for (const id of [model, fastId, contextId]) {
-      if (id) {
-        consumed.add(id)
-      }
-    }
   }
 
   return families

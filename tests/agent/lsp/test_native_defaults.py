@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from agent.lsp import manager, servers
+from agent.lsp import install, manager, servers
 from agent.lsp.manager import LSPService
 
 
@@ -54,6 +54,33 @@ def test_python_project_configuring_pyright_keeps_pyright(repo):
     (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n[tool.ty]\n")
     assert _serving(repo / "a.py") == "ty"
     assert _serving(repo / "a.py", disabled_servers=["pyright"]) is None
+
+
+@pytest.mark.usefixtures("full_registry")
+@pytest.mark.parametrize("location", ["missing", "path", "managed"])
+def test_standalone_context_discovers_pyright_without_installing(tmp_path, monkeypatch, location):
+    """The default ServerContext can use an existing pyright without installing one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path_bin = tmp_path / "path-bin"
+    path_bin.mkdir()
+    monkeypatch.setenv("PATH", str(path_bin))
+
+    def unexpected_install(pkg):
+        pytest.fail(f"unexpected installation of {pkg}")
+
+    monkeypatch.setattr(install, "_do_install", unexpected_install)
+    pyright = next(server for server in servers.SERVERS if server.server_id == "pyright")
+    context = servers.ServerContext(workspace_root=str(tmp_path))
+    if location == "missing":
+        assert pyright.build_spawn(str(tmp_path), context) is None
+        return
+
+    folder = path_bin if location == "path" else install.hermes_lsp_bin_dir()
+    binary = folder / ("pyright-langserver.exe" if os.name == "nt" else "pyright-langserver")
+    binary.touch(mode=0o755)
+    spawn = pyright.build_spawn(str(tmp_path), context)
+    assert spawn is not None
+    assert spawn.command == [str(binary), "--stdio"]
 
 
 @pytest.mark.platforms("linux")

@@ -1190,7 +1190,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     from tools.skills_hub import HubLockFile, ensure_hub_dirs
     from tools.skills_sync import _read_manifest
     from tools.skills_tool import _skill_catalog
-    from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names
+    from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names, is_disabled_entry
     from agent.skill_commands import skill_command_collision_note
     from hermes_cli.skill_catalog.installed import hidden_skill_notes
     c = console or _console
@@ -1199,7 +1199,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     builtin_names = set(_read_manifest())
     # Rows are what skill_view loads: shadowed copies hidden, same-tier duplicates under their exact path.
     catalog = _skill_catalog(skip_disabled=True, include_hidden_revoked=True)
-    all_skills = [{**s, "name": s["load_name"]} for s in catalog if s["load_name"]]
+    all_skills = [s for s in catalog if s["load_name"]]
     root_labels = {TIER_PROJECT: "project", TIER_CREATE_DIR: "create_dir", TIER_EXTERNAL: "external"}
     disabled_names = get_disabled_skill_names()
 
@@ -1208,8 +1208,8 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
 
     counts = {"hub": 0, "builtin": 0, "local": 0}
     enabled_count = disabled_count = 0
-    for skill in sorted(all_skills, key=lambda s: (s.get("category") or "", s["name"])):
-        name = skill["name"]
+    for skill in sorted(all_skills, key=lambda s: (s.get("category") or "", s["load_name"])):
+        name = skill["load_name"]
         hub_entry = hub_installed.get(name)
         if hub_entry:
             source_type, source_display = "hub", hub_entry.get("source", "hub")
@@ -1217,7 +1217,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
         else:
             source_type = source_display = trust = "builtin" if name in builtin_names else "local"
             source_display = root_labels.get(skill["tier"], source_display)
-        is_enabled = name not in disabled_names and not skill["revoked"]
+        is_enabled = not is_disabled_entry(skill, disabled_names) and not skill["revoked"]
         if source_filter not in ("all", source_type) or (enabled_only and not is_enabled):
             continue
         counts[source_type] += 1

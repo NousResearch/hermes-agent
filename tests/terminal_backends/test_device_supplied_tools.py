@@ -54,7 +54,7 @@ def test_deleting_a_file_works_on_a_computer_without_python(tmp_path, placeholde
         found = subprocess.run(["bash", "-c", f"type -P {name}"], capture_output=True, encoding="utf-8", check=False).stdout.strip()
         (bare / name).symlink_to(found)
     for name in ("python3", "python") if placeholder else ():  # the Microsoft Store's
-        (bare / name).write_text("#!/bin/bash\necho 'Python was not found; run without arguments'\nexit 49\n", encoding="utf-8")
+        (bare / name).write_text("#!/bin/sh\necho 'Python was not found; run without arguments'\nexit 49\n", encoding="utf-8")
         (bare / name).chmod(0o755)
     env.execute(f"export PATH={shlex.quote(str(bare))}")
     files = ShellFileOperations(env)

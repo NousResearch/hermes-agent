@@ -16,7 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { hostMock, mergeServerMeta, trackInboundActivity } = vi.hoisted(() => ({
+const { hostMock, mergeServerMeta, pullServerAvatars, trackInboundActivity } = vi.hoisted(() => ({
   hostMock: {
     agents: vi.fn(),
     request: vi.fn(),
@@ -24,6 +24,7 @@ const { hostMock, mergeServerMeta, trackInboundActivity } = vi.hoisted(() => ({
     state: { connectionId: { get: vi.fn(() => 'local') }, profile: { get: () => 'default' } }
   },
   mergeServerMeta: vi.fn(),
+  pullServerAvatars: vi.fn(),
   trackInboundActivity: vi.fn()
 }))
 
@@ -40,12 +41,12 @@ vi.mock('@hermes/plugin-sdk', async () => {
   }
 })
 vi.mock('./shared', () => ({ getPluginCtx: () => null, ID: 'hermes-bots' }))
-vi.mock('./profile-ops', () => ({ mergeServerMeta, pullServerAvatars: vi.fn() }))
+vi.mock('./profile-ops', () => ({ mergeServerMeta, pullServerAvatars }))
 vi.mock('./roster-actions', () => ({ trackInboundActivity }))
 vi.mock('./soul', () => ({ backfillMessagingProtocol: vi.fn() }))
 
 import { $lastRoster, useRoster } from './data'
-import { usePublishRosterSnapshot } from './roster-pane-lifecycle'
+import { publishRosterSnapshot, usePublishRosterSnapshot } from './roster-pane-lifecycle'
 
 const rows: RosterRow[] = [{ name: 'default' }, { name: 'coder', last_session: { preview: 'hi' } }]
 
@@ -118,5 +119,38 @@ describe('usePublishRosterSnapshot', () => {
     await waitFor(() => expect($lastRoster.get()).not.toBe(published))
     expect($lastRoster.get()[1]?.last_session?.preview).toBe('later')
     expect(trackInboundActivity).toHaveBeenCalledTimes(2)
+  })
+
+  it('hands the avatar pull only remote rows whose machine is answering', () => {
+    // The publisher, not the pull helper, owns the selection: an offline,
+    // errored, retained, or ghost twin would only dial a dead link.
+    const remoteRow = (name: string, extra: Partial<RosterRow> = {}) =>
+      ({
+        connectionId: 'vera',
+        has_avatar: true,
+        name,
+        remoteSource: true,
+        route: { connectionId: 'vera', mode: 'remote', profile: name, targetProfile: name },
+        sourceReachable: true,
+        sourceScoped: true,
+        ...extra
+      }) as RosterRow
+
+    const ready = remoteRow('scout')
+    const active = { name: 'default' } as RosterRow
+    const roster = [
+      active,
+      ready,
+      remoteRow('dark', { sourceReachable: false }),
+      remoteRow('flaky', { sourceError: 'dial failed' }),
+      remoteRow('kept', { retained: true }),
+      remoteRow('shadow', { ghost: true }),
+      remoteRow('thin', { sourceScoped: false })
+    ]
+
+    publishRosterSnapshot({ activeSourceRoster: [active], allMeta: {}, data: { sources: [] }, roster })
+
+    expect(pullServerAvatars).toHaveBeenCalledTimes(1)
+    expect(pullServerAvatars).toHaveBeenCalledWith([active], [ready])
   })
 })

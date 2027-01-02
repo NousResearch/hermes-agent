@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $botMeta } from './data'
 import { duplicateBot } from './profile-ops'
-import type { RosterRow } from './types'
+import type { ProfileRoute, RosterRow } from './types'
 
 const { ensureBotProfileMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted(() => ({
   ensureBotProfileMock: vi.fn(async (bot: unknown) => bot),
@@ -26,7 +26,6 @@ const { ensureBotProfileMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted
   },
   storageMock: { get: vi.fn(), set: vi.fn() }
 }))
-
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
 
@@ -352,5 +351,128 @@ describe('roster avatar sync (#102978)', () => {
     pullServerAvatars([row])
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(reads()).toBe(2)
+  })
+})
+
+/**
+ * Rows of OTHER connections (`remoteRoster`) cannot be read through the active
+ * gateway: it would answer from its own same-named profile — another machine's
+ * face. Each machine is dialed ONCE over its shared inventory route (the way
+ * hydrateRemoteRoster reads profiles.list), each row by its backend profile
+ * name, and no local art is ever pushed to it.
+ */
+describe('remote roster avatars', () => {
+  const remoteRow = (name: string, extra: Partial<RosterRow> = {}) =>
+    ({
+      connectionId: 'vera',
+      connectionKind: 'remote',
+      has_avatar: true,
+      name,
+      remoteSource: true,
+      route: { connectionId: 'vera', mode: 'remote', profile: name, targetProfile: name },
+      sourceReachable: true,
+      sourceScoped: true,
+      ...extra
+    }) as RosterRow
+
+  it("reads a remote bot's avatar from its own backend, never the active gateway", async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    const image = 'data:image/png;base64,REMOTE'
+    hostMock.requestProfile.mockResolvedValue({ data: image, found: true })
+
+    pullServerAvatars([], [remoteRow('scout')])
+
+    await vi.waitFor(() => expect($botMeta.get()['vera::scout']?.image).toBe(image))
+    expect(hostMock.request).not.toHaveBeenCalled()
+    expect(hostMock.requestProfile).toHaveBeenCalledWith(
+      { connectionId: 'vera', mode: 'remote', profile: 'scout', targetProfile: 'scout' },
+      'profiles.get_asset',
+      { asset: 'avatar', name: 'scout' },
+      2000
+    )
+  })
+
+  it('two profiles of one machine share that machine\'s single route', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    // `alpha` rides the host-scoped route (targetProfile 'default'): it is the
+    // one route that can answer for siblings by profile name.
+    const hostRoute: ProfileRoute = { connectionId: 'vera', mode: 'remote', profile: 'alpha', targetProfile: 'default' }
+
+    pullServerAvatars([], [
+      remoteRow('alpha', { route: hostRoute }),
+      remoteRow('beta', { route: { connectionId: 'vera', mode: 'remote', profile: 'beta', targetProfile: 'beta' } })
+    ])
+
+    await vi.waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(2))
+    // Both dials ride alpha's host-scoped route; each names its own backend row.
+    expect(hostMock.requestProfile).toHaveBeenNthCalledWith(
+      1,
+      hostRoute,
+      'profiles.get_asset',
+      { asset: 'avatar', name: 'default' },
+      2000
+    )
+    expect(hostMock.requestProfile).toHaveBeenNthCalledWith(
+      2,
+      hostRoute,
+      'profiles.get_asset',
+      { asset: 'avatar', name: 'beta' },
+      2000
+    )
+  })
+
+  it('addresses an aliased remote row by its backend profile name', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    hostMock.requestProfile.mockResolvedValue({ found: false })
+
+    pullServerAvatars(
+      [],
+      [
+        remoteRow('mara', {
+          route: { connectionId: 'vera', mode: 'remote', profile: 'mara', targetProfile: 'default' }
+        })
+      ]
+    )
+
+    await vi.waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
+    expect(hostMock.requestProfile.mock.calls[0][2]).toEqual({ asset: 'avatar', name: 'default' })
+  })
+
+  it('never pushes local art to a remote backend that has none', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    $botMeta.set({ 'vera::scout': { image: 'data:image/png;base64,LOCAL' } })
+
+    pullServerAvatars([], [remoteRow('scout', { has_avatar: false })])
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(hostMock.request).not.toHaveBeenCalled()
+    expect(hostMock.requestProfile).not.toHaveBeenCalled()
+  })
+
+  it('stops asking a remote backend that has no asset RPC', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    hostMock.requestProfile.mockRejectedValue(Object.assign(new Error('Method not found'), { code: -32601 }))
+
+    pullServerAvatars([], [remoteRow('legacy')])
+    await vi.waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    pullServerAvatars([], [remoteRow('legacy')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves an ownerless remote row alone instead of throwing mid-flight', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    // owner_removed: no connection owner. The strict dispatch resolver would
+    // throw BEFORE the fetch promise's handlers are installed and leave the
+    // row in flight forever; the passive resolver answers "no asset".
+    const orphan = remoteRow('lost', { connectionId: undefined, route: undefined })
+
+    expect(() => pullServerAvatars([], [orphan])).not.toThrow()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(hostMock.requestProfile).not.toHaveBeenCalled()
+    expect(hostMock.request).not.toHaveBeenCalled()
   })
 })

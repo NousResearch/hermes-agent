@@ -13,6 +13,9 @@ anthropic_messages) and assert that every mutated field returns to its
 pre-swap value when the rebuild raises.
 """
 
+import shutil
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -178,3 +181,130 @@ def test_cross_branch_anthropic_to_openai_rebuild_failure_rolls_back():
     assert agent.provider == "anthropic"
     assert agent.api_mode == "anthropic_messages"
     assert agent.base_url == "https://api.anthropic.com"
+
+
+@pytest.fixture
+def external_switch_agent(monkeypatch, tmp_path):
+    """Two process providers using distinct executable paths and argv tails."""
+    import providers
+    from providers.base import ProviderProfile
+
+    suffix = Path(sys.executable).suffix
+    old_command = str(tmp_path / f"old-agent{suffix}")
+    new_command = sys.executable
+    shutil.copy2(sys.executable, old_command)
+    server = tmp_path / "fake_destination_agent.py"
+    server.write_text(
+        """import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": 1}
+    elif method == "session/new":
+        result = {"sessionId": "s1"}
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "new provider"}}}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+""",
+        encoding="utf-8",
+    )
+    new_args = [str(server)]
+
+    profiles = {
+        "test-old-process": ProviderProfile(
+            name="test-old-process", auth_type="external_process",
+            process_command=old_command, process_args=("old",), use_builtin_acp=True,
+        ),
+        "test-new-process": ProviderProfile(
+            name="test-new-process", auth_type="external_process",
+            process_command=new_command, process_args=tuple(new_args), use_builtin_acp=True,
+        ),
+    }
+    get_profile = providers.get_provider_profile
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profiles.get(name) or get_profile(name))
+    monkeypatch.setattr("agent.custom_entry_pool.load_route_pool", lambda *_: None)
+
+    agent = _make_agent_openrouter()
+    agent.provider = agent.requested_provider = "test-old-process"
+    agent.base_url = "acp://old"
+    agent.api_key = "test-old-process"
+    agent.acp_command = old_command
+    agent.acp_args = ["old"]
+    agent._client_kwargs = {
+        "api_key": agent.api_key, "base_url": agent.base_url,
+        "command": old_command, "args": ["old"],
+    }
+    return agent, new_command, new_args
+
+
+def test_process_switch_updates_inherited_child_launch(external_switch_agent):
+    from agent.acp_client import ACPClient
+    from agent.subagents.config import _resolve_child_runtime
+
+    agent, new_command, new_args = external_switch_agent
+    agent.switch_model(
+        "new-model", "test-new-process", api_key="test-new-process",
+        base_url="acp://new", api_mode="chat_completions", capabilities={},
+    )
+    child = _resolve_child_runtime(
+        agent, {}, agent.api_key, model=None, override_provider=None,
+        override_base_url=None, override_api_key=None, override_api_mode=None,
+        override_acp_command=None, override_acp_args=None,
+    )
+    assert child["provider"] == "test-new-process"
+    assert (child["acp_command"], child["acp_args"]) == (new_command, new_args)
+    assert (agent._client_kwargs["command"], agent._client_kwargs["args"]) == (new_command, new_args)
+
+    # Exercise both actual subprocess transports without a hosted model or credentials.
+    parent_completion = agent.client.chat.completions.create(
+        model="acp", messages=[{"role": "user", "content": "hello"}], timeout=15,
+    )
+    assert parent_completion.choices[0].message.content == "new provider"
+    client = ACPClient(command=child["acp_command"], args=child["acp_args"], acp_cwd=str(Path(new_args[0]).parent))
+    try:
+        completion = client.chat.completions.create(
+            model="acp", messages=[{"role": "user", "content": "hello"}], timeout=15,
+        )
+        assert completion.choices[0].message.content == "new provider"
+    finally:
+        client.close()
+
+    # A model-only switch on this route keeps its actual launch settings.
+    agent.switch_model(
+        "another-model", "test-new-process", api_key="test-new-process",
+        base_url="acp://new", api_mode="chat_completions", capabilities={},
+    )
+    assert (agent.acp_command, agent.acp_args) == (new_command, new_args)
+
+    agent.switch_model(
+        "http-model", "openrouter", api_key="test-key",
+        base_url="https://openrouter.ai/api/v1", api_mode="chat_completions", capabilities={},
+    )
+    assert (agent.acp_command, agent.acp_args) == (None, [])
+
+
+def test_fallback_and_restore_move_the_launch_children_inherit(external_switch_agent, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent import route_binding
+    from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+
+    agent, new_command, new_args = external_switch_agent
+    old_launch = (agent.acp_command, list(agent.acp_args))
+    agent._use_prompt_caching = agent._use_native_cache_layout = False
+    agent.context_compressor = MagicMock(context_length=1000, threshold_tokens=500)
+    primary = _build_primary_runtime_snapshot(agent, agent.api_mode)
+    client = SimpleNamespace(base_url="acp://new", api_key="test-new-process")
+    monkeypatch.setattr(route_binding, "resolve_route_entry_client", lambda _entry, _provider, model, **_kw:
+                        route_binding.RouteEntryClient(client, model, True, "chat_completions"))
+
+    assert route_binding.bind_route_entry(agent, {}, "test-new-process", "new-model")
+    assert (agent.acp_command, agent.acp_args) == (new_command, new_args)
+    assert (agent._client_kwargs["command"], agent._client_kwargs["args"]) == (new_command, new_args)
+
+    route_binding.reinstall_runtime_snapshot(agent, primary)
+    assert (agent.acp_command, agent.acp_args) == old_launch

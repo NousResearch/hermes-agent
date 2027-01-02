@@ -249,6 +249,8 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     # later request-client rebuilds drop them and User-Agent-sentinel providers (Kimi Coding) 403.
     fb_headers = getattr(fb_client, "_custom_headers", None) or getattr(fb_client, "default_headers", None)
     agent._client_kwargs = {"api_key": credential, "base_url": fb_base_url}
+    if getattr(agent, "acp_command", None):
+        agent._client_kwargs.update(command=agent.acp_command, args=list(agent.acp_args))
     if fb_headers:
         agent._client_kwargs["default_headers"] = dict(fb_headers)
     if timeout is not None:

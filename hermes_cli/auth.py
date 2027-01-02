@@ -17,7 +17,6 @@ import json
 import logging
 import os
 import shutil
-import shlex
 import threading
 import time
 import webbrowser
@@ -2040,11 +2039,9 @@ def _external_process_spec(
     except Exception:
         profile = None
     command_env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
-    args_env_var = str(getattr(profile, "process_args_env_var", "") or "")
-    from hermes_cli.auth_external_process import external_process_command_and_path
+    from hermes_cli.auth_external_process import external_process_args, external_process_command_and_path
     command, resolved_command = external_process_command_and_path(profile)
-    raw_args = os.getenv(args_env_var, "").strip() if args_env_var else ""
-    args = shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
+    args = external_process_args(profile)
     return command, args, base_url, resolved_command, command_env_vars
 
 

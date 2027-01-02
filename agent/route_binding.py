@@ -106,6 +106,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     set_config_context_length(agent, None)
     agent.model, agent.provider, agent.requested_provider = model, provider, provider
     agent.base_url, agent.api_mode = base_url, api_mode
+    from hermes_cli.auth_external_process import external_process_launch
+    agent.acp_command, agent.acp_args = external_process_launch(provider)
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))
     if hasattr(agent, "_transport_cache"):

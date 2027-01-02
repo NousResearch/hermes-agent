@@ -30,7 +30,7 @@ from agent.agent_init_session import agent_interface
 from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
-from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
+from agent.route_verdicts import reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.dsml_markup import strip_dsml_markup
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
@@ -45,7 +45,10 @@ from agent.provider_error_resets import (
 )
 from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, explicit_credential_route, live_pool_entry
+from agent.primary_runtime_snapshot import (
+    _build_primary_runtime_snapshot, explicit_credential_route, live_pool_entry,
+    restore_switch_snapshot, snapshot_switch_state,
+)
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
 run_agent_logger = logging.getLogger("run_agent")  # records keep the origin module's logger name
@@ -699,6 +702,7 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
     agent._client_kwargs = dict(rt["client_kwargs"])
+    agent.acp_command, agent.acp_args = rt.get("acp_command"), list(rt.get("acp_args") or [])
 
 
 def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
@@ -1564,34 +1568,6 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
     agent.request_overrides = overrides
 
 
-# Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
-_SWITCH_SNAPSHOT_FIELDS = (
-    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
-    "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
-    "_config_context_length", "_reasoning_echo_flag", "credential_source", "runtime_capabilities",
-    "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,
-)
-_MISSING = object()
-
-
-def _snapshot_switch_state(agent) -> dict[str, Any]:
-    """Snapshot every field the swap+rebuild mutates so a failed rebuild rolls back atomically
-    (else a new model name + OLD client 400s next turn). The sentinel distinguishes unset from
-    None: tests build bare agents via ``__new__`` without all fields."""
-    snapshot = {name: getattr(agent, name, _MISSING) for name in _SWITCH_SNAPSHOT_FIELDS}
-    # Shallow-copy the dict so mutating the live one doesn't poison the rollback target.
-    snapshot["_client_kwargs"] = dict(getattr(agent, "_client_kwargs", {}) or {})
-    return snapshot
-
-
-def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
-    for name, value in snapshot.items():
-        if value is _MISSING:
-            continue  # attribute did not exist before the swap; don't fabricate it
-        with contextlib.suppress(Exception):
-            setattr(agent, name, value)
-
-
 def resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """``(api_mode, base_url, destination_capabilities)`` for the switch target; read-only (the preview reuses it)."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
@@ -1680,6 +1656,10 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         return
     effective_base = base_url or agent.base_url
     agent._client_kwargs = {"api_key": api_key or agent.api_key, "base_url": effective_base}
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if _is_external_process_provider(new_provider):
+        agent._client_kwargs["command"] = getattr(agent, "acp_command", None)
+        agent._client_kwargs["args"] = list(getattr(agent, "acp_args", []) or [])
     try:
         from hermes_cli.config import (
             apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers,
@@ -1729,6 +1709,9 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             "refusing to keep the previous provider's endpoint"
         )
     agent.api_mode = api_mode
+    if old_norm != new_norm:
+        from hermes_cli.auth_external_process import external_process_launch
+        agent.acp_command, agent.acp_args = external_process_launch(new_norm)
     # New api_mode may need a different transport.
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
@@ -1780,7 +1763,7 @@ def _resolve_switch_context_length(agent, snapshot):
         try:
             runtime_len = agent._ensure_lmstudio_runtime_loaded(intent)
         except Exception:
-            _restore_switch_snapshot(agent, snapshot)
+            restore_switch_snapshot(agent, snapshot)
             raise
     if hasattr(agent, "_lmstudio_load_was_unverified") and agent._lmstudio_load_was_unverified(runtime_len):
         logger.warning(
@@ -1820,7 +1803,7 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
             api_mode=agent.api_mode,
         )
     except Exception:
-        _restore_switch_snapshot(agent, snapshot)
+        restore_switch_snapshot(agent, snapshot)
         raise
     # Outside the rollback guard: a probe hiccup must not undo a good switch. Eager, so the aux
     # clamp lands before the first compaction on the new window, not after it (#114707).
@@ -1887,13 +1870,13 @@ def switch_model(
     api_mode, base_url, destination_capabilities = resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
-    snapshot = _snapshot_switch_state(agent)
+    snapshot = snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
             agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm
         )
     except Exception:
-        _restore_switch_snapshot(agent, snapshot)
+        restore_switch_snapshot(agent, snapshot)
         raise
     custom_providers, effective_context_length = _resolve_switch_context_length(agent, snapshot)
     # Refresh the custom-provider snapshot from the config just loaded so the prompt_caching lookup

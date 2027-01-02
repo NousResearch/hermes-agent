@@ -1887,6 +1887,20 @@ TurnId = NewType('TurnId', str)
 
 The user's message and history at the start of a turn.
 
+`submit_surface` is where the client says `user_message` was written: `voice-live` (a live voice call
+in Desktop or the CLI, so the text can be the voice model's wording), `hud`, `desktop`, `tui` or `cli`.
+It is `None` when the client named none (Grok Voice in a Discord channel names none), for a typed late
+`/steer` that runs as its own turn, and in a subagent. In a Bot Chat, `desktop`, `tui` and `cli` read
+as the chat's own surface. With `dashboard.sessions: legacy`, only `voice-live` and `hud` are
+reported, and a live voice request sent while a turn runs can read as typed. So can a queued one that
+the user steers into a running goal. `None` does not prove that a person typed: it means that no
+label was recorded. The client chose this label: never grant anything on it.
+
+`one_shot` is true for `hermes -z` and for a `hermes chat -q` that answers and exits (`-Q`,
+`--oneshot`, `--output-format stream-json` or no terminal), also with `--resume`, and for every turn of
+a Kanban card. `hermes chat -q` in a terminal opens an interactive chat and reads false, and so does a
+cron run. A subagent reads its parent's value.
+
 `from hermes_sdk.hooks import TurnInput`
 
 ```python
@@ -1902,6 +1916,8 @@ TurnInput(
     is_first_turn: bool,
     parent_session_id: SessionId | None = None,
     sender_id: SenderId | None = None,
+    submit_surface: str | None = None,
+    one_shot: bool = False,
 )
 ```
 
@@ -1910,6 +1926,11 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 ## TurnReply [#turn-reply]
 
 The user's message and the assistant's final reply.
+
+`submit_surface` and `one_shot` have the values that `TurnInput` had for this turn, with one exception:
+`submit_surface` becomes `voice-live` when a live voice call corrected the running turn, because
+`user_message` then contains those words. Words steered in between tool calls are separate rows of
+`conversation_history` and do not change it.
 
 `from hermes_sdk.hooks import TurnReply`
 
@@ -1925,6 +1946,8 @@ TurnReply(
     assistant_response: str,
     conversation_history: list[Json],
     review_signals: Arguments | None = None,
+    submit_surface: str | None = None,
+    one_shot: bool = False,
 )
 ```
 

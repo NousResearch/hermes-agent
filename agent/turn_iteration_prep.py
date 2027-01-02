@@ -430,6 +430,9 @@ def begin_iteration(
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"
             )
+            if "live" in (vars(agent).get("_redirect_last_drain_voices") or ()):
+                from agent.turn_observer_lifecycle import note_live_voice_words
+                note_live_voice_words(agent)
         from agent.interrupt_control import (
             detach_undispatched_steer_rows,
             reattach_undispatched_steer_rows,

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent.error_classifier import FailoverReason
+from gateway.session_finite import is_finite_turn
 
 logger = logging.getLogger(__name__)
 
@@ -17,9 +18,13 @@ class _Observation:
     agent: Any
     pending: dict | None = None
     result: dict | None = None
+    live_voice_words: bool = False
 
 
 _current: ContextVar[_Observation | None] = ContextVar("turn_observation", default=None)
+# ``(agent, surface)`` of the admitted turn this context runs. A delegated child runs in a copy of its
+# parent's context, so the surface counts only for the agent it was recorded for.
+_submission: ContextVar[tuple[Any, str | None] | None] = ContextVar("turn_submission", default=None)
 
 _PROVIDER_FAILURE_CLASSES = frozenset(reason.value for reason in FailoverReason)
 
@@ -51,6 +56,28 @@ def turn_conversation_id(agent) -> str | None:
     except Exception:
         logger.debug("Turn-end conversation lookup failed", exc_info=True)
         return None
+
+
+def record_submit_surface(agent, surface: str | None) -> None:
+    _submission.set((agent, surface))
+
+
+def note_live_voice_words(agent) -> None:
+    """A live voice's words are in this turn's ``user_message``, whatever surface submitted the turn: a late
+    aside that runs as the turn, or a correction added to it. The rest of the turn reads ``voice-live``."""
+    observation = _current.get()
+    if observation is not None and observation.agent is agent:
+        observation.live_voice_words = True
+
+
+def turn_submission_facts(agent) -> dict[str, Any]:
+    """How this turn was submitted, for ``pre_llm_call`` and ``post_llm_call``. Read where the turn runs:
+    a plugin host process holds no admission."""
+    submission, observation = _submission.get(), _current.get()
+    surface = submission[1] if submission is not None and submission[0] is agent else None
+    if observation is not None and observation.agent is agent and observation.live_voice_words:
+        surface = "voice-live"
+    return {"submit_surface": surface, "one_shot": is_finite_turn()}
 
 
 def mark_turn_started(agent, **identity) -> None:

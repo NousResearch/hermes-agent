@@ -762,7 +762,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # auxiliary.voice_chat route (a voice note, or an admission committed as a voice turn) and
         # this turn's must-deliver notes; a managed worker arms its agent through the same helper.
         self._turn_notes = runner._consume_pending_turn_sidecar_notes(ctx.session_key)
-        arm_surface_turn(agent, self._turn_notes, voice_turn=ctx.voice_turn,
+        arm_surface_turn(agent, self._turn_notes, voice_turn=ctx.voice_turn, follow_up=bool(ctx._interrupt_depth),
                          spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the

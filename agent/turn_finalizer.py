@@ -491,6 +491,7 @@ def _apply_output_hooks(
             capture_after_turn(agent, messages, turn_id, capture=shared_capture)
         except Exception:
             logger.warning("prompt suggestion capture failed", exc_info=True)
+        from agent.turn_observer_lifecycle import turn_submission_facts
         from hermes_cli.lifecycle import has_hook
         review_signals = build_review_signals(
             agent, memory_review_due=memory_review_due, skill_review_due=skill_review_due,
@@ -507,6 +508,7 @@ def _apply_output_hooks(
             platform=platform,
             side_question_token=side_question_token,
             review_signals=review_signals,
+            **turn_submission_facts(agent),
         )
     return final_response, transformed, pre_transform
 

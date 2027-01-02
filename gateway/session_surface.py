@@ -12,6 +12,7 @@ reads it, so a client-only commit reaches the model exactly as no surface does.
 import asyncio
 from contextlib import contextmanager
 
+from agent.turn_observer_lifecycle import record_submit_surface
 from gateway.session_client import client_problem, normalized_client
 from gateway.session_context import _surface_turn
 from persistence.authority.vocabulary import REPLY_SURFACES
@@ -175,7 +176,7 @@ def restore_tools_and_note(agent, pin):
         agent._gateway_turn_context_notes = agent._gateway_turn_context_notes.replace(armed, note).strip()
 
 
-def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
+def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False, follow_up=False):
     """Project the executing admission's surface onto the agent's one-turn inputs, the same way in
     process and in a managed worker: the ``auxiliary.voice_chat`` marker, the spoken-reply marker
     (agent/voice_turn_route.py::voice_turn_note) and the must-deliver notes
@@ -185,6 +186,9 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     # platform or delivery policy; the Desktop's own tools join the turn in
     # session_policy.turn_surface_toolsets. A legacy submit returns to the launch format.
     surface = (_surface_turn.get() or {}).get('surface')
+    # What plugins read as ``submit_surface``. A follow-up run inside the same admission (a late /steer)
+    # carries other words, which did not come through this surface.
+    record_submit_surface(agent, None if follow_up else surface)
     launch = getattr(agent, 'platform', None)
     agent._reply_surface = None
     if launch in REPLY_SURFACES:
@@ -198,7 +202,7 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     agent._voice_live_transcript = ((_surface_turn.get() or {}).get('voice_context') or '') if surface == 'voice-live' else ''
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
-    agent._voice_aside_pending = ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')
+    agent._voice_aside_pending = None if follow_up else ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')
     from agent.turn_surface_tools import mark_hud_turn
     mark_hud_turn(agent, surface == 'hud' or bool((_surface_turn.get() or {}).get('hud_origin')))  # before the note, which names what is direct
     agent._gateway_turn_context_notes = '\n\n'.join(

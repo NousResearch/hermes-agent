@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.turn_observer_lifecycle import turn_submission_facts
 from gateway.config import Platform
 
 from tests.gateway.test_surface_admission import _authority
@@ -74,6 +75,7 @@ class _RecordingAgent:
 
     def run_conversation(self, message, **kwargs):
         self.calls.append((message, kwargs))
+        self.submission = turn_submission_facts(self)
         return {"final_response": "ok", "messages": []}
 
 
@@ -104,7 +106,7 @@ def _gateway_runner():
     return runner
 
 
-def _run_turn(runner, admission_id="adm-1"):
+def _run_turn(runner, admission_id="adm-1", depth=0):
     from gateway.run_turn_runner import TurnRunner
     from gateway.session import SessionSource
     from gateway.turn_context import TurnContext
@@ -112,9 +114,18 @@ def _run_turn(runner, admission_id="adm-1"):
         source=SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u"),
         message="clean text", history=[], session_id="sid", session_key="key", user_config={},
         inbound_message_id=admission_id, AIAgent=_RecordingAgent, resolve_display_setting=lambda *_a: False,
-        _run_still_current=lambda: True, _hooks_ref=SimpleNamespace(loaded_hooks=False))
+        _run_still_current=lambda: True, _hooks_ref=SimpleNamespace(loaded_hooks=False), _interrupt_depth=depth)
     result = TurnRunner(runner, ctx).run_sync()
     return result, ctx.agent_holder[0]
+
+
+def test_plugins_do_not_read_a_follow_up_as_sent_through_its_admission_s_surface():
+    """A late /steer runs as its own turn inside the spoken turn's admission; its words were not spoken."""
+    from gateway.session_surface import surface_turn_scope
+    with surface_turn_scope({"surface": "voice-live", "voice_aside": {"spoken": True, "mode": "live"}}):
+        agents = [_run_turn(_gateway_runner(), depth=depth)[1] for depth in (0, 1)]
+    assert [agent.submission["submit_surface"] for agent in agents] == ["voice-live", None]
+    assert [agent._voice_aside_pending for agent in agents] == ["live", None]
 
 
 def test_the_turn_sends_api_text_persists_the_clean_text_and_runs_the_one_turn_model():

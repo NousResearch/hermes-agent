@@ -1,0 +1,22 @@
+name: epicac-memory
+repo: https://github.com/CharliePetch/hermes-epicac-memory
+sha: c4eb1ff98be5ca19790958a23ba692792c1e7b74
+title: "EPICAC Memory"
+description: "When built-in memory is full, counts how many of your recent chats each entry came up in and uses an exact solver (EPICAC) to pick the best set that fits. Suggests only; never edits memory. Disclosure — reads MEMORY.md, USER.md and this profile's past chats through the SDK; chats are counted locally and never sent. `hermes epicac-memory setup` downloads the solver (3.8 MB, JavaScript and WebAssembly) from one fixed commit of the author's own github.com/CharliePetch/epicac, checks every file's SHA-256, and runs it with your Node.js 20 or later."
+maintainer: CharliePetch
+tier: community
+category: memory
+requires_hermes: ">=1.1.3"
+version: "0.1.0"
+docs_url: https://github.com/CharliePetch/hermes-epicac-memory#readme
+readme: true
+platforms: []
+known_issues:
+  - "Run `hermes epicac-memory setup` once after installing; the tool stays hidden until then"
+  - "Tested on Linux only"
+capabilities:
+  provides_tools:
+    - rank_memory
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

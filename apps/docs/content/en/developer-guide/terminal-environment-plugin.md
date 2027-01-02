@@ -30,6 +30,7 @@ A registered backend automatically participates in every core surface:
 | System-prompt environment hints | `is_remote`, `env_description` |
 | Dangerous-command approval skipping | `skip_container_guards` |
 | Container path/cwd handling | `is_container` |
+| The gateway's file routes behind the Webapp and remote Desktop file pane, and a chat's folder picker (the gateway machine's files are served only when both are `False`; files Hermes saved there itself, such as generated images, always open) | `is_remote`, `is_container` |
 | Where commands start when `terminal.cwd` is unset or unusable | `default_cwd` |
 | Agent screen, `computer_use` and the browser following the terminal | `supports_streams` + the environment's `exec_prefix()` |
 | Synced cache-file path translation | `cache_path_base` |

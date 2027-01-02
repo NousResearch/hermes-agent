@@ -27,10 +27,10 @@ def _follow(target, live, key):
         target.pop(key, None)
 
 
-def refreshed_policy(policy, live, terminal, *, picked=(), mcp_only=False):
+def refreshed_policy(policy, live, terminal, *, picked=(), mcp_only=False, kept_out=False):
     """``(policy, secrets, replaced)``: *policy* with its config-derived fields from *live* (the profile's
     config) and *terminal* (its terminal scope), or only its MCP servers (*mcp_only*); explicit picks (launch
-    flags, the *picked* policy edits) stay. *secrets* are the refreshed sections' private values, *replaced*
+    flags, the *picked* policy edits) stay. *kept_out*: ``_kept_out``. *secrets* are the refreshed sections' private values, *replaced*
     the sections (``None``: terminal) whose stored private values they supersede. *policy* itself when
     nothing moved; a rotated private value alone (its redacted tree unchanged) moves it."""
     from gateway.session_policy import _extract_config_secrets, present_sections
@@ -41,7 +41,7 @@ def refreshed_policy(policy, live, terminal, *, picked=(), mcp_only=False):
         toolsets, terminal = policy.toolsets, json.loads(policy.terminal_json)
     else:
         toolsets = _settings(policy, config, live, picked)
-        terminal = _terminal(policy, terminal, picked)
+        terminal = _terminal(policy, terminal, picked, kept_out)
         _extract_config_secrets(terminal, secrets, (None,))
         replaced.add(None)
     toolsets = _mcp_servers(policy, config, live, toolsets, secrets, replaced)
@@ -85,12 +85,26 @@ def _settings(policy, config, live, picked):
     return toolsets
 
 
-def _terminal(policy, terminal, picked):
+def _kept_out(authority, policy, terminal):
+    """Whether the session's terminal was kept out of its folder (``prepare_workspace``: a plugin backend that
+    runs elsewhere) and stays out: until the refreshed *terminal* is a plugin that runs here. A built-in backend
+    counts as elsewhere: ``_terminal`` gives the folder to those that work in this host's folders anyway."""
+    from gateway.session_mutation_policy import host_folder_refusal
+    from terminal_backends.config import _BUILTIN_BACKENDS
+    if json.loads(policy.terminal_json).get('TERMINAL_CWD') == policy.cwd:
+        return False
+    return (str(terminal.get('TERMINAL_ENV') or 'local').strip().lower() in _BUILTIN_BACKENDS
+            or host_folder_refusal(authority, terminal) is not None)
+
+
+def _terminal(policy, terminal, picked, kept_out):
     from gateway.session_policy import terminal_uses_host_cwd
     terminal, request = dict(terminal), json.loads(policy.request_json)
     # The session's own folder, where it now is, under build_policy's rule; a committed Move to project is
-    # the user's pick on every backend (it rewrote the policy, never the launch request).
-    if request.get('cwd_explicit') is True or 'workspace' in picked or terminal_uses_host_cwd(terminal):
+    # the user's pick on every backend (it rewrote the policy, never the launch request), unless the
+    # terminal was kept out of it.
+    if terminal_uses_host_cwd(terminal) or (
+            not kept_out and (request.get('cwd_explicit') is True or 'workspace' in picked)):
         terminal['TERMINAL_CWD'] = policy.cwd
     return terminal
 
@@ -192,7 +206,8 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
         base = desktop_bot_chat(authority, session_id, follow_bot_chat(authority, session_id, old, live, picked))
     if adopt_only:
         return None if base is old else (stored, old, base, {}, set(), generation)
-    policy, secrets, replaced = refreshed_policy(base, live, terminal, picked=picked, mcp_only=mcp_only)
+    policy, secrets, replaced = refreshed_policy(base, live, terminal, picked=picked, mcp_only=mcp_only,
+                                                 kept_out=not mcp_only and _kept_out(authority, base, terminal))
     return None if policy is old else (stored, old, policy, secrets, replaced, generation)
 
 

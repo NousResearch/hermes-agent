@@ -263,3 +263,12 @@ def is_staged_upload(home: Path, target: Path) -> bool:
     except (OSError, RuntimeError):
         return False
     return target.parent == uploads and target.name.startswith(_STAGED_PREFIX) and target.is_file()
+
+
+def is_staged_export(home: Path, folder: Path) -> bool:
+    """Whether the resolved *folder* is directly in *home*'s uploads folder with the staged prefix: where a
+    report export of a staged upload puts its copies."""
+    try:
+        return folder.name.startswith(_STAGED_PREFIX) and folder.parent == (home / _UPLOADS_DIR).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False

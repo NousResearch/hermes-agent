@@ -494,10 +494,17 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def _move_workspace(self, client, session_id, cwd):
         """Main rebound a session opened from another folder to that folder; the owner's ``workspace``
-        mutation (Move to project) moves execution cwd and TERMINAL_CWD together, idle sessions only."""
+        mutation (Move to project) moves execution cwd and TERMINAL_CWD together, idle sessions only.
+        A chat whose terminal backend cannot work in a folder of the gateway's host stays where it is."""
+        from hermes_cli.gateway_client import GatewayRPCError
         payload = {'cwd': _translate_acp_cwd(cwd)}
         self._unacked.pop(session_id, None)
-        await self._mutations.apply(client, session_id, 'workspace', payload)
+        try:
+            await self._mutations.apply(client, session_id, 'workspace', payload)
+        except GatewayRPCError as exc:
+            if exc.data.get("field") != "terminal.backend":
+                raise
+            logger.info("ACP session %s keeps its folder: %s", session_id, exc.data.get("detail"))
         self._mutations.acknowledge(session_id, 'workspace', payload)
         return await client.rpc("session.info", session_id=session_id)
 

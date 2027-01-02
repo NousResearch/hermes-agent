@@ -191,7 +191,8 @@ def _move_workspace(task_id, path):
     """``desktop_project``'s move for a turn of ours: None when *task_id* is not one (another host's
     session), False when its chat is gone, True when the chat is already there, else ``"pending"``:
     the folder is committed at the end of the turn, as the user's Move to project, so the running
-    turn keeps its own. A folder that does not exist raises, so the tool reports why."""
+    turn keeps its own. A folder that does not exist, or that the chat's terminal cannot work in, raises, so the
+    tool reports why."""
     import os
     key = str(task_id or "")
     with _lock:
@@ -210,6 +211,8 @@ def _move_workspace(task_id, path):
     if not os.path.isdir(resolved):
         raise FileNotFoundError(f"folder does not exist: {resolved}")
     from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_policy import workspace_ready
+    from terminal_backends.plugin_host import folder_pick_refusal
     # The chat's current folder, as its last committed move published it.
     policy = local_adapter_map(authority)[Platform.LOCAL].policies.get(live.source.chat_id)
     if policy is not None and policy.source not in ("gui", "tui"):
@@ -217,6 +220,12 @@ def _move_workspace(task_id, path):
     if policy is not None and os.path.realpath(policy.cwd) == os.path.realpath(resolved):
         live.pending_workspace = None  # already there: an earlier call's pending move is taken back
         return True
+    if policy is not None and workspace_ready(policy):
+        # The commit at the end of the turn would refuse it (``prepare_workspace``): say so now. This turn
+        # runs in the chat's own profile scope, with its plugins loaded.
+        backend = str(json.loads(policy.terminal_json).get("TERMINAL_ENV") or "local").strip().lower()
+        if refusal := folder_pick_refusal(backend):
+            raise ValueError(refusal)
     live.pending_workspace = resolved
     return "pending"
 

@@ -170,7 +170,18 @@ def _profile_default_cwd(profile_home) -> str | None:
 
 def _workspace_cwd(profile_home, raw: str) -> str:
     """A picked workspace for a session bound to ``profile_home``: an ssh dir raw, else an existing host dir.
-    Raises ValueError when a host dir does not exist."""
+    Raises ValueError when a host dir does not exist, and for a plugin backend that runs where this host's
+    directories do not exist (or is not loaded): a host ``isdir`` cannot vouch for its working directory."""
+    from terminal_backends.config import _BUILTIN_BACKENDS
+    from terminal_backends.plugin_host import folder_pick_refusal
+    backend = _bound_terminal_backend(profile_home)
+    if backend not in _BUILTIN_BACKENDS:
+        # The profile's plugins load first (right after a restart none has), in that profile's own scope with
+        # its external secrets: a plugin whose ``register()`` misses one stays unloaded.
+        with _session_profile_runtime_scope({"profile_home": profile_home}, hydrate_secrets=True):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            refusal = folder_pick_refusal(backend)
+        if refusal:
+            raise ValueError(refusal)
     if _cwd_is_remote(profile_home):
         if _is_remote_cwd_shape(raw):
             return raw
@@ -1023,19 +1034,25 @@ def _persist_session_cwd_and_schedule_git_meta(session: dict, cwd: str, *, db=No
     return generation
 
 
-def _set_session_cwd(session: dict, cwd: str) -> str:
+def _set_session_cwd(session: dict, cwd: str, *, idle_only: bool = False) -> str:
+    """Move *session* to *cwd* and return the resolved folder. *idle_only*: ``""``, with nothing changed, when a turn
+    runs by the time the folder is checked (that can wait on plugins and secrets, off the RPC reader), and no turn
+    starts before the move is done: it ends the session's terminal, which a new turn would be using."""
     from hermes_constants import translate_cwd_for_wsl_backend
     cwd = translate_cwd_for_wsl_backend(str(cwd))
     resolved = _workspace_cwd(session.get("profile_home"), cwd)
-    # An explicit user choice: persisted as the workspace (not the launch-dir fallback), superseding a settle-adopted
-    # cwd — and PINNED, so the settle reconcile cannot drag it to another worktree the agent merely visited.
-    session.update(cwd=resolved, explicit_cwd=True, cwd_pinned=True, cwd_from_settle=False)
-    _register_session_cwd(session)
-    # The synchronous DB write claims ordering authority; git probes may publish only for that exact generation.
-    _persist_session_cwd_and_schedule_git_meta(session, resolved)
-    with contextlib.suppress(Exception):
-        from terminal_backends.lifecycle import cleanup_vm
-        cleanup_vm(session["session_key"])
+    with (session.get("history_lock") if idle_only else None) or contextlib.nullcontext():
+        if idle_only and session.get("running"):
+            return ""
+        # An explicit user choice: persisted as the workspace (not the launch-dir fallback), superseding a settle-adopted
+        # cwd — and PINNED, so the settle reconcile cannot drag it to another worktree the agent merely visited.
+        session.update(cwd=resolved, explicit_cwd=True, cwd_pinned=True, cwd_from_settle=False)
+        _register_session_cwd(session)
+        # The synchronous DB write claims ordering authority; git probes may publish only for that exact generation.
+        _persist_session_cwd_and_schedule_git_meta(session, resolved)
+        with contextlib.suppress(Exception):
+            from terminal_backends.lifecycle import cleanup_vm
+            cleanup_vm(session["session_key"])
     return resolved
 
 

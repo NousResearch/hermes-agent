@@ -208,6 +208,9 @@ def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: di
     """Bind values for ``_INSERT_MESSAGE_SQL`` from one message dict (*tool_calls* already parsed;
     *keep_reasoning* False NULLs every reasoning column). ``platform_message_id`` falls back to
     ``message_id`` (yuanbao's message-dict convention)."""
+    from agent.credential_values import message_for_storage
+
+    msg, tool_calls = message_for_storage(msg, tool_calls)
     _str_or_none = lambda v: _scrub_surrogates(v) if isinstance(v, str) else None
     _reasoning = lambda key: msg.get(key) if keep_reasoning else None
     encoded_content = _encode_content(msg.get("content"))
@@ -339,7 +342,7 @@ def append_message(
     message_uid: Optional[str] = None) -> int:
     """Append one message; returns the row id and bumps the session counters. ``platform_message_id``:
     the platform's own id. ``api_content``: byte-fidelity sidecar, the exact string sent to the API when
-    it differed from ``content``, stored as sent except lone surrogates. ``message_uid``: the id a caller
+    it differed from ``content``, except lone surrogates and registered file credentials. ``message_uid``: the id a caller
     that keeps the message as a live dict already stamped on it (``stamp_message_uid``); minted when
     absent, but then only the row carries it."""
     msg = dict(locals())  # every keyword above is a message-dict field of the same name

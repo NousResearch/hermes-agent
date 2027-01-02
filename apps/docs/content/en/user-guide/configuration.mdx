@@ -1153,6 +1153,58 @@ file_read_max_chars: 30000
 
 The agent also deduplicates file reads automatically — if the same file region is read twice and the file hasn't changed, a lightweight stub is returned instead of re-sending the content. This resets on context compression so the agent can re-read files after their content is summarized away.
 
+## Credential file redaction
+
+With `security.redact_secrets` enabled (the default), Hermes registers recognized credentials
+from the active profile's `.env`, `.op.env` and `auth.json` when it loads that profile. This
+also masks a value printed on its own, without its variable name. The files are not changed,
+and commands can still pass credentials through a shell pipe.
+
+Before a **local** terminal command runs, Hermes checks its working directory and, inside a
+Git worktree, parents up to that worktree's root. It looks for common dotenv names such as
+`.env`, `.env.local` and `.env.production`. Literal `cd` targets and explicit dotenv operands
+of common file readers are also checked when they can be resolved without executing the command.
+There is no startup search of projects or recursive scan. Remote/container paths and other
+Hermes profiles are not searched. Changed files are re-read; previous values remain scoped to
+the same terminal session's bounded, in-memory cache.
+
+`security.secret_file_patterns` defaults to `[]`. To include other **trusted, local** files,
+list absolute paths or `~/` paths to check at profile load, or `./` paths to check relative to
+the local working directories described above. Only the filename can contain a glob (`*`, `?`,
+`[abc]`). Use narrow patterns: these are additional files read into memory, not permissions for
+a model to read them. There is no parent traversal in `./` patterns, recursive `**` globbing or
+regular-expression mode.
+
+```yaml
+security:
+  secret_file_patterns:
+    - ~/.netrc
+    - ~/.pgpass
+    - ~/.git-credentials
+    - ~/.ssh/id_*
+    - ~/.aws/credentials
+    - ./secrets/*.json
+```
+
+Restart the relevant CLI or gateway after changing profile-load paths or rotating a credential
+in one of those files. Project paths are refreshed at the next local command.
+Disabling `security.redact_secrets` disables file registration, not the independent protections
+for vault and external secret-source values. Supported inputs include dotenv assignments,
+credential fields in JSON, simple INI/YAML entries, npm auth tokens, netrc passwords, pgpass,
+URL passwords and private-key armor. Public certificates and ordinary metadata are not secrets.
+Use regular UTF-8 files; symlink entries, binary or unreadable files and files over 1 MiB are
+skipped. A profile load examines at most 128 candidate files and 4 MiB of input. The project
+scan caps files at 256 KiB and limits traversal and total input. A managed worker that detects
+project credentials uses a scrubbed pipe or PTY for local background output instead of the
+restart-surviving raw log. That output does not survive replacement of the worker.
+
+This reduces accidental disclosure, not deliberate exfiltration. Values shorter than eight
+characters, transformed text, files opened dynamically by scripts and arbitrary fragments may
+not match. Short
+lowercase words and numbers match only as whole words. Output filtering is not a sandbox.
+Kanban rejects matching uploads and scratch copies rather than silently editing them; provide
+a separately redacted copy if you need to share one.
+
 ## Tool Output Truncation Limits
 
 Three related caps control how much raw output a tool can return before Hermes truncates it:

@@ -1674,7 +1674,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Answers inside these blocks are the proxy's sentinels, not internal hosts, so the guard
         # dials them instead of rejecting them as private. Empty = normal private-address verdict.
         "fake_ip_ranges": [],
-        "redact_secrets": True,
+        "redact_secrets": True, "secret_file_patterns": [],
         "redact_phone_numbers": True,  # false: E.164 numbers shown in replies/chat only, never other secrets
         # Ack for unattended model overrides on a vendor-trains-on-prompts tier (startup still warns).
         "allow_data_training_tiers_noninteractive": False,

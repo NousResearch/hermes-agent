@@ -39,17 +39,23 @@ def _scope() -> tuple[str, str]:
     return (_vault.vault_scope() if _READERS else ""), hermes_home_key()
 
 
-def _values(vault_home: str, home: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _values(vault_home: str, home: str, project: tuple[str, ...] = ()) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The (vault, secret-source) values registered for the profile, each longest first."""
     if not _READERS:
         return (), ()
-    return tuple(_vault.vault_values(vault_home)), tuple(_sources.secret_source_values(home))
+    sources = tuple(_sources.secret_source_values(home))
+    return tuple(_vault.vault_values(vault_home)), _sources.merge_project_values(sources, project) if project else sources
+
+
+def _project_values(home: str) -> tuple[str, ...]:
+    reader = getattr(_sources, "active_project_values", None)
+    return reader(home) if reader is not None else ()
 
 
 def _registered(vault_home: str, home: str) -> list[tuple[str, str]]:
     """Every value registered for the profile with its placeholder, longest first across both
     registries, so a value never shadows a longer one it is a prefix or substring of."""
-    return _pairs(*_values(vault_home, home))
+    return _pairs(*_values(vault_home, home, _project_values(home)))
 
 
 def _pairs(vault: Sequence[str], sources: Sequence[str]) -> list[tuple[str, str]]:
@@ -60,10 +66,10 @@ def _pairs(vault: Sequence[str], sources: Sequence[str]) -> list[tuple[str, str]
     return sorted(pairs, key=lambda pair: len(pair[0]), reverse=True)
 
 
-def _mask(text: str, pairs: list[tuple[str, str]]) -> str:
+def _mask(text: str, pairs: list[tuple[str, str]], left: str = "", right: str = "") -> str:
     for value, placeholder in pairs:
         if value in text:
-            text = text.replace(value, placeholder)
+            text = _sources.replace_exact(text, value, placeholder, left, right)
     return text
 
 
@@ -197,9 +203,15 @@ class ExactValueStreamScrubber:
     even one that straddles two chunks. The scope is bound at construction because chunks are fed
     from a drain thread, where the ambient home is the launch profile's."""
 
+    @property
+    def has_project_values(self) -> bool:
+        return bool(self._project)
+
     def __init__(self) -> None:
         self._vault_home, self._home = _scope()
+        self._project = _project_values(self._home)
         self._carry = ""
+        self._left = ""
         self._cached: _Plan | None = None
 
     def feed(self, text: str) -> str:
@@ -214,12 +226,19 @@ class ExactValueStreamScrubber:
         tail = raw[-plan.longest:]
         held = [value for first, values in plan.by_first.items() if first in tail for value in values]
         cut = _release_point(raw, held, present)
+        # A complete word at the end needs one more character to decide its right boundary.
+        for value in held:
+            if isinstance(value, _sources.FileWord) and raw.endswith(value) and cut > len(raw) - len(value):
+                cut = _masked_span_start(raw, present, len(raw) - len(value))
         self._carry = raw[cut:]
-        return _mask(raw[:cut], present)
+        output = _mask(raw[:cut], present, self._left, self._carry[:1])
+        if cut:
+            self._left = raw[cut - 1]
+        return output
 
     def _plan(self) -> _Plan:
         """The gates for the values registered now, rebuilt only when they change."""
-        registered = _values(self._vault_home, self._home)
+        registered = _values(self._vault_home, self._home, self._project)
         if self._cached is None or self._cached.registered != registered:
             self._cached = _Plan.build(registered)
         return self._cached
@@ -227,7 +246,8 @@ class ExactValueStreamScrubber:
     def flush(self) -> str:
         """Everything still held back, scrubbed: the stream has ended (or is rendered now)."""
         carry, self._carry = self._carry, ""
-        return _scrub(carry, self._vault_home, self._home) if carry else ""
+        left, self._left = self._left, ""
+        return _mask(carry, _pairs(*_values(self._vault_home, self._home, self._project)), left) if carry else ""
 
     def held_back(self) -> str:
         """The partial value prefix still held back, without releasing it."""

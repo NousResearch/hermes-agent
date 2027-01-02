@@ -473,6 +473,7 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     def create(name, flags):
         return os.open(name, flags, mode)
 
+    content = redact_exact_values(content)
     data = content.encode("utf-8", errors="replace")
     created = False
     try:

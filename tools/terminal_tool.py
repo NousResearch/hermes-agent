@@ -55,6 +55,7 @@ from terminal_backends.config import (
     translate_mounted_host_path,
 )
 from terminal_backends.docker_mount_guard import is_within_host_dir
+from terminal_backends.project_credentials import execute_with_project_credentials, release_project_credentials
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
     _record_unavailable_reason, bound_env_type, is_retired_env, task_env_type, terminal_backend_unavailable_reason,
@@ -335,7 +336,7 @@ def get_session_cwd(session_key: Optional[str]) -> Optional[str]:
 
 
 def clear_session_cwd(session_key: str) -> None:
-    """Drop a session's cwd record (session teardown)."""
+    release_project_credentials(session_key)
     with _session_cwd_lock:
         _session_cwd.pop(_qualify_task_key(session_key), None)
 
@@ -1584,13 +1585,10 @@ def _run_foreground(
                 mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                 env=env,
             )
-            # bounded_capture: model-facing output keeps a head/tail window
-            # while streaming so a verbose command can't OOM the gateway;
-            # internal env.execute() consumers stay unbounded.
             # Only the session's inherited cwd may fall back (the result tells the model); a
             # ``workdir`` the model named is refused, or a typo would run ``rm -f ./*`` a level up.
-            result = env.execute(
-                command, timeout=effective_timeout, cwd=command_cwd, bounded_capture=True,
+            result = execute_with_project_credentials(
+                env, env_type if metered else "", cwd_key, task_id or "", command, timeout=effective_timeout, cwd=command_cwd, bounded_capture=True,
                 allow_cwd_fallback=not workdir,
                 **_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
                                 task_id=task_id, session_key=session_key),

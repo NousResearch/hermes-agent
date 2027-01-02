@@ -11,6 +11,7 @@ import sys
 from functools import partial
 from typing import Any, List, Optional
 
+from terminal_backends.project_credentials import project_credentials
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -216,12 +217,14 @@ def spawn_background_process(
         env=env,
     )
     try:
-        proc_session = _spawn(
-            process_registry, env=env, env_type=env_type, command=command, cwd=effective_cwd,
-            effective_task_id=effective_task_id, task_id=task_id, session_key=session_key,
-            effective_pty=effective_pty, persist_on_release=persist_on_release,
-            allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
-        )
+        with project_credentials(env, env_type, effective_cwd, command, cwd_key or session_key, task_id or "",
+                                 fallback=not workdir):
+            proc_session = _spawn(
+                process_registry, env=env, env_type=env_type, command=command, cwd=effective_cwd,
+                effective_task_id=effective_task_id, task_id=task_id, session_key=session_key,
+                effective_pty=effective_pty, persist_on_release=persist_on_release,
+                allow_cwd_fallback=not workdir,  # named workdirs are refused, never swapped for a parent
+            )
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
         if persist_on_release:

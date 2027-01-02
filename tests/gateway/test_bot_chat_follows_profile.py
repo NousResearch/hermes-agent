@@ -776,3 +776,66 @@ async def test_a_deferred_model_pick_that_was_refused_is_no_pick_when_an_open_ad
         release.set()
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.parametrize('bad_json', ['{bad', '', '[]', 'null', '"str"', None])
+def test_follow_bot_chat_returns_policy_unchanged_on_corrupt_frozen_json(home, bad_json, caplog):
+    """Regression for #181730: a corrupt or non-object frozen ``request_json`` or ``config_json``
+    must not leak ``JSONDecodeError`` out of ``follow_bot_chat`` (or ``LocalSessionPolicy.follows_profile``)."""
+    import logging
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from gateway.session_local_migration import desktop_bot_chat, follow_bot_chat, trial_chat
+    from gateway.session_policy import FOLLOW_ADOPTED, LocalSessionPolicy
+
+    _profile(home, 'old-model', 1, 'old-key')
+    store, _runner, authority, _owner_conn = _owner(home)
+    try:
+        sid = 'bot-corrupt'
+        seed_session(store.persistence, sid, 'gui', title='Bot Chat', model='old-model')
+        live = {'model': {'default': 'new-model', 'provider': 'custom', 'base_url': 'http://127.0.0.1:2/v1'}}
+        base = LocalSessionPolicy(
+            source='gui', platform='local', cwd=str(home), model='old-model',
+            toolsets=(), config_json='{}', terminal_json='{}', request_json='{}',
+        )
+
+        # Control: valid frozen Bot Chat policy adopts FOLLOW_ADOPTED.
+        adopted = follow_bot_chat(authority, sid, base, live)
+        assert adopted is not base
+        assert json.loads(adopted.config_json).get(FOLLOW_ADOPTED) is True
+
+        # Corrupt request_json on both SimpleNamespace and real LocalSessionPolicy.
+        with caplog.at_level(logging.WARNING, logger='gateway.session_local_migration'):
+            ns_req = SimpleNamespace(follows_profile=False, ignore_user_config=False,
+                                     request_json=bad_json, config_json='{}')
+            assert follow_bot_chat(authority, sid, ns_req, live) is ns_req
+
+            pol_req = replace(base, request_json=bad_json)
+            assert pol_req.follows_profile is False
+            assert pol_req.follows_mcp is False
+            assert follow_bot_chat(authority, sid, pol_req, live) is pol_req
+
+            # Corrupt config_json (valid request_json reaches the config_json parse).
+            ns_cfg = SimpleNamespace(follows_profile=False, ignore_user_config=False,
+                                     request_json='{}', config_json=bad_json)
+            assert follow_bot_chat(authority, sid, ns_cfg, live) is ns_cfg
+
+            pol_cfg = replace(base, config_json=bad_json)
+            assert pol_cfg.follows_profile is False
+            assert follow_bot_chat(authority, sid, pol_cfg, live) is pol_cfg
+
+            # Sibling readers in session_local_migration handle corrupt JSON conservatively too.
+            ns_trial_cfg = SimpleNamespace(follows_profile=True, config_json=bad_json, request_json='{}')
+            assert trial_chat(authority, sid, ns_trial_cfg) is False
+            ns_trial_req = SimpleNamespace(follows_profile=True, config_json=json.dumps({FOLLOW_ADOPTED: True}),
+                                           request_json=bad_json)
+            assert trial_chat(authority, sid, ns_trial_req) is False
+
+            cli_req = replace(base, source='cli', platform='cli', request_json=bad_json)
+            assert desktop_bot_chat(authority, sid, cli_req) is cli_req
+            cli_cfg = replace(base, source='cli', platform='cli', config_json=bad_json)
+            assert desktop_bot_chat(authority, sid, cli_cfg) is cli_cfg
+
+        assert caplog.records
+    finally:
+        store.close_all_db_handles()

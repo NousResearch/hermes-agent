@@ -310,20 +310,35 @@ class LocalSessionPolicy:
             config['model']['api_key'] = value
         return config, model
 
+    @staticmethod
+    def _json_object(raw):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
     @cached_property
     def follows_profile(self):
         # Read ~8-10 times a turn on the event loop, and a frozen policy's config is a whole profile:
         # parse once per (immutable) policy; ``replace()`` builds a fresh instance with its own cache.
         # Explicit config bypass wins even for a restored RPC request that also asked to follow.
-        return not self.ignore_user_config and (json.loads(self.request_json).get('follow_profile_config') is True
-                                                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
+        if self.ignore_user_config:
+            return False
+        request = self._json_object(self.request_json)
+        config = self._json_object(self.config_json)
+        if request is None or config is None:
+            return False
+        return request.get('follow_profile_config') is True or config.get(FOLLOW_ADOPTED) is True
 
     @cached_property
     def follows_mcp(self):
         """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
         a following local-surface session without editor MCP servers or an explicit toolset pick."""
-        return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
-                and 'toolsets' not in json.loads(self.request_json))
+        if not self.follows_profile or self.source not in SURFACES or self.editor_mcp_json is not None:
+            return False
+        request = self._json_object(self.request_json)
+        return request is not None and 'toolsets' not in request
 
     @property
     def followed_sections(self):

@@ -1,0 +1,138 @@
+name: remnic
+title: Remnic
+repo: https://github.com/joshuaswarren/remnic
+sha: b341cfdfcb6c1101019d9da8e77217b6f8f04273
+subdir: packages/plugin-hermes/catalog
+version: "1.0.10"
+description: >-
+  Recalls memories before a reply and saves conversation turns to a local Remnic daemon.
+  Sends queries, message history and tool arguments to 127.0.0.1:4318 using the active
+  profile's REMNIC_TOKEN. Requires a running daemon.
+maintainer: joshuaswarren
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/joshuaswarren/remnic/blob/b341cfdfcb6c1101019d9da8e77217b6f8f04273/packages/plugin-hermes/catalog/README.md
+capabilities:
+  provides_tools:
+    - engram_briefing
+    - engram_compounding_promote_candidate
+    - engram_compounding_weekly_synthesize
+    - engram_compression_guidelines_activate
+    - engram_compression_guidelines_optimize
+    - engram_context_checkpoint
+    - engram_continuity_audit_generate
+    - engram_continuity_incident_close
+    - engram_continuity_incident_list
+    - engram_continuity_incident_open
+    - engram_continuity_loop_add_or_update
+    - engram_continuity_loop_review
+    - engram_contradiction_scan_run
+    - engram_conversation_index_update
+    - engram_day_summary
+    - engram_entity_get
+    - engram_identity_anchor_get
+    - engram_identity_anchor_update
+    - engram_lcm_search
+    - engram_memory_action_apply
+    - engram_memory_capture
+    - engram_memory_entities
+    - engram_memory_feedback_last_recall
+    - engram_memory_get
+    - engram_memory_governance_run
+    - engram_memory_graph_explain
+    - engram_memory_identity
+    - engram_memory_intent_debug
+    - engram_memory_last_recall
+    - engram_memory_outcome
+    - engram_memory_profile
+    - engram_memory_promote
+    - engram_memory_qmd_debug
+    - engram_memory_questions
+    - engram_memory_store
+    - engram_memory_summarize_hourly
+    - engram_memory_timeline
+    - engram_procedural_stats
+    - engram_procedure_mining_run
+    - engram_profiling_report
+    - engram_recall
+    - engram_recall_explain
+    - engram_recall_tier_explain
+    - engram_recall_xray
+    - engram_review_list
+    - engram_review_queue_list
+    - engram_review_resolve
+    - engram_search
+    - engram_set_coding_context
+    - engram_shared_context_cross_signals_run
+    - engram_shared_context_curate_daily
+    - engram_shared_context_write_output
+    - engram_shared_feedback_record
+    - engram_shared_priorities_append
+    - engram_store
+    - engram_suggestion_submit
+    - engram_work_board
+    - engram_work_project
+    - engram_work_task
+    - remnic_briefing
+    - remnic_compounding_promote_candidate
+    - remnic_compounding_weekly_synthesize
+    - remnic_compression_guidelines_activate
+    - remnic_compression_guidelines_optimize
+    - remnic_context_checkpoint
+    - remnic_continuity_audit_generate
+    - remnic_continuity_incident_close
+    - remnic_continuity_incident_list
+    - remnic_continuity_incident_open
+    - remnic_continuity_loop_add_or_update
+    - remnic_continuity_loop_review
+    - remnic_contradiction_scan_run
+    - remnic_conversation_index_update
+    - remnic_day_summary
+    - remnic_entity_get
+    - remnic_identity_anchor_get
+    - remnic_identity_anchor_update
+    - remnic_lcm_search
+    - remnic_memory_action_apply
+    - remnic_memory_capture
+    - remnic_memory_entities
+    - remnic_memory_feedback_last_recall
+    - remnic_memory_get
+    - remnic_memory_governance_run
+    - remnic_memory_graph_explain
+    - remnic_memory_identity
+    - remnic_memory_intent_debug
+    - remnic_memory_last_recall
+    - remnic_memory_outcome
+    - remnic_memory_profile
+    - remnic_memory_promote
+    - remnic_memory_qmd_debug
+    - remnic_memory_questions
+    - remnic_memory_store
+    - remnic_memory_summarize_hourly
+    - remnic_memory_timeline
+    - remnic_procedural_stats
+    - remnic_procedure_mining_run
+    - remnic_profiling_report
+    - remnic_recall
+    - remnic_recall_explain
+    - remnic_recall_tier_explain
+    - remnic_recall_xray
+    - remnic_review_list
+    - remnic_review_queue_list
+    - remnic_review_resolve
+    - remnic_search
+    - remnic_set_coding_context
+    - remnic_shared_context_cross_signals_run
+    - remnic_shared_context_curate_daily
+    - remnic_shared_context_write_output
+    - remnic_shared_feedback_record
+    - remnic_shared_priorities_append
+    - remnic_store
+    - remnic_suggestion_submit
+    - remnic_work_board
+    - remnic_work_project
+    - remnic_work_task
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [REMNIC_TOKEN]

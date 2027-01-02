@@ -1,0 +1,70 @@
+name: identyclaw-webhooks
+title: IdentyClaw Webhooks + Passport A2A
+repo: https://github.com/discernible-io/hermes-identyclaw
+sha: b49dfc95cd3c20be7a5643f4c7f4819e24dc548e
+subdir: packages/webhooks
+version: "0.3.14"
+description: >-
+  Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
+  /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside
+  bundled platforms/a2a (platform identyclaw_a2a; tools identyclaw_a2a_*; no
+  tools.override). Authn-open ingress for any validating Passport JWT;
+  authz-tiered via A2A_PEER_TIERS (stranger|acquaintance|trusted;
+  A2A_TRUSTED_PEERS deprecated→trusted): strangers get discovery +
+  peer-scoped tasks/get|list only — agent turns (message/send) are
+  trusted-only, owner opt-in (a Passport verifies identity, not the owner's
+  permission to run tools); A2A_ALLOWED_USERS honoured as an additional
+  allowlist; cancel/push-config/subscribe stay trusted-only. Outbound
+  identyclaw_a2a_call retries once on read timeout (same A2A messageId) and on
+  HTTP 401 (clear JWT cache → remint → same messageId); peer timeout remains
+  config-bound (default 120s). Requires identyclaw-auth (>=0.4.29) with sidecar
+  on :9910 (bearer token). Since rodit-auth-be
+  11.0.0 the login nonce is compulsory: both peers of a Passport
+  login need an 11.0.0+ sidecar (GET /api/login/timestamp issues a single-use
+  nonce; no-nonce logins are rejected 400 LOGIN_NONCE_REQUIRED). Disclosure — opens a local HTTP listener for /hooks/*
+  (default 127.0.0.1:9911; prefer profile config.extra host/port over env);
+  verifies inbound signatures via the localhost auth sidecar (address and
+  token captured once at adapter create/connect while the profile is active;
+  secret_scope then token file; redirects refused; non-loopback IDENTYCLAW_AUTH_HOST needs
+  opt-in); A2A task handlers receive the caller identity so peers can find
+  their own tasks; outbound send_rodit_webhook posts signed payloads only to https
+  public hosts with hook_path hooks/wake|hooks/agent; inbound user_id is the
+  verified signer. IDENTYCLAW_HOOKS_ALLOWED_USERS is the gateway allowlist
+  (NEAR account hex, or *); IDENTYCLAW_HOOKS_ALLOW_ALL_USERS=true admits every
+  sidecar-verified signer, matching A2A_ALLOW_ALL_USERS. Unset allowlist and
+  unset allow-all default-deny inbound hooks after the adapter answers HTTP 200.
+  Sender delivered reports are round-trip-OK only. Treat /hooks/agent
+  and inbound A2A as untrusted peer content. A2A listener default bind is
+  loopback (:9900) unless A2A_HOST opts in; Passport mint is human checkout at
+  purchase.identyclaw.com (this plugin does not openly issue Passports);
+  stranger-tier inbound requests never start agent turns (discovery +
+  peer-scoped reads only); ERR_UNTRUSTED_PEER refusals log the peer identity
+  and method; the Agent Card publishes extensions.identyclaw.passport_token_id
+  from the sidecar own_passport; trusted peers' turns run under Hermes
+  tool/approval policy; mint only for peers under a2a_agents
+  (raw URLs refused; each entry must be a nested object with a url field);
+  no telemetry. Monorepo discernible-io/hermes-identyclaw
+  subdir packages/webhooks (A2A vendored under packages/webhooks/a2a). Do not
+  also install a separate identyclaw-a2a catalog entry.
+maintainer: discernible-io
+tier: community
+category: platform
+docs_url: https://github.com/discernible-io/hermes-identyclaw/tree/main/packages/webhooks
+readme: true
+platforms: []
+known_issues:
+  - Requires identyclaw-auth installed/enabled and a healthy auth sidecar before signed /hooks/* or Passport A2A work.
+  - Unset IDENTYCLAW_HOOKS_ALLOWED_USERS default-denies verified inbound hooks unless IDENTYCLAW_HOOKS_ALLOW_ALL_USERS=true (or GATEWAY_ALLOW_ALL_USERS). Set the signer allowlist, *, or the allow-all flag, then restart the gateway.
+  - Hooks bind defaults to loopback; use 0.0.0.0 only behind your own reverse proxy on a trusted network.
+  - Legacy standalone identyclaw-a2a installs should be disabled — A2A now registers from this plugin.
+capabilities:
+  provides_tools:
+    - send_rodit_webhook
+    - identyclaw_a2a_discover
+    - identyclaw_a2a_call
+    - identyclaw_a2a_list
+    - identyclaw_a2a_history
+    - identyclaw_a2a_orchestrate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,36 @@
+name: ai-visibility-desk
+version: "1.0.0"
+description: "See whether AI assistants name your business, and what to fix first."
+maintainer: 33hodl
+tier: community
+repo: "https://github.com/33hodl/hermes-catalog-agents"
+subdir: agents/ai-visibility-desk
+sha: "b5f471e480d5722d3858616cd15713716bbd3448"
+requires_hermes: ">=1.1.3"
+title: AI Visibility Desk
+category: marketing
+tags: [ai-search, aeo, geo, ai-visibility, citations, robots-txt, llms-txt, content]
+toolsets: [web, file, memory, session_search, skills, cronjob, clarify]
+job: "I check whether AI answer engines can find, cite and name your site, then list the fixes worth making."
+not_my_job: "I don't promise rankings, buy placements, or change your live site without your approval."
+instructions: "Share your domain and what you sell. I'll sample real buyer questions with your configured web search, check what AI crawlers can read, and give you a ranked fix list. Your own model and web search are the only costs; no paid APIs or keys are needed. The weekly routine uses the same model and search, only once you turn the routine on."
+starters:
+  - label: "Audit my site"
+    prompt: "Audit my site for AI answer visibility. Ask for my domain and what I sell, then show me the first finding in this chat."
+  - label: "Can AI read my site?"
+    prompt: "Check whether the main AI crawlers are allowed to read a site I name, and whether its main content is visible without JavaScript."
+  - label: "What should I fix?"
+    prompt: "Give me the smallest content changes that would make my pages more likely to be quoted in AI answers. Ask for my domain first."
+playbooks:
+  - name: visibility-audit
+    title: "Audit AI visibility"
+    description: "Sample buyer questions, check crawler access, judge citability and rank the fixes."
+  - name: answer-ready-fixes
+    title: "Write the fixes"
+    description: "Answer-first pages, llms.txt, comparisons and corrections that get quoted."
+routines:
+  - id: weekly-visibility-check
+    description: "A weekly check for crawler blocks, lost citations and new third-party mentions."
+    name: Weekly visibility check
+    schedule: "0 9 * * 1"
+    deliver: inbox

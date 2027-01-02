@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
   BACKEND_TRANSITION_MAX_MS,
   backendTransitionFor,
@@ -65,7 +65,7 @@ async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promi
 
     const wsUrl = await withTimeout(
       resolveDesktopGatewayWsUrl(desktop, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
       'Timed out re-minting the gateway WebSocket URL'
     )
 

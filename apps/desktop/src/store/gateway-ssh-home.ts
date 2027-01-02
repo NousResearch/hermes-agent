@@ -15,6 +15,7 @@ const HOME_METHODS = new Set([
   'bot_relay.outbox.drain',
   'bot_relay.reply',
   'bot_relay.roster.sync',
+  'inbox.list',
   'profiles.list',
   'projects.list',
   'projects.project_sessions',

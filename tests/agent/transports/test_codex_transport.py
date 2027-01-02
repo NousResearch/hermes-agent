@@ -1082,12 +1082,13 @@ class TestCodexBuildKwargs:
     # see test_xai_reasoning_effort_passed for the rationale.
 
     def test_xai_grok_4_20_0309_variants_omit_reasoning_effort(self, transport):
-        """grok-4.20-0309-(non-)reasoning reject the effort dial.
+        """grok-4.20-0309-(non-)reasoning and non-reasoning variants reject the effort dial.
 
         Counterintuitively, only grok-4.20-multi-agent-0309 accepts it.
         """
         messages = [{"role": "user", "content": "Hi"}]
-        for model in ("grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning"):
+        for model in ("grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning",
+                      "grok-4.9-non-reasoning", "grok-5-fast-non-reasoning-latest"):
             kw = transport.build_kwargs(
                 model=model, messages=messages, tools=[],
                 is_xai_responses=True,
@@ -1652,19 +1653,29 @@ class TestCodexTransportXaiReasoningEffort:
 
         assert kw["reasoning"]["effort"] == "xhigh"
 
+    @pytest.mark.parametrize("model,ceiling", [
+        ("x-ai/grok-4.6-latest", "xhigh"), ("x-ai/grok-4.7-latest", "xhigh"), ("grok-5-beta", "max")])
     @pytest.mark.parametrize("effort", ["max", "ultra"])
-    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, effort):
+    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, model, ceiling, effort):
         """Hermes ladder aliases mean "this model's ceiling" — on grok-4.6
-        that is xhigh, not one rung below it (#87279)."""
+        that is xhigh, on grok-5 max, not one rung below it (#87279)."""
         kw = transport.build_kwargs(
-            model="x-ai/grok-4.6-latest",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
             reasoning_config={"effort": effort},
         )
 
-        assert kw["reasoning"]["effort"] == "xhigh"
+        assert kw["reasoning"]["effort"] == ceiling
+
+    @pytest.mark.parametrize("model", ["grok-4.7", "grok-4.9", "grok-5", "x-ai/grok-5.1-latest"])
+    def test_newer_grok_sends_only_a_chosen_effort(self, transport, model):
+        """Unset effort keeps the model's own default; a chosen medium is still sent (#121796)."""
+        request = dict(model=model, messages=[{"role": "user", "content": "hi"}], tools=[], is_xai_responses=True)
+        assert "reasoning" not in transport.build_kwargs(**request, reasoning_config=None)
+        kw = transport.build_kwargs(**request, reasoning_config={"enabled": True, "effort": "medium"})
+        assert kw.get("reasoning") == {"effort": "medium"}
 
     @pytest.mark.parametrize("effort", ["max", "ultra"])
     def test_older_grok_clamps_aliases_to_high(self, transport, effort):
@@ -1708,20 +1719,23 @@ class TestCodexTransportXaiServiceTierStrip:
         from agent.transports.codex import ResponsesApiTransport
         return ResponsesApiTransport()
 
-    def test_xai_strips_service_tier_from_request_overrides(self, transport):
+    @pytest.mark.parametrize("model,wire_effort", [("grok-4.3", "high"), ("grok-4.7", "xhigh"), ("grok-5", "xhigh")])
+    def test_xai_strips_service_tier_from_request_overrides(self, transport, model, wire_effort):
         """Headline #28490 case: service_tier=priority leaks through
         request_overrides, must not reach the xAI request body."""
         kw = transport.build_kwargs(
-            model="grok-4.3",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
+            reasoning_config={"effort": "xhigh"},
             request_overrides={"service_tier": "priority"},
         )
         assert "service_tier" not in kw, (
             f"service_tier must be stripped on xAI requests, "
             f"got {kw.get('service_tier')!r}"
         )
+        assert kw.get("reasoning") == {"effort": wire_effort}
 
     def test_grok_46_preserves_priority_service_tier(self, transport):
         kw = transport.build_kwargs(

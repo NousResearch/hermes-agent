@@ -36,8 +36,9 @@ import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers import market_setup
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
@@ -52,12 +53,12 @@ from hermes_cli.web_server_sessions import (
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
 from persistence.conversation.sessions import SessionQuery, SessionWindow
-from persistence_assembly import profile_scope, storage_health, store_location
+from persistence_assembly import open_persistence_reader, profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
-    ProfileCreate, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
+    ProfileCreate, ProfileCatalogInstall, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
     ProfileSoulUpdate, ProfileDescriptionUpdate, ProfileModelUpdate, ProfileDescribeAuto,
-    SessionPrScanBody)
+    SessionLocateBody, SessionPrScanBody)
 from hermes_cli.web_server_profiles import _hermes_home_scope
 from hermes_cli.profile_provision import write_profile_model as _write_profile_model
 
@@ -717,7 +718,7 @@ def _profiles_sessions_payload(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str = "", active_before: float | None = None, max_messages: int | None = None,
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
 
@@ -740,6 +741,8 @@ def _profiles_sessions_payload(
                                 active_before=active_before, max_messages=max_messages,
                                 exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
+    hide_runs = not (source_filter or sources_filter or include_internal or archived == "only" or row_filter.search)
+
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
     errors: list[dict[str, str]] = []
@@ -761,7 +764,7 @@ def _profiles_sessions_payload(
                     f"sess:{db_path}", (managed_fp, profile_fp), limit, offset, min_messages,
                     archived, order, source or "", sources or "", exclude_sources or "",
                     bool(full), active_before, max_messages, bool(exclude_pinned), row_filter.owner,
-                    include_sub, tuple(excl_sub) if excl_sub else (),
+                    include_sub, tuple(excl_sub) if excl_sub else (), hide_runs,
                 )
                 cached_profile = _sidebar_profile_cache_get(cache_key)
                 if cached_profile is not None:
@@ -776,7 +779,10 @@ def _profiles_sessions_payload(
                 else subagent_listing_scope(
                     home, source=source_filter, sources=sources_filter,
                     exclude_sources=exclude_sources_filter))
-            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            if hide_runs:
+                exclude = hide_internal_sources(exclude, chosen=bool(exclude_sources_filter))
+            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
+                      "exclude_oneshot_runs": hide_runs}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",
@@ -824,12 +830,14 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
     projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
     ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+
+    One-shot, kanban and tool runs are left out as in ``/api/sessions``; a ``search`` finds them too.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -842,7 +850,7 @@ def get_profiles_sessions(
         limit=limit, offset=offset, min_messages=min_messages, archived=archived, order=order,
         profile=profile, source=source, sources=sources, exclude_sources=exclude_sources,
         full=full, search=_fold_case((search or "").strip()), active_before=active_before,
-        max_messages=max_messages, exclude_pinned=exclude_pinned,
+        max_messages=max_messages, exclude_pinned=exclude_pinned, include_internal=include_internal,
     )
     if request is None:
         return _profiles_sessions_payload(**kwargs)
@@ -1093,6 +1101,11 @@ def _merge_profile_tree(
         if existing.get("isAuto") and not project.get("isAuto"):
             existing, project = project, existing
             merged[key] = existing
+        # Archived in one profile only: the folder is still in use in the other.
+        if not project.get("inArchivedProject"):
+            existing.pop("inArchivedProject", None)
+        if linked := {*(existing.get("linkedCwds") or []), *(project.get("linkedCwds") or [])}:
+            existing["linkedCwds"] = sorted(linked)
 
         repos: dict[str, dict[str, Any]] = {r["id"]: r for r in existing.get("repos") or []}
         _merge_by_id(repos, project.get("repos") or [], "groups")
@@ -1216,6 +1229,67 @@ def post_profiles_sessions_pull_requests(body: SessionPrScanBody, profile: Optio
     return {"pull_requests": found, "scanned": wanted}
 
 
+def _agents_locate_cannot_read(read: set[str]) -> list[dict[str, str]]:
+    """The agents ``_profile_targets`` leaves out whose chats may still exist: one a plugin runs elsewhere
+    and one whose delete did not finish. Asking either by id is refused too, never "not found"."""
+    from hermes_cli import profiles as profiles_mod
+    from hermes_cli.profiles_remove import unfinished_deletes
+    try:
+        names = [name for name, _home in profiles_mod.profiles_to_serve(
+            multiplex=True, include_standalone=True, include_parked=True, include_run_elsewhere=True)]
+        names += [name for name, _home in unfinished_deletes()]
+    except Exception:  # health: allow BLE001 -- an unlisted agent proves nothing missing, whatever broke
+        _log.exception("POST /api/profiles/sessions/locate: profile enumeration failed")
+        return [{"profile": "all", "error": "Could not list the profiles."}]
+    left_out = [name for name in dict.fromkeys(names) if name not in read]
+    return [{"profile": name, "error": "This profile is not served here."}
+            for name in scope_to_launch_profile(left_out)]
+
+
+def _locate_sessions(wanted: list[str]) -> dict[str, Any]:
+    found: dict[str, list[str]] = {}
+    agents: list[str] = []
+    errors: list[dict[str, str]] = []
+
+    for name, home in _profile_targets("POST /api/profiles/sessions/locate"):
+        try:
+            db_path = _profile_state_db(home)
+            if db_path is None or not db_path.stat().st_size:
+                raise FileNotFoundError("the session store is not initialized")
+            # Not ``_read_profile_db``: its opener may add columns to a store that lags this version.
+            with open_persistence_reader(db_path, check_drift=True) as store:
+                held = [sid for sid in wanted if store.sessions.resolve_id(sid)]
+        except Exception as exc:  # health: allow BLE001 -- one unread store is that agent's error, never the others'
+            _warn_profile_read_error(name, exc)
+            errors.append({"profile": name, "error": "Could not read the session store."})
+            continue
+        agents.append(name)
+        for sid in held:
+            found.setdefault(sid, []).append(name)
+
+    errors += _agents_locate_cannot_read({*agents, *(err["profile"] for err in errors)})
+    return {"found": found, "missing": [] if errors else [sid for sid in wanted if sid not in found],
+            "agents": agents, "errors": errors}
+
+
+@sessions_router.post("/api/profiles/sessions/locate")
+async def post_profiles_sessions_locate(body: SessionLocateBody):
+    """Which agents hold each of these chats, answered as ``GET /api/sessions/{id}?profile=`` would for every
+    agent. ``agents`` are the ones whose store was read. ``missing`` is empty while any agent is in
+    ``errors``: a chat is only proven gone by every store. Asking creates, migrates and repairs nothing.
+    With ``rows``, also what that read answers for each holder; one that fails is left out."""
+    answer = await run_in_threadpool(_locate_sessions, list(dict.fromkeys(body.ids)))
+    if body.rows:
+        from hermes_cli.web_routers.sessions import get_session_detail
+        rows: dict[str, dict[str, Any]] = {}
+        for sid, holders in answer["found"].items():
+            for name in holders:
+                with contextlib.suppress(HTTPException):  # deleted since: the caller asks that agent by id
+                    rows.setdefault(sid, {})[name] = await get_session_detail(sid, profile=name)
+        answer["rows"] = rows
+    return answer
+
+
 @functools.partial(coalesced_read, thread_runner=lambda func: run_in_threadpool(func))
 def _read_profiles():
     from hermes_cli import profiles as profiles_mod
@@ -1234,6 +1308,7 @@ def _read_profiles():
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)
     return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
+            "locate_sessions": True,  # a client asks ``sessions/locate`` only of a gateway that says so
             "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
 
 
@@ -1301,6 +1376,39 @@ async def create_profile_endpoint(body: ProfileCreate):
             "model_error": result.model_error, "mcp_written": result.mcp_written,
             "skills_disabled": result.skills_disabled, "hub_installs": hub_installs,
             "soul_set": body.soul is not None, "warnings": result.warnings}
+
+
+router.include_router(market_setup.router)
+
+
+@router.get("/api/profiles/catalog")
+def list_catalog_profiles(request: Request, include_entries: bool = True):
+    from hermes_cli.agent_catalog import catalog_entries_payload
+    from hermes_cli.marketplace.install import installed_agents, offered_model_key
+
+    market_setup.validate_query(request, "include_entries")
+    installed = installed_agents(live=include_entries)
+    if not include_entries:
+        return {"installed": installed}
+    return {"installed": installed, "entries": catalog_entries_payload(), "model_key": offered_model_key()}
+
+
+@router.post("/api/profiles/catalog")
+def install_catalog_profile(body: ProfileCatalogInstall, request: Request):
+    from hermes_cli.marketplace.install import install_agent
+    from hermes_cli.profiles import normalize_profile_name
+
+    market_setup.validate_query(request)
+    with market_setup.market_errors():
+        name = normalize_profile_name(body.name)
+        if name == "default":
+            raise HTTPException(400, detail="Choose a name other than the default profile.")
+        market_setup.require_writable(name)
+        # Pass review guards to the installer itself: a separate lookup can race a refresh.
+        guards = body.model_dump(include={"expected_version", "expected_sha"}, exclude_none=True)
+        result = install_agent(body.id, name, display_name=body.display_name,
+                               use_model_key=body.use_model_key, **guards)
+    return {"name": result.path.name, "warnings": result.warnings}
 
 
 @router.get("/api/profiles/active")

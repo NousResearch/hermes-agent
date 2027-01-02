@@ -62,7 +62,7 @@ export const $portalGroupChatsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
-const sanitizePinnedHeight = (value: unknown): null | number =>
+const sanitizeSectionHeight = (value: unknown): null | number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null
 
 /** Redesign-only Pinned height the user dragged to (px), or null for the stock cap (45% of the
@@ -70,7 +70,16 @@ const sanitizePinnedHeight = (value: unknown): null | number =>
 export const $portalPinnedSectionHeight = persistentAtom<null | number>(
   'hermes.desktop.portalSidebar.pinnedHeight.global.v1',
   null,
-  Codecs.json(sanitizePinnedHeight)
+  Codecs.json(sanitizeSectionHeight)
+)
+
+/** Redesign-only Group chats height the user dragged to (px), or null for the stock split: its rows,
+ *  shrunk as far as Agents' floor allows. The sections' own flexbox still shrinks it when the window
+ *  is shorter than what was dragged. */
+export const $portalGroupChatsSectionHeight = persistentAtom<null | number>(
+  'hermes.desktop.portalSidebar.groupChatsHeight.global.v1',
+  null,
+  Codecs.json(sanitizeSectionHeight)
 )
 
 /** Only the view follows activity. Keep the stored pin order for a switch back to Manual. */
@@ -149,6 +158,33 @@ export function setAgentChatExpansion(key: string, extra: number, window: number
   $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window, ...(depth ? { depth } : {}) } } : rest)
 }
 
+/** Redesign-only: how many chats past its cap each project folder shows, by `agentSidebarKey` and
+ *  project id. Show less drops the entry. */
+export const $portalProjectChatExpansion = persistentAtom<Record<string, Record<string, number>>>(
+  'hermes.desktop.portalSidebar.projectChatExpansion.v1',
+  {},
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).map(([key, folders]) => [
+            key,
+            Object.fromEntries(Object.entries(folders ?? {}).filter(([, extra]) => isPositive(extra))) as Record<
+              string,
+              number
+            >
+          ])
+        )
+      : {}
+  )
+)
+
+/** Remember how far one project folder is opened; no extra chats forgets it. */
+export function setProjectChatExpansion(agentKey: string, projectId: string, extra: number): void {
+  const all = $portalProjectChatExpansion.get()
+  const { [projectId]: _previous, ...rest } = all[agentKey] ?? {}
+  $portalProjectChatExpansion.set({ ...all, [agentKey]: extra > 0 ? { ...rest, [projectId]: extra } : rest })
+}
+
 /** How many of its own chats each expanded agent was left open at, by `agentSidebarKey`. */
 export function savedAgentDepths(): Record<string, number> {
   return Object.fromEntries(
@@ -179,6 +215,7 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentChatExpansion, from, to)
+  rekeyAgentEntry($portalProjectChatExpansion, from, to)
   rekeyAgentEntry($agentChatDepths, from, to)
   rekeyDismissedRoutineRuns(from, to)
 

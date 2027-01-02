@@ -1,7 +1,7 @@
 /**
  * HADESK-420 / #164243 & HADESK-380 / #164498: Hermes Market → Skills detail
- * dialog exposes a real working lock/unlock toggle (no inert lock glyph beside
- * Close) and opens the SKILL.md editor visibly inside the dialog viewport on
+ * sheet exposes a real working lock/unlock toggle (no inert lock glyph beside
+ * Close) and opens the SKILL.md editor visibly inside the sheet viewport on
  * Edit click, even for a 250-line skill, across Dark/Light themes, Layer 2
  * Agent Settings → Skills (switch list + "Find more" into agent-scoped Market),
  * and Classic two-pane list layout.
@@ -81,22 +81,22 @@ async function openMarketSkillDialog(page: Page) {
 
 async function measureEditorViewportGeometry(page: Page) {
   return page.evaluate(() => {
-    const dialogContent = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')
-    const scroller = dialogContent?.firstElementChild as HTMLElement | null
-    const editor = dialogContent?.querySelector<HTMLElement>('[data-slot="skill-editor"]')
-    const saveButton = [...(dialogContent?.querySelectorAll('button') ?? [])].find(
+    const sheetContent = document.querySelector<HTMLElement>('[data-slot="sheet-content"]')
+    const scroller = sheetContent?.querySelector<HTMLElement>('[data-sheet-scroll]')
+    const editor = sheetContent?.querySelector<HTMLElement>('[data-slot="skill-editor"]')
+    const saveButton = [...(sheetContent?.querySelectorAll('button') ?? [])].find(
       button => button.textContent?.trim() === 'Save'
     )
     const cmContent = editor?.querySelector<HTMLElement>('.cm-content')
 
-    if (!dialogContent || !scroller || !editor || !saveButton || !cmContent) {
+    if (!sheetContent || !scroller || !editor || !saveButton || !cmContent) {
       return {
         found: {
           cmContent: Boolean(cmContent),
-          dialogContent: Boolean(dialogContent),
           editor: Boolean(editor),
           saveButton: Boolean(saveButton),
-          scroller: Boolean(scroller)
+          scroller: Boolean(scroller),
+          sheetContent: Boolean(sheetContent)
         }
       }
     }

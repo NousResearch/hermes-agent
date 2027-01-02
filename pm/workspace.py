@@ -169,7 +169,7 @@ def _published_store_entries(directory: Path) -> frozenset[str]:
     return frozenset(name for name in names if (directory / name).is_dir())
 
 
-_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog"})
+_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog", "agent-catalog"})
 
 
 def _copy_payload_file(src, dst):

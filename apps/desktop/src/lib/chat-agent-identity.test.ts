@@ -74,6 +74,31 @@ describe('resolveChatAgent', () => {
     expect(agent?.title).toBe('Hermes')
   })
 
+  it('does not bring back a title this window saw cleared from the roster’s older copy', () => {
+    const named = (meta?: Record<string, { localClearedTitle?: string; title?: string }>) =>
+      resolveChatAgent({
+        meta,
+        profiles: [LOCAL_DEFAULT],
+        profilesConnectionId: 'alpha',
+        roster: {
+          ...ROSTER,
+          agents: [
+            ROSTER.agents[0],
+            { ...ROSTER.agents[1], profileMetadata: { display_name: 'Operator', title: 'Beta Hermes' } }
+          ]
+        },
+        sessionId: 'remote-chat',
+        sessions: [CHAT]
+      })?.title
+
+    // No record here: the roster's copy is all this window knows.
+    expect(named()).toBe('Beta Hermes')
+    expect(named({ 'beta::default': {} })).toBe('Beta Hermes')
+    expect(named({ 'beta::default': { localClearedTitle: 'Beta Hermes' } })).toBe('Operator')
+    expect(named({ 'beta::default': { localClearedTitle: 'Older' } })).toBe('Beta Hermes')
+    expect(named({ 'beta::default': { title: 'Renamed' } })).toBe('Renamed')
+  })
+
   it('keeps the active gateway’s profile label for a local chat', () => {
     const agent = resolveChatAgent({
       profiles: [LOCAL_DEFAULT],

@@ -64,6 +64,11 @@ def normalize_mcp_server_create(body: MCPServerCreate) -> tuple[str, dict[str, A
         if body.env:
             server_config["env"] = dict(body.env)
 
+    if not body.enabled:
+        server_config["enabled"] = False
+    if not body.sampling:
+        server_config["sampling"] = {"enabled": False}
+
     issues = validate_mcp_server_entry(name, server_config)
     if issues:
         raise ValueError(f"Server '{name}' rejected: {'; '.join(issues)}")

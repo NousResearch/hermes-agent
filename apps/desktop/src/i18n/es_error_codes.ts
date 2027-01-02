@@ -25,6 +25,14 @@ export const esErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'La clave de API de este chat cambió',
     body: 'Este chat se inició con una clave de API que desde entonces cambió o se eliminó, así que tu mensaje no se envió. Un chat abierto nunca cambia por sí solo a otra clave. Usa «Iniciar sesión nueva» para usar tu clave actual.'
   },
+  local_model_not_found: {
+    title: (_provider, model) => `${model || 'Este modelo local'} no se encontró en este equipo`,
+    body: 'Puede que se haya eliminado o que el nombre esté mal escrito. Tu mensaje no se envió a ningún modelo. Elige otro modelo.'
+  },
+  local_pick_pending: {
+    title: 'El cambio al modelo local no ha terminado',
+    body: 'Tu mensaje no se envió a ningún modelo. Reintenta para terminar el cambio y confírmalo si se te pide, o elige otro modelo.'
+  },
   local_runtime_unavailable: {
     title: 'No se puede acceder al servidor de modelos local',
     body: 'El servidor de modelos local aún no está en ejecución: puede que todavía se esté iniciando. Reintenta en un momento o cambia a otro modelo.',

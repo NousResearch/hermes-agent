@@ -10,8 +10,10 @@ import {
   $sidebarStatusFilter,
   resetSidebarView,
   setSidebarGrouping,
-  setSidebarOrdering
+  setSidebarOrdering,
+  toggleSidebarProjectFilter
 } from '@/store/layout'
+import { $projectTree } from '@/store/project-tree'
 
 import { SidebarFilterMenu } from './filter-menu'
 
@@ -25,6 +27,7 @@ function Menu() {
 
 afterEach(() => {
   cleanup()
+  $projectTree.set([])
   resetSidebarView()
 })
 
@@ -58,4 +61,18 @@ it('translates the live filter menu while preserving selected values and the cur
   expect(screen.getByRole('menuitemcheckbox', { name: ja.needsInput }).getAttribute('aria-checked')).toBe('true')
   expect(screen.queryByRole('menuitemcheckbox', { name: zh.needsInput })).toBeNull()
   expect($sidebarOrdering.get()).toBe('manual')
+})
+
+it("leaves an archived project's folder out of the project filter, unless it is the filter in use", async () => {
+  const node = (id: string, inArchivedProject = false) => ({ id, inArchivedProject, label: id, path: `/work/${id}`, repos: [], sessionCount: 1 })
+  $projectTree.set([node('docs'), node('shop'), node('retired', true)])
+  render(<SidebarFilterMenu />)
+  const { filters, project } = resolveTranslations('en').sidebar.filter
+  fireEvent.keyDown(screen.getByRole('button', { name: filters }), { key: 'Enter' })
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: project }), { key: 'ArrowRight' })
+  expect(screen.getByRole('menuitemcheckbox', { name: 'shop' })).toBeTruthy()
+  expect(screen.queryByRole('menuitemcheckbox', { name: 'retired' })).toBeNull()
+
+  act(() => toggleSidebarProjectFilter('retired'))
+  expect(screen.getByRole('menuitemcheckbox', { name: 'retired' }).getAttribute('aria-checked')).toBe('true')
 })

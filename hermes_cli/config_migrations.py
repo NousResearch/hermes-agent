@@ -1193,6 +1193,22 @@ def _record_labs_platforms(version: int) -> Callable[[dict[str, Any], dict[str, 
     return step
 
 
+# A list, so the config-to-env bridge skips it. Mirrors speech/transcription/languages.py.
+CHOSEN_KEY = "_chosen_before_migration"
+
+
+def _take_choice(config: dict[str, Any], key: str) -> bool:
+    """Remove the note that the user picked *key*'s old default before this step ran; True when there was one."""
+    from speech.transcription.languages import chosen_before_migration
+
+    if not chosen_before_migration(config, key):
+        return False
+    config[CHOSEN_KEY] = [other for other in config[CHOSEN_KEY] if other != key]
+    if not config[CHOSEN_KEY]:
+        del config[CHOSEN_KEY]
+    return True
+
+
 def drop_seeded_whisper(config: dict[str, Any]) -> bool:
     """Unset the ``stt.local.model: base`` the installers seeded; True when it was there."""
     stt = _dict_at(config, "stt")
@@ -1209,11 +1225,56 @@ def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     # 66 → 67: local speech-to-text defaults to TinyASR. The installers seeded stt.local.model "base", the old
     # default, into every config.yaml, so that value is dropped and the file follows the new default; any other
     # Whisper size, or another provider, is the user's.
+    if _take_choice(config, "stt.local.model"):
+        _keep()
+        return
     if not drop_seeded_whisper(config):
         return
     _record(results, quiet, "stt.local.model unset (was base; now TinyASR)",
             "  ✓ Voice messages on this machine now use TinyASR instead of Whisper: smaller, faster and it detects "
             "the language. To go back: hermes config set stt.local.model base")
+
+
+def drop_seeded_nous_stt(config: dict[str, Any]) -> bool:
+    """Unset the Nous speech-to-text selection older versions wrote (``without_nous_stt``); True when it was there."""
+    from hermes_cli.config_version_stamp import without_nous_stt
+
+    stt = config.get("stt")
+    local = without_nous_stt(stt)
+    if local is stt:
+        return False
+    if local:
+        config["stt"] = local
+    else:
+        del config["stt"]
+    return True
+
+
+def nous_stt_moved_note(home) -> str:
+    """What the user of *home* is told when speech-to-text moved off Nous, with the command that goes back."""
+    from hermes_constants import profile_name_for_home
+
+    profile = profile_name_for_home(home) or "default"
+    command = "hermes" if profile == "default" else f"hermes -p {profile}"
+    return ("Voice messages are now turned into text on this machine with TinyASR, for free, instead of through your "
+            f"Nous subscription. To go back: {command} config set stt.provider nous")
+
+
+def _migrate_to_69(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 68 → 69: speech-to-text on a Nous subscription follows the free local default. Until v67 Hermes wrote that
+    # selection for signed-in subscribers by itself, and the file cannot say who chose it, so it is unset once.
+    # A speech model, an endpoint or a key next to it is a choice and keeps it; so does a pick made since.
+    if _take_choice(config, "stt.provider"):
+        _keep()
+        return
+    if not drop_seeded_nous_stt(config):
+        return
+    from hermes_constants import get_hermes_home
+
+    note = nous_stt_moved_note(get_hermes_home())
+    # `hermes update` prints config_added on its quiet path, and a quiet boot shows notices.
+    _record(results, quiet, note, f"  ✓ {note}")
+    results.setdefault("notices", []).append(note)
 
 
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
@@ -1407,6 +1468,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (67, _migrate_to_67),
     # 67 → 68: the same for IRC.
     (68, _record_labs_platforms(68)),
+    # 68 → 69: speech-to-text on a Nous subscription follows the free local default (see _migrate_to_69).
+    (69, _migrate_to_69),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1421,8 +1484,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
 #: v60 resets LSP once even on unstamped installs with the previous defaults written out.
-#: v67 is in: the installers wrote the old speech-to-text default into those same files.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67})
+#: v67 and v69 are in: Hermes wrote the old speech-to-text defaults into those same files.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67, 69})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

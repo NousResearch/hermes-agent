@@ -40,18 +40,20 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { ChevronDown, Loader2 } from '@/lib/icons'
-import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { releaseApprovalKey, spendHeldApprovalKey } from '@/lib/keybinds/approval-keys'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
 import {
   accessTarget,
-  answerApproval,
   type ApprovalEffect,
   type ApprovalFileDiff,
+  approvalFollowsUnanswered,
   type ApprovalJob,
+  approvalKey,
   type ApprovalRequest,
+  approvalSeen,
   clearApprovalRequest,
   isScheduleApproval,
   isSpendApproval,
@@ -59,6 +61,7 @@ import {
   networkTarget,
   networkTargetName,
   replayPendingApproval,
+  sendApprovalAnswer,
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
@@ -80,6 +83,8 @@ import {
   type ApprovalChoice,
   approvalOutcome,
   handApprovalFocusOn,
+  holdApprovalFocus,
+  passHeldApprovalFocus,
   useApprovalAnnouncements
 } from './approval-a11y'
 import { isApprovalActivity } from './approval-activity'
@@ -137,7 +142,13 @@ export const PendingApprovalStack: FC = () => {
       {/* The run summary explains a command or new-job approval; a folder or site card is not about the turn's tools. */}
       <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isTurnApproval)} />
       <ApprovalAnnouncerContext value={announcer}>
-        <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
+        {/* Per chat: opening another chat in this pane is not one card replacing another. */}
+        <ApprovalQueue
+          floating={placement === 'floating'}
+          key={sessionId ?? ''}
+          requests={requests}
+          total={total}
+        />
       </ApprovalAnnouncerContext>
       {/* Always mounted: a region that arrives with its text is often not read. */}
       <div aria-live="polite" className="sr-only" data-slot="tool-approval-announcer" role="log">
@@ -241,8 +252,15 @@ function ApprovalActivity({ floating, visible }: { floating: boolean; visible: b
   )
 }
 
-/** Sends the answer; false when the card was settled some other way first and nothing was sent. */
-async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, reason?: string, include?: number[]) {
+/** Sends the answer. *onGiven* runs once it is known to count: not when the card was settled some other
+ *  way first, nor when the gateway replies that the request had already ended. */
+async function sendApproval(
+  request: ApprovalRequest,
+  choice: ApprovalChoice,
+  onGiven: () => void,
+  reason?: string,
+  include?: number[]
+) {
   const gateway = $gateway.get()
 
   if (!gateway) {
@@ -254,16 +272,15 @@ async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, re
       .get()
       .some(item => item.requestId === request.requestId)
   ) {
-    return false
+    return
   }
 
-  await answerApproval(gateway, request, choice, false, reason, include)
+  const { given } = await sendApprovalAnswer(gateway, request, choice, false, reason, include)
+  void given.then(counted => counted && onGiven())
   triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
   clearApprovalRequest(request.sessionId, request.requestId)
   clearScheduleSelection(request)
   void replayPendingApproval(gateway, request.sessionId).catch(() => undefined)
-
-  return true
 }
 
 export function ApprovalQueue({
@@ -278,22 +295,31 @@ export function ApprovalQueue({
   const { t } = useI18n()
   const { announce } = useContext(ApprovalAnnouncerContext)
 
+  const onReplaced = useCallback((_key: string | undefined, stack: HTMLElement | null) => {
+    spendHeldApprovalKey(stack)
+    holdApprovalFocus(stack)
+  }, [])
+
+  const onReplacedLive = useCallback((key: string | undefined, stack: HTMLElement | null) => {
+    approvalSeen(key)
+    passHeldApprovalFocus(stack)
+  }, [])
+
   return (
     <CardStack
-      getKey={request => request.requestId ?? 'legacy'}
+      getKey={approvalKey}
       items={requests}
+      onReplaced={onReplaced}
+      onReplacedLive={onReplacedLive}
       onSwipe={(request, _side, action) => {
         void action
-          .depart(async () => {
-            if (await sendApproval(request, 'deny')) {
-              announce(answerSpoken(request, 'deny', t.assistant.approval))
-            }
-          })
+          .depart(() => sendApproval(request, 'deny', () => announce(answerSpoken(request, 'deny', t.assistant.approval))))
           .catch(error => {
             releaseApprovalKey()
             notifyError(error, t.assistant.approval.sendFailed)
           })
       }}
+      startsReplaced={approvalFollowsUnanswered}
       surfaceClassName={cn(
         'rounded-xl border bg-(--ui-chat-surface-background)',
         floating ? 'border-(--stroke-nous) shadow-nous' : 'border-(--ui-stroke-secondary)'
@@ -488,11 +514,9 @@ function useApprovalResponder(request: ApprovalRequest, stack: CardStackAction) 
       const stackHost = cardRef.current?.closest<HTMLElement>('[data-approval-stack]') ?? null
 
       try {
-        await stack.depart(async () => {
-          if (await sendApproval(request, choice, reason, include)) {
-            announce(answerSpoken(request, choice, copy))
-          }
-        })
+        await stack.depart(() =>
+          sendApproval(request, choice, () => announce(answerSpoken(request, choice, copy)), reason, include)
+        )
 
         if (!restoreFocusOrigin() && !byPointer.current) {
           handApprovalFocusOn(cardRef.current, stackHost)

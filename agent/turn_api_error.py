@@ -22,6 +22,7 @@ from agent.codex_persistent_turn import (
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.route_verdicts import count_failed_route_attempt, route_visit
+from agent.stream_single_writer import carry_shown_text
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
@@ -71,6 +72,7 @@ def handle_api_error(
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
+    carry_shown_text(agent)  # the retry starts the reply over
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
         if action == "return" and isinstance(result, dict) and result.get("failed"):
@@ -205,6 +207,17 @@ def handle_api_error(
             interrupt_text=f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
         )
         return _verdict("break") if stopped is None else _verdict("return", stopped)
+
+    # Every fallback on a connection failure starts here or later (the eager one after two attempts):
+    # a machine that is itself offline cannot reach the backup either, so wait for the network first.
+    if retry_count >= min(2, max_retries) and agent._has_pending_fallback():
+        from agent.turn_recovery_autorecover import wait_for_network
+        held = wait_for_network(
+            agent, api_error, classified, _retry, messages=messages,
+            conversation_history=conversation_history, api_call_count=api_call_count, before_fallback=True)
+        if held is not None:
+            retry_count = 0 if held["action"] == "continue" else retry_count
+            return _verdict(held["action"], held.get("result"))
 
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,
@@ -426,6 +439,7 @@ def settle_unrecovered_error(
                 retry_count, compression_attempts = _switched.restart_counters
                 return _verdict("break")
         # Terminal from here: collapse the continuation trail once, before the persist.
+        carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
         return _verdict("return", record_answer_text(agent, nonretryable_client_error_result(
             agent, api_error, classified, status_code=status_code, api_kwargs=api_kwargs,
@@ -474,6 +488,7 @@ def settle_unrecovered_error(
             if _ladder["action"] == "continue":
                 retry_count = 0
             return _verdict(_ladder["action"], _ladder.get("result"))
+        carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
         return _verdict("return", record_answer_text(agent, max_retries_exhausted_result(
             agent, api_error, classified, attempts=attempts_made, is_rate_limited=is_rate_limited,

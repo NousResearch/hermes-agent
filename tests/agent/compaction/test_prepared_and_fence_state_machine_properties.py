@@ -40,6 +40,8 @@ import contextlib
 import copy
 import itertools
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -961,10 +963,30 @@ def chat_server() -> Any:
 _LOCK_SETTINGS = settings(max_examples=6, deadline=None, suppress_health_check=[HealthCheck.too_slow],
                           phases=(Phase.explicit, Phase.reuse, Phase.generate))
 
+# The competing holders below hold a real lock row the turn must lose: this process' pid keeps them live for the
+# dead-owner probe even where a bare pid is trusted (no PID namespaces, so no pidns= stamp), with the tid/agent/
+# nonce still telling them apart from this process' own holder.
+_RIVAL_HOLDERS = (
+    f"pid={os.getpid()}:tid=1:agent=deadbeef:nonce=abcd1234",
+    f"pid={os.getpid()}:tid=9:agent=0:nonce=0",
+)
+
+
+@pytest.mark.parametrize("holder", _RIVAL_HOLDERS)
+def test_every_rival_holder_is_never_reclaimed_as_a_dead_owner(holder, monkeypatch):
+    """A platform without PID namespaces (macOS, Windows) trusts an unstamped ``pid=``, so the probe really runs
+    there: a fixed foreign pid frees the row and the lock-defer turns below never wait on a live holder."""
+    import process_identity
+
+    monkeypatch.setattr(process_identity, "_local_pid_namespace", lambda: process_identity._UNSUPPORTED)
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    assert process_identity.holder_process_is_dead(f"pid={gone.pid}:tid=2:agent=0:nonce=0")  # the probe does run
+    assert not process_identity.holder_process_is_dead(holder)
+
 
 @_LOCK_SETTINGS
-@given(holder=st.sampled_from(["pid=4242:tid=1:agent=deadbeef:nonce=abcd1234", "pid=7:tid=9:agent=0:nonce=0"]),
-       holder_finishes_during_wait=st.booleans())
+@given(holder=st.sampled_from(_RIVAL_HOLDERS), holder_finishes_during_wait=st.booleans())
 def test_overflow_while_another_path_holds_the_lock_waits_and_recovers(chat_server, holder, holder_finishes_during_wait):
     """A provider 413 whose compaction loses the real per-session lock waits for the holder, never summarising
     meanwhile. A holder that lets go while the turn waits has the same turn compact for real before its next send
@@ -1060,7 +1082,7 @@ def test_lock_lost_passes_before_the_overflow_spend_no_attempt(chat_server) -> N
     from run_agent import AIAgent
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    holder = "pid=4242:tid=1:agent=deadbeef:nonce=abcd1234"
+    holder = _RIVAL_HOLDERS[0]
     with tempfile.TemporaryDirectory(prefix="lock-refund-") as tmp:
         home = Path(tmp)
         db = open_persistence(profile_scope(home=home), eager=True)

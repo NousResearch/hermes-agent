@@ -19,11 +19,24 @@ from dataclasses import asdict, dataclass, field
 import json
 import sqlite3
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, TypedDict
 
 from hermes_cli import kanban_db as kb
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
+
+
+class _CreateTaskCommon(TypedDict):
+    """The keyword arguments every ``create_task`` call in a swarm shares.
+
+    Spelled out so the type checker sees four ``Optional[str]`` keys instead of
+    a ``dict[str, str | None]`` unpacked into every parameter.
+    """
+
+    created_by: Optional[str]
+    tenant: Optional[str]
+    workspace_kind: Optional[str]
+    workspace_path: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -181,10 +194,10 @@ def _create_swarm_uncommitted(
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
 
-    common = dict(
-        created_by=created_by, tenant=tenant,
-        workspace_kind=workspace_kind, workspace_path=workspace_path,
-    )
+    common: _CreateTaskCommon = {
+        "created_by": created_by, "tenant": tenant,
+        "workspace_kind": workspace_kind, "workspace_path": workspace_path,
+    }
     root = kb.create_task(
         conn,
         title=root_title or f"Swarm: {goal.splitlines()[0][:80]}",

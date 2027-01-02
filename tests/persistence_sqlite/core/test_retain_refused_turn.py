@@ -99,11 +99,12 @@ def test_retention_targets_the_boundary_not_the_newest_turn(tmp_path):
 
         # The WHOLE refused run (original ask + tool round + redirect) left the model read.
         assert _model(store, "s") == [("user", "hello"), ("assistant", "hi there")]
-        # The ORIGINAL ask is the retained, tagged display row, not the redirect.
+        # The ORIGINAL ask is the tagged display row, not the redirect, which stays on screen as typed.
         assert _display(store, "s") == [
             ("user", "hello", None),
             ("assistant", "hi there", None),
             ("user", "the request the filter blocked", CONTENT_REFUSED_DISPLAY_KIND),
+            ("user", "actually, do this instead", None),
         ]
     finally:
         store.close()

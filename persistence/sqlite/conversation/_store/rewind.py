@@ -63,7 +63,9 @@ def retain_refused_turn_for_display(
     """Take a just-safety-refused turn out of the model context, keeping the user's message on screen. The
     whole turn (the target user row and every later active row) is soft-deleted as ``/undo`` does, and in the
     SAME write transaction the target row is re-surfaced into the display projection (``compacted = 1``)
-    tagged ``content_refused`` with *notice* in its display metadata; ``active`` stays 0. Targets
+    tagged ``content_refused`` with *notice* in its display metadata; ``active`` stays 0. What the user typed
+    during the turn (a steer, a correction) stays on screen as it was, and so does a target no person typed
+    (a background result): it was never the user's refused message. Targets
     ``boundary_row_id`` when it is an active user row, else the newest user turn. Returns True when a turn
     was retained, False when there was nothing to retain."""
     plan = _plan_refused_retention(holder, session_id, boundary_row_id)
@@ -75,11 +77,20 @@ def retain_refused_turn_for_display(
         rewind_in_transaction(
             holder, conn, session_id, target_row_id,
             preserve_compaction_handoff=preserve_handoff, expected_active_ids=expected_active_ids)
-        row = conn.execute(
-            "SELECT display_metadata FROM messages WHERE id = ? AND session_id = ?",
-            (target_row_id, session_id)).fetchone()
-        if row is None:
+        rows = [row for row in conn.execute(
+            "SELECT id, role, content, display_kind, display_metadata, _compressed_summary FROM messages "
+            "WHERE session_id = ? AND id >= ? AND role = 'user'", (session_id, target_row_id)).fetchall()
+            if row["id"] in expected_active_ids]
+        if not rows or rows[0]["id"] != target_row_id:
             return False
+        row, *later = rows
+        shown = [r["id"] for r in later if _typed_by_a_person(r)]
+        typed = _typed_by_a_person(row)
+        if not typed:
+            shown.append(target_row_id)
+        conn.executemany("UPDATE messages SET compacted = 1 WHERE id = ?", [(row_id,) for row_id in shown])
+        if not typed:
+            return True
         meta = _decode_display_metadata(row["display_metadata"]) or {}
         meta[CONTENT_REFUSED_METADATA_KEY] = {"notice": notice}
         conn.execute(
@@ -89,6 +100,17 @@ def retain_refused_turn_for_display(
         return True
 
     return bool(holder._execute_write(_do))
+
+
+def _typed_by_a_person(row: Any) -> bool:
+    """Whether a stored user row holds words a person wrote: a prompt, a steer, a correction, or an internal
+    turn that declares them (``USER_PRESENTATION``)."""
+    from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
+    from session_rules.turns import user_originated_turn_view
+    metadata = _decode_display_metadata(row["display_metadata"])
+    return (metadata or {}).get(PRESENTATION_KEY) == USER_PRESENTATION or user_originated_turn_view({
+        "role": "user", "content": _decode_content(row["content"]), "display_kind": row["display_kind"],
+        "display_metadata": metadata, "_compressed_summary": bool(row["_compressed_summary"])}) is not None
 
 
 def _plan_refused_retention(holder: StoreHolder, session_id: str, boundary_row_id: Optional[int]):

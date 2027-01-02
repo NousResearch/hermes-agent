@@ -117,6 +117,17 @@ def _run_turn(runner, admission_id="adm-1"):
     return result, ctx.agent_holder[0]
 
 
+def test_refusal_keeps_the_row_that_started_the_turn():
+    # The latest typed message can belong to an earlier turn or be a mid-turn steer.
+    from agent.conversation_loop import _content_policy_blocked_result
+
+    refusal = _content_policy_blocked_result(
+        [], 1, final_response="refused", error_detail="content_filter", boundary_row_id=42)
+    with patch.object(_RecordingAgent, "run_conversation", return_value=refusal):
+        result, _ = _run_turn(_gateway_runner())
+    assert result["refused_turn_boundary_row_id"] == 42
+
+
 def test_the_turn_sends_api_text_persists_the_clean_text_and_runs_the_one_turn_model():
     from gateway.session_cli_turn import cli_turn_scope
     from hermes_cli.model_switch import ModelSwitchResult

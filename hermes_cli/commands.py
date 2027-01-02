@@ -253,8 +253,10 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("toolsets", "List available toolsets", "Tools & Skills",
                cli_only=True, desktop="terminal"),
     CommandDef("skills", "Search, install, inspect, or manage skills",
-               "Tools & Skills", cli_only=True,
-               gateway_config_gate="skills.write_approval",
+               # On messaging only the review slice runs (the handler refuses the hub's words), whatever
+               # skills.write_approval says: a subagent's skill change always waits for approval.
+               "Tools & Skills", args_hint="[pending|approve|reject|diff|approval] [id|all|on|off]",
+               folded_hints=(("skills approval", "on|off"),),
                subcommands=("search", "browse", "inspect", "install", "audit",
                             "pending", "approve", "reject", "diff", "approval"),
                # Desktop exposes only the write-approval review slice — the

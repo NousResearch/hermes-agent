@@ -716,6 +716,26 @@ async def test_review_grant_still_reviews_and_shows_the_write_approval_state(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["/", "!"])
+async def test_skill_review_answers_with_the_setting_off_in_the_spelling_the_chat_accepts(tmp_path, monkeypatch, prefix):
+    from approval import write_approval as wa
+    runner, _state = _approval_switch_runner(tmp_path, monkeypatch, "skills", {})
+    (tmp_path / "config.yaml").write_text("skills:\n  write_approval: false\n", encoding="utf-8")
+    src = _make_source(user_id="999")
+    runner.adapters[src.platform].typed_command_prefix = prefix
+
+    empty = await runner._handle_message(_make_event("/skills pending", src))
+    assert empty == "No pending skills writes."  # a subagent's write waits here without the setting
+
+    record = wa.stage_write(wa.SKILLS, {"action": "delete", "name": "demo"}, summary="delete demo", origin="foreground")
+    listed = await runner._handle_message(_make_event("/skills pending", src))
+    assert record["id"] in listed
+    assert f"{prefix}skills approve <id>" in listed and f"{prefix}skills diff <id>" in listed
+    assert prefix == "/" or "/skills" not in listed
+    assert f"{prefix}skills diff <id>" in await runner._handle_message(_make_event("/skills diff", src))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("word", ["approval", "MODE"])
 @pytest.mark.parametrize("section", ["memory", "skills"])
 async def test_approval_grant_shows_the_write_approval_state_but_does_not_review(tmp_path, monkeypatch, section, word):

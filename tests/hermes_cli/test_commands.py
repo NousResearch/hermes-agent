@@ -390,6 +390,28 @@ class TestGatewayConfigGate:
         assert "verbose" in mapping
 
 
+def test_skill_review_is_offered_on_messaging_whatever_the_setting_says(tmp_path, monkeypatch):
+    # A subagent's skill change waits for approval with skills.write_approval off too.
+    from gateway.platforms.base import MessageType
+    from gateway.relay.ws_transport import _normalize_slack_parent_command
+
+    def surfaces():
+        assert _normalize_slack_parent_command("/hermes skills approve 0a1b2c3d", MessageType.TEXT) == (
+            "/skills approve 0a1b2c3d", MessageType.COMMAND)
+        assert slack_subcommand_map()["skills"] == "/skills"
+        assert slack_slash_command_pattern().match("/skills")
+        assert "skills" in dict(telegram_bot_commands())
+        assert any(line.startswith("`/skills [pending|approve|") for line in gateway_help_lines())
+        return [name for name, _desc, _hint in slack_native_slashes()]
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    native = surfaces()
+    # Slack takes 25 commands: this one goes through /hermes, so it pushes no other out.
+    assert "skills" not in native and "reset" in native
+    (tmp_path / "config.yaml").write_text("skills:\n  write_approval: true\n", encoding="utf-8")
+    assert surfaces() == native
+
+
 # ---------------------------------------------------------------------------
 # Autocomplete (SlashCommandCompleter)
 # ---------------------------------------------------------------------------

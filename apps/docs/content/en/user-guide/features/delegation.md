@@ -423,6 +423,8 @@ Certain tools are blocked for subagents even when the parent has them:
 
 Both roles retain `execute_code` (programmatic tool calling) so children can batch mechanical work.
 
+A subagent that has `skill_manage` can still propose skill changes, but they are never saved directly: each one is staged and waits for `/skills approve` (see [Gating agent skill writes](./skills.md#gating-agent-skill-writes-skillswrite_approval)), whatever `skills.write_approval` is set to.
+
 ### What a worker can inherit and return
 
 - When an integration narrows a child's toolsets, `delegation.inherit_mcp_toolsets` defaults to `true`: the parent's MCP toolsets stay available. Set it to `false` to respect the narrower list without adding MCP back.

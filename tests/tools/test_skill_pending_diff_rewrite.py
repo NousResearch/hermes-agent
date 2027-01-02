@@ -20,12 +20,13 @@ def gated_home(tmp_path, monkeypatch):
 def test_explicit_empty_replacement_is_not_a_full_rewrite(gated_home):
     from approval import write_approval as wa
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools.skill_manager_tool import skill_manage
 
-    record = json.loads(skill_manage(action="patch", name="probe", content=NEW, new_string=""))
-    preview = handle_pending_subcommand(wa.SKILLS, ["diff", record["pending_id"]])
+    # As an older version staged it: skill_manage refuses this shape now.
+    record = wa.stage_write(wa.SKILLS, {"action": "patch", "name": "probe", "content": NEW, "new_string": ""},
+                            summary="s", origin="foreground")
+    preview = handle_pending_subcommand(wa.SKILLS, ["diff", record["id"]])
     assert "would fail" in preview and "rewrite 'probe'" not in preview
-    assert handle_pending_subcommand(wa.SKILLS, ["approve", record["pending_id"]]).startswith("Approved 0")
+    assert handle_pending_subcommand(wa.SKILLS, ["approve", record["id"]]).startswith("Approved 0")
     assert (gated_home / "skills" / "probe" / "SKILL.md").read_text(encoding="utf-8") == OLD
 
 
@@ -33,12 +34,11 @@ def test_explicit_empty_replacement_is_not_a_full_rewrite(gated_home):
 def test_preview_warns_about_rejected_patch(gated_home, invalid):
     from approval import write_approval as wa
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools.skill_manager_tool import skill_manage
 
-    record = json.loads(skill_manage(action="patch", name="probe", **invalid))
-    preview = handle_pending_subcommand(wa.SKILLS, ["diff", record["pending_id"]])
+    record = wa.stage_write(wa.SKILLS, {"action": "patch", "name": "probe", **invalid}, summary="s", origin="foreground")
+    preview = handle_pending_subcommand(wa.SKILLS, ["diff", record["id"]])
     assert "would fail" in preview and "-old body" not in preview
-    assert handle_pending_subcommand(wa.SKILLS, ["approve", record["pending_id"]]).startswith("Approved 0")
+    assert handle_pending_subcommand(wa.SKILLS, ["approve", record["id"]]).startswith("Approved 0")
     assert (gated_home / "skills" / "probe" / "SKILL.md").read_text(encoding="utf-8") == OLD
 
 

@@ -865,6 +865,38 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
+def _unapprovable(op: dict[str, Any]) -> Optional[str]:
+    """Why approval would refuse this op whatever the skill looks like by then, so its author hears it now and
+    can retry. What depends on the skill (does it exist, does old_string match) is left to approval: an
+    earlier write that is still waiting may provide it."""
+    action, name, content, path = op["action"], op["name"], op.get("content") or "", op.get("file_path") or ""
+    for key in ("content", "file_path", "file_content", "old_string", "new_string"):
+        if not isinstance(op.get(key), (str, type(None))):
+            return f"{key} must be a string."
+    if err := _op_shape_error(action, op) or _validate_name(name if action == "create" else Path(name).name):
+        return err
+    if action in {"create", "edit"} or (action == "patch" and content):
+        err = _validate_frontmatter(content) or _validate_content_size(content)
+        if action == "create":
+            err = err or _validate_category(op.get("category")) or _description_budget_error(content)
+        return err
+    if action == "delete":
+        absorbed_into = op.get("absorbed_into") or ""
+        if not isinstance(absorbed_into, str):
+            return "absorbed_into must be a string."
+        same = absorbed_into.strip() == name
+        return f"absorbed_into='{name}' cannot equal the skill being deleted." if same else None
+    if path and (err := _validate_file_path(path, writing=action != "remove_file")):
+        return err
+    if "\0" in path:
+        return "file_path must not contain a null character."
+    if action == "patch" and not op["old_string"].strip():
+        return "old_string is only whitespace. Provide the exact existing text to replace."
+    if action == "patch" and op["old_string"] == op["new_string"]:
+        return "old_string and new_string are identical, so the patch would change nothing."
+    return _validate_content_size(op["file_content"], label=path) if action == "write_file" else None
+
+
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Refuses the write if
@@ -882,9 +914,16 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
+    for i, op in enumerate(ops := payload.get("operations") or [payload]):
+        if err := _unapprovable(op):
+            where = f"operations[{i}] ({op['action']} on '{op['name']}'): " if ops[0] is not payload else ""
+            return tool_error(where + err, success=False)
     if refusal := pin_staged_targets(payload):
         return json.dumps(refusal, ensure_ascii=False)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    if record.get("error"):
+        return tool_error("The skill change needs approval, but it could not be stored for review (see the Hermes "
+                          "log). Nothing was saved.", success=False)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
 

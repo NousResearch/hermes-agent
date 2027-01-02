@@ -399,7 +399,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         def _staging(wa):
             acts = ", ".join(op["action"] for op in operations)
             gist = f"batch({len(operations)} ops: {acts}) on {', '.join(sorted(set(names)))}"
-            return {"action": "batch", "operations": operations}, gist
+            # Each op carries its own name: the replay has no top-level name to fall back on.
+            return {"action": "batch", "operations": [{**op, "name": nm} for op, nm in zip(operations, names)]}, gist
         staged = _smt._run_write_gate(_staging)
         if staged is not None:
             return staged

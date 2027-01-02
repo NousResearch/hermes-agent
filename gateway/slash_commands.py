@@ -1321,16 +1321,13 @@ class GatewaySlashCommandsMixin(
         return out if out is not None else t("gateway.memory.unknown_subcommand")
 
     async def _handle_skills_command(self, event: MessageEvent) -> str:
-        """Handle /skills on the gateway — pending skill-write review only (hub stays CLI-only). Gated
-        by ``skills.write_approval`` but still answers when staged writes exist after the gate is off
-        (never stranded). ``diff`` is truncated for chat."""
+        """Handle /skills on the gateway — pending skill-write review only (hub stays CLI-only). Answers
+        with ``skills.write_approval`` off too: a subagent's skill write is always staged. ``diff`` is
+        truncated for chat."""
         from hermes_cli.write_approval_commands import handle_pending_subcommand
         from approval import write_approval as wa
         args = event.get_command_args().strip().split()
         sub = args[0].lower() if args else ""
-        gate_off = not wa.write_approval_enabled(wa.SKILLS) and sub not in {"approval", "mode"}
-        if gate_off and wa.pending_count(wa.SKILLS) == 0:
-            return t("gateway.skills.gate_off")
         out = handle_pending_subcommand(
             wa.SKILLS, args, set_mode_fn=self._write_approval_setter("skills", event))
         if out is None:
@@ -1341,7 +1338,10 @@ class GatewaySlashCommandsMixin(
         if sub == "diff" and len(out) > 3000:
             pending_id = args[1] if len(args) > 1 else "<id>"
             out = out[:3000] + t("gateway.skills.diff_truncated", pending_id=pending_id)
-        return out
+        if sub == "diff" and len(args) > 1:
+            return out  # the skill's own text stays as written
+        prefix = self._typed_command_prefix_for(getattr(event.source, "platform", None))
+        return out.replace("/skills ", f"{prefix}skills ")
 
     async def _handle_approvals_command(self, event: MessageEvent) -> str:
         """Show or persist the profile-wide dangerous-command approval mode."""

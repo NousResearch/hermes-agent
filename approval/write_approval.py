@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.delegation_context import is_delegated_child_context
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
@@ -115,8 +116,8 @@ def _pending_files(subsystem: str) -> list:
 def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
-    Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
-    the safe failure for an approval gate (nothing silently committed)."""
+    Best-effort: on disk failure it logs and still returns a record, with ``error`` set — the write is
+    lost, which is the safe failure for an approval gate (nothing silently committed)."""
     pid = uuid.uuid4().hex[:8]
     record = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
@@ -127,6 +128,7 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         atomic_json_write(_pending_path(subsystem, pid), record)
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)
+        record["error"] = repr(e)
     return record
 
 
@@ -208,51 +210,62 @@ class GateDecision:
     message: str = ""
 
 
+def _session_env(name: str) -> str:
+    try:
+        from gateway.session_context import get_session_env
+        return get_session_env(name, "") or ""
+    except Exception:  # standalone/tests: process env is the fallback
+        return os.environ.get(name, "") or ""
+
+
+def _session_platform() -> str:
+    return (_session_env("HERMES_SESSION_PLATFORM") or os.environ.get("HERMES_PLATFORM", "")).strip().lower()
+
+
 def _slash_review_surface() -> bool:
     """Whether the ACTIVE turn has a human who can type ``/<subsystem> pending``: the interactive
     CLI, TUI/desktop (exec route), and chat-gateway sessions all answer it now. Headless worker
     contexts — cron (``HERMES_CRON_SESSION``), kanban (``HERMES_KANBAN_TASK``) and the unattended
     programmatic platforms (api_server, webhook delivery) — have nobody at a prompt, so the staged
     hint must not name a command nobody can deliver (#98330); it names the pending dir instead."""
-    def _env(name: str) -> str:
-        try:
-            from gateway.session_context import get_session_env
-            return get_session_env(name, "") or ""
-        except Exception:  # standalone/tests: process env is the fallback
-            return os.environ.get(name, "") or ""
-    if _env("HERMES_KANBAN_TASK").strip():
+    if _session_env("HERMES_KANBAN_TASK").strip():
         return False
     try:
         from utils import is_truthy_value
-        if is_truthy_value(_env("HERMES_CRON_SESSION")):
+        if is_truthy_value(_session_env("HERMES_CRON_SESSION")):
             return False
     except Exception:
         pass
-    platform = (_env("HERMES_SESSION_PLATFORM") or os.environ.get("HERMES_PLATFORM", "")).strip().lower()
-    return platform not in {"webhook", "msgraph_webhook", "api_server"}
+    return _session_platform() not in {"webhook", "msgraph_webhook", "api_server"}
 
 
-def _staged(subsystem: str) -> GateDecision:
+def _staged(subsystem: str, why: str = "") -> GateDecision:
     command = f"/{subsystem} pending"
     if _slash_review_surface():
-        where = f"review with {command}"
+        # Slack has no native /skills and Matrix clients keep typed "/" to themselves: "!" works in both.
+        bang = subsystem == SKILLS and _session_platform() in {"slack", "matrix"}
+        where = f"review with {'!' + command[1:] if bang else command}"
     else:
         where = (f"pending records live in {_pending_dir(subsystem)} "
                  f"(review from an interactive CLI session with {command})")
-    return GateDecision(stage=True, message=(f"Staged for approval ({subsystem}.write_approval is on). "
+    return GateDecision(stage=True, message=(f"Staged for approval ({why or f'{subsystem}.write_approval is on'}). "
                                              f"Not yet saved — {where}."))
 
 
 def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "") -> GateDecision:
-    """Decide what to do with a pending write: gate off → allow; gate on + skills (any origin) or
-    background → stage; gate on + memory + foreground → inline prompt when an interactive channel
+    """Decide what to do with a pending write: gate off → allow, except a subagent's skill write, which
+    stages; gate on + skills (any origin) or background → stage; gate on + memory + foreground →
+    inline prompt when an interactive channel
     exists, else stage. The gate only ever delays a write, never silently refuses it; ``blocked``
     is produced only when the user actively denies the inline prompt."""
-    if not write_approval_enabled(subsystem):
+    # A subagent works from pages and files nobody has checked, and a saved skill reaches later sessions:
+    # its skill change waits for the user whatever the setting says.
+    by_subagent = subsystem == SKILLS and is_delegated_child_context()
+    if not by_subagent and not write_approval_enabled(subsystem):
         return GateDecision(allow=True)
     # Skills are too big to review inline; a background write runs in a daemon thread with no user.
     if subsystem == SKILLS or current_origin() == "background_review":
-        return _staged(subsystem)
+        return _staged(subsystem, "a subagent's skill changes always wait for approval" if by_subagent else "")
     granted = _prompt_inline_memory_approval(inline_summary, inline_detail)
     if granted is None:
         return _staged(MEMORY)

@@ -68,7 +68,7 @@ def cmd_sheets(wb):
 
 def cmd_notes(wb, sheet):
     out = []
-    sheets = [sheet] if sheet else wb.sheetnames
+    sheets = [sheet] if sheet else [ws.title for ws in wb.worksheets]
     for name in sheets:
         for row in wb[name].iter_rows():
             for cell in row:
@@ -88,7 +88,7 @@ def cmd_formulas(path, sheet):
     wb_f = load_workbook(path, data_only=False)
     wb_v = load_workbook(path, data_only=True)
     out = []
-    sheets = [sheet] if sheet else wb_f.sheetnames
+    sheets = [sheet] if sheet else [ws.title for ws in wb_f.worksheets]
     for name in sheets:
         ws_f, ws_v = wb_f[name], wb_v[name]
         for row in ws_f.iter_rows():

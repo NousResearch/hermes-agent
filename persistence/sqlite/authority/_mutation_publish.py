@@ -15,6 +15,7 @@ from ._runtime import _json, _sqlite_payload_json
 from ._runtime_guards import (active_turn_transcript_mark, has_active_branch_turn, require_branchable,
                               require_target_advanceable)
 from ._runtime_picks import validate_prepared
+from ..conversation._store.list_journal import journal_generation
 
 
 def _profile_from_session_key(session_key):
@@ -54,6 +55,7 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared, display
     archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check,
                           model_config_patch=_retired_thinking_patch(conn, target, prepared))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
+    journal_generation(conn, session_id)
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return {session_id, target}, {'target_session_id': target, 'previous_target_session_id': target,
                    'execution_generation': generation, 'message_count': len(prepared['messages']),

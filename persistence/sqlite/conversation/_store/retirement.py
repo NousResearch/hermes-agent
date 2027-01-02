@@ -8,6 +8,7 @@ from persistence.conversation.sessions import PROVIDER_OUTAGE_PREFIX
 from persistence.sqlite._state.keys import admission_fingerprint, prefix_range
 from persistence.core.canonical import canonical_json as _json
 from persistence.sqlite.authority._queue_hold import QUEUE_HOLD_PREFIX
+from persistence.sqlite.conversation._store.list_journal import journal_surviving_parents
 
 
 RETIRED_PREFIX = 'gateway.retired_session.v1.'
@@ -108,6 +109,7 @@ def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     ``delete_session*``, prunes and sweeps) must publish the whole fence, so it lives here once.
     The marker of an id in *expiring* (a housekeeping sweep's) ages out at the retry horizon."""
     from persistence.sqlite.conversation._store.media import retire_spillover
+    journal_surviving_parents(conn, session_ids)
     retire_spillover(conn, session_ids)  # before the caller's DELETEs take the pointers away
     retire_terminal_receipts(conn, session_ids, media_root=media_root)
     retire_mutation_receipts(conn, session_ids)

@@ -30,7 +30,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Callable, Dict, List, Optional, Tuple
 
 import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -38,7 +38,7 @@ from fastapi.responses import FileResponse
 
 from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
-from hermes_cli.web_routers import market_setup
+from hermes_cli.web_routers import market_setup, session_pages
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
@@ -830,7 +830,9 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False, include_internal: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False, cursor_paging: bool = False,
+    before_cursor: str | None = None, since: str | None = None, narrow_cursor: bool = False,
+    with_totals: bool = False, sort_keys: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
@@ -841,7 +843,9 @@ def get_profiles_sessions(
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
-    validator answered 304 with zero bytes off the pre-encoded cached response."""
+    validator answered 304 with zero bytes off the pre-encoded cached response.
+
+    ``cursor_paging`` / ``before_cursor`` page by cursor and ``since`` reads what changed (``session_pages``)."""
     if archived not in ("exclude", "only", "include"):
         raise HTTPException(status_code=400, detail="archived must be one of: exclude, only, include")
     if order not in ("created", "recent"):
@@ -852,6 +856,10 @@ def get_profiles_sessions(
         full=full, search=_fold_case((search or "").strip()), active_before=active_before,
         max_messages=max_messages, exclude_pinned=exclude_pinned, include_internal=include_internal,
     )
+    if cursor_paging or before_cursor is not None or since is not None:
+        return session_pages.profiles_sessions(request, kwargs, cursor_paging=cursor_paging,
+                                               before_cursor=before_cursor, since=since, narrow_cursor=narrow_cursor,
+                                               with_totals=with_totals, sort_keys=sort_keys)
     if request is None:
         return _profiles_sessions_payload(**kwargs)
     return _profiles_sessions_payload.response(request, **kwargs)
@@ -1031,7 +1039,8 @@ def get_profiles_sessions_sidebar(
     request: Request = None,
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
     cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None,
-    messaging_sources: str | None = None):
+    messaging_sources: str | None = None, cursor_paging: bool = False, before_cursor: str | None = None,
+    since: str | None = None, changes_limit: Annotated[int, Query(ge=1, le=500)] = 100, sort_keys: bool = False):
     """The batched sidebar read with the conditional treatment ``/api/sessions`` gets (#165247).
 
     The payload comes from the singleflight cache, keyed on the query parameters ONLY; the
@@ -1045,6 +1054,9 @@ def get_profiles_sessions_sidebar(
         messaging_limit=messaging_limit, messaging_exclude=messaging_exclude,
         messaging_sources=messaging_sources,
     )
+    if cursor_paging or before_cursor is not None or since is not None:
+        return session_pages.sidebar_sessions(request, cursor_paging=cursor_paging, before_cursor=before_cursor,
+                                              since=since, changes_limit=changes_limit, sort_keys=sort_keys, **kwargs)
     if request is None:
         return _sidebar_sessions_payload(**kwargs)
     return _sidebar_sessions_payload.response(request, **kwargs)

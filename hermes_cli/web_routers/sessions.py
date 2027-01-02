@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
+from hermes_cli import session_list_cursor as cursor_pages
 from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
@@ -381,7 +382,8 @@ def get_sessions(
     limit: int = Query(20, ge=0, le=100), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
-    profile: Optional[str] = None, include_internal: bool = False):
+    profile: Optional[str] = None, include_internal: bool = False,
+    cursor_paging: bool = False, before_cursor: Optional[str] = None, sort_keys: bool = False):
     """List sessions.
 
     ``order=recent`` sorts by latest activity across the compression chain, so
@@ -391,6 +393,8 @@ def get_sessions(
     One-shot (never pinned, titled or continued), kanban and tool runs are left out unless
     ``source``/``sources`` names one or ``include_internal=1`` asks for every source.
     ``archived=only`` keeps them: that list is where a run is restored or deleted.
+
+    ``cursor_paging=1`` adds ``next_cursor`` and ``changes_token``; ``before_cursor`` reads the page after it.
     """
     if archived not in ("exclude", "only", "include"):
         raise HTTPException(
@@ -398,7 +402,22 @@ def get_sessions(
     if order not in ("created", "recent"):
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
     profile_name = _cron_profile_home(profile)[0] if profile else None
-    try:
+    if cursor_paging or before_cursor is not None:
+        cursor_pages.check_paging(limit, offset)
+        filters = cursor_pages.ListFilters.of(
+            archived=archived, order=order, source=source, sources=sources, exclude_sources=exclude_sources,
+            min_messages=min_messages, cwd_prefix=cwd_prefix, include_internal=include_internal)
+        row_profile = profile_name or _cron_default_profile()
+        after = cursor_pages.one_cursor(before_cursor, filters, row_profile)
+
+        def read(store, home):
+            rows, total, extra = cursor_pages.one_page(store, filters, row_profile, home, limit, after, full, sort_keys)
+            _stamp_list_rows(rows, row_profile, full)
+            return _conditional_list_response(request, {
+                "sessions": rows, "total": total, "limit": limit, "offset": 0,
+                "storage": _list_storage(home, row_profile), **extra})
+        return _read_list(profile, read)
+    with _list_errors(profile):
         store = _open_session_db_for_profile(profile, read_only=True)
         try:
             home = _session_db_path_for_profile(profile).parent
@@ -431,28 +450,48 @@ def get_sessions(
                 include_pinned=True,
                 **scope)
             total = _session_count(store, **scope)
-            now = time.time()
             row_profile = profile_name or _cron_default_profile()
-            for s in sessions:
-                s["is_active"] = _is_active(s, now)
-                drop_dead_turn_clock(s)
-                s["profile"] = row_profile
-                s["is_default_profile"] = row_profile == "default"
-                # SQLite stores the flags as 0/1; expose real JSON booleans.
-                s["archived"] = bool(s.get("archived"))
-                s["pinned"] = bool(s.get("pinned"))
-            if not full:
-                _strip_session_list_rows(sessions)
-            # ``storage`` tells an empty page apart from an unreadable store (#72046); same
-            # ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists.
-            health = storage_health(profile_scope(home=home))
-            storage = {row_profile: StorageState.CORRUPT.value} if health.storage_state() is StorageState.CORRUPT else {}
+            _stamp_list_rows(sessions, row_profile, full)
+            storage = _list_storage(home, row_profile)
             return _conditional_list_response(
                 request,
                 {"sessions": sessions, "total": total, "limit": limit, "offset": offset,
                  "storage": storage})
         finally:
             store.close()
+
+
+def _stamp_list_rows(sessions: list, row_profile: str, full: bool) -> None:
+    now = time.time()
+    for s in sessions:
+        s["is_active"] = _is_active(s, now)
+        drop_dead_turn_clock(s)
+        s["profile"] = row_profile
+        s["is_default_profile"] = row_profile == "default"
+        # SQLite stores the flags as 0/1; expose real JSON booleans.
+        s["archived"] = bool(s.get("archived"))
+        s["pinned"] = bool(s.get("pinned"))
+    if not full:
+        _strip_session_list_rows(sessions)
+
+
+def _list_storage(home: Path, row_profile: str) -> dict:
+    """``storage`` tells an empty page apart from an unreadable store (#72046); same
+    ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists."""
+    health = storage_health(profile_scope(home=home))
+    return {row_profile: StorageState.CORRUPT.value} if health.storage_state() is StorageState.CORRUPT else {}
+
+
+def _read_list(profile: Optional[str], read: Callable):
+    with _list_errors(profile), _profile_store(profile, read_only=True) as store:
+        return read(store, _session_db_path_for_profile(profile).parent)
+
+
+@contextlib.contextmanager
+def _list_errors(profile: Optional[str]):
+    """Answer a failed list read with its HTTP status."""
+    try:
+        yield
     except HTTPException:
         raise
     except StoreReplaced as exc:
@@ -481,9 +520,33 @@ def get_sessions(
             raise HTTPException(status_code=500, detail="Internal server error") from exc
         _log.error("GET /api/sessions: state.db at %s is corrupt: %s", db_path, exc)
         raise HTTPException(status_code=503, detail=dict(CORRUPT_STORE_DETAIL)) from exc
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged from get_sessions; logs the traceback
         _log.exception("GET /api/sessions failed")
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@list_router.get("/api/sessions/changes")
+def get_session_changes(
+    since: str = "", limit: int = Query(50, ge=1, le=100), min_messages: int = 0,
+    archived: str = "exclude", source: str | None = None, sources: str | None = None,
+    exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
+    profile: Optional[str] = None, include_internal: bool = False, sort_keys: bool = False,
+    with_totals: bool = False):
+    """What changed in the ``/api/sessions`` list with the same filters since the token *since*.
+    ``reset: true`` when that cannot be told: read the list again."""
+    if archived not in ("exclude", "only", "include"):
+        raise HTTPException(status_code=400, detail="archived must be one of: exclude, only, include")
+    row_profile = _serving_profile(profile)
+    mark = cursor_pages.one_mark(since)
+    filters = cursor_pages.ListFilters.of(
+        archived=archived, source=source, sources=sources, exclude_sources=exclude_sources,
+        min_messages=min_messages, cwd_prefix=cwd_prefix, include_internal=include_internal)
+
+    def read(store, home):
+        body, rows = cursor_pages.one_changes(store, filters, row_profile, home, limit, mark, full, sort_keys, with_totals)
+        _stamp_list_rows(rows, row_profile, full)
+        return body
+    return _read_list(profile, read)
 
 
 @search_router.get("/api/sessions/search")

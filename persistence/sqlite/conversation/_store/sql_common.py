@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND, QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
 from persistence.conversation.sessions import LOCAL_CHAT_PREFIX
 from persistence.sqlite._schema_ddl import (
@@ -246,6 +246,12 @@ def _sql_last_message_at(session_id_expr: str = "s.id") -> str:
     return (f"(SELECT MAX(_act_m.timestamp) FROM messages _act_m INDEXED BY idx_messages_session"
             f" WHERE _act_m.session_id = {session_id_expr}"
             f" AND _act_m.timestamp {_SQL_IN_WINDOW})")
+
+
+def _sql_refused_shown(session_id_expr: str = "s.id") -> str:
+    """Whether a prompt that is shown but kept from the model is stored (refused, or stopped before its turn began)."""
+    return (f"EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = {session_id_expr}\n"
+            f"        AND kept.compacted = 1 AND kept.display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}')")
 
 
 def _sql_freshest_of(activity: str, session_id_expr: str, started: str) -> str:

@@ -18,6 +18,7 @@ from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER, next_title_in_lineage
+from ..conversation._store.list_journal import journal_generation, journaled_row
 from ._runtime import _epoch, _json, _sqlite_text, _text, replay_mutation_receipt
 
 
@@ -220,6 +221,7 @@ def _rewind(holder, conn, session_id, payload):
         target['content'] = live.get('content')
     target['content'] = typed_prompt_content(target.get('content'), target)  # /retry, /undo: the typed ask, not the placeholder
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
+    journal_generation(conn, session_id)
     return {session_id, physical}, {'rewound_count': len(ids), 'target_message': target,
         'new_head_id': head, 'replacement_message_id': replacement}
 
@@ -302,9 +304,10 @@ def _import(holder, conn, session_id, payload, *, owner, memberships):
 
 def _mark_voice_chat(conn, session_id):
     """Mark a voice-only chat (``_voice_chat`` in ``model_config``): the listing admits it with no message."""
-    changed = conn.execute(
-        "UPDATE sessions SET model_config = json_set(CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,"
-        " '$._voice_chat', json('true')) WHERE id = ?", (session_id,)).rowcount
+    with journaled_row(conn, session_id):
+        changed = conn.execute(
+            "UPDATE sessions SET model_config = json_set(CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,"
+            " '$._voice_chat', json('true')) WHERE id = ?", (session_id,)).rowcount
     return [session_id] if changed else []
 
 

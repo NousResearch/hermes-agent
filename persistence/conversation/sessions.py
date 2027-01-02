@@ -8,6 +8,7 @@ The delete and archive verbs return the ids they removed or newly archived; the 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -35,6 +36,7 @@ __all__ = [
     "INTERNAL_LISTING_SOURCES",
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
+    "NO_RECENCY",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
     "PROVIDER_OUTAGE_PREFIX",
@@ -45,6 +47,7 @@ __all__ = [
     "RETAG_SOURCE_FROM",
     "RETAG_SOURCE_TO",
     "RUNTIME_LOCK_KEY",
+    "SESSION_CHANGES_MAX_SPAN",
     "SESSION_ROW_COLUMNS",
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
@@ -73,6 +76,7 @@ __all__ = [
     "RosterSessions",
     "RosterWorker",
     "RuntimeLock",
+    "SessionChangeMark",
     "SessionCountQuery",
     "SessionCwdUsage",
     "SessionEdge",
@@ -80,7 +84,10 @@ __all__ = [
     "SessionFacetEntry",
     "SessionLifecycleStatus",
     "SessionLineageKind",
+    "SessionListChanges",
     "SessionListEntry",
+    "SessionListKey",
+    "SessionListPage",
     "SessionListRow",
     "SessionOrder",
     "SessionQuery",
@@ -93,6 +100,7 @@ __all__ = [
     "TitleConflict",
     "TitleSource",
     "bound_activity_description",
+    "check_paged_query",
     "continues_by_compression",
     "is_automatic_end_reason",
     "is_corrupt_model_config",
@@ -644,6 +652,67 @@ class SessionListEntry:
         if self.first_branch_message:
             row["first_branch_message"] = self.first_branch_message
         return row
+
+
+#: The recency of a conversation none of whose stamps is trusted: below every trusted one.
+NO_RECENCY = -1.0
+#: The most recorded changes a mark may lie behind; further back the store cannot say what changed.
+SESSION_CHANGES_MAX_SPAN = 2048
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class SessionListKey:
+    """A conversation's place in a listing, which runs from the greatest key down. ``recency`` is the chain's last
+    activity (``started_at`` in ``STARTED_AT`` order); ``root_id`` is the listed root's id, which a compression keeps."""
+
+    recency: float
+    started_at: float
+    root_id: str
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.recency) and math.isfinite(self.started_at)):
+            raise ValueError("SessionListKey needs finite times")
+
+
+@dataclass(frozen=True, slots=True)
+class SessionListPage:
+    """One keyset page. ``keys[i]`` places ``entries[i]``. ``pinned`` holds the pins the page missed, with their
+    ``pinned_keys``. ``has_more``: rows follow the last key. ``total``: every row the filters admit, when counted."""
+
+    entries: tuple[SessionListEntry, ...]
+    keys: tuple[SessionListKey, ...]
+    has_more: bool
+    pinned: tuple[SessionListEntry, ...] = ()
+    pinned_keys: tuple[SessionListKey, ...] = ()
+    total: Optional[int] = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionChangeMark:
+    """A point in one store's change history. ``store`` names the store and its generation, ``anchor`` proves the
+    history up to ``revision`` is the one the mark was taken from."""
+
+    store: str
+    revision: int
+    anchor: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionListChanges:
+    """What changed in a listing after a mark: ``entries`` as they list now, greatest key first, and ``removed``, ids
+    the listing no longer shows under that id. ``mark`` is where to go on from; ``has_more``: changes remain."""
+
+    entries: tuple[SessionListEntry, ...]
+    keys: tuple[SessionListKey, ...]
+    removed: tuple[SessionId, ...]
+    mark: SessionChangeMark
+    has_more: bool = False
+
+
+def check_paged_query(query: SessionQuery) -> None:
+    """Refuse the listing shapes keyset pages and changes do not cover."""
+    if query.include_children or not query.project_compression_tips or query.id_query or query.search_text:
+        raise ValueError("keyset pages list conversations only: no children, search or unprojected roots")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1313,6 +1382,29 @@ class SessionRepository(Protocol):
         include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
+        ...
+
+    def list_sessions_page(
+        self,
+        query: SessionQuery,
+        *,
+        limit: Optional[int],
+        after: Optional[SessionListKey] = None,
+        inclusive: bool = False,
+        count: bool = False,
+        compact_rows: bool = False,
+    ) -> SessionListPage:
+        """The ``limit`` rows of ``list_sessions`` strictly after the key ``after`` (from the top when None; ``inclusive`` keeps the row at ``after`` itself), with their keys. With ``include_pinned`` the first page carries the pins it missed and every later page leaves pinned rows out. ``count`` fills ``total`` in the same pass. ``ValueError`` for a query :func:`check_paged_query` refuses or ``limit < 1``."""
+        ...
+
+    def session_change_mark(self) -> Optional[SessionChangeMark]:
+        """Where the store's change history stands; None when it keeps none."""
+        ...
+
+    def session_list_changes(
+        self, query: SessionQuery, since: SessionChangeMark, *, limit: int, compact_rows: bool = False,
+    ) -> Optional[SessionListChanges]:
+        """The conversations of ``list_sessions(query)`` (its pins included) that changed after ``since``, covering at most about ``limit`` of them. None when the store cannot tell: another or a restored store, or more than ``SESSION_CHANGES_MAX_SPAN`` changes back. Reads only the changed conversations."""
         ...
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:

@@ -5,6 +5,7 @@ import json
 import time
 from persistence.conversation.sessions import path_text
 from persistence.core.errors import AuthorityRefusal
+from persistence.sqlite.conversation._store.list_journal import journal_row_difference, row_state
 from persistence.sqlite.conversation._store.prompt_refs import drop_prompts_if_unreferenced
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
 
@@ -42,6 +43,7 @@ def insert_session_row_in_transaction(
         parent = conn.execute('SELECT model_config FROM sessions WHERE id=?', (parent_session_id,)).fetchone()
         model_config = branch_model_config(parent[0] if parent else None, model_config)
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
+    before = row_state(conn, session_id)
     conn.execute(
         """INSERT INTO sessions (
            id, source, created_source, user_id, session_key, chat_id, chat_type, thread_id,
@@ -96,6 +98,7 @@ def insert_session_row_in_transaction(
             display_name, time.time(),
         ),
     )
+    journal_row_difference(conn, session_id, before)
     # An existing row keeps the prompt it had: the text stored above then belongs to nobody.
     drop_prompts_if_unreferenced(conn, system_prompt_hash)
     if parent_session_id:

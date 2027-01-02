@@ -1039,6 +1039,59 @@ def _codex_wire_output_kind(event: Any) -> str | None:
     return None
 
 
+def _completed_reasoning_text(item: Any) -> str:
+    """Extract displayable text from a completed Responses reasoning item."""
+    summary = _event_field(item, "summary")
+    if isinstance(summary, list):
+        parts = [
+            text
+            for part in summary
+            if isinstance((text := _event_field(part, "text", "")), str) and text
+        ]
+        if parts:
+            return "\n\n".join(parts).strip()
+    text = _event_field(item, "text", "")
+    return text.strip() if isinstance(text, str) else ""
+
+
+def _reasoning_tail_ignoring_whitespace(completed: str, streamed: str) -> str | None:
+    """Match ``streamed`` against ``completed`` ignoring whitespace differences.
+
+    The delta path only inserts a blank line between summary parts when the wire
+    carries ``summary_index``; a backend that streams unindexed reasoning
+    concatenates its parts with no separator while the completed item joins them
+    with ``\n\n``. The visible characters are identical, so compare those and
+    slice the tail out of the ORIGINAL ``completed`` to keep its separators.
+
+    Returns ``None`` when the streamed text is not a whitespace-insensitive
+    prefix, leaving the byte-exact caller to decide.
+    """
+    position = 0
+    for char in streamed:
+        if char.isspace():
+            continue
+        while position < len(completed) and completed[position].isspace():
+            position += 1
+        if position >= len(completed) or completed[position] != char:
+            return None
+        position += 1
+    return completed[position:]
+
+
+def _missing_reasoning_tail(completed: str, streamed: str) -> str:
+    """Return completed reasoning not already delivered, tolerating separator drift."""
+    if not streamed:
+        return completed
+    if completed.startswith(streamed):
+        return completed[len(streamed):]
+    tail = _reasoning_tail_ignoring_whitespace(completed, streamed)
+    if tail is not None:
+        return tail
+    if completed not in streamed:
+        return completed
+    return ""
+
+
 def _raise_stream_error(event: Any) -> None:
     """Raise ``_StreamErrorEvent`` from a ``type=error`` SSE frame. The spec puts code/message/param at the
     top level, but the SDK and several proxies nest them under ``error``; read top-level first, then the envelope."""
@@ -1105,6 +1158,7 @@ class _CodexResponseAssembler:
         # back in stream order.
         self.output_indexes, self.output_sequences = [], []
         self.text_deltas, self.commentary_text_deltas = [], []
+        self.current_reasoning_deltas: list[str] = []
         self.active_text_item_started = True
         # Whether the latest answer text is still being written (a later part or message opens it again), and the
         # answer text no done message item carries yet.
@@ -1233,6 +1287,7 @@ class _CodexResponseAssembler:
             if self.active_summary_index is not None and summary_index != self.active_summary_index:
                 reasoning_text = f"\n\n{reasoning_text}"
             self.active_summary_index = summary_index
+        self.current_reasoning_deltas.append(reasoning_text)
         self._safe(self.on_reasoning_delta, "on_reasoning_delta", reasoning_text)
 
     def _on_item_done(self, event: Any, event_type: str) -> None:
@@ -1240,7 +1295,15 @@ class _CodexResponseAssembler:
         if done_item is None:
             return
         self.output_items.append(done_item)
-        if _event_field(done_item, "type", "") == "message" and _message_phase(done_item) not in ("commentary", "analysis"):
+        item_type = _event_field(done_item, "type", "")
+        if item_type == "reasoning" and self.on_reasoning_delta is not None:
+            completed = _completed_reasoning_text(done_item)
+            missing = _missing_reasoning_tail(completed, "".join(self.current_reasoning_deltas).lstrip())
+            if missing:
+                self._safe(self.on_reasoning_delta, "completed reasoning callback", missing)
+            self.current_reasoning_deltas.clear()
+            self.active_summary_index = None
+        if item_type == "message" and _message_phase(done_item) not in ("commentary", "analysis"):
             self.answer_open = False
             self.unsettled_text.clear()
         # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
@@ -1248,7 +1311,7 @@ class _CodexResponseAssembler:
         done_id = str(_event_field(done_item, "id", ""))
         announced_sequence, announced_index = self.announced_output_order.get(done_id, (None, None))
         pending_keys = []
-        if "function_call" in str(_event_field(done_item, "type", "")):
+        if "function_call" in str(item_type):
             done_call_id = _event_field(done_item, "call_id", "")
             if isinstance(done_call_id, str) and done_call_id.strip():
                 # A stable call_id is exclusive: conflicting item/index identities
@@ -1404,8 +1467,9 @@ def _consume_codex_event_stream(
     terminal frame; ``model`` comes from kwargs).
 
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
-    ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary
-    callback); ``on_reasoning_started`` when a reasoning item opens, before any of its text;
+    ``on_reasoning_delta`` for reasoning deltas, missing summary tails and ``phase=analysis`` deltas
+    (also commentary without a commentary callback); ``on_reasoning_started`` when a reasoning item
+    opens, before any of its text;
     ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
     tool item; ``on_first_delta`` one-shot; ``on_event`` every event before any processing; ``interrupt_check()``
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that

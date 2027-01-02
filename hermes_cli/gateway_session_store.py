@@ -25,8 +25,10 @@ import threading
 import time
 import uuid
 
+from gateway.session_policy import SURFACE_GROUPS, created_surface
 from hermes_cli.gateway_client import GatewayClientError
 from hermes_cli.gateway_connection import RESUME_REFUSALS, GatewayConnection
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +510,6 @@ class GatewaySessionStore:
 
 def _window(limit, offset):
     """The listing window for ``limit``/``offset``: a negative limit is no limit, as SQL's ``LIMIT -1``."""
-    from persistence.conversation.sessions import SessionWindow
     return SessionWindow(limit=None if limit is not None and limit < 0 else limit, offset=offset)
 
 
@@ -540,7 +541,6 @@ class SurfaceLabelReader:
         name of a gui/desktop pair, so a row that has not been peer-refreshed (``source='gui'``)
         still matches ``--source desktop``.
         """
-        from gateway.session_policy import SURFACE_GROUPS
         wanted: set[str] = {requested} if isinstance(requested, str) else set(requested or ())
         created: set[str] = set()
         live: set[str] = set(wanted)
@@ -584,7 +584,7 @@ class SurfaceLabelReader:
 
     def _list(self, sources, limit, offset, local_created_sources, *, exclude_sources=None,
               order_by_last_active=False, search_query=None, compact_rows=False, **filters):
-        from persistence.conversation.sessions import SessionOrder, SessionQuery
+        from persistence.conversation.sessions import SessionOrder
         query = SessionQuery(
             sources=tuple(sources) if sources else None, exclude_sources=tuple(exclude_sources or ()),
             order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT,
@@ -607,6 +607,28 @@ class SurfaceLabelReader:
         return self.persistence.sessions.count_sessions(SessionCountQuery(
             sources=tuple(sources) if sources else None, exclude_sources=tuple(exclude_sources or ()),
             local_created_sources=tuple(local_created_sources) if local_created_sources else None, **filters))
+
+    def count_by_source(self) -> dict[str, int]:
+        """Count rows by stored source, attributing gateway-local rows to their creating surface."""
+        sessions = self.persistence.sessions
+        counts = dict(sessions.count_by_source())
+        local = counts.get("local", 0)
+        if not local or not self._has_created_source_column():
+            return counts
+
+        # Only transfer recognized creating surfaces, and never more rows than the grouped read counted.
+        rows = sessions.list_sessions(
+            SessionQuery(sources=("local",), local_created_sources=tuple(sorted(SURFACE_GROUPS)),
+                         include_children=True, include_hidden=True, project_compression_tips=False),
+            SessionWindow(limit=local), compact_rows=True, include_preview=False)
+        for row in rows:
+            source = created_surface(row.session.created_source)
+            counts[source] = counts.get(source, 0) + 1
+        if len(rows) == local:
+            del counts["local"]
+        else:
+            counts["local"] -= len(rows)
+        return counts
 
     # -- rows and titles -------------------------------------------------------------------
     def get_session(self, session_id):

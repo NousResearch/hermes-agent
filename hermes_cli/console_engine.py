@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Literal, NoReturn, Sequence
 
+from hermes_cli.gateway_session_store import SurfaceLabelReader
 from utils.text import strip_ansi as _strip_ansi
 
 
@@ -612,17 +613,14 @@ def _sessions_stats(_engine: HermesConsoleEngine, args: list[str]) -> str:
     _expect_no_args(args, "sessions stats")
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES, SessionCountQuery
     with _session_db() as store:
-        total = store.sessions.count_sessions()
+        counts = SurfaceLabelReader(store).count_by_source()
         listable = store.sessions.count_sessions(
             SessionCountQuery(exclude_children=True, exclude_sources=INTERNAL_LISTING_SOURCES, include_hidden=False))
         lines = [
-            f"Total sessions: {total}",
+            f"Total sessions: {sum(counts.values())}",
             f"Listable sessions: {listable}",
             f"Total messages: {store.messages.count_all()}"]
-        for source in ["cli", "tui", "telegram", "discord", "slack", "cron"]:
-            count = store.sessions.count_sessions(SessionCountQuery(sources=(source,)))
-            if count:
-                lines.append(f"  {source}: {count}")
+        lines.extend(f"  {source}: {count}" for source, count in sorted(counts.items()))
         return "\n".join(lines)
 
 

@@ -1,13 +1,52 @@
-"""``hermes sessions list|browse|stats --source cli`` must see gateway rows stored as ``local``."""
+"""Session commands must see gateway rows stored as ``local``."""
 from argparse import Namespace
 
+import pytest
+
+from hermes_cli.console_engine import HermesConsoleEngine
+from hermes_cli.sessions_cmd import cmd_sessions
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session, seed_usage
+
+
+@pytest.mark.parametrize("surface", ["cli", "console"])
+@pytest.mark.parametrize("populated", [True, False], ids=["mixed", "empty"])
+def test_sessions_stats_counts_each_source_once(surface, populated, capsys):
+    with open_persistence(profile_scope(), eager=True) as store:
+        if populated:
+            seed_session(store, "gateway-cli", "local")
+            seed_usage(store, "gateway-cli", source="cli", input_tokens=1)
+            gateway_cli = store.sessions.get("gateway-cli")
+            assert gateway_cli is not None
+            assert (gateway_cli.source, gateway_cli.created_source) == ("local", "cli")
+            seed_session(store, "standalone-cli", "cli")
+            seed_messages(store, "standalone-cli", {"role": "user", "content": "hello"})
+            seed_session(store, "integration", "custom-source")
+            seed_session(store, "unattributed", "local")
+
+    if surface == "cli":
+        assert cmd_sessions(Namespace(sessions_action="stats")) is None
+        output = capsys.readouterr().out
+        suffix = " sessions"
+        assert "Database size:" in output
+    else:
+        result = HermesConsoleEngine().execute("sessions stats")
+        assert result.status == "ok", result.output
+        output = result.output
+        suffix = ""
+        assert f"Listable sessions: {4 if populated else 0}" in output.splitlines()
+
+    lines = output.splitlines()
+    assert f"Total sessions: {4 if populated else 0}" in lines
+    assert f"Total messages: {1 if populated else 0}" in lines
+    breakdown = sorted(line for line in lines if line.startswith("  "))
+    expected = [f"  cli: 2{suffix}", f"  custom-source: 1{suffix}", f"  local: 1{suffix}"] if populated else []
+    assert breakdown == expected
 
 
 def test_list_includes_a_compression_tip_whose_root_has_no_created_source(tmp_path, capsys):
@@ -46,7 +85,9 @@ def test_list_includes_a_compression_tip_whose_root_has_no_created_source(tmp_pa
         assert "chain-tip" in listed and "chain-root" not in listed
         assert "chain-tip" in [row["id"] for row in SurfaceLabelReader(store).search_sessions(source="cli", limit=10)]
         _cmd_stats(Namespace(), persistence=store)
-    assert "cli: 3 sessions" in capsys.readouterr().out  # stats counts every segment
+    stats = capsys.readouterr().out
+    assert "cli: 3 sessions" in stats  # stats counts every segment
+    assert "  local:" not in stats
     db.close()
 
 
@@ -67,10 +108,12 @@ def test_reader_on_a_read_only_store_from_before_the_column_and_the_runtime_tabl
         seed_session(writer, "legacy-cli", "cli")
         seed_messages(writer, "legacy-cli", {"role": "user", "content": "hi"})
         seed_session(writer, "legacy-stub", "cli")
+        seed_session(writer, "legacy-local", "local")
         raw_holder(writer)._execute_write(downgrade)
     with open_persistence_reader(path) as store:
         reader = SurfaceLabelReader(store)
         assert reader.session_count(source="cli") == 2
+        assert reader.count_by_source() == {"cli": 2, "local": 1}
         assert [row["id"] for row in reader.search_sessions(source="cli", limit=1, skip_launch_stubs=True)] == [
             "legacy-cli"]
     with open_persistence_reader(path) as ro, raw_holder(ro)._read_ctx() as conn:

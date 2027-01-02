@@ -1118,6 +1118,32 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
     return None, (shown.digests() if reviewed else None)
 
 
+def _script_result(proc: subprocess.CompletedProcess[str], workspace: Optional[str],
+                   session: str, route_key: str) -> dict[str, Any]:
+    # browser_vault fill registers injected values with this forced model-egress
+    # boundary. Preserve raw stdout only for screenshot-path detection below.
+    result = {
+        "success": proc.returncode == 0,
+        "exit_code": proc.returncode,
+        "output": redact_sensitive_text(proc.stdout, force=True),
+    }
+    if proc.returncode:
+        # Both the executor and the loop guard read the top-level error. Keep page
+        # output and stderr out of the short failure message shown in the UI.
+        result["error"] = f"Browser script exited with code {proc.returncode}"
+    if workspace:
+        result["workspace"] = workspace
+    if session:
+        result["session"] = session
+    result.update(_take_real_profile_note(route_key))
+    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
+    if len(stderr) > _STDERR_CAP_CHARS:
+        stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
+    if stderr:
+        result["stderr"] = stderr
+    return result
+
+
 def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
     """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
     its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
@@ -1277,29 +1303,15 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         return tool_result({**dispatched, **voided})
     proc = dispatched["proc"]
 
-    # browser_vault fill registers injected values with this forced model-egress
-    # boundary. Preserve raw stdout only for screenshot-path detection below.
-    result = {
-        "success": proc.returncode == 0,
-        "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
-    }
-    if workspace:
-        result["workspace"] = workspace
-    if session:
-        result["session"] = session
-    result.update(_take_real_profile_note(route_key))
+    result = _script_result(proc, workspace, session, route_key)
     result.update(cloud_fallback)
-    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
-    if len(stderr) > _STDERR_CAP_CHARS:
-        stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
-    if stderr:
-        result["stderr"] = stderr
     screenshot = _find_screenshot(proc.stdout, started)
     if screenshot:
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
+            if "error" in result:
+                native["error"] = result["error"]
             return native
     return tool_result(result)
 

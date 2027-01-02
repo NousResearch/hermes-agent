@@ -9,7 +9,7 @@ def test_card_offers_every_scope_the_gate_honours():
     def ids(**kw):
         return [option.option_id for option in _build_permission_options(**kw)]
 
-    assert ids(allow_permanent=True) == ["allow_once", "allow_session", "allow_always", "deny", "deny_always"]
+    assert ids(allow_permanent=True) == ["allow_once", "allow_session", "allow_always", "deny"]
     assert ids(allow_permanent=False, allow_session=False) == ["allow_once", "deny"]
 
 

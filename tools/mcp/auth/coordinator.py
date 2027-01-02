@@ -30,6 +30,7 @@ from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.entra import entra_refresh_retry
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
+from tools.mcp.auth.refresh import LATE_ANSWER_SECONDS, finish_refresh
 from tools.mcp.auth.request_headers import (
     _default_auth_request_user_agent, forwarding_configured_headers, stamp_configured_headers, stamp_default_user_agent,
 )
@@ -121,7 +122,8 @@ def staged_sign_in(server_name: str) -> Generator[Callable[[], None], None, None
         stored.seed_sign_in(staged)
 
         def publish() -> None:
-            fence = asyncio.run(_auth_storage.acquire_refresh_fence(stored._tokens_path()))
+            # Longer than any refresh holds it: giving up here would throw away the finished sign-in.
+            fence = asyncio.run(_auth_storage.acquire_refresh_fence(stored._tokens_path(), timeout=LATE_ANSWER_SECONDS + 10))
             try:
                 stored.adopt_sign_in(staged)
             finally:
@@ -1133,7 +1135,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     raise _RefreshCompletedByPeer
                 if self._hermes_live_ttl() and self.context.is_token_valid():
                     raise _RefreshCompletedByPeer
-            return self._prepare_token_request(await super()._refresh_token())
+            request = self._prepare_token_request(await super()._refresh_token())
+            request.extensions["hermes_mcp_refresh"] = True
+            return request
         except BaseException:
             await self._hermes_release_refresh_fence()
             raise
@@ -1165,7 +1169,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tokens_path = getattr(storage, "_tokens_path", None)
         if tokens_path is None:  # pragma: no cover - non-Hermes storage
             return
-        self._hermes_fence = await _auth_storage.acquire_refresh_fence(tokens_path())
+        self._hermes_fence = await _auth_storage.acquire_refresh_fence(
+            tokens_path(), timeout=_OAUTH_REQUEST_TIMEOUT_SECONDS)  # no longer than for a refresh of our own
 
     async def _hermes_release_refresh_fence(self) -> None:
         """Release the fence if held. Idempotent and never raises."""
@@ -1682,7 +1687,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         settled = _scope_names(tokens.scope) | (not_granted if asked_with == tokens.access_token else set())
         return _scope_names(needed) <= settled
 
-    async def async_auth_flow(self, request):
+    async def async_auth_flow(self, request, *, new_refresh_client=None):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
             self._hermes_grant_set_aside, self._initialized = False, False
         try:
@@ -1713,6 +1718,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     # then says nothing held this flow, and every call behind its lock, without limit.
                     outgoing.extensions.setdefault("timeout", dict.fromkeys(
                         ("connect", "read", "write", "pool"), _OAUTH_REQUEST_TIMEOUT_SECONDS))
+                    if (new_refresh_client is not None and outgoing.extensions.get("hermes_mcp_refresh")
+                            and self._hermes_storage() is not None):
+                        outgoing = await finish_refresh(self, new_refresh_client, outgoing, inner, _OAUTH_REQUEST_TIMEOUT_SECONDS)
+                        continue
                 incoming = yield outgoing
                 if resource_lock_released:
                     await self.context.lock.acquire()

@@ -144,7 +144,8 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
                     ) from exc
                 if time.monotonic() >= deadline:
                     raise RefreshFenceTimeout(
-                        f"refresh fence held by a peer for {timeout:.0f}s ({lock_path.name})"
+                        f"another refresh of this sign-in is still waiting for the server after {timeout:.0f}s; "
+                        f"try again in a minute or two ({lock_path.name})"
                     ) from None
                 await asyncio.sleep(0.05)
     except BaseException:

@@ -24,4 +24,4 @@ async def entra_refresh_retry(tokens, out, sent):
     if form.get("grant_type") != "refresh_token" or "scope" in form:
         return None
     headers = {name: value for name, value in out.headers.items() if name not in ("content-length", "host")}
-    return type(out)("POST", out.url, data={**form, "scope": scope}, headers=headers)
+    return type(out)("POST", out.url, data={**form, "scope": scope}, headers=headers, extensions=out.extensions)

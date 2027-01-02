@@ -707,15 +707,15 @@ class AuthorityConnection:
 
     async def bot_roster(self, ref, params):
         from gateway.session_bot import relay_operation
-        return relay_operation(self, 'roster', params)
+        return await relay_operation(self, 'roster', params)
 
     async def bot_outbox(self, ref, params):
         from gateway.session_bot import relay_operation
-        return relay_operation(self, 'outbox', params)
+        return await relay_operation(self, 'outbox', params)
 
     async def bot_reply(self, ref, params):
         from gateway.session_bot import relay_operation
-        return relay_operation(self, 'reply', params)
+        return await relay_operation(self, 'reply', params)
 
     async def bot_deliver(self, ref, params):
         from gateway.session_bot import deliver

@@ -22,7 +22,7 @@ from bots.dm_delivery import MESSAGE_MAX_CHARS
 from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
 from bots.live_delivery import _TERMINAL, _delivery_id, _read, bot_chat_target
 logger = logging.getLogger(__name__)
-from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_receipt,
+from gateway.session_bot_mailbox import (_mailbox_io, mailbox_lock, relay_lock, read_receipt, write_receipt,
     scan_receipts, remember_receipt, track_receipt_task, withdraw_pin, refuse_pin, requeue_pin)
 
 
@@ -685,7 +685,8 @@ async def refresh_receipt(authority, home, key):
         remember_receipt(authority, home, record)
 
 
-def relay_operation(connection, operation, params):
+def _admit_relay(connection, operation, params):
+    """The refusals of one relay call; returns the home whose ``bot_relay/`` it may touch."""
     authority, actor = connection.authority, connection.actor
     from gateway.session_authorities import require_serving, served_profile_name
     require_serving(authority)  # the outbox/roster/replies belong to the home's next owner
@@ -697,6 +698,10 @@ def relay_operation(connection, operation, params):
     fields = {'roster': {'agents', 'desktop'}, 'outbox': {'desktop'}, 'reply': {'id', 'reply', 'error', 'reason'}}
     if set(params) - fields[operation]:
         raise AuthorityRefusal('invalid_params')
+    return home
+
+
+def _relay_io(home, operation, params):
     from bots.relay import MailboxBusyError, write_remote_roster, claim_pending_envelopes, write_reply
     try:
         if operation == 'roster':
@@ -711,6 +716,16 @@ def relay_operation(connection, operation, params):
     except ValueError as exc:
         raise AuthorityRefusal('admission_conflict') from exc
     return {'ok': True}
+
+
+async def relay_operation(connection, operation, params):
+    """One ``bot_relay.*`` file call, its I/O in a worker. The roster and reply writes fsync: on the
+    loop, a disk that stalls for minutes parks every connection until the liveness watchdog ends the
+    process (#149652). ``relay_lock`` keeps an authority's calls in arrival order, one worker at a
+    time; admission runs under it, so a home that retired while a call waited is refused."""
+    async with relay_lock(connection.authority):
+        home = _admit_relay(connection, operation, params)
+        return await _mailbox_io(_relay_io, home, operation, params)
 
 
 async def _migrate(authority, actor, home, root):

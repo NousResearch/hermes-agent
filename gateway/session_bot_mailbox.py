@@ -24,6 +24,15 @@ async def mailbox_lock(authority):
             persist_work_count(authority)
 
 
+def relay_lock(authority):
+    """Orders the ``bot_relay/`` calls of one authority. Not ``mailbox_lock``: a stalled roster
+    write must not hold up deliveries."""
+    lock = getattr(authority, '_bot_relay_lock', None)
+    if lock is None:
+        lock = authority._bot_relay_lock = asyncio.Lock()
+    return lock
+
+
 async def _mailbox_io(operation, *args):
     """Keep the caller's mailbox ownership until its physical I/O ends, even after cancellation."""
     pending = asyncio.create_task(asyncio.to_thread(operation, *args))

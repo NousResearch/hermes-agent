@@ -920,6 +920,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 )
                 if not self._apply_entry_to_singleton_state(entry, state):
                     return True
+                if self.provider == "openai-codex" and entry.access_token:
+                    # A confirmed Codex rotation sync-back supersedes any prior terminal refresh error.
+                    state.pop("last_auth_error", None)
                 if is_from_root:
                     _write_through_provider_state_to_global_root(self.provider, state)
                 else:

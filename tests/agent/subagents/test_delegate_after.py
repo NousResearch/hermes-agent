@@ -292,7 +292,7 @@ def test_a_report_reaches_the_waiting_task_as_the_source_gave_it():
 
     source = SimpleNamespace()
     after.track(source)
-    entry = {"status": "completed", "summary": "THE-WHOLE-REPORT", "checks": {"runs": [{"command": "pytest", "current": True}]}}
+    entry = {"status": "completed", "summary": "THE-WHOLE-REPORT", "handle": threading.Lock(), "checks": {"runs": [{"command": "pytest", "current": True}]}}
     after.publish(source, entry)
     entry["summary"] = "cut for the parent"  # what the call's own finalizing does to the entry it returns
     mark_shared_workspace([entry, {"checks": {}}])

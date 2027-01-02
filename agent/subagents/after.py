@@ -13,7 +13,6 @@ task waits for never finds the slots held by tasks that wait for it.
 
 from __future__ import annotations
 
-import copy
 import json
 import threading
 import time
@@ -78,12 +77,19 @@ def holds_slot(children: tuple) -> bool:
     return not left or not all(pending_of(c) for c in left)
 
 
+def _copied(value: Any) -> Any:
+    """Own dicts and lists, same leaves: an entry is changed in its containers only, and a leaf may not be copyable."""
+    if isinstance(value, dict):
+        return {k: _copied(v) for k, v in value.items()}
+    return [_copied(v) for v in value] if isinstance(value, list) else value
+
+
 def publish(child: Any, entry: dict[str, Any]) -> None:
     """Record how *child* ended for the tasks that wait for it. The first report stands, as a copy: the caller's entry
     is cut down for the parent afterwards."""
     outcome = getattr(child, "_delegate_outcome", None)
     if isinstance(outcome, Outcome) and not outcome.settled.is_set():
-        outcome.entry = copy.deepcopy(entry)
+        outcome.entry = _copied(entry)
         outcome.settled.set()
 
 

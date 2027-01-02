@@ -275,7 +275,7 @@ def _normalize_custom_provider_entry(
         normalized["extra_body"] = dict(entry["extra_body"])
 
     # Per-provider extra HTTP headers may carry credentials — never log them downstream.
-    _put("extra_headers", normalize_extra_headers(entry.get("extra_headers")))
+    _put("extra_headers", _declared_headers(entry.get("extra_headers")))
     _put("session_affinity_header", _stripped("session_affinity_header"))
     _put("ssl_ca_cert", _stripped("ssl_ca_cert"))
 
@@ -479,15 +479,26 @@ def apply_custom_provider_tls_to_client_kwargs(
         client_kwargs["ssl_verify"] = tls["ssl_verify"]
 
 
+# What an ``extra_headers`` value may name; ``agent.opencode_affinity`` fills it in per request.
+HEADER_PLACEHOLDER = re.compile(r"\{\{\s*(session\.id|user\.id)\s*\}\}")
+
+
+def _declared_headers(extra_headers: Any) -> dict[str, str]:
+    """A raw ``extra_headers`` value as ``dict[str, str]``, placeholders unfilled."""
+    if not isinstance(extra_headers, dict) or not extra_headers:
+        return {}
+    return {str(k): str(v) for k, v in extra_headers.items() if v is not None}
+
+
 def normalize_extra_headers(extra_headers: Any) -> dict[str, str]:
-    """Normalize a raw ``extra_headers`` value into a ``dict[str, str]``.
+    """The fixed headers of a raw ``extra_headers`` value: what a client or catalog probe may send as is.
+    A value holding a ``HEADER_PLACEHOLDER`` differs per request, so it is left out here and sent by
+    ``agent.opencode_affinity.merge_session_affinity_headers`` instead, never with its braces.
 
     SECURITY: header values routinely carry credentials (Cloudflare Access service tokens, proxy
     auth, custom bearer schemes). Callers must never log the returned values.
     """
-    if not isinstance(extra_headers, dict) or not extra_headers:
-        return {}
-    return {str(k): str(v) for k, v in extra_headers.items() if v is not None}
+    return {k: v for k, v in _declared_headers(extra_headers).items() if not HEADER_PLACEHOLDER.search(v)}
 
 
 def _named_route_entry(entries: list[dict[str, Any]], provider_name: Optional[str]) -> Optional[dict[str, Any]]:
@@ -505,22 +516,52 @@ def get_custom_provider_extra_headers(
     custom_providers: Optional[list[dict[str, Any]]] = None,
     config: Optional[dict[str, Any]] = None,
     provider_name: Optional[str] = None) -> dict[str, str]:
-    """``extra_headers`` of the route's entry: the one *provider_name* names when it serves
-    *base_url* (its own block or none: two named routes on one URL are two accounts, and one's
-    header never rides with the other's key), else the first route-matching entry declaring any.
+    """Fixed ``extra_headers`` of the route's entry (``_route_declared_headers``).
     SECURITY: values may carry credentials — callers must never log them."""
+    return normalize_extra_headers(_route_declared_headers(base_url, custom_providers, config, provider_name))
+
+
+def get_custom_provider_header_templates(
+    base_url: str, name_route: Callable[[], Optional[str]],
+    config: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    """The ``extra_headers`` of the route's entry whose value names the conversation or the person
+    (``HEADER_PLACEHOLDER``), unfilled. Asked on every request build, so *name_route* (the
+    ``provider_name`` lookup) runs only when an entry at *base_url* declares such a header at all."""
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+
+    def templates(headers: dict[str, str]) -> dict[str, str]:
+        return {k: v for k, v in headers.items() if HEADER_PLACEHOLDER.search(v)}
+
+    if not any(templates(_declared_headers(e.get("extra_headers"))) for e in _entries_for_route(base_url, None, config)):
+        return {}
+    name = name_route()
+    if name == "custom":  # a bare route: its owner's own block or none, never the next account that asks for the sender
+        from agent.custom_entry_pool import bare_custom_owner
+        if (owner := bare_custom_owner(base_url, config)) is not None:
+            return templates(_declared_headers(owner[1].get("extra_headers")))
+    return templates(_route_declared_headers(base_url, None, config, name))
+
+
+def _route_declared_headers(
+    base_url: str, custom_providers: Optional[list[dict[str, Any]]], config: Optional[dict[str, Any]],
+    provider_name: Optional[str]) -> dict[str, str]:
+    """``extra_headers`` as declared by the route's entry: the one *provider_name* names when it serves
+    *base_url* (its own block or none: two named routes on one URL are two accounts, and one's
+    header never rides with the other's key), else the first route-matching entry declaring any."""
     entries = list(_entries_for_route(base_url, custom_providers, config))
     if str(provider_name or "").strip().lower() == "custom":  # a bare custom runtime (custom_header_name)
         from agent.custom_entry_pool import bare_custom_key_owner
         decided, keyed = bare_custom_key_owner(base_url, config)
         if decided:  # its own key picked its entry, or none: another account's header never rides along
-            return normalize_extra_headers(keyed[1].get("extra_headers")) if keyed else {}
+            return _declared_headers(keyed[1].get("extra_headers")) if keyed else {}
         provider_name = None
     owner = _named_route_entry(entries, provider_name)
     if owner is not None:
-        return normalize_extra_headers(owner.get("extra_headers"))
+        return _declared_headers(owner.get("extra_headers"))
     for entry in entries:
-        headers = normalize_extra_headers(entry.get("extra_headers"))
+        headers = _declared_headers(entry.get("extra_headers"))
         if headers:
             return headers
     return {}

@@ -209,6 +209,23 @@ providers:
 
 Header values routinely carry credentials — Hermes never logs them. `extra_headers` applies to OpenAI-compatible routes and to `anthropic_messages` routes (the main client, `/model` switches, rebuilds and auxiliary clients alike); `bedrock_converse` does not use it. A relay behind a WAF that rejects the SDK's default `User-Agent` (403 "Your request was blocked" or a browser-challenge page) is the typical reason to set one — Hermes reports such a 403 as a firewall/CDN block rather than an API-key rejection.
 
+A value can also name who and which chat a request is for, so one gateway key shared by many people still shows usage per person. Hermes fills these in on every request to that provider, helper calls such as compression and titles included:
+
+- `{{session.id}}`: the same opaque conversation id `session_affinity_header` sends (below).
+- `{{user.id}}`: the platform id of the person who sent the message being answered (a Slack, Discord or Telegram user id, a WhatsApp number). A terminal chat sends the local account, such as `uid:1000`. When Hermes knows no single sender it is empty, and a header left with nothing to name is not sent.
+
+```yaml
+providers:
+  team-gateway:
+    api: https://llm.internal.example.com/v1
+    key_env: TEAM_GATEWAY_KEY
+    extra_headers:
+      x-litellm-end-user-id: "{{user.id}}"
+      x-portkey-metadata: '{"_user": "{{user.id}}", "chat": "{{session.id}}"}'
+```
+
+Quote these values: a bare `{{` starts a YAML mapping. Only a provider whose entry names an id receives it, and characters that would break a header or a JSON string arrive percent-encoded. Model-list requests carry only the fixed headers.
+
 **`session_affinity_header`** — the NAME of a header that carries Hermes' conversation id on every request to that provider (main turn on `chat_completions`, `anthropic_messages` and `codex_responses`, plus auxiliary calls such as compression and titles). Off unless set — Hermes never sends a session identifier to an endpoint that did not ask for one. Session-aware proxies fronting a stateful backend (LiteLLM's `x-litellm-session-id`, self-hosted Claude/OpenAI gateways) otherwise have nothing to correlate an agent loop on and treat nearly every request as a new conversation, re-sending the whole history upstream on each turn. The value is opaque, stable across the turns of one conversation (including compaction), and different for every conversation:
 
 ```yaml

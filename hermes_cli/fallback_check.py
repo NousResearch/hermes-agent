@@ -198,7 +198,8 @@ def check_entry_live(entry: dict[str, Any], result: EntryCheck) -> EntryCheck:
         base_url = str(getattr(client, "base_url", "") or "")
         timeout = get_provider_request_timeout(provider, model) or _LIVE_TIMEOUT_S
         kwargs = _build_call_kwargs(provider, model, list(_LIVE_PROMPT),
-                                    max_tokens=_LIVE_MAX_TOKENS, timeout=timeout, base_url=base_url)
+                                    max_tokens=_LIVE_MAX_TOKENS, timeout=timeout, base_url=base_url,
+                                    api_key=getattr(client, "api_key", None))
         started = time.monotonic()  # provider latency, not SDK import / client construction
         raw = _create_with_progress_once(client, kwargs, None, provider=provider,
                                          force_stream=_provider_requires_stream(provider, base_url))

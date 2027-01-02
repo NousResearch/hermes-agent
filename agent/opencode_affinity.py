@@ -1,6 +1,6 @@
 """Conversation-affinity request headers for session-aware relays and proxies.
 
-Two sources, one merge point:
+Three sources, one merge point:
 
 * ``x-opencode-session`` — OpenCode (opencode.ai Zen/Go relay) pins requests that share this
   value to the same upstream backend, which keeps its prompt cache warm across the turns of one
@@ -9,6 +9,9 @@ Two sources, one merge point:
   (default off). Session-aware proxies fronting a stateful backend (LiteLLM's ``x-litellm-session-id``,
   self-hosted Claude/OpenAI gateways) otherwise classify an agent-loop request whose last message is
   a ``tool_result`` as a new conversation and replay the whole history upstream (#86241, #104449).
+* ``providers.<name>.extra_headers`` values naming ``{{session.id}}`` or ``{{user.id}}`` — one shared
+  gateway key serves many people and chats, and every gateway reads its own header names and shapes
+  (LiteLLM's ``x-litellm-end-user-id``, Portkey's JSON ``x-portkey-metadata``, #116779).
 
 The value only has to be opaque and consistent per conversation, so it is derived the same way as
 the other affinity hints Hermes already sends (OpenRouter's sticky ``session_id``, xAI's
@@ -25,8 +28,14 @@ Every request — main turn on any transport, auxiliary calls — goes through
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from typing import Any, Optional
+from urllib.parse import quote
+
+logger = logging.getLogger(__name__)
+
+_HEADER_ID_SAFE = "@+:/=,!#$&'()*;?"  # printable characters real ids use; never a quote, backslash or control
 
 OPENCODE_SESSION_HEADER = "x-opencode-session"
 COMMANDCODE_SESSION_HEADER = "CommandCode-Session-Id"
@@ -186,20 +195,57 @@ def custom_provider_session_affinity_headers(
     return {header: key} if key else {}
 
 
+def custom_provider_request_headers(
+    provider: Optional[str], base_url: Optional[str], session_id: Optional[str] = None,
+    requested_provider: Optional[str] = None, api_key: Any = None,
+) -> dict[str, str]:
+    """The route's ``extra_headers`` that name ``{{session.id}}`` or ``{{user.id}}``, filled in for this request.
+
+    ``user.id`` is who sent the turn being answered (``uid:<n>``, the local account, for a chat typed on this
+    computer), ``""`` when no one person did. A header whose placeholders are all empty is not sent. Ids come from chat
+    platforms, so anything that could end a header line or a JSON string is percent-encoded."""
+    if not base_url:
+        return {}
+    try:
+        from agent.custom_entry_pool import custom_header_name
+        from hermes_cli.config_providers import HEADER_PLACEHOLDER, get_custom_provider_header_templates
+
+        templates = get_custom_provider_header_templates(
+            str(base_url), lambda: custom_header_name(provider, requested_provider, str(base_url), api_key))
+        if not templates:
+            return {}
+        from gateway.session_context import get_session_env
+
+        values = {
+            "session.id": quote(resolve_affinity_key(session_id), safe=_HEADER_ID_SAFE),
+            "user.id": quote(get_session_env("HERMES_SESSION_ACTOR_ID"), safe=_HEADER_ID_SAFE),
+        }
+        return {
+            name: HEADER_PLACEHOLDER.sub(lambda m: values[m[1]], template) for name, template in templates.items()
+            if any(values[key] for key in HEADER_PLACEHOLDER.findall(template))
+        }
+    except Exception:
+        logger.debug("custom-provider request headers skipped", exc_info=True)
+        return {}
+
+
 def merge_session_affinity_headers(
     kwargs: dict[str, Any],
     provider: Optional[str],
     base_url: Optional[str],
     session_id: Optional[str] = None,
+    requested_provider: Optional[str] = None,
+    api_key: Any = None,
 ) -> dict[str, Any]:
     """Merge the affinity header(s) into ``kwargs["extra_headers"]`` (in place).
 
     Existing per-request headers win, so a caller-pinned value is preserved.
-    Targets with neither source configured are left untouched.
+    Targets with no source configured are left untouched.
     """
     headers = opencode_session_headers(provider, base_url, session_id)
     headers.update(commandcode_session_headers(provider, base_url, session_id))
     headers.update(custom_provider_session_affinity_headers(base_url, session_id))
+    headers.update(custom_provider_request_headers(provider, base_url, session_id, requested_provider, api_key))
     if headers:
         existing = kwargs.get("extra_headers")
         merged = dict(existing) if isinstance(existing, dict) else {}

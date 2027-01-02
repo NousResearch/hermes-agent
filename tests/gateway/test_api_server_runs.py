@@ -31,6 +31,7 @@ from gateway.platforms.api_server import (
 )
 from approval import gate as approval_mod
 from approval import gateway_wait as approval_gateway_wait
+from terminal_backends.local import build_subprocess_env
 from tests.waiting import async_wait_until
 
 
@@ -287,6 +288,25 @@ class TestStartRun:
         mock_create.assert_not_called()
         assert adapter._run_statuses == {}
 
+    @pytest.mark.asyncio
+    async def test_start_binds_session_id_for_subprocess_env(self, adapter):
+        """A tool subprocess spawned during a /v1/runs run must see the run's session id in
+        HERMES_SESSION_ID, not an empty or foreign value (#79461)."""
+        captured = {}
+
+        def _run(user_message=None, conversation_history=None, task_id=None):
+            captured["session_id"] = build_subprocess_env().get("HERMES_SESSION_ID")
+            return {"final_response": "done"}
+
+        agent = MagicMock(session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0)
+        agent.run_conversation.side_effect = _run
+        async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
+            with patch.object(adapter, "_create_agent", return_value=agent):
+                resp = await cli.post("/v1/runs", json={"input": "hello", "session_id": "runs-raw-sid"})
+                assert resp.status == 202
+                await self._wait_completed(cli, (await resp.json())["run_id"])
+
+        assert captured == {"session_id": "runs-raw-sid"}
 
     @pytest.mark.asyncio
     async def test_start_rejects_conflicting_route_and_request_provider(self):

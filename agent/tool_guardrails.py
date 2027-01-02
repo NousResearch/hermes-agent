@@ -512,7 +512,11 @@ class ToolCallGuardrailController:
             self._no_progress.pop(signature, None)
             return ToolGuardrailDecision(tool_name=tool_name, signature=signature)
 
-        result_hash = _result_hash(result, tool_name)
+        # Exact identity, never the normalized hash: this count refuses the call
+        # (before_call), and a result that only re-stamped itself did change —
+        # the moving stamp may be the only sign a polled job is alive. The
+        # normalized hash stays advisory (streak note and steer in observe_call).
+        result_hash = _exact_result_hash(result, tool_name)
         previous = self._no_progress.get(signature)
         repeat_count = previous[1] + 1 if previous is not None and previous[0] == result_hash else 1
         self._no_progress[signature] = (result_hash, repeat_count)
@@ -902,7 +906,8 @@ def _replay_result_hash(result: Any) -> str:
 def _result_hash(result: str | None, tool_name: str = "") -> str:
     """Loop-detection fingerprint: like `_exact_result_hash`, except clear date/time shapes
     inside the result are normalized first, so a page that only re-stamps itself still
-    counts as the same result. Used by the streak, cycle and no-progress detectors."""
+    counts as the same result. Used by the streak and cycle detectors, which only
+    advise and steer; no refusal or stub keys on this normalized hash."""
     parsed = safe_json_loads(result or "")
     if parsed is None:
         return _sha256(_normalize_volatile_text(result if isinstance(result, str) else str(result or "")))
@@ -912,10 +917,12 @@ def _result_hash(result: str | None, tool_name: str = "") -> str:
 
 
 def _exact_result_hash(result: str | None, tool_name: str = "") -> str:
-    """Byte-identity fingerprint (the pre-normalization `_result_hash`): NO volatile
-    normalization. The reference stub replaces a result with "byte-identical ... it has
-    not changed", so stub eligibility and the stub-integrity check in
-    `release_dropped_result` key on this hash, never on the normalized one."""
+    """Exact-identity fingerprint (the pre-normalization `_result_hash`): no datetime
+    normalization (JSON is canonicalized and `execute_code` run metadata is still
+    stripped, as before). The reference stub replaces a result with "byte-identical ... it has
+    not changed", so stub eligibility, the stub-integrity check in
+    `release_dropped_result`, and the idempotent no-progress refusal key on this
+    hash, never on the normalized one."""
     parsed = safe_json_loads(result or "")
     if parsed is None:
         return _sha256(result if isinstance(result, str) else str(result or ""))

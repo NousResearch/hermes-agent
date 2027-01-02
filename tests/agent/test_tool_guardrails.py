@@ -699,6 +699,64 @@ def test_browser_exec_streak_resets_when_output_really_changes():
         assert observation.notice is None
 
 
+@pytest.mark.parametrize("platform", ["cli", "desktop", "telegram"])
+def test_polling_a_file_where_only_the_stamp_moves_is_never_refused(platform):
+    # The normalized hash feeds the advisory streak, never a refusal: polling a
+    # status file whose only change is the heartbeat stamp must keep being
+    # served (the moving stamp is the sign the job is alive), while the streak
+    # note and steer still fire. The no-progress refusal keys on exact
+    # identity, so it only ever refuses a genuinely unchanged result.
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig.from_mapping({}, platform=platform)
+    )
+    args = {"path": "status.json"}
+
+    def poll(stamp: str):
+        before = controller.before_call("read_file", args)
+        result = json.dumps({
+            "job": 42, "state": "running", "last_heartbeat": stamp,
+            "detail": "x" * 500,  # past the stub threshold: re-stamps must not stub
+        })
+        after = controller.after_call("read_file", args, result, failed=False)
+        observation = controller.observe_call("read_file", args, result, failed=False)
+        return before, after, observation
+
+    observations = []
+    for n in range(1, 8):
+        before, after, observation = poll(f"2027-01-02T12:0{n}:00Z")
+        assert before.allows_execution, f"poll {n} refused: {before.code}"
+        assert after.action == "allow", (
+            f"poll {n} warned as no-progress although the heartbeat moved: {after.code}"
+        )
+        assert observation.stub is None, f"poll {n} stubbed although the heartbeat moved"
+        observations.append(observation)
+    assert [o.notice is not None for o in observations] == [
+        False, False, True, True, True, True, True
+    ], observations
+    assert all(o.steer is None for o in observations[:4]), "steered before the block threshold"
+    assert all(
+        o.steer is not None
+        and o.steer.code == "identical_call_streak_steer"
+        and not o.steer.should_halt
+        for o in observations[4:]
+    ), "the advisory streak steer must still fire on a re-stamping poll"
+    assert controller.halt_decision is None
+
+    # The boundary cuts both ways: once the stamp stops moving the result is
+    # genuinely unchanged, so the no-progress warning and refusal return.
+    frozen = "2027-01-02T12:07:00Z"
+    for n in range(1, 5):
+        before, after, _ = poll(frozen)
+        assert before.allows_execution, f"frozen poll {n} refused early: {before.code}"
+        assert after.code == "idempotent_no_progress_warning", (
+            f"frozen poll {n} did not warn: {after.code}"
+        )
+    refused = controller.before_call("read_file", args)
+    assert not refused.allows_execution and refused.code == "idempotent_no_progress_steer", (
+        "a genuinely unchanged result must still be refused"
+    )
+
+
 def test_datetime_normalization_keeps_other_tools_content_sensitive():
     # Generalizing the hash must not blunt the streak for other tools: results that
     # differ in substance still reset it, exactly as before.

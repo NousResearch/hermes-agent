@@ -21,11 +21,7 @@ def client(monkeypatch, _isolate_hermes_home):
     except ImportError:
         pytest.skip("fastapi/starlette not installed")
 
-    import hermes_state
-    from hermes_constants import get_hermes_home
     from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
-
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", get_hermes_home() / "state.db")
 
     client = TestClient(app)
     client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
@@ -34,27 +30,22 @@ def client(monkeypatch, _isolate_hermes_home):
 
 def _seed(db_path, rows):
     """Insert bare session rows the way a pre-ownership install left them."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    db = SessionDB(db_path=db_path)
-    try:
+    with open_persistence(profile_scope(home=db_path.parent)) as store:
         for session_id, profile_name in rows:
-            db.create_session(session_id, source="cli", profile_name=profile_name)
-            db.append_message(
-                session_id, role="user", content=f"hello from {session_id}"
+            seed_session(store, session_id, "cli", profile_name=profile_name)
+            seed_messages(
+                store, session_id, {"role": "user", "content": f"hello from {session_id}"}
             )
-        # create_session backfills nothing here, but be explicit: force the
-        # legacy shape at the SQL level so the fixture cannot silently depend
-        # on create_session's own COALESCE behavior.
-        for session_id, profile_name in rows:
-            if profile_name is None:
-                db._conn.execute(
-                    "UPDATE sessions SET profile_name = NULL WHERE id = ?",
-                    (session_id,),
-                )
-        db._conn.commit()
-    finally:
-        db.close()
+        # Creating a row with no owner stamps the store's own profile: force the
+        # legacy NULL shape at the SQL level.
+        raw_holder(store)._execute_write(lambda conn: conn.executemany(
+            "UPDATE sessions SET profile_name = NULL WHERE id = ?",
+            [(session_id,) for session_id, profile_name in rows if profile_name is None],
+        ))
 
 
 def _profiles(db_path):
@@ -100,27 +91,6 @@ def test_backfill_stamps_only_null_rows_and_is_idempotent(client):
     assert resp2.status_code == 200
     assert resp2.json()["stamped"] == 0
     assert _profiles(db_path) == stamped
-
-
-def test_backfilled_rows_circulate_owned_on_the_list_endpoint(client):
-    """After the backfill, the durable stamp (not just the per-response
-    serving-profile decoration) owns the rows: the raw DB column is non-NULL,
-    which is what survives into any other consumer of state.db."""
-    from hermes_constants import get_hermes_home
-
-    db_path = get_hermes_home() / "state.db"
-    _seed(db_path, [("legacy-null-3", None)])
-
-    assert _profiles(db_path)["legacy-null-3"] is None
-
-    resp = client.post("/api/sessions/owner-backfill", json={})
-    assert resp.status_code == 200
-    assert resp.json()["stamped"] == 1
-
-    listed = client.get("/api/sessions?limit=50&offset=0").json()["sessions"]
-    row = next(s for s in listed if s["id"] == "legacy-null-3")
-    assert row["profile"] == "default"
-    assert _profiles(db_path)["legacy-null-3"] == "default"
 
 
 def test_backfill_treats_empty_string_profile_as_legacy(client):

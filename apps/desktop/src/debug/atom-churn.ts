@@ -46,6 +46,19 @@ function equal(a: unknown, b: unknown, depth = 0): boolean {
   if (depth > 3 || typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
     return false
   }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) {
+      return false
+    }
+
+    for (const [k, v] of a) {
+      if (!b.has(k) || !equal(v, b.get(k), depth + 1)) {
+        return false
+      }
+    }
+
+    return true
+  }
 
   if (Array.isArray(a) !== Array.isArray(b)) {
     return false
@@ -58,7 +71,9 @@ function equal(a: unknown, b: unknown, depth = 0): boolean {
     return false
   }
 
-  return ka.every(k => equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth + 1))
+  return ka.every(
+    k => Object.hasOwn(b as object, k) && equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth + 1)
+  )
 }
 
 /** Watch one store. Call at module scope for each atom you want attributed. */

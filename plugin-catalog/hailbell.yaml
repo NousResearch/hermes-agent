@@ -1,0 +1,18 @@
+name: hailbell
+title: "Hailbell"
+repo: https://github.com/vidursaini/hailbell-agent-plugin
+sha: "30820d04ab98f52c8f4cf8a5212316376ff63eb2"
+version: "1.0.0"
+description: "Hailbell for Hermes: read and answer your app's support chats, App Store and Google Play reviews and bug reports, and plan push notifications for iOS, Android and web apps, through Hailbell's hosted MCP server (Streamable HTTP at https://api.hailbell.com/mcp). Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to api.hailbell.com. Tool results include the app's customers' support messages and details; write tools can send support replies and push notifications to those customers (a push only after a preview the user has seen) and change Hailbell settings. The package marks the server untrusted, so Hermes asks before every write-capable call. `hermes mcp login hailbell` signs in with OAuth (PKCE, dynamic client registration); only an account's owner or admins can connect, and Hermes stores the token. Push keys and payment providers stay in the Hailbell dashboard; no tool asks for an API key on a sign-in connection. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: vidursaini
+tier: community
+category: tools
+docs_url: https://github.com/vidursaini/hailbell-agent-plugin/blob/30820d04ab98f52c8f4cf8a5212316376ff63eb2/README.md
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

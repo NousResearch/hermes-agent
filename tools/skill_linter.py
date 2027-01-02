@@ -13,10 +13,13 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from agent.skill_utils import parse_frontmatter
+from agent.skill_utils import extract_skill_conditions, parse_frontmatter
+from tools import toolsets
+from tools.registry import discover_builtin_tools, registry
 
 # v0.23.3 and earlier gateways cache agent.skill_utils at boot without get_skill_desc_limit.
 _skill_utils = importlib.import_module("agent.skill_utils")
@@ -27,6 +30,8 @@ def _default_skill_desc_limit() -> int:
 
 
 get_skill_desc_limit = getattr(_skill_utils, "get_skill_desc_limit", _default_skill_desc_limit)
+# v1.1.2 and earlier gateways cache it without condition_names: they skip the condition rules until restarted.
+_condition_names = getattr(_skill_utils, "condition_names", None)
 
 # Shell utilities already wrapped as native tools; naming them in prose steers
 # the model to a raw shell call. banned token -> native tool to name instead.
@@ -136,6 +141,87 @@ def _check_frontmatter(frontmatter: dict[str, Any], skill_dir: Optional[Path]) -
                         f"expected a subset of {sorted(valid)}.")
 
 
+def _known_tool_names() -> set[str]:
+    """Every registered tool, plus the static toolset table's tools whose plugin is not loaded here.
+
+    Plugin and MCP tools are only visible once registered, which is why an unknown *tool* name is a
+    warning, never an error."""
+    discover_builtin_tools()  # already-imported modules are a no-op; a bare CLI registry starts empty
+    names: set[str] = set()
+    for toolset in toolsets.TOOLSETS:
+        names.update(toolsets.resolve_toolset(toolset, include_registry=False))
+    names.update(registry.get_all_tool_names())
+    return names
+
+
+def _owning_toolsets(name: str) -> set[str]:
+    """The toolsets that the tools *name* selects are registered under (empty when none is loaded here)."""
+    return {owner for tool in toolsets.resolve_toolset(name) if (owner := registry.get_toolset_for_tool(tool))}
+
+
+def _prompt_toolset_names() -> set[str]:
+    """Toolset names the prompt can match: the ones tools register under, which is what it compares with.
+
+    ``TOOLSETS`` differs both ways. It lacks ``browser-use``, and it holds names that only select tools
+    (``search``, ``hermes-cli``). A static name none of whose tools is loaded here (``x_search`` without
+    its plugin) is kept: known but unavailable is never a finding."""
+    discover_builtin_tools()
+    return set(registry.get_registered_toolset_names()) | {
+        name for name in toolsets.TOOLSETS if not _owning_toolsets(name)}
+
+
+def _check_conditions(frontmatter: dict[str, Any]) -> Iterator[LintFinding]:
+    """Conditional-activation names must be ones the prompt can match.
+
+    ``_skill_should_show`` (prompt builder) hides a skill when a ``requires_*`` name is absent from the
+    session, and it cannot tell a typo (``files``) from a toolset that is valid but unavailable on this
+    box, so it stays silent for both. Lint runs where the registry is knowable: a name that only selects
+    tools, or a near-miss of a registered toolset, is an author mistake (error); any other unknown name
+    may come from a plugin or MCP server not loaded here (warning), as may every unknown tool name."""
+    if _condition_names is None:
+        return
+    conditions = extract_skill_conditions(frontmatter)
+    toolset_names: Optional[set[str]] = None
+    tool_names: Optional[set[str]] = None
+    for key in ("requires_toolsets", "fallback_for_toolsets"):
+        for name in _condition_names(conditions.get(key)):
+            if toolset_names is None:
+                toolset_names = _prompt_toolset_names()
+            if name in toolset_names:
+                continue
+            # An MCP server's name depends on the user's config, so another server is no near-miss.
+            known = sorted(n for n in toolset_names if not n.startswith("mcp-"))
+            if owners := sorted(_owning_toolsets(name)):
+                use = ", ".join(map(repr, owners)) if len(owners) <= 3 else "the toolsets the skill needs"
+                yield _err("unknown-toolset", f"metadata.hermes.{key} names '{name}', which selects tools but is "
+                           f"not a toolset they register under; name {use} instead. As written, {_effect(key)}.")
+            elif close := get_close_matches(name, known, n=1, cutoff=0.6):
+                yield _err("unknown-toolset", f"metadata.hermes.{key} names '{name}', which is not a "
+                           f"registered toolset — did you mean '{close[0]}'? As written, {_effect(key)}.")
+            else:
+                yield _warn("unknown-toolset", f"metadata.hermes.{key} names '{name}', which no toolset "
+                            f"registered here matches. Unless a plugin or MCP server (as 'mcp-<server>') "
+                            f"provides it, {_effect(key)}.")
+    for key in ("requires_tools", "fallback_for_tools"):
+        for name in _condition_names(conditions.get(key)):
+            if tool_names is None:
+                tool_names = _known_tool_names()
+            if name in tool_names:
+                continue
+            close = get_close_matches(name, sorted(tool_names), n=1, cutoff=0.6)
+            hint = f" — did you mean '{close[0]}'?" if close else "."
+            yield _warn("unknown-tool", f"metadata.hermes.{key} names '{name}', which no registered "
+                        f"tool matches here{hint} Unless a plugin or MCP server provides it, {_effect(key)}.")
+
+
+def _effect(key: str) -> str:
+    """What one unmatched entry does. The gate hides a skill when any ``requires_*`` name is missing or any
+    ``fallback_for_*`` primary is present, so a bad fallback entry says nothing about the other entries."""
+    if key.startswith("requires_"):
+        return "the skill is hidden from every session"
+    return "this entry will not hide the fallback skill when the intended primary is available"
+
+
 def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
     if len(body) > _BODY_SOFT_BUDGET_CHARS:
         yield _warn("oversized-body",
@@ -214,7 +300,8 @@ def lint_content(content: str, *, skill_dir: Optional[Path] = None) -> list[Lint
     the create path needs before the file exists.
     """
     frontmatter, body = parse_frontmatter(content)
-    findings = list(_check_frontmatter(frontmatter, skill_dir)) + list(_check_body(body, skill_dir))
+    findings = (list(_check_frontmatter(frontmatter, skill_dir)) + list(_check_conditions(frontmatter))
+                + list(_check_body(body, skill_dir)))
     if skill_dir is not None:
         findings += _check_files(frontmatter, skill_dir)
     return findings

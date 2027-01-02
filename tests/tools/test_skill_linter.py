@@ -1,6 +1,13 @@
 """Tests for tools/skill_linter.py — the advisory SKILL.md convention linter."""
 
+from pathlib import Path
 
+import pytest
+
+from agent.prompt_builder import _skill_should_show
+from agent.skill_utils import extract_skill_conditions, parse_frontmatter
+from tools import toolsets
+from tools.registry import discover_builtin_tools, registry
 from tools.skill_linter import (
     ERROR,
     WARNING,
@@ -161,6 +168,156 @@ def test_invalid_platforms_value_warns():
     )
     findings = lint_content(content)
     assert "platforms-value" in _rules(findings)
+
+
+def _with_conditions(yaml_lines: str) -> str:
+    return CLEAN.replace("    related_skills: []\n", "    related_skills: []\n" + yaml_lines)
+
+
+def _condition_findings(content: str) -> list:
+    return [f for f in lint_content(content) if f.rule in ("unknown-toolset", "unknown-tool")]
+
+
+def _shown_with_everything(content: str) -> bool:
+    """The prompt builder's own verdict in a session that has every registered tool and toolset."""
+    discover_builtin_tools()
+    conditions = extract_skill_conditions(parse_frontmatter(content)[0])
+    return _skill_should_show(
+        conditions, set(registry.get_all_tool_names()), set(registry.get_registered_toolset_names()))
+
+
+@pytest.fixture
+def mcp_server():
+    """An MCP server named ``zzqx``, registered the way tools/mcp does it: toolset ``mcp-zzqx``, alias ``zzqx``."""
+    registry.register(name="mcp_zzqx_lookup", toolset="mcp-zzqx", schema={"name": "mcp_zzqx_lookup"},
+                      handler=lambda args, **kwargs: "")
+    registry.register_toolset_alias("zzqx", "mcp-zzqx")
+    yield
+    registry.deregister("mcp_zzqx_lookup")
+
+
+# A bare string is one name to the gate, so the scalar form is the same typo.
+@pytest.mark.parametrize("value", ["[terminal, files]", "files"])
+def test_requires_toolsets_typo_is_error_with_suggestion(value):
+    # The bundled research-paper-writing shape: `files` is not a toolset (`file` is), so the
+    # prompt builder hid the skill from every session with no signal.
+    findings = lint_content(_with_conditions(f"    requires_toolsets: {value}\n"))
+    hits = [f for f in findings if f.rule == "unknown-toolset"]
+    assert len(hits) == 1 and hits[0].severity == ERROR
+    assert "'files'" in hits[0].message and "'file'" in hits[0].message
+
+
+def test_requires_toolsets_registered_names_are_silent():
+    content = _with_conditions("    requires_toolsets: [terminal, file, browser]\n"
+                               "    fallback_for_toolsets: [web]\n"
+                               "    requires_tools: [read_file, terminal, kanban_schedule]\n"
+                               "    fallback_for_tools: [web_search]\n")
+    assert not [f for f in lint_content(content) if f.rule in ("unknown-toolset", "unknown-tool")]
+
+
+def test_unknown_toolset_without_close_match_is_warning():
+    findings = lint_content(_with_conditions("    fallback_for_toolsets: [zzqx-plugin-lane]\n"))
+    hits = [f for f in findings if f.rule == "unknown-toolset"]
+    assert len(hits) == 1 and hits[0].severity == WARNING
+    assert "did you mean" not in hits[0].message
+
+
+@pytest.mark.parametrize("name", ["all", "*", "search", "debugging", "hermes-cli"])
+def test_name_that_only_selects_tools_is_error(name):
+    # Valid in a toolset selection, but no tool registers under it, so the prompt never matches it.
+    content = _with_conditions(f"    requires_toolsets: ['{name}']\n")
+    hits = _condition_findings(content)
+    assert [f.severity for f in hits] == [ERROR]
+    assert not _shown_with_everything(content)
+
+
+def test_selection_name_suggests_the_toolset_its_tools_register_under():
+    hits = _condition_findings(_with_conditions("    requires_toolsets: [search]\n"))
+    assert len(hits) == 1 and "name 'web' instead" in hits[0].message
+
+
+def test_mcp_server_alias_is_error_naming_the_registered_toolset(mcp_server):
+    hits = _condition_findings(_with_conditions("    requires_toolsets: [zzqx]\n"))
+    assert [f.severity for f in hits] == [ERROR] and "'mcp-zzqx'" in hits[0].message
+    assert not _condition_findings(_with_conditions("    requires_toolsets: [mcp-zzqx]\n"))
+
+
+def test_another_mcp_server_is_not_a_near_miss(mcp_server):
+    # Server names come from the user's config: `mcp-zzqy` may be real on the author's machine.
+    hits = _condition_findings(_with_conditions("    requires_toolsets: [mcp-zzqy]\n"))
+    assert [f.severity for f in hits] == [WARNING]
+
+
+def test_every_registered_toolset_is_silent_and_lint_agrees_with_the_gate():
+    discover_builtin_tools()
+    registered = set(registry.get_registered_toolset_names())
+    assert "browser-use" in registered - set(toolsets.TOOLSETS)  # registered, yet absent from the static table
+    for name in sorted(registered | set(toolsets.TOOLSETS)):
+        content = _with_conditions(f"    requires_toolsets: ['{name}']\n")
+        if _shown_with_everything(content):
+            assert not _condition_findings(content), name
+        elif not _condition_findings(content):  # silent only for a toolset whose tools are not loaded here
+            assert not any(registry.get_toolset_for_tool(t) for t in toolsets.resolve_toolset(name)), name
+
+
+def test_unmatched_fallback_entry_only_speaks_for_itself():
+    # An unmatched fallback_for_* entry cannot hide the skill, but a valid one beside it still does.
+    for key, value, bad in (("fallback_for_toolsets", "[web, webb]", "webb"),
+                            ("fallback_for_tools", "[web_search, web_serch]", "web_serch")):
+        content = _with_conditions(f"    {key}: {value}\n")
+        hits = _condition_findings(content)
+        assert len(hits) == 1 and f"names '{bad}'" in hits[0].message
+        assert "this entry will not hide the fallback skill" in hits[0].message
+        assert not _shown_with_everything(content)
+        assert _shown_with_everything(_with_conditions(f"    {key}: [{bad}]\n"))
+
+
+def test_plugin_registered_toolset_is_silent():
+    registry.register(name="zzqx_lane", toolset="zzqx-plugin-lane", schema={"name": "zzqx_lane"},
+                      handler=lambda args, **kwargs: "")
+    try:
+        assert not _condition_findings(_with_conditions("    requires_toolsets: [zzqx-plugin-lane]\n"))
+    finally:
+        registry.deregister("zzqx_lane")
+
+
+@pytest.mark.parametrize("value", ["[read_fil]", "read_fil"])
+def test_unknown_tool_is_warning_with_suggestion(value):
+    findings = lint_content(_with_conditions(f"    requires_tools: {value}\n"))
+    hits = [f for f in findings if f.rule == "unknown-tool"]
+    assert len(hits) == 1 and hits[0].severity == WARNING
+    assert "'read_file'" in hits[0].message
+
+
+def test_registry_provided_tool_is_silent(monkeypatch):
+    monkeypatch.setattr(registry, "get_all_tool_names", lambda: ["mcp_zzqx_lookup"])
+    findings = lint_content(_with_conditions("    requires_tools: [mcp_zzqx_lookup]\n"))
+    assert "unknown-tool" not in _rules(findings)
+
+
+def test_shipped_skills_only_name_conditions_that_resolve():
+    # A shipped skill gated on a name nothing registers is hidden from every session.
+    root = Path(__file__).resolve().parents[2]
+    skills = [p for tree in ("skills", "optional-skills") for p in sorted((root / tree).rglob("SKILL.md"))]
+    assert skills
+    dangling = [f"{p.relative_to(root)}: {f.message}" for p in skills
+                for f in lint_content(p.read_text(encoding="utf-8"))
+                if f.rule in ("unknown-toolset", "unknown-tool")]
+    assert not dangling
+
+
+def test_conditions_that_hold_no_names_are_silent():
+    for yaml_lines in ("    requires_toolsets:\n", "    requires_toolsets: []\n",
+                       "    requires_toolsets: 5\n", "    requires_tools: terminal\n"):
+        content = _with_conditions(yaml_lines)
+        assert _shown_with_everything(content) and not _condition_findings(content)
+
+
+def test_non_string_entries_are_read_the_way_the_gate_reads_them():
+    # The gate compares str(entry), so `[~, 123]` hides the skill behind 'None' and '123'.
+    content = _with_conditions("    requires_toolsets: [~, 123]\n")
+    assert not _shown_with_everything(content)
+    assert len(_condition_findings(content)) == 2
 
 
 def test_lint_skill_reads_from_disk(tmp_path):

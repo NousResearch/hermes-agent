@@ -903,6 +903,12 @@ def extract_skill_conditions(frontmatter: dict[str, Any]) -> dict[str, list]:
     return {key: hermes.get(key, []) for key in _CONDITION_KEYS}
 
 
+def condition_names(raw: Any) -> list[str]:
+    """One condition's names: a bare string is one name; a value that holds no names (``5``, null) is ignored."""
+    values = [raw] if isinstance(raw, str) else raw if hasattr(raw, "__iter__") else ()
+    return [name for name in (str(value).strip() for value in values) if name]
+
+
 def extract_skill_config_vars(frontmatter: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract ``metadata.hermes.config`` declarations (key/description/default/prompt).
     Entries missing ``key`` or ``description`` are skipped; ``prompt`` defaults to the description."""

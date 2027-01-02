@@ -20,7 +20,7 @@ import unicodedata
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Optional
 
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
@@ -34,6 +34,7 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     SkillTree, can_read_skills,
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    condition_names,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list, still_regular,
@@ -1219,19 +1220,13 @@ def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] =
         return True, {}, ""
 
 
-def _condition_names(raw: Any) -> list[str]:
-    """One condition's names: a bare string is one name; a value that holds no names (``5``, null) is ignored."""
-    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, Iterable) else ()
-    return [name for name in (str(value).strip() for value in values) if name]
-
-
 def _skill_should_show(
     conditions: dict, available_tools: set[str] | None, available_toolsets: set[str] | None,
     session_platform: str | None = None,
 ) -> bool:
     """False if the skill's conditional activation rules exclude it."""
     # Gateway-channel gate runs regardless of tool info; fails open when the platform is unknown.
-    wanted_platforms = [p.lower() for p in _condition_names(conditions.get("session_platforms"))]
+    wanted_platforms = [p.lower() for p in condition_names(conditions.get("session_platforms"))]
     if wanted_platforms and session_platform and session_platform.strip().lower() not in wanted_platforms:
         return False
     if available_tools is None and available_toolsets is None:
@@ -1239,10 +1234,10 @@ def _skill_should_show(
     at, ats = available_tools or set(), available_toolsets or set()
     # fallback_for: hide when the primary IS available; requires: hide when a requirement is NOT.
     return not (
-        any(ts in ats for ts in _condition_names(conditions.get("fallback_for_toolsets")))
-        or any(t in at for t in _condition_names(conditions.get("fallback_for_tools")))
-        or any(ts not in ats for ts in _condition_names(conditions.get("requires_toolsets")))
-        or any(t not in at for t in _condition_names(conditions.get("requires_tools")))
+        any(ts in ats for ts in condition_names(conditions.get("fallback_for_toolsets")))
+        or any(t in at for t in condition_names(conditions.get("fallback_for_tools")))
+        or any(ts not in ats for ts in condition_names(conditions.get("requires_toolsets")))
+        or any(t not in at for t in condition_names(conditions.get("requires_tools")))
     )
 
 

@@ -367,7 +367,7 @@ def test_lazy_skill_consumers_load_and_run_against_n1_skill_utils(monkeypatch, m
 
     legacy_utils = ModuleType("agent.skill_utils")
     for attr, val in vars(real_skill_utils).items():
-        if attr != "get_skill_desc_limit":
+        if attr not in ("get_skill_desc_limit", "condition_names"):
             setattr(legacy_utils, attr, val)
     monkeypatch.setitem(sys.modules, "agent.skill_utils", legacy_utils)
     monkeypatch.setattr(agent, "skill_utils", legacy_utils, raising=False)

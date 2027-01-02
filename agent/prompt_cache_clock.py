@@ -166,8 +166,24 @@ def _wire_field(api_kwargs: dict, key: str) -> Any:
     return api_kwargs.get(key) if key in api_kwargs else (extra.get(key) if isinstance(extra, dict) else None)
 
 
+def stable_prefix_tokens(api_kwargs: dict[str, Any]) -> int:
+    """Rough token size of the part of the prompt every request of the session shares: the system prompt
+    and the tools (Anthropic Messages sends ``system`` apart; on Chat Completions the system message leads
+    ``messages``)."""
+    from agent.model_metadata import estimate_tokens_rough
+
+    stable: list[Any] = [api_kwargs.get("tools") or []]
+    if "system" in api_kwargs:
+        stable.append(api_kwargs.get("system") or [])
+    messages = api_kwargs.get("messages") or []
+    if messages and isinstance(messages[0], dict) and messages[0].get("role") in ("system", "developer"):
+        stable.append(messages[0])
+    return estimate_tokens_rough(json.dumps(stable, default=str))
+
+
 def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
-    """What one request payload asks of the cache, stamped with its send time."""
+    """What one request payload asks of the cache, stamped with its send time, and the rough size of its
+    stable system + tools prefix (the route store tells a read of that prefix alone from a hit)."""
     if not isinstance(api_kwargs, dict):
         return None
     options = _wire_field(api_kwargs, "prompt_cache_options")
@@ -176,6 +192,7 @@ def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
         "marker_ttl": _marker_ttl(api_kwargs),
         "openai_ttl": options.get("ttl") if isinstance(options, dict) else None,
         "retention": _wire_field(api_kwargs, "prompt_cache_retention"),
+        "stable_prefix_tokens": stable_prefix_tokens(api_kwargs),
     }
 
 
@@ -512,8 +529,9 @@ def _moa_destination(agent: Any) -> tuple[Optional[dict], Optional[dict]]:
 def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: str, attempt: dict[str, Any],
            read: int, write: int, at: float, *, upstream: Optional[str] = None, session_id: str = "") -> None:
     """Feed the cross-session route store (``agent.prompt_cache_routes``) with this response: its gap
-    since the same prefix was last touched, against the tier the clock held for it. A reply from another
-    upstream than the one that cached the prefix teaches nothing about how long that cache lives."""
+    since the same prefix was last touched, against the tier the clock held for it, and what that touch
+    left cached (:func:`_previous_cached`). A reply from another upstream than the one that cached the
+    prefix teaches nothing about how long that cache lives."""
     from agent.prompt_cache_routes import observe
 
     if previous is not None and upstream_switched(previous.upstream, upstream):
@@ -521,7 +539,21 @@ def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: 
     tier_s = TTL_SECONDS.get(previous.tier or "") if previous is not None else None
     observe(provider=provider, base_url=base_url, model=model, explicit=attempt.get("marker_ttl") is not None,
             read=read, write=write, gap_s=(at - previous.sent_at) if previous is not None else None, tier_s=tier_s,
-            replay=bool(attempt.get("replay")), session_id=session_id)
+            replay=bool(attempt.get("replay")), session_id=session_id,
+            prefix_tokens=attempt.get("stable_prefix_tokens"),
+            previous_cached=_previous_cached(previous))
+
+
+def _previous_cached(previous: Optional[CacheEvent]) -> Optional[int]:
+    """What the previous touch left cached: its read plus its write (a first write read nothing, yet cached
+    it all), but its read alone when it re-wrote what it read (that prefix is cached once, not twice)."""
+    from agent.prompt_cache_routes import rewrote_what_it_read
+
+    if previous is None:
+        return None
+    if rewrote_what_it_read(previous.read_tokens, previous.write_tokens):
+        return previous.read_tokens
+    return previous.read_tokens + previous.write_tokens
 
 
 def _learn_silent_miss(agent: Any, usage: Any, *, model: str, provider: str, base_url: str,

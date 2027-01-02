@@ -576,6 +576,68 @@ class TestSetMessageButtons:
         primary.set_message_buttons.assert_awaited_once_with(
             "100", "2", [{"label": "Apply", "data": "myplug:apply:42"}, {"label": "Skip", "data": "myplug:skip:42"}])
 
+    @pytest.mark.parametrize("platform", ["telegram", "telegram-platform"])
+    def test_outbound_topic_authorization_uses_verified_delivery(self, tmp_path, monkeypatch, platform):
+        from collections import OrderedDict
+
+        from gateway import delivery_hooks as dh
+        from gateway.config import GatewayConfig
+        from gateway.profile_routing import parse_profile_routes
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        # No record exists until a confirmed-delivery site calls notify; observer payloads are data.
+        monkeypatch.setattr(dh, "_DELIVERIES", OrderedDict(), raising=False)
+        monkeypatch.setattr(dh, "_has_subscribers", lambda: False)
+        primary = self._telegram()
+        cfg = GatewayConfig()
+        cfg.multiplex_profiles = True
+        cfg.profile_routes = parse_profile_routes([
+            {"name": "own", "platform": "telegram", "profile": "sec", "chat_id": "100", "thread_id": "7"},
+            {"name": "foreign", "platform": "telegram", "profile": "other", "chat_id": "100", "thread_id": "8"},
+            {"name": "second-chat", "platform": "telegram", "profile": "sec", "chat_id": "200", "thread_id": "7"},
+        ])
+        actions = PlatformActions("p")
+        tokens = set_session_vars(profile="sec", platform="telegram", chat_id="100", thread_id="7", message_id="in")
+        try:
+            with (
+                _grant(True),
+                _multiplex_runner_with(default={Platform.TELEGRAM: primary}, profiles={"sec": {}, "other": {}}, config=cfg),
+                patch("hermes_cli.profiles.get_active_profile_name", return_value="sec") as profile,
+                patch("gateway.run._multiplex_profile_homes", return_value=[("sec", tmp_path / "sec"), ("other", tmp_path / "other")]),
+            ):
+                def deliver(message, *, chat="100", thread="7"):
+                    dh.notify_message_delivered_from_thread(
+                        None, kind="final", platform="telegram", chat_id=chat, thread_id=thread, message_ids=[message])
+
+                # Record without subscribers too; the cache must not depend on observer registration.
+                deliver("own")
+                deliver("foreign", thread="8")
+                profile.return_value = "other"
+                deliver("other-profile")
+                profile.return_value = "sec"
+                deliver("other-chat", chat="200")
+                dh.build_payload(kind="final", platform="telegram", chat_id="100", thread_id="7", message_ids=["claimed"])
+                allowed = asyncio.run(actions.set_message_buttons(platform, "100", "own", self.BUTTONS))
+                assert allowed["ok"] is True
+                for message in ("foreign", "other-profile", "other-chat", "unknown", "claimed", "in"):
+                    refused = asyncio.run(actions.set_message_buttons(platform, "100", message, self.BUTTONS))
+                    assert refused.get("error") == "adapter_not_registered", (message, refused)
+                # An exact message id in another chat cannot inherit the first chat's topic.
+                refused = asyncio.run(actions.set_message_buttons(platform, "200", "own", self.BUTTONS))
+                assert refused.get("error") == "adapter_not_registered"
+                # Neither a claimed topic kwarg nor the inbound context may replace delivery proof.
+                adapter, error = actions._gate(platform, chat_id="100", message_id="unknown",
+                                               thread_id="7", outbound_message=True)
+                assert adapter is None and error["error"] == "adapter_not_registered"
+                for i in range(1100):
+                    deliver(f"bounded-{i}")
+                refused = asyncio.run(actions.set_message_buttons(platform, "100", "own", self.BUTTONS))
+                assert refused.get("error") == "adapter_not_registered"
+                assert len(dh._DELIVERIES) <= 1024
+        finally:
+            clear_session_vars(tokens)
+        primary.set_message_buttons.assert_awaited_once()
+
     def test_core_routed_callbacks_are_refused_by_facade(self):
         """Exercise the live dispatcher and facade instead of parsing dispatcher source."""
         from gateway.config import PlatformConfig

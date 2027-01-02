@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from collections import OrderedDict
 from typing import Any, Dict, Iterable, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -127,6 +129,58 @@ def build_payload(
     }
 
 
+# Process-local, FIFO-bounded delivery proof, written only at confirmed gateway fire sites.
+# Scope by home AND profile, platform, chat and message: IDs alone are not authorization.
+_DELIVERIES: OrderedDict[tuple, str] = OrderedDict()
+_DELIVERY_LOCK = threading.Lock()
+_DELIVERY_LIMIT = 1024
+
+
+def _delivery_key(platform: Any, chat_id: Any, message_id: Any) -> tuple | None:
+    from gateway.config import Platform
+    from hermes_cli.profiles import get_active_profile_name
+    from hermes_constants import get_hermes_home
+
+    values = (chat_id, message_id)
+    if any(not isinstance(value, (str, int)) or not str(value).strip() or len(str(value)) > _ID_MAX for value in values):
+        return None  # never authorize by a truncated ID
+    try:
+        profile = get_active_profile_name()
+        if not profile:
+            return None
+        return (str(get_hermes_home().resolve()), profile,
+                Platform(str(getattr(platform, "value", platform)).strip().lower()).value,
+                str(chat_id), str(message_id))
+    except Exception:
+        return None
+
+
+def _remember_delivery(fields: dict[str, Any]) -> None:
+    """Record actual destination before observer dispatch, even with no subscribers."""
+    thread = fields.get("thread_id")
+    if thread is not None and (not isinstance(thread, (str, int)) or len(str(thread)) > _ID_MAX):
+        return
+    with _DELIVERY_LOCK:
+        for message_id in fields.get("message_ids") or ():
+            key = _delivery_key(fields.get("platform"), fields.get("chat_id"), message_id)
+            if key is not None:
+                _DELIVERIES[key] = str(thread) if thread is not None else ""
+                _DELIVERIES.move_to_end(key)
+                while len(_DELIVERIES) > _DELIVERY_LIMIT:
+                    _DELIVERIES.popitem(last=False)
+
+
+def verified_message_thread(platform: str, chat_id: str, message_id: str) -> str:
+    """Topic for THIS profile's confirmed outbound message, else top-level/unknown (fail closed
+    for a topic-only shared-bot route). Caller-supplied observer payloads are never consulted."""
+    try:
+        key = _delivery_key(platform, chat_id, message_id)
+        with _DELIVERY_LOCK:
+            return _DELIVERIES.get(key, "")
+    except Exception:
+        return ""
+
+
 def _has_subscribers() -> bool:
     try:
         from hermes_cli.lifecycle import has_hook
@@ -156,6 +210,7 @@ def notify_message_delivered(**fields: Any) -> None:
     dispatch as a background task, so delivery never waits on an observer. The task inherits the
     caller's context (profile scope) as ``create_task`` copies it. Never raises."""
     try:
+        _remember_delivery(fields)
         if not _has_subscribers():
             return
         task = asyncio.get_running_loop().create_task(_dispatch(build_payload(**fields)))
@@ -171,6 +226,7 @@ def notify_message_delivered_from_thread(loop: Any, **fields: Any) -> None:
     calling thread's context (profile scope) travels with the scheduled callback. Without a running
     loop (``hermes cron run`` in a CLI process) dispatch synchronously. Never raises."""
     try:
+        _remember_delivery(fields)
         if not _has_subscribers():
             return
         payload = build_payload(**fields)

@@ -276,6 +276,36 @@ class TestNonStreamedFinal:
         assert result.success and result.message_id == "1"
 
 
+class TestVerifiedOutboundContext:
+    def test_confirmed_send_records_without_subscribers_and_is_home_scoped(self, monkeypatch, tmp_path):
+        from collections import OrderedDict
+
+        monkeypatch.setattr(dh, "_DELIVERIES", OrderedDict())
+        adapter = _Adapter(SendResult(success=True, message_id="11"))
+        with patch.object(dh, "_has_subscribers", return_value=False), \
+             patch("hermes_constants.get_hermes_home", return_value=tmp_path / "one"), \
+             patch("hermes_cli.profiles.get_active_profile_name", return_value="sec"):
+            _send(adapter, _event(adapter), "k", "reply", {}, reply_to=None)
+            assert dh.verified_message_thread("telegram", "8", "11") == "77"
+            assert dh.verified_message_thread("slack", "8", "11") == ""
+            with patch("hermes_constants.get_hermes_home", return_value=tmp_path / "two"):
+                assert dh.verified_message_thread("telegram", "8", "11") == ""
+            with patch("hermes_cli.profiles.get_active_profile_name", side_effect=RuntimeError("unresolved")):
+                assert dh.verified_message_thread("telegram", "8", "11") == ""
+
+    def test_unconfirmed_reconcile_cannot_create_delivery_proof(self, monkeypatch):
+        from collections import OrderedDict
+
+        monkeypatch.setattr(dh, "_DELIVERIES", OrderedDict())
+        result = SendResult(success=False, message_id="56", raw_response={
+            "delivery_uncertain": True, "delivered_prefix": "complete answer"})
+        consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False,
+                             adapter=SimpleNamespace(edit_message=AsyncMock(return_value=result)))
+        _mark(consumer, confirmed=False)
+        assert dh.verified_message_thread("telegram", "c1", "55") == ""
+        assert dh.verified_message_thread("telegram", "c1", "56") == ""
+
+
 class TestSessionSharedByTwoKeys:
     def test_each_delivery_reports_its_own_chat_after_switch_session(self, fired, tmp_path):
         """Two routing keys on one session (``SessionStore.switch_session``): the session store can't

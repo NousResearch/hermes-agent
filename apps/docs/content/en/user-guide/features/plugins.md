@@ -803,6 +803,15 @@ this facade: handle them with a pattern-scoped
 which tells the plugin which message ids a delivery produced. Every action — allowed or denied — is written to the log with
 the plugin id, verb, platform, and outcome.
 
+For a **topic-only shared-bot satellite**, button authorization uses the gateway's
+confirmed outbound delivery record, not a thread claimed by the plugin or the
+inbound message's topic. The existing shared-bot route check still applies.
+Records are isolated by profile home, profile, platform, chat and message, and
+kept only in memory (the newest 1024 message records per process, FIFO eviction).
+Unknown, evicted or pre-restart messages remain refused for topic-only routes.
+Records are captured even without hook subscribers; replaying a hook payload
+does not create delivery proof.
+
 :::warning[Security note]
 Platform actions are a **messaging-as-the-bot power**: a granted plugin can
 react, rename threads and put buttons under bot messages in any chat the

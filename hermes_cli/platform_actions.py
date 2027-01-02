@@ -209,7 +209,7 @@ class PlatformActions:
             return None, _err("adapter_disconnected", f"the {platform_enum.value} adapter is not connected")
         return adapter, None
 
-    def _gate(self, platform: str, **required: Any):
+    def _gate(self, platform: str, *, outbound_message: bool = False, **required: Any):
         """Run the shared gate chain. Returns ``(adapter, error_dict)``."""
         if not self._capability_granted():
             return None, _err(
@@ -221,12 +221,19 @@ class PlatformActions:
         for name, value in required.items():
             if not isinstance(value, str) or not value.strip():
                 return None, _err("invalid_argument", f"{name} must be a non-empty string")
-        return self._resolve_adapter(platform, required.get("chat_id", ""),
-                                     required.get("thread_id") or _turn_message_thread(platform, required))
+        if outbound_message:
+            from gateway.delivery_hooks import verified_message_thread
+
+            # A claimed thread (including the inbound turn's topic) proves nothing about a bot
+            # message. Use only this profile's confirmed delivery, then retain the shared-bot gate.
+            thread = verified_message_thread(platform, required.get("chat_id", ""), required.get("message_id", ""))
+        else:
+            thread = required.get("thread_id") or _turn_message_thread(platform, required)
+        return self._resolve_adapter(platform, required.get("chat_id", ""), thread)
 
     async def _run(self, verb: str, platform: str, *args: Any, **required: Any) -> dict[str, Any]:
         """Gate, dispatch *verb* to the adapter's platform implementation, audit, return."""
-        adapter, error = self._gate(platform, **required)
+        adapter, error = self._gate(platform, outbound_message=verb == "set_message_buttons", **required)
         if error is None and adapter is not None:
             try:
                 impl = _VERBS[verb].get(getattr(adapter.platform, "value", None))

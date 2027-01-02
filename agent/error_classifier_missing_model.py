@@ -28,6 +28,16 @@ _QUOTED_MODEL_NOT_FOUND = re.compile(r"\bmodel\s+['\"`][^'\"`]+['\"`]\s+(?:was\s
 _MODEL_NOT_FOUND_MATCHERS = _MODEL_NOT_FOUND_PATTERNS + (_QUOTED_MODEL_NOT_FOUND,)
 
 
+def is_llama_swap_missing_model(error: dict) -> bool:
+    """Match llama-swap's unrouted-model 404 payload, not a generic ``not_found`` (#164015)."""
+    return (
+        error.get("type") == "invalid_request_error"
+        and error.get("code") == "not_found"
+        and error.get("param") is None
+        and error.get("message") == "no router for requested model"
+    )
+
+
 def names_missing_model(text: str) -> bool:
     """True when lowercased ``text`` says the endpoint does not have the requested model."""
     return any(p.search(text) if isinstance(p, re.Pattern) else p in text for p in _MODEL_NOT_FOUND_MATCHERS)

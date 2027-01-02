@@ -219,16 +219,105 @@ def test_a_save_that_never_offered_a_plugin_toolset_leaves_it_default_on(monkeyp
     assert "homeassistant" in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
 
 
-def test_an_offered_and_unchecked_plugin_toolset_stays_off_across_later_saves(monkeypatch):
+def test_an_offered_and_unchecked_plugin_toolset_stays_off_across_later_saves(monkeypatch, caplog):
     """A real opt-out (row shown, left unchecked) stays off, including through a later save that did
-    not show the row."""
+    not show the row, and logs a once-per-profile INFO diagnostic on ``tools.toolsets``."""
+    import logging
+    import tools.toolsets as _ts
+
     _one_plugin_toolset(monkeypatch)
+    monkeypatch.setattr(_ts, "_warned_known_plugin_disabled", set())
     config = {}
     _save_platform_tools(config, "cli", {"web"}, offered_plugin_toolset_keys={"homeassistant"})
     _save_platform_tools(config, "cli", {"web", "terminal"})
 
-    assert "homeassistant" not in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+    with caplog.at_level(logging.INFO, logger="tools.toolsets"):
+        first = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+        second = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+    assert "homeassistant" not in first
+    assert "homeassistant" not in second
     assert config["known_plugin_toolsets"]["cli"] == ["homeassistant"]
+    matching = [
+        r for r in caplog.records
+        if r.name == "tools.toolsets" and r.levelno == logging.INFO
+        and "known_plugin_toolsets.cli" in r.getMessage()
+        and "homeassistant" in r.getMessage() and "platform_toolsets.cli" in r.getMessage()
+    ]
+    assert len(matching) == 1
+
+
+def test_known_plugin_optout_diagnostic_is_profile_scoped_and_skips_default_off_or_unscoped(
+    monkeypatch, caplog, tmp_path,
+):
+    """Multiplexed profiles deduplicate the hidden-plugin diagnostic independently via
+    ``hermes_home_key()``, while default-off, platform-scoped, wildcard ``all``, and malformed
+    ``known_plugin_toolsets`` shapes behave safely."""
+    import logging
+    import tools.toolsets as _ts
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setattr(_ts, "_warned_known_plugin_disabled", set())
+    monkeypatch.setattr(
+        _ts,
+        "_plugin_toolset_view",
+        lambda: ({"homeassistant", "spotify", "tg_only"}, {"tg_only": frozenset({"telegram"})}),
+    )
+    monkeypatch.setattr(_ts, "_get_plugin_toolset_keys", lambda: {"homeassistant", "spotify", "tg_only"})
+    config = {
+        "platform_toolsets": {"cli": ["web"]},
+        "known_plugin_toolsets": {"cli": ["homeassistant", "spotify", "tg_only"]},
+    }
+
+    profile_a, profile_b = tmp_path / "profile-a", tmp_path / "profile-b"
+    profile_a.mkdir()
+    profile_b.mkdir()
+
+    def _optout_messages(records):
+        return [
+            r.getMessage() for r in records
+            if r.name == "tools.toolsets" and r.levelno == logging.INFO
+            and "known_plugin_toolsets." in r.getMessage()
+        ]
+
+    counts = []
+    with caplog.at_level(logging.INFO, logger="tools.toolsets"):
+        for home in (profile_a, profile_a, profile_b, profile_b):
+            tok = set_hermes_home_override(home)
+            try:
+                enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+                assert not (enabled & {"homeassistant", "spotify", "tg_only"})
+            finally:
+                reset_hermes_home_override(tok)
+            counts.append(len(_optout_messages(caplog.records)))
+
+        assert counts == [1, 1, 2, 2]
+        messages = _optout_messages(caplog.records)
+        assert all("homeassistant" in m and "platform_toolsets.cli" in m for m in messages)
+        assert not any("spotify" in m or "tg_only" in m for m in messages)
+
+        # Wildcards ``all`` / ``*`` expose registered plugin tools via passthrough: no false opt-out log.
+        for wildcard in ("all", "*"):
+            monkeypatch.setattr(_ts, "_warned_known_plugin_disabled", set())
+            caplog.clear()
+            wildcard_cfg = {
+                "platform_toolsets": {"cli": [wildcard]},
+                "known_plugin_toolsets": {"cli": ["homeassistant"]},
+            }
+            assert wildcard in _get_platform_tools(wildcard_cfg, "cli", include_default_mcp_servers=False)
+            assert _optout_messages(caplog.records) == []
+
+    # Malformed known_plugin_toolsets shapes must not crash, flip mapping-key exclusions, or coerce non-strings.
+    mapping_cfg = {"platform_toolsets": {"cli": ["web"]}, "known_plugin_toolsets": {"cli": {"homeassistant": False}}}
+    assert "homeassistant" not in _get_platform_tools(mapping_cfg, "cli", include_default_mcp_servers=False)
+    nested_cfg = {"platform_toolsets": {"cli": ["web"]}, "known_plugin_toolsets": {"cli": [["bad"], {"nested": 1}, "homeassistant"]}}
+    assert "homeassistant" not in _get_platform_tools(nested_cfg, "cli", include_default_mcp_servers=False)
+    scalar_cfg = {"platform_toolsets": {"cli": ["web"]}, "known_plugin_toolsets": "corrupt"}
+    assert "homeassistant" in _get_platform_tools(scalar_cfg, "cli", include_default_mcp_servers=False)
+    monkeypatch.setattr(_ts, "_plugin_toolset_view", lambda: ({"123"}, {}))
+    monkeypatch.setattr(_ts, "_get_plugin_toolset_keys", lambda: {"123"})
+    int_cfg = {"platform_toolsets": {"cli": ["web"]}, "known_plugin_toolsets": {"cli": [123]}}
+    assert "123" in _get_platform_tools(int_cfg, "cli", include_default_mcp_servers=False)
 
 
 def test_save_platform_tools_preserves_mcp_server_names():

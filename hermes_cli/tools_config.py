@@ -1,4 +1,14 @@
-"""Unified tool configuration for Hermes Agent."""
+"""Unified tool configuration for Hermes Agent.
+
+Plugin toolsets follow a two-key contract. ``platform_toolsets.<platform>`` is the saved
+per-platform selection (before global ``agent.disabled_toolsets`` suppression).
+``known_plugin_toolsets.<platform>`` is a ledger of plugin toolsets previously offered for that
+platform (saves record only plugin rows actually offered and retain prior known entries, and
+``left_core_migration`` can also record exclusions to preserve historical scope), separating
+"newly discovered plugin, default enabled" from "already known and left unselected". Listing a
+toolset under ``known_plugin_toolsets`` alone therefore omits it from automatic enablement unless
+it also appears in ``platform_toolsets.<platform>`` (or run ``hermes tools`` and enable it).
+"""
 
 import json as _json
 import logging

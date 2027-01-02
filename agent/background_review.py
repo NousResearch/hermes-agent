@@ -1189,12 +1189,19 @@ def _review_tool_whitelist(
     """``(whitelist, configured_extra_tools)`` for the review fork — DISPATCH-side only, so the
     advertised ``tools[]`` stays byte-identical to the parent's (prompt-cache parity)."""
     from tools.schemas import get_tool_definitions
+    from tools.toolsets import resolve_toolset
     # Gate the built-in memory tool on BOTH the profile's memory flags and the trigger that fired
     # (#105921): a skill-nudge review never gets the memory tool, so an unattended fork cannot
     # act on the memory tool's "consolidate now" hint and delete entries no one reviewed.
     memory_on = review_agent._memory_enabled or review_agent._user_profile_enabled
     review_toolsets = ["memory", "skills"] if memory_on and review_memory else ["skills"]
     whitelist = {t["function"]["name"] for t in get_tool_definitions(enabled_toolsets=review_toolsets, quiet_mode=True)}
+    # Plugins, memory providers and MCP servers can register tools into these toolsets too. Tool Search hides
+    # those names by deferring them; with it off they are listed here. Keep the built-in ones: anything else
+    # needs the ``extra_tools`` opt-in below. A provider's tool would even reach another chat: the fork has no
+    # provider of its own (skip_memory), so the process-wide registry answers with the newest chat's.
+    for toolset in review_toolsets:
+        whitelist -= set(resolve_toolset(toolset)) - set(resolve_toolset(toolset, include_registry=False))
     # Read-only file tools: denying read_file/search_files caused a per-review denial storm that
     # starved the loop (read_file also registers the read with the read-before-write guard).
     # Write tools stay denied — autonomous maintenance goes through skill_manage's validation.

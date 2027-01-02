@@ -446,6 +446,8 @@ The app is built for working on several things at once:
 - **Multiple windows** — **Cmd/Ctrl+Shift+N** opens a new window, and any session can be popped out via its context menu (**New window**) or from the command palette. A popped-out window renders that single chat without the global sidebar — handy for parking a long-running session on another monitor. Live agent output streams into every window showing the session.
 - **Panes** — **Cmd/Ctrl+B** toggles the left sidebar, **Cmd/Ctrl+J** the right one, and **Cmd/Ctrl+\\** swaps which side the sidebars sit on.
 
+By default, opening the right sidebar narrows the chat. In the desktop app, turn on **Settings → Appearance → Expand window for right sidebar** to use free space to the right instead. The window stops at the edge of the screen, so the chat only narrows if there isn’t enough room. Closing the sidebar gives back the width it added. This setting stays on this device and doesn’t resize maximized or full-screen windows.
+
 #### Interface mode
 
 The layout editor (titlebar button, or **Cmd/Ctrl+Shift+\\**) opens with an **Interface mode** choice — also under **Settings → Appearance → Window & layout** and as *Simple mode* in the command palette. It changes what is shown, not what Hermes can do.

@@ -1146,6 +1146,9 @@ export const en: Translations = {
       },
       backdropTitle: 'Chat Backdrop',
       backdropDesc: 'The faint statue image behind the conversation.',
+      expandWindowForRightSidebarTitle: 'Expand window for right sidebar',
+      expandWindowForRightSidebarDesc:
+        'Keep the chat width when there’s room to the right. Closing the sidebar restores the window width.',
       edgeHoverRevealTitle: 'Reveal Hidden Sidebars on Edge Hover',
       edgeHoverRevealDesc: 'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
       composerAutopredictTitle: 'Composer autopredict',

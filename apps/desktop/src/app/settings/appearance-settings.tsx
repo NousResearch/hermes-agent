@@ -24,6 +24,7 @@ import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { $expandWindowForRightSidebar, setExpandWindowForRightSidebar } from '@/store/expand-window-for-right-sidebar'
 import { $focusedWindowProfile } from '@/store/focused-agent'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
@@ -873,6 +874,7 @@ function WindowDeviceRows() {
     <>
       {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
+      {NATIVE_CONTROL_OFFERED.expandWindowForRightSidebar() && <ExpandWindowForRightSidebarRow />}
       {Boolean(window.hermesDesktop?.minimizeToTray) && (
         <div id={settingElementId(ids.minimizeToTray)}>
           <MinimizeToTraySetting />
@@ -1340,6 +1342,22 @@ function ToursRow() {
       id={settingElementId(ids.tours)}
       label={a.toursTitle}
       onChange={setToursEnabled}
+    />
+  )
+}
+
+function ExpandWindowForRightSidebarRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($expandWindowForRightSidebar)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.expandWindowForRightSidebarDesc}
+      id={settingElementId(ids.expandWindowForRightSidebar)}
+      label={a.expandWindowForRightSidebarTitle}
+      onChange={setExpandWindowForRightSidebar}
     />
   )
 }

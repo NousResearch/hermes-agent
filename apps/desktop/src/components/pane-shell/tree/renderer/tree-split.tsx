@@ -13,6 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -58,6 +59,7 @@ import {
 } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
+import { RightPaneChanged } from './right-pane-growth'
 import {
   allFixedAbsorberIndex,
   COLLAPSED_ZONE_PX,
@@ -902,6 +904,18 @@ export function TreeSplit({
     return { child, collapsed, minimized, narrowCollapsed, sizing, track }
   })
 
+  const notify = useContext(RightPaneChanged)
+  const visibleRow = notify && horizontal && parentSplitVisible
+  const { chatIndex, columns, rightPanes } = windowColumns(visibleRow ? tracks : [], trackCtx)
+  const rightPaneLayout = rightPanes.join('|')
+
+  useLayoutEffect(() => {
+    if (chatIndex >= 0 && notify) {
+      notify()
+      return notify
+    }
+  }, [notify, chatIndex, rightPaneLayout, editMode, narrow])
+
   const growable = tracks.map((_, i) => i).filter(i => !tracks[i].collapsed && !tracks[i].minimized)
   const allFixed = growable.length > 0 && growable.every(i => tracks[i].track !== null)
 
@@ -984,6 +998,8 @@ export function TreeSplit({
         return (
           <div
             className="relative flex min-h-0 min-w-0"
+            data-window-column={columns[i]}
+            data-window-right-pane={rightPanes[i] ?? undefined}
             key={child.id}
             style={trackStyle({ collapsed, minimized, rail: railColumn, sizing, track }, horizontal, absorbs, grow(i))}
           >
@@ -1053,6 +1069,50 @@ function useLeadingShare(
   }, [ref, leadingIndex, horizontal, on])
 
   return share
+}
+
+type WindowTrack = Pick<TrackBox, 'collapsed' | 'minimized' | 'track'> & { child: LayoutNode }
+
+function windowColumns(tracks: WindowTrack[], ctx: TrackContext) {
+  const chatIndex = tracks.findIndex(({ child }) => allPaneIds(child).includes('workspace'))
+  if (chatIndex < 0) {
+    return { chatIndex, columns: tracks.map(windowColumn), rightPanes: [] }
+  }
+
+  const rightPanes = tracks.map(({ child, collapsed, minimized, track }, i) => {
+    if (i <= chatIndex || collapsed || (!minimized && !track)) {
+      return null
+    }
+
+    const placements = allPaneIds(child).map(id => paneChrome(ctx.paneFor(id)).placement)
+    if (placements.includes('left') || !placements.includes('right')) {
+      return null
+    }
+
+    return `${child.id}:${rightTrackLayout(child, ctx)}`
+  })
+
+  return { chatIndex, columns: [], rightPanes }
+}
+
+function windowColumn({ child, collapsed, minimized, track }: WindowTrack) {
+  if (collapsed || child.type !== 'group' || (!minimized && !track)) {
+    return undefined
+  }
+
+  return `${child.id}:${minimized ? 'rail' : 'open'}`
+}
+
+function rightTrackLayout(node: LayoutNode, ctx: TrackContext): string {
+  if (node.type === 'split') {
+    return `${node.orientation}(${node.children.map(child => rightTrackLayout(child, ctx)).join(',')})`
+  }
+
+  if (node.panes.every(ctx.paneGone)) {
+    return ''
+  }
+
+  return node.minimized ? 'rail' : 'open'
 }
 
 interface TrackBox {

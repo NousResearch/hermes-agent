@@ -1209,6 +1209,9 @@ export const deOverrides = {
       },
       backdropTitle: 'Chat-Hintergrund',
       backdropDesc: 'Das zarte Statuenbild hinter der Konversation.',
+      expandWindowForRightSidebarTitle: 'Fenster für die rechte Seitenleiste erweitern',
+      expandWindowForRightSidebarDesc:
+        'Ist rechts Platz, bleibt der Chat gleich breit. Beim Schließen der Seitenleiste wird das Fenster wieder schmaler.',
       edgeHoverRevealTitle: 'Versteckte Seitenleisten beim Hover am Rand einblenden',
       edgeHoverRevealDesc: 'Beim Zeigen auf einen Fensterrand gleitet eine ausgeblendete Seitenleiste oder Dateien-Leiste ein. Ausgeschaltet bleiben sie zu, bis du die Schaltfläche oder Tastenkombination verwendest.',
       composerAutopredictTitle: 'Automatische Vorschläge im Eingabefeld',

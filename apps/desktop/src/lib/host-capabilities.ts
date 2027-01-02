@@ -84,6 +84,7 @@ export const HOST_CAPABILITIES = Object.freeze({
   webappCopy: 'browser',
   /** The preview pane can mount an Electron `<webview>`; otherwise it uses an iframe. */
   webviewPreview: 'native',
+  windowRightPaneSizing: 'native',
   /** The window has a native material and opacity surface (glass, translucency). */
   windowMaterial: 'native'
 } as const satisfies Record<string, Host>)

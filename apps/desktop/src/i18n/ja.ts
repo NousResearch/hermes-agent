@@ -738,6 +738,9 @@ export const jaOverrides = {
       },
       backdropTitle: 'チャット背景',
       backdropDesc: '会話の背後に表示される淡い彫像の画像。',
+      expandWindowForRightSidebarTitle: '右サイドバーに合わせてウィンドウを広げる',
+      expandWindowForRightSidebarDesc:
+        '右側に空きがあればチャットの幅を維持します。サイドバーを閉じるとウィンドウの幅が元に戻ります。',
       edgeHoverRevealTitle: 'ウィンドウ端のホバーで隠れたサイドバーを表示',
       edgeHoverRevealDesc: 'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
       composerAutopredictTitle: '入力欄の自動予測',

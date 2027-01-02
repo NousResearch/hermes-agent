@@ -186,7 +186,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     custom: customWindowControlsEnabled(),
     minimize: () => ipcRenderer.send('hermes:window-control', 'minimize'),
     toggleMaximize: () => ipcRenderer.send('hermes:window-control', 'toggle-maximize'),
-    close: () => ipcRenderer.send('hermes:window-control', 'close')
+    close: () => ipcRenderer.send('hermes:window-control', 'close'),
+    setRightPaneWidth: (width: null | number) => ipcRenderer.invoke('hermes:window:right-pane', width)
   },
   wakeIndicator: {
     getState: () => ipcRenderer.invoke('hermes:wake-indicator:get'),

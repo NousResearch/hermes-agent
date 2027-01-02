@@ -5431,6 +5431,8 @@
     "settings.appearance.embedsOff",
     "settings.appearance.embedsReset",
     "settings.appearance.embedsTitle",
+    "settings.appearance.expandWindowForRightSidebarDesc",
+    "settings.appearance.expandWindowForRightSidebarTitle",
     "settings.appearance.fileBrowserDesc",
     "settings.appearance.fileBrowserTitle",
     "settings.appearance.hideCodeDiffsDesc",

@@ -432,6 +432,9 @@ export const arSettings = {
       },
       backdropTitle: 'خلفية النافذة',
       backdropDesc: 'اختيار مقدار مزج خلفية سطح المكتب مع سطح Hermes.',
+      expandWindowForRightSidebarTitle: 'توسيع النافذة للشريط الجانبي الأيمن',
+      expandWindowForRightSidebarDesc:
+        'يبقى عرض المحادثة ثابتًا إذا توفرت مساحة على اليمين. عند إغلاق الشريط الجانبي تعود النافذة إلى عرضها السابق.',
       edgeHoverRevealTitle: 'إظهار الأشرطة الجانبية المخفية عند التحويم على الحافة',
       edgeHoverRevealDesc: 'التحويم عند حافة النافذة يُظهر الشريط الجانبي أو لوحة الملفات المخفية. عند الإيقاف تبقى مغلقة حتى تستخدم زر التبديل أو اختصار لوحة المفاتيح.',
       composerAutopredictTitle: 'التنبؤ التلقائي في حقل الكتابة',

@@ -956,6 +956,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       backdropTitle: string
       backdropDesc: string
+      expandWindowForRightSidebarTitle: string
+      expandWindowForRightSidebarDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
       composerAutopredictTitle: string

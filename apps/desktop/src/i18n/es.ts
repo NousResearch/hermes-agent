@@ -1212,6 +1212,9 @@ export const esOverrides = {
       },
       backdropTitle: 'Fondo del chat',
       backdropDesc: 'La tenue imagen de la estatua detrás de la conversación.',
+      expandWindowForRightSidebarTitle: 'Ampliar la ventana para la barra lateral derecha',
+      expandWindowForRightSidebarDesc:
+        'Si hay espacio a la derecha, el chat conserva su ancho. Al cerrar la barra lateral, la ventana recupera su ancho anterior.',
       edgeHoverRevealTitle: 'Mostrar barras laterales ocultas al pasar el cursor por el borde',
       edgeHoverRevealDesc: 'Pasar el cursor por el borde de la ventana desliza la barra lateral o el panel de archivos oculto. Desactivado, permanecen cerrados hasta usar el botón o el atajo.',
       composerAutopredictTitle: 'Sugerencias del compositor',

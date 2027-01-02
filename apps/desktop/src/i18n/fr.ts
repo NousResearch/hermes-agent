@@ -1215,6 +1215,9 @@ export const frOverrides = {
       },
       backdropTitle: 'Arrière-plan de la conversation',
       backdropDesc: "L'image de statue discrète derrière la conversation.",
+      expandWindowForRightSidebarTitle: 'Agrandir la fenêtre pour la barre latérale droite',
+      expandWindowForRightSidebarDesc:
+        'Si l’espace à droite le permet, la discussion garde sa largeur. Fermer la barre latérale rétablit la largeur de la fenêtre.',
       edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
       edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
       composerAutopredictTitle: 'Suggestions du champ de saisie',

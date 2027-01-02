@@ -369,6 +369,9 @@ export const zhHantSettings = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '對話後方那張淡淡的雕像圖片。',
+      expandWindowForRightSidebarTitle: '為右側邊欄擴展視窗',
+      expandWindowForRightSidebarDesc:
+        '右側有空間時維持聊天區域的寬度。關閉側邊欄後，視窗會恢復原本的寬度。',
       edgeHoverRevealTitle: '游標停在視窗邊緣時展開隱藏側邊欄',
       edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
       composerAutopredictTitle: '輸入框自動預測',

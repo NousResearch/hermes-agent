@@ -950,6 +950,9 @@ export const zhOverrides = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '对话后方那张淡淡的雕像图片。',
+      expandWindowForRightSidebarTitle: '为右侧边栏扩展窗口',
+      expandWindowForRightSidebarDesc:
+        '右侧有空间时保持聊天区域的宽度。关闭侧边栏后，窗口恢复原来的宽度。',
       edgeHoverRevealTitle: '悬停窗口边缘时展开隐藏侧边栏',
       edgeHoverRevealDesc: '将指针移到窗口边缘时会滑出隐藏的侧边栏或文件面板。关闭后，只有使用切换按钮或快捷键才会打开。',
       composerAutopredictTitle: '输入框自动预测',

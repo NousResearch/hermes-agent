@@ -105,6 +105,7 @@ export type DesktopActionId =
   | 'skin'
   | 'steer'
   | 'stop'
+  | 'storage'
   | 'timestamps'
   | 'title'
   | 'undo'
@@ -289,6 +290,8 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   // Typed as the whole message the composer runs it (typed-restart.ts); the action only answers one
   // that came another way.
   { name: '/restart', surface: action('restart'), hidden: true },
+  // Settings > Storage: disk usage and freeing space.
+  { name: '/storage', description: 'Show disk usage and free up space', surface: action('storage') },
 
   // Overlay pickers
   { name: '/model', description: 'Switch the model for this session', surface: picker('model'), hidden: true },

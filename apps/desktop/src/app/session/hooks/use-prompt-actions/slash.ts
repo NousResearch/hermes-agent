@@ -3,6 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid, type R
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
+import { SETTINGS_ROUTE } from '@/app/routes'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getPendingMemoryWrites, getProfiles } from '@/hermes'
@@ -50,6 +51,7 @@ import {
   normalizeProfileKey,
   pinNewChatProfile
 } from '@/store/profile'
+import { requestRoute } from '@/store/recovery-requests'
 import {
   $connection,
   $sessions,
@@ -1686,6 +1688,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         restart: async ctx => {
           const resolved = await withSlashOutput(ctx)
           resolved?.render(translateNow('promptNotices.desktopCommands.restartNotTyped'))
+        },
+        storage: async () => {
+          requestRoute(`${SETTINGS_ROUTE}?tab=storage`)
         },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),

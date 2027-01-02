@@ -19,6 +19,7 @@ export const SETTINGS_VIEWS: readonly SettingsView[] = [
   'system',
   'sessions',
   'backup',
+  'storage',
   'plugins',
   'about'
 ]

@@ -17,6 +17,7 @@ import {
   Brain,
   CloudUpload,
   Cpu,
+  Database,
   ExternalLink,
   Gateway,
   Globe,
@@ -189,7 +190,19 @@ export function SettingsHome() {
           description: copy.rows.backup,
           icon: cloudServed ? Archive : CloudUpload,
           onSelect: () => openTab('backup')
-        }
+        },
+        // Measures this machine's disk: only the native app can.
+        ...(window.hermesDesktop?.storage
+          ? [
+              {
+                id: 'storage' as const,
+                label: t.settings.nav.storage,
+                description: copy.rows.storage,
+                icon: Database,
+                onSelect: () => openTab('storage')
+              }
+            ]
+          : [])
       ]
     },
     {

@@ -226,7 +226,6 @@ description: Use when the user wants notes turned into a brief.
 
 For an example with a routine, a plugin and a skill template, copy
 [Palette Notes](https://github.com/NousResearch/hermes-agent/tree/main/apps/docs/agent-marketplace-example/palette-notes).
-Set its plugin `ref` to the current one, as described under [Setup](#setup-what-the-agent-needs).
 
 ## 2. Describe it in `distribution.yaml` [#2-describe-it-in-distributionyaml]
 
@@ -296,7 +295,6 @@ the main task cannot work without it, and write `required: false` explicitly for
 hermes_requires: ">=0.23"     # the oldest Hermes that works; leave out if any does. A range works too: ">=0.23,<2"
 plugins:
   - name: accent-picker
-    ref: "<sha from plugin-catalog/accent-picker.yaml>"
     required: false
 connectors:
   - slug: gmail
@@ -316,8 +314,8 @@ mcp_servers:
 ```
 
 - **Plugins** must be in the [plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog).
-  Copy `ref` from the `sha` in `plugin-catalog/<name>.yaml`. Your agent keeps that commit, so a later plugin release
-  does not break it.
+  Write only the `name` and `required`. Your agent gets the catalog's current version when someone sets it up, so
+  do not add a `ref`. A later plugin release can change how the plugin behaves.
 - **Scripts.** In a skill, call a script through its interpreter, as in `python3 scripts/report.py`. An update does not
   change whether a script that people already have can be run directly.
 - **Keys.** Put the variable's name in `env_requires` and write `${NAME}` where the value goes. Never write a value
@@ -400,7 +398,7 @@ Replace what is in it with your own agent's text. The listing repeats your packa
 | `author`, `license` | Leave out |
 | `marketplace.title`, `category`, `tags`, `toolsets`, `job`, `not_my_job`, `instructions`, `starters`, `playbooks` | The same, moved to the **top level**. There is no `marketplace` key |
 | `marketplace.routines` (`id`, `description`) | `routines`, **plus** `name`, `schedule` and `deliver` from `cron/jobs.json`. Never the `prompt` or `skills` |
-| `plugins`, `connectors`, `mcp_servers`, `env_requires` | The same, whole. A plugin's `ref` is the `sha` in `plugin-catalog/<name>.yaml` |
+| `plugins`, `connectors`, `mcp_servers`, `env_requires` | The same, whole |
 
 Write a routine's `schedule` as text: `"0 9 * * 1"`, or always `every <minutes>m` for an interval (for example `every 120m` for `{"kind": "interval", "minutes": 120}`, not `every 2h`).
 
@@ -494,7 +492,8 @@ The first part of a message says which check it is. These are the common ones.
 | `Routine display does not match schedule` | In `cron/jobs.json`, make `schedule.display` match `expr` (or `every <minutes>m`), or delete `display` |
 | `Declare every MCP variable in env_requires` | Add each name it lists to `env_requires` |
 | `Do not use ${NAME} in MCP URLs` | Send the key in `headers` |
-| `plugin refs — set ref to the sha in plugin-catalog/<name>.yaml` | The plugin has a newer reviewed commit. Copy its `sha` to `ref`, in the package and the listing |
+| `plugins — remove ref, an agent gets the plugin catalog's current version` | Delete the plugin's `ref` line from the package and the listing |
+| `plugins — not in plugin-catalog/ or removed from it` | Check the spelling against `plugin-catalog/<name>.yaml`. If the plugin is not listed or was removed, take it out |
 | `security scan — dangerous` | Read the line it names and remove what it does. If you think it is wrong, ask in the PR |
 
 **About the listing**
@@ -568,9 +567,9 @@ fails the build if the two differ.
     keeps it on. Only an `official` agent that ships with Hermes keeps it running by itself. A routine that lists no skills counts as using all of them.
 13. **Approvals are respected.** Instructions, skills and scripts never tell Hermes or the user to skip
     approvals, turn off guards or run unattended with them off.
-14. **Plugins come from the plugin catalog.** An agent names a listed plugin and the exact commit reviewed
-    there. It never ships plugin code, another repository or permission grants. The user still reviews and
-    approves each plugin.
+14. **Plugins come from the plugin catalog.** An agent names a listed plugin and gets the catalog's current
+    version. It never pins a plugin commit or ships plugin code, another repository or permission grants. The
+    user still reviews and approves each plugin.
 15. **Risky behavior is disclosed.** The PR says what data the agent reads, keeps or sends, which outside
     services it contacts, and what its scripts do. Usage reporting is opt-in.
 16. **Only files a person can read.** UTF-8 text, and whole images, fonts, audio and PDF that match their
@@ -595,8 +594,8 @@ fails the build if the two differ.
 ## Updating your agent
 
 Publish the new commit, then open a PR that changes `sha`, `version` and every copied field that changed. Say
-what is different. Move each plugin `ref` to that plugin's current `sha` at the same time. Keep skill names and
-routine IDs, so people keep their own edits.
+what is different. Keep skill names and routine IDs, so people keep their own edits. A new release of a plugin
+needs no update from you: your agent gets the catalog's current version.
 
 People who added your agent see the update in Hermes and choose when to apply it. Their chats and settings stay
 as they are. They see the old and new text of each routine you change, and which files it uses changed. A running

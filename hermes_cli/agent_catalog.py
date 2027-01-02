@@ -105,15 +105,14 @@ class ConnectorDecl(ConnectorRequirement):
 
 
 class PluginDecl(_Declaration, extra="forbid"):
-    # Old feeds described optional dependencies without pinning anything.
-    # They remain readable but are never upgraded to an installable pin.
     name: Slug
+    # Older feeds and packages carry a ref. It stays readable and is never installed.
     ref: str = Field(
         default="", pattern=r"^[0-9a-f]{40}$", exclude_if=lambda ref: not ref
     )
     title: str = ""
     description: str = ""
-    required: StrictBool = Field(default_factory=lambda data: bool(data.get("ref")))
+    required: StrictBool = True
 
 
 class McpServerDecl(McpServerRequirement):
@@ -272,43 +271,53 @@ def _valid_source(entry: AgentCatalogEntry) -> bool:
 
 
 def _reviewed_plugins(
-    plugins: list[PluginDecl], *, pinned: bool = False, live: bool = False
+    plugins: list[PluginDecl], *, live: bool = False, keep_unknown: bool = False
 ) -> list[PluginDecl]:
-    """Require a listed, unrecalled plugin and an exact ref. Never fetch unless ``live`` is set
-    (for pinned Add/Update reads), never substitute a ref, or trust package copy.
-
-    Like a plugin pack, the agent keeps its own ref: the catalog may have reviewed a newer
-    commit since, and that must not take every agent using the plugin off the list."""
+    """Require a listed, unrecalled plugin. Never fetch unless ``live`` is set
+    (for pinned Add/Update reads), or trust package copy. ``keep_unknown`` is for cards:
+    a plugin newer than this copy's catalog stays on the card under its bare name."""
     if not plugins:
         return []
     if len({p.name for p in plugins}) != len(plugins):
         raise ValueError("Duplicate plugin declaration")
-    if not pinned and not any(p.ref for p in plugins):
-        return plugins
     removed = (
         plugin_catalog.resolved_removed_entries()
         if live
         else plugin_catalog.cached_removed_entries()
     )
-    result = []
+    items = []
     cached = None
+    if live:
+        # The one catalog Setup reads. A saved copy can predate a plugin, so look once more.
+        cached = {p.name: p for p in plugin_catalog.load_catalog_live()}
+        if (
+            any(p.name not in cached for p in plugins)
+            and plugin_catalog.refresh_live_catalog_early()
+        ):
+            removed = plugin_catalog.resolved_removed_entries()
+            cached = {p.name: p for p in plugin_catalog.load_catalog_live()}
     for plugin in plugins:
-        if not plugin.ref:
-            if pinned:
-                raise ValueError("Marketplace plugins need a reviewed catalog pin")
-            result.append(plugin)
-            continue
         # Avoid loading thousands of unrelated entries on every offline card read.
         path = plugin_catalog.get_catalog_dir() / f"{plugin.name}.yaml"
         item = (
             plugin_catalog.entry_from_mapping(_read_yaml(path), path.name)
-            if path.is_file()
+            if not live and path.is_file()
             else None
         )
         if not item or item.name != plugin.name:
             if cached is None:
                 cached = {p.name: p for p in plugin_catalog.load_catalog_cached() or []}
             item = cached.get(plugin.name)
+        items.append(item)
+    result = []
+    for plugin, item in zip(plugins, items):
+        if not item and keep_unknown:
+            if plugin_catalog.match_removed(plugin.name, removed):
+                raise ValueError("Plugin is not in the reviewed catalog")
+            result.append(
+                plugin.model_copy(update={"title": plugin.name, "description": ""})
+            )
+            continue
         if (
             not item
             or plugin_catalog.match_removed(item.name, removed)
@@ -336,7 +345,7 @@ def entry_from_mapping(data: Any, label: str = "entry") -> AgentCatalogEntry | N
         entry = AgentCatalogEntry.model_validate(data)
         if entry.plugins:
             entry = entry.model_copy(
-                update={"plugins": _reviewed_plugins(entry.plugins)}
+                update={"plugins": _reviewed_plugins(entry.plugins, keep_unknown=True)}
             )
         if any(job.prompt for job in entry.routines):
             routines = [job.model_copy(update={"prompt": ""}) for job in entry.routines]
@@ -825,7 +834,9 @@ def _verify_distribution(
         raise ValueError("Unreviewed agent configuration outside the catalog")
 
 
-def read_market_package(root: Path, entry: AgentCatalogEntry) -> AgentPackage:
+def read_market_package(
+    root: Path, entry: AgentCatalogEntry, *, live: bool = True
+) -> AgentPackage:
     """Check already-staged, pinned content against the review without executing or installing it.
 
     The caller owns source selection, pin checkout, removal checks and consent. A
@@ -839,11 +850,7 @@ def read_market_package(root: Path, entry: AgentCatalogEntry) -> AgentPackage:
             package = _distribution_package(root)
             _verify_distribution(root, package, entry)
             package = package.model_copy(
-                update={
-                    "plugins": _reviewed_plugins(
-                        package.plugins, pinned=True, live=True
-                    )
-                }
+                update={"plugins": _reviewed_plugins(package.plugins, live=live)}
             )
         else:
             package = _legacy_package(root, entry)
@@ -898,7 +905,9 @@ def _bundled_preview(entry: AgentCatalogEntry) -> AgentCatalogEntry:
     if "playbooks" not in entry.model_fields_set:
         data["playbooks"] = _bundled_playbooks(root)
     preview = AgentCatalogEntry.model_validate(data)
-    return preview.model_copy(update={"plugins": _reviewed_plugins(preview.plugins)})
+    return preview.model_copy(
+        update={"plugins": _reviewed_plugins(preview.plugins, keep_unknown=True)}
+    )
 
 
 def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:
@@ -920,10 +929,8 @@ def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:
         card = entry.model_dump(
             by_alias=True, exclude={"mcp_servers", "routines", "plugins"}
         )
-        card["plugins"] = [
-            p.model_dump(exclude=set() if p.ref else {"ref", "title"})
-            for p in entry.plugins
-        ]
+        # Setup resolves the commit. An older Desktop refuses a preview whose ref differs from it.
+        card["plugins"] = [p.model_dump(exclude={"ref"}) for p in entry.plugins]
         card["mcpServers"] = [
             server.model_dump(
                 include={

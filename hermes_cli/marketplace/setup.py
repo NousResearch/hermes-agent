@@ -205,7 +205,8 @@ def _attempt(target: _Target, row: Dependency, verb: str) -> Dependency:
 def _review(target: _Target, row: Dependency) -> Dependency:
     requirement = "required" if row.required else "optional"
     print(f"\n{row.title or row.name} ({row.name}, {requirement}) — {row.status}")
-    print(f"  {row.identifier or 'Requested pin'} @ {row.ref} {row.tier}")
+    if row.identifier:
+        print(f"  {row.identifier} @ {row.ref} {row.tier}")
     if row.installed:
         print(
             f"  Installed: {row.plugin_key} @ {row.installed_ref}; enabled: {'yes' if row.enabled else 'no'}"

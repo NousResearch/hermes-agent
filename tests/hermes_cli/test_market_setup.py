@@ -127,7 +127,7 @@ def market(tmp_path, monkeypatch):
 
 
 def test_noninteractive_and_no_overrides(market, monkeypatch, capsys):
-    home, _, _ = market
+    home, _, feed = market
     monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
     with pytest.raises(SystemExit) as error:
         command("Artist")
@@ -142,6 +142,10 @@ def test_noninteractive_and_no_overrides(market, monkeypatch, capsys):
         with pytest.raises(SystemExit) as error:
             command("artist", flag)
         assert error.value.code == 2
+    feed["entries"].clear()
+    (row,) = setup_agent_plugins("artist")
+    output = capsys.readouterr().out
+    assert row.status == "not_found" and "not_found" in output and " @ " not in output
 
 
 @pytest.mark.parametrize(
@@ -365,7 +369,8 @@ def test_shipped_agent_under_another_name_real_lookup_offline(tmp_path, monkeypa
     home = stage_dir.rename(stage_dir.parent / "second")
     command("Second")  # unresolved optional plugins do not fail the command
     output = capsys.readouterr().out
-    assert all(item.ref in output and item.name in output for item in mf.plugins)
+    listed = {entry.name: entry.sha for entry in plugin_catalog.load_catalog()}
+    assert all(listed[item.name] in output and item.name in output for item in mf.plugins)
     assert not (home / "plugins/.install-metadata.json").exists()
 
 
@@ -385,7 +390,7 @@ def test_offline_publication_enable_and_permissions_on_retry(
     before = launch_config.read_bytes()
     monkeypatch.setenv("INK_TOKEN", "launch-only")
     home, _, feed = stage(root, monkeypatch, bundled=True)
-    # The agent installs its own ref, with every prompt, whatever the catalog reviews now.
+    # The agent installs the catalog's commit, with every prompt, whatever ref its manifest holds.
     feed["entries"][0]["sha"] = reviewed
     config = home / "config.yaml"
     config.write_text(
@@ -426,6 +431,7 @@ def test_offline_publication_enable_and_permissions_on_retry(
     assert error.value.code == 1
     assert "disabled" in capsys.readouterr().out
     assert not activated and len(prompts) == 2
+    feed["entries"][0]["sha"] = "f" * 40  # the installed release still counts
     (declined,) = setup_agent_plugins(
         "artist"
     )  # approve enable, decline the shared Python dependency
@@ -441,7 +447,7 @@ def test_offline_publication_enable_and_permissions_on_retry(
     assert not (home / ".env").exists()
     (granted,) = setup_agent_plugins("artist")  # interactive capability review only
     assert granted.status == "needs_setup" and not granted.pending_capabilities
-    assert not granted.ready and granted.installed_ref == PIN
+    assert not granted.ready and granted.installed_ref == reviewed
     (home / ".env").write_text("INK_TOKEN=target-only\n", encoding="utf-8")
     command("artist")
     output = capsys.readouterr().out
@@ -451,12 +457,12 @@ def test_offline_publication_enable_and_permissions_on_retry(
         and "target-only" not in output
     )
     assert len(prompts) == 9 and all(path == home for path, _ in prompts)
-    assert clones == [(home, REPO, PIN, "plugins/ink")]
+    assert clones == [(home, REPO, reviewed, "plugins/ink")]
     assert activated == [(home, "ink", False)]
     record = json.loads(
         (home / "plugins/.install-metadata.json").read_text(encoding="utf-8")
     )["ink"]
-    assert record["catalog"]["name"] == "ink-kit" and record["catalog"]["sha"] == PIN
+    assert record["catalog"]["name"] == "ink-kit" and record["catalog"]["sha"] == reviewed
     plugin = yaml.safe_load(config.read_text(encoding="utf-8"))["plugins"]["entries"][
         "ink"
     ]

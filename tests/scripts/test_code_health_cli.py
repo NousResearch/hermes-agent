@@ -122,6 +122,9 @@ def _add_engine(repo: Path, checker: bool = True) -> list[str]:
                     ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
     _write(repo, {"hermes_agent/compat/moves.py": "MOVES: dict[str, str] = {}\n",
                   "tools/__init__.py": "", "tools/registry.py": "_TOOL_MODULES: tuple[str, ...] = ()\n"})
+    # The real guard's exception lists name this checkout's modules, which a fixture lacks.
+    _write(repo, {"scripts/check_bootstrap_entries.py":
+                  "def in_scope(rel):\n    return False\n\n\ndef run_check(root, **_index):\n    return 0, 'ok'\n"})
     _write(repo, {"tests/README.md": "os-marker-fakes scans tests/\n"})
     _write(repo, {tree if tree.endswith(".py") else f"{tree}/__init__.py": "" for tree in _SCANNED_TREES
                   if not (repo / tree).exists()})

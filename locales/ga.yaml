@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} déanta — {title}{handoff}"
       review_requested: "👀 {head} réidh le hathbhreithniú — {title}{handoff}"
       missing_files: "⚠️ Níor ceanglaíodh, níl a leithéid de chomhad i spás oibre an taisc: {files}"
+      withheld_files: "⚠️ Níor seoladh roinnt comhad anseo mar go bhfuil cuma dintiúr ar a n-ainmneacha. Féach i gceangaltáin an taisc nó san áit ar shábháil an t-oibrí iad."
       changes_default_reason: "éilíonn aiseolas an athbhreithneora athruithe"
       reviewer_suffix: " — athbhreithneoir @{reviewer}"
       implementer_suffix: " → feidhmitheoir @{implementer}"

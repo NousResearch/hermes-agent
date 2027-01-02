@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import pytest
 
 from pathlib import Path
@@ -835,6 +836,113 @@ async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_p
     # Only the real file was uploaded.
     assert len(documents_uploaded) == 1
     assert "real.pdf" in documents_uploaded[0]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["completed", "review_requested"])
+async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_path, caplog, handoff):
+    """A finished card keeps every declared file as an attachment; the chat upload leaves out the ones
+    named like credentials, also when the board renumbered the name or a link hides it."""
+    from hermes_cli import kanban_db_workspace as kbw
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    from gateway.platforms.base import BasePlatformAdapter, SendResult
+
+    numbered = ("auth (1).json", "auth (100).json", "auth_1 (1).json", "auth (1)_1.json")
+    outside = {name: tmp_path / name for name in ("linked.txt", "deploy.pem", "google_token.json", "blob", *numbered)}
+    for name in ("deploy.pem", "blob", *numbered):
+        outside[name].write_text("tok-TEST", encoding="utf-8")
+    outside["linked.txt"].symlink_to(outside["deploy.pem"])
+    outside["google_token.json"].symlink_to(outside["blob"])
+    in_summary = tmp_path / "webhook_subscriptions.json"
+    in_summary.write_text("{}", encoding="utf-8")
+    withheld = ("AUTH.JSON", "auth.json", "again/auth.json", "id_ed25519", "server.key", ".env.production")
+    ordinary = {
+        "notes.md": b"n", "author.json": b"{}", "auth_2024.json": b"{}", "deck.KEY": b"PK\x03\x04", "id_ed25519.pub": b"ssh-ed25519 AAAA",
+        **{f".env.{ending}": b"KEY=" for ending in ("example", "sample", "template", "dist", "defaults", "tmpl", "tpl", "j2", "jinja2")}}
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="deliver", assignee="worker1")
+        ws = kbw.resolve_workspace(kb.get_task(conn, tid))
+        kbw.set_workspace_path(conn, tid, ws)
+        (ws / "again").mkdir()
+        for name, data in {**dict.fromkeys(withheld, b"tok-TEST"), **ordinary}.items():
+            (ws / name).write_bytes(data)
+        kb.claim_task(conn, tid)
+        declared = [*(str(ws / name) for name in (*withheld, *ordinary)),
+                    *(str(outside[name]) for name in ("linked.txt", "google_token.json", *numbered))]
+        finish = kb.complete_task if handoff == "completed" else kb.request_review
+        assert finish(conn, tid, summary=f"done, see {in_summary}", metadata={"artifacts": declared},
+                      expected_run_id=kb.get_task(conn, tid).current_run_id)
+        event = [e for e in kb.list_events(conn, tid) if e.kind == handoff][-1]
+        stored = [Path(a.stored_path).name for a in kb.list_attachments(conn, tid)]
+    assert len(stored) == len(withheld) + len(ordinary)
+    assert "auth_1.json" in stored
+
+    # Adapters raise or report a failed send; either is logged and must not stop the uploads.
+    failure = {"side_effect": RuntimeError("chat is busy")} if handoff == "completed" else {
+        "return_value": SendResult(success=False, error="chat is busy")}
+    adapter = MagicMock(extract_local_files=BasePlatformAdapter.extract_local_files, send_document=AsyncMock(),
+                        send=AsyncMock(**failure))
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None, adapter=adapter, chat_id="chat1", metadata={"thread_id": "7"}, event_payload=event.payload, task=None)
+
+    adapter.send.assert_awaited_once()  # one notice, in the card's thread, that names no file
+    assert adapter.send.await_args.args[0] == "chat1" and adapter.send.await_args.kwargs == {"metadata": {"thread_id": "7"}}
+    assert not any(Path(name).name in adapter.send.await_args.args[1] for name in withheld)
+    uploaded = {Path(call.kwargs["file_path"]).name for call in adapter.send_document.await_args_list}
+    assert uploaded == set(ordinary)
+    skipped = [r.getMessage() for r in caplog.records if "not uploading" in r.getMessage()]
+    assert len(skipped) == len(withheld) + len(numbered) + 3  # and the two links, and the summary's
+    assert sum("notice failed" in r.getMessage() for r in caplog.records) == 1
+    assert "chat is busy" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned, board", [(False, None), (True, None), (True, "other")])
+async def test_attached_dotfiles_are_judged_by_their_dotted_name(kanban_home, tmp_path, monkeypatch, pinned, board):
+    """Attaching drops the leading dot, so ``.env`` is listed as ``env``. The upload still leaves it out, but
+    sends documents that merely start with ``env`` and files outside the board that never had a dot. A board
+    named on attach keeps its own folder even while another one is pinned."""
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    from gateway.platforms import base
+
+    monkeypatch.setattr(base, "_HERMES_ROOT", kanban_home)
+    if pinned:
+        monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(tmp_path / "pinned"))
+    secret = (".env", ".ENV.local", ".env.prod", ".env.production.bak", ".env-ci", ".env2", ".envrc", ".envrc_local", ".envrc2", "envrc_1",
+              ".netrc", ".npmrc", ".git-credentials", ".anthropic_oauth.json")
+    ordinary = (".env.example", ".env.j2", "env.md", "env.py", "env.js", "env_check.php", "env-config.java", "env2.kt", "env_vars.sql",
+                "env-diagram.drawio", "env_report.pdf", "envelope.json", "environment.lock", "envoy", "notes.md")
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="deliver", assignee="worker1")
+        for name in (*secret, *secret, *ordinary):
+            kb.store_attachment_bytes(conn, tid, name, b"tok-TEST", board=board)
+        attached = [a.stored_path for a in kb.list_attachments(conn, tid)]
+    stored = {Path(p).name for p in attached}
+    assert {"env", "env (1)", "env (1).prod", "npmrc (1)"} <= stored
+    elsewhere = [tmp_path / "env.local.d" / name for name in ("npmrc", "env.prod")]
+    elsewhere[0].parent.mkdir()
+    for path in elsewhere:
+        path.write_text("x", encoding="utf-8")
+
+    adapter = MagicMock(send_document=AsyncMock(), send=AsyncMock())
+    deliver = GatewayKanbanWatchersMixin._deliver_kanban_artifacts
+    listed = [*attached, *map(str, elsewhere)]
+    await deliver(None, adapter=adapter, chat_id="chat1", metadata={}, event_payload={"artifacts": listed}, task=None)
+
+    uploaded = [Path(call.kwargs["file_path"]) for call in adapter.send_document.await_args_list]
+    sent = sorted([*elsewhere, *(Path(attached[0]).parent / name.lstrip(".") for name in ordinary)])
+    assert sorted(uploaded) == sent
+    adapter.send.assert_awaited_once()
+
+    adapter.send.reset_mock()  # nothing withheld, no notice
+    await deliver(None, adapter=adapter, chat_id="chat1", metadata={}, event_payload={"artifacts": [*map(str, sent)]}, task=None)
+    adapter.send.assert_not_awaited()
+
+    adapter.send_document.reset_mock()  # without the filter nothing is sent
+    monkeypatch.setitem(sys.modules, "gateway.kanban.artifacts", None)
+    with pytest.raises(ImportError):
+        await deliver(None, adapter=adapter, chat_id="chat1", metadata={}, event_payload={"artifacts": listed}, task=None)
+    adapter.send_document.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_notifier_uploads_review_handoff_artifacts(kanban_home, tmp_path, monkeypatch):

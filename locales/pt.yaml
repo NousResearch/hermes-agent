@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} concluída — {title}{handoff}"
       review_requested: "👀 {head} pronta para revisão — {title}{handoff}"
       missing_files: "⚠️ Não anexado, não existe esse arquivo no espaço de trabalho da tarefa: {files}"
+      withheld_files: "⚠️ Alguns arquivos não foram enviados para cá porque seus nomes parecem de credenciais. Procure nos anexos da tarefa ou onde o worker os salvou."
       changes_default_reason: "o feedback do revisor exige alterações"
       reviewer_suffix: " — revisor @{reviewer}"
       implementer_suffix: " → implementador @{implementer}"

@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} готово — {title}{handoff}"
       review_requested: "👀 {head} готово к ревью — {title}{handoff}"
       missing_files: "⚠️ Не прикреплено, такого файла нет в рабочей папке задачи: {files}"
+      withheld_files: "⚠️ Некоторые файлы не отправлены сюда: их имена похожи на имена файлов с учётными данными. Ищите их во вложениях задачи или там, где их сохранил воркер."
       changes_default_reason: "по замечаниям ревьюера требуются изменения"
       reviewer_suffix: " — ревьюер @{reviewer}"
       implementer_suffix: " → исполнитель @{implementer}"

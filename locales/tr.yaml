@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} tamamlandı — {title}{handoff}"
       review_requested: "👀 {head} incelemeye hazır — {title}{handoff}"
       missing_files: "⚠️ Eklenmedi, görevin çalışma alanında böyle bir dosya yok: {files}"
+      withheld_files: "⚠️ Bazı dosyalar, adları kimlik bilgisi dosyalarına benzediği için buraya gönderilmedi. Görevin eklerine veya worker sürecinin kaydettiği yere bakın."
       changes_default_reason: "inceleyici geri bildirimi değişiklik gerektiriyor"
       reviewer_suffix: " — inceleyici @{reviewer}"
       implementer_suffix: " → uygulayıcı @{implementer}"

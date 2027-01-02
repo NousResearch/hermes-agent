@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} 已完成——{title}{handoff}"
       review_requested: "👀 {head} 待审核——{title}{handoff}"
       missing_files: "⚠️ 未附加，任务工作区中没有此文件：{files}"
+      withheld_files: "⚠️ 部分文件的名称看起来像凭据，因此未发送到这里。请查看任务的附件或工作进程保存文件的位置。"
       changes_default_reason: "审核反馈要求修改"
       reviewer_suffix: " ——审核人 @{reviewer}"
       implementer_suffix: " → 实施人 @{implementer}"

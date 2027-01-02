@@ -275,6 +275,7 @@ gateway:
       completed: "✔ {head} kész — {title}{handoff}"
       review_requested: "👀 {head} átnézésre kész — {title}{handoff}"
       missing_files: "⚠️ Nincs csatolva, nincs ilyen fájl a feladat munkaterületén: {files}"
+      withheld_files: "⚠️ Néhány fájl nem lett ide elküldve, mert a nevük hitelesítő adatokra utal. Keresd őket a feladat mellékletei között vagy ott, ahová a feldolgozó mentette őket."
       changes_default_reason: "az átnéző visszajelzése módosítást kér"
       reviewer_suffix: " — átnéző: @{reviewer}"
       implementer_suffix: " → megvalósító: @{implementer}"

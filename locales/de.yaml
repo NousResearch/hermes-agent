@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} erledigt — {title}{handoff}"
       review_requested: "👀 {head} bereit zum Review — {title}{handoff}"
       missing_files: "⚠️ Nicht angehängt, keine solche Datei im Arbeitsbereich der Aufgabe: {files}"
+      withheld_files: "⚠️ Einige Dateien wurden nicht hierher gesendet, weil ihre Namen nach Zugangsdaten aussehen. Sie liegen in den Anhängen der Aufgabe oder dort, wo der Worker sie gespeichert hat."
       changes_default_reason: "Reviewer-Feedback erfordert Änderungen"
       reviewer_suffix: " — Reviewer @{reviewer}"
       implementer_suffix: " → Umsetzer @{implementer}"

@@ -97,6 +97,18 @@ summary in one place.
 
 Files that don't exist on disk when the notifier runs are silently skipped.
 
+Files named like credentials (for example `auth.json`, `.env`, `*.pem`, or a
+private key such as `id_ed25519`) are not uploaded. The chat gets a short notice
+that files were withheld, and the gateway log names each one. A file from a scratch
+workspace is still saved in the task's attachments. Templates such as
+`.env.example`, `.pub` public keys and Keynote decks are uploaded as usual.
+
+The check reads names, not contents. Attaching a file drops the leading dot
+(`.env` is stored as `env`), so an attachment named like `env`, `env.prod` or
+`npmrc` is withheld too. A link in a scratch workspace is saved under the name of
+the file it points to, and only that name is checked. In a chain of links, the
+names in the middle are not checked.
+
 ## Connecting more services with MCP
 
 Beyond the artifact-delivery pipeline, the agent can reach into other

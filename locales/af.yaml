@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} klaar — {title}{handoff}"
       review_requested: "👀 {head} gereed vir nasien — {title}{handoff}"
       missing_files: "⚠️ Nie aangeheg nie, geen so 'n lêer in die taak se werkruimte nie: {files}"
+      withheld_files: "⚠️ Sommige lêers is nie hierheen gestuur nie, want hul name lyk soos dié van geloofsbriewe. Kyk in die taak se aanhegsels of waar die werker hulle gestoor het."
       changes_default_reason: "nasiener se terugvoer vereis veranderinge"
       reviewer_suffix: " — nasiener @{reviewer}"
       implementer_suffix: " → implementeerder @{implementer}"

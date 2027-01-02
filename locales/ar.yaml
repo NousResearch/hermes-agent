@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} تمّت — {title}{handoff}"
       review_requested: "👀 {head} جاهزة للمراجعة — {title}{handoff}"
       missing_files: "⚠️ لم يُرفق، لا يوجد ملف كهذا في مساحة عمل المهمة: {files}"
+      withheld_files: "⚠️ لم تُرسل بعض الملفات إلى هنا لأن أسماءها تشبه أسماء ملفات بيانات الاعتماد. ابحث في مرفقات المهمة أو حيث حفظها العامل."
       changes_default_reason: "ملاحظات المراجع تتطلّب تغييرات"
       reviewer_suffix: " — المراجع @{reviewer}"
       implementer_suffix: " → المنفّذ @{implementer}"

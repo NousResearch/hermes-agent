@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} completato — {title}{handoff}"
       review_requested: "👀 {head} pronto per la revisione — {title}{handoff}"
       missing_files: "⚠️ Non allegato, nessun file di questo tipo nell'area di lavoro dell'attività: {files}"
+      withheld_files: "⚠️ Alcuni file non sono stati inviati qui perché i loro nomi sembrano di credenziali. Cercali negli allegati dell'attività o dove li ha salvati il worker."
       changes_default_reason: "il feedback del revisore richiede modifiche"
       reviewer_suffix: " — revisore @{reviewer}"
       implementer_suffix: " → implementatore @{implementer}"

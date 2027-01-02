@@ -275,6 +275,7 @@ gateway:
       completed: "✔ {head} done — {title}{handoff}"
       review_requested: "👀 {head} ready for review — {title}{handoff}"
       missing_files: "⚠️ Not attached, no such file in the task's workspace: {files}"
+      withheld_files: "⚠️ Some files were not sent here because their names look like credentials. Look in the task's attachments or where the worker saved them."
       changes_default_reason: "reviewer feedback requires changes"
       reviewer_suffix: " — reviewer @{reviewer}"
       implementer_suffix: " → implementer @{implementer}"

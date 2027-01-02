@@ -272,6 +272,7 @@ gateway:
       completed: "✔ {head} 已完成 — {title}{handoff}"
       review_requested: "👀 {head} 可供審查 — {title}{handoff}"
       missing_files: "⚠️ 未附加，任務工作區中沒有此檔案：{files}"
+      withheld_files: "⚠️ 部分檔案的名稱看起來像憑證，因此未傳送到這裡。請查看任務的附件或工作者儲存檔案的位置。"
       changes_default_reason: "審查者回饋要求修改"
       reviewer_suffix: " — 審查者 @{reviewer}"
       implementer_suffix: " → 實作者 @{implementer}"

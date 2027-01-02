@@ -359,6 +359,14 @@ kanban:
                                    # claims. Fail-closed: an empty list, `null`
                                    # or a bare `dispatch_profiles:` claims
                                    # nothing, and so does an unreadable config.
+  # assignee_aliases:               # map board persona names onto agent names:
+  #   alie: default                 # a card addressed to an alias is rerouted
+                                   # to the mapped agent in the same tick
+                                   # (an `assigned` event records it) instead
+                                   # of sitting in skipped_nonspawnable
+                                   # forever. An alias naming a missing or
+                                   # non-claimable agent fails open to the
+                                   # regular skip.
 ```
 
 Override the config flag at runtime via `HERMES_KANBAN_DISPATCH_IN_GATEWAY=0`
@@ -414,6 +422,17 @@ or set `kanban.dispatch_profiles` per home to declare exactly which assignees
 that home may claim — anything else lands in the dispatcher's
 `skipped_nonspawnable` bucket instead of spawning, and no longer counts as
 spawnable work for the gateway's wake-up probe.
+
+A card addressed to a *persona* name that is no agent here (a board written
+for `alie` on a home that runs that agent as `default`, for example) lands in
+the same bucket. `kanban.assignee_aliases` maps such names onto claimable
+agents: with the mapping set, the dispatcher rewrites the card's owner in
+the very tick it would have skipped it (an `assigned` event names
+`kanban.assignee_aliases` as its source) and spawns the mapped agent in the
+same tick. The rewrite only wins when the card still sits unclaimed on the
+lane the tick selected — a card reassigned or claimed since the tick's read
+keeps its current owner — and a mapping that names a missing or
+non-claimable agent just skips as before, so a typo never moves ownership.
 
 ### Idempotent create (for automation / webhooks)
 
@@ -1066,6 +1085,7 @@ All commands are also available as a slash command in the interactive CLI and in
 | `kanban.max_in_progress` | unset (memory-derived) | Caps the number of simultaneously running tasks. When the board already has N running, the dispatcher skips spawning more — useful for slow workers (local LLMs, resource-constrained hosts) so they finish what they have before more pile up and time out. Unset derives a default from system memory (`MemTotal / 512 MiB`, clamped 2–8; no cap where memory is unreadable). Invalid or below-1 values log a warning and behave as unset. Live: an edit applies on the next dispatcher tick, no gateway restart. |
 | `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-agent variant of `max_in_progress` — caps how many tasks any single assignee agent may run concurrently. Useful when one agent is slow or rate-limited but others should keep flowing. Applies alongside the board-wide `max_in_progress`; both must allow a spawn for it to proceed. Live like `max_in_progress`. |
 | `kanban.dispatch_profiles` | unset (any existing agent) | Per-home claim allowlist for boards shared across Hermes homes. When the key is present, this home's dispatcher only claims cards whose assignee is listed — fail-closed: an empty list, `null` or a bare `dispatch_profiles:` claims nothing, and a config read that fails logs a warning and claims nothing; other assignees land in `skipped_nonspawnable`. Only omitting the key means "any existing agent". `hermes kanban diagnostics` prints the resolved value for this home (`any`, the listed names, or `none (fail-closed: …)`). See [Shared boards across homes](#shared-boards-across-homes). |
+| `kanban.assignee_aliases` | unset (no reroute) | Maps board persona names onto claimable agent names of this home (e.g. `alie: default`). When a tick would skip a card whose assignee is not spawnable here, a mapping naming a claimable agent rewrites the card's owner in that same tick and spawns the mapped agent — the `assigned` event's payload names `from`, the new `assignee` and `source: kanban.assignee_aliases`. Only an unclaimed card on the lane the tick selected takes the reroute: a card reassigned or claimed since the tick's read keeps its current owner. Read live per tick — edits apply without a gateway restart. A typo in the mapping fails open to the regular `skipped_nonspawnable` skip. |
 | `kanban.auto_promote_children` | `true` | After `decompose_triage_task()` produces children with no parent-blocker dependencies, they're automatically promoted to `ready` so the dispatcher can pick them up. Set to `false` to require manual review — children stay in `todo` until you promote them. |
 | `kanban.default_workdir` | unset | Board-level default working directory applied to new tasks when neither `--workspace` nor the task itself overrides it. Per-task `workspace:` still wins. |
 

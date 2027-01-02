@@ -1896,7 +1896,9 @@ def _dispatch_lane_task(
         # this fleet — such a card is work, not a permanent skip).
         alias_target = _resolve_alias_target(assignee)
         if alias_target is not None and profile_exists(alias_target):
-            if not _apply_assignee_alias(conn, task_id, assignee, alias_target, dry_run=dry_run):
+            if not _apply_assignee_alias(
+                conn, task_id, assignee, alias_target, lane=lane, dry_run=dry_run,
+            ):
                 result.skipped_nonspawnable.append(task_id)
                 return False
             result.alias_rerouted.append((task_id, assignee, alias_target))
@@ -2037,23 +2039,35 @@ def _resolve_alias_target(assignee: str) -> Optional[str]:
 
 
 def _apply_assignee_alias(
-    conn: sqlite3.Connection, task_id: str, old: str, new: str, *, dry_run: bool,
+    conn: sqlite3.Connection, task_id: str, old: str, new: str, *,
+    lane: str, dry_run: bool,
 ) -> bool:
     """Persist a ``kanban.assignee_aliases`` reroute on a non-spawnable row.
 
     Mutating the row (routing-around-it would lie on the board) keeps
     diagnostics and state consistent: the card is legitimately owned by the
     mapped profile and the spawn in the same tick runs the mapped profile.
-    ``dry_run`` reports without writing. Returns False when the write failed.
+    The write requires the original owner on the selected, unclaimed lane and
+    records the event only when exactly one row changed — a card reassigned
+    or claimed since the tick's read never logs a phantom reroute (the same
+    discipline as ``kanban_db_default_assignee``). ``dry_run`` reports
+    without writing. Returns False when the write failed or lost the row.
     """
     if dry_run:
         return True
     try:
         with _kb.write_txn(conn):
-            conn.execute(
-                "UPDATE tasks SET assignee = ? WHERE id = ? AND assignee = ?",
-                (new, task_id, old),
+            updated = conn.execute(
+                "UPDATE tasks SET assignee = ? "
+                "WHERE id = ? AND assignee = ? AND status = ? AND claim_lock IS NULL",
+                (new, task_id, old, lane),
             )
+            if updated.rowcount != 1:
+                _kb._log.debug(
+                    "kanban dispatch: assignee_aliases %r->%r lost task %s "
+                    "(reassigned or claimed since selection)", old, new, task_id,
+                )
+                return False
             _kb._append_event(
                 conn, task_id, "assigned",
                 {"assignee": new, "from": old, "source": "kanban.assignee_aliases"},

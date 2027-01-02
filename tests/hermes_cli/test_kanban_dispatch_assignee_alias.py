@@ -101,3 +101,63 @@ def test_alias_to_missing_target_does_not_reroute(tmp_path, monkeypatch):
     assert task is not None and task.assignee == "alie"
     assert res.skipped_nonspawnable == [tid]
     assert res.alias_rerouted == []
+
+
+def test_alias_apply_requires_owner_lane_and_unclaimed_row(tmp_path, monkeypatch):
+    """The UPDATE must win the exact row the tick saw: a repeat write (owner
+    already translated) loses the row and never appends a phantom event."""
+    _isolated_home(tmp_path, monkeypatch)
+    from hermes_cli import profiles
+    monkeypatch.setattr(profiles, "profile_exists", lambda name: name == "default")
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="demo", assignee="alie")
+        assert kbd._apply_assignee_alias(
+            conn, tid, "alie", "default", lane="ready", dry_run=False)
+        first = [e for e in kb.list_events(conn, tid) if e.kind == "assigned"]
+        assert len(first) == 1
+        # Second tick, same selection: the owner no longer matches -> lost.
+        assert not kbd._apply_assignee_alias(
+            conn, tid, "alie", "default", lane="ready", dry_run=False)
+        assert len([e for e in kb.list_events(conn, tid) if e.kind == "assigned"]) == 1
+
+
+def test_alias_apply_skips_claimed_and_reassigned_cards(tmp_path, monkeypatch):
+    """A card claimed or reassigned since the tick's read keeps its current
+    owner: the alias write is lost, no event fires."""
+    _isolated_home(tmp_path, monkeypatch)
+    from hermes_cli import profiles
+    monkeypatch.setattr(profiles, "profile_exists", lambda name: name == "default")
+    with kbc.connect() as conn:
+        claimed = kb.create_task(conn, title="claimed", assignee="alie")
+        assert kb.claim_task(conn, claimed, claimer="worker-1") is not None
+        reassigned = kb.create_task(conn, title="moved", assignee="alie")
+        conn.execute("UPDATE tasks SET assignee = 'someone-else' WHERE id = ?", (reassigned,))
+        assert not kbd._apply_assignee_alias(
+            conn, claimed, "alie", "default", lane="ready", dry_run=False)
+        assert not kbd._apply_assignee_alias(
+            conn, reassigned, "alie", "default", lane="ready", dry_run=False)
+        for tid in (claimed, reassigned):
+            assert all(e.kind != "assigned" for e in kb.list_events(conn, tid))
+        assert kb.get_task(conn, claimed).assignee == "alie"
+        assert kb.get_task(conn, reassigned).assignee == "someone-else"
+
+
+def test_alias_to_allowlist_excluded_target_is_not_rerouted(tmp_path, monkeypatch):
+    """A target that exists but sits outside ``kanban.dispatch_profiles`` is
+    not claimable here: no ownership rewrite (claimability, not existence)."""
+    _isolated_home(tmp_path, monkeypatch)
+    (tmp_path / ".hermes" / "config.yaml").write_text(
+        "kanban:\n  review_dispatch: true\n"
+        "  dispatch_profiles: [some-other-home-profile]\n"
+        "  assignee_aliases:\n    alie: default\n",
+        encoding="utf-8",
+    )
+    from hermes_cli import profiles
+    monkeypatch.setattr(profiles, "profile_exists", lambda name: name != "alie")
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="demo", assignee="alie")
+        res = kbd.dispatch_once(conn, dry_run=False)
+        task = kb.get_task(conn, tid)
+    assert task is not None and task.assignee == "alie"
+    assert res.skipped_nonspawnable == [tid]
+    assert res.alias_rerouted == []

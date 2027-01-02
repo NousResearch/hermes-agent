@@ -1838,6 +1838,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # root profile named "default", so on a shared kanban.db every home can otherwise claim
         # default-assigned cards.
         "dispatch_profiles": None,
+        # Map board assignee names onto claimable profiles of this home (board persona ->
+        # profile name), e.g. {"alie": "default"}: a card written for a persona with no
+        # profile here is rerouted to the mapped profile in the same dispatch tick (an
+        # `assigned` event names the mapping as source) instead of sitting in
+        # skipped_nonspawnable forever. Read live per tick (edits apply without a restart).
+        # A mapping naming a missing or non-claimable profile fails open to the regular
+        # skip: a typo never rewrites card ownership on its own.
+        "assignee_aliases": {},
         # Auto-run the decomposer on Triage tasks every tick. False = manual via `hermes kanban
         # decompose <id>` or the dashboard's Decompose button.
         "auto_decompose": True,

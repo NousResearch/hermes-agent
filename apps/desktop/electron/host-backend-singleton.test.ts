@@ -5,7 +5,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import { resolveProfileBackendRoute, unscopableMutatingRequest } from './connection-config'
-import { assertNoSecondLocalBackend, SecondLocalBackendError, sharesHostBackend } from './host-backend-singleton'
+import {
+  assertNoSecondLocalBackend,
+  passiveSiblingOrRefuse,
+  SecondLocalBackendError,
+  sharesHostBackend
+} from './host-backend-singleton'
 
 const LOCAL = { globalRemote: false, primaryProfile: 'default', profileRemoteOverride: false }
 
@@ -78,4 +83,82 @@ test('the spawn guard and the router agree on which requests keep a backend', ()
       `${requestMethod} ${requestPath}: guard and router disagree`
     )
   }
+})
+
+// A passive read (a lookup that must start nothing) of one agent on a saved machine. The pool is keyed
+// by machine and agent, so without the sibling rule a machine warm for `default` refuses every other agent.
+const warm = (descriptor: object) => ({ connectionPromise: Promise.resolve(descriptor) })
+const STUDIO = 'conn:studio::'
+
+test('a passive read of an unopened agent rides the warm connection of the same URL or Cloud machine', async () => {
+  const pool = new Map([
+    ['conn:studio::default', warm({ baseUrl: 'http://studio', profile: 'default', sharedRemote: true })]
+  ])
+
+  assert.deepEqual(await passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research'), {
+    baseUrl: 'http://studio',
+    profile: 'research',
+    sharedRemote: true
+  })
+})
+
+test('the agent list of a machine warm only for a named agent is answered too', async () => {
+  const pool = new Map([
+    ['conn:studio::research', warm({ baseUrl: 'http://studio', profile: 'research', sharedRemote: true })]
+  ])
+
+  assert.equal((await passiveSiblingOrRefuse(pool, STUDIO, 'default', 'conn:studio::default')).profile, 'default')
+})
+
+test('a passive read still starts nothing: no warm connection of that machine, no answer', async () => {
+  const pool = new Map<string, { connectionPromise: null | Promise<unknown> }>([
+    // Another machine, a dial that has not been made, and one that failed.
+    ['conn:attic::default', warm({ baseUrl: 'http://attic', sharedRemote: true })],
+    ['conn:studio::default', { connectionPromise: null }],
+    ['conn:studio::ops', { connectionPromise: Promise.reject(new Error('dial failed')) }]
+  ])
+
+  await assert.rejects(
+    passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research'),
+    /Passive read: no warm backend for "conn:studio::research"/
+  )
+})
+
+test('an SSH connection is not shared: each agent owns its tunnel', async () => {
+  const pool = new Map([
+    ['conn:studio::default', warm({ baseUrl: 'http://127.0.0.1:9', mode: 'ssh', profile: 'default' })]
+  ])
+
+  await assert.rejects(passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research'), /Passive read/)
+})
+
+// A dial that is still running is not a warm connection: a passive read neither waits for it nor uses it.
+const stillDialing = () => ({ connectionPromise: new Promise<unknown>(() => undefined) })
+const STALLED = Symbol('stalled')
+
+const settled = <T>(read: Promise<T>) =>
+  Promise.race([
+    read.catch((error: Error) => error),
+    new Promise<typeof STALLED>(done => setTimeout(() => done(STALLED), 50))
+  ])
+
+test('a passive read skips an agent still dialing and uses the warm connection behind it', async () => {
+  const pool = new Map<string, { connectionPromise: null | Promise<unknown> }>([
+    ['conn:studio::ops', stillDialing()],
+    ['conn:studio::default', warm({ baseUrl: 'http://studio', profile: 'default', sharedRemote: true })]
+  ])
+
+  assert.deepEqual(await settled(passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research')), {
+    baseUrl: 'http://studio',
+    profile: 'research',
+    sharedRemote: true
+  })
+})
+
+test('a machine whose only connection is still dialing is refused at once', async () => {
+  const pool = new Map([['conn:studio::ops', stillDialing()]])
+  const outcome = await settled(passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research'))
+
+  assert.ok(outcome instanceof Error, 'refused, not left waiting on the dial')
+  assert.match(outcome.message, /Passive read: no warm backend/)
 })

@@ -27,12 +27,16 @@ export function isSessionGoneError(err: unknown): boolean {
 export function goneSessionVerdict(options: {
   /** The session was created by this window in this run — never discard. */
   createdThisRun: boolean
+  /** Another saved machine that could hold the session did not answer. */
+  otherMachineUnanswered?: boolean
   /** A post-failure re-resolve still finds the row on SOME profile. */
   stillListed: boolean
   /** A profile swap or connection switch is in flight (or just targeted). */
   switchInFlight: boolean
 }): 'draft' | 'retry' {
-  return options.createdThisRun || options.stillListed || options.switchInFlight ? 'retry' : 'draft'
+  return options.createdThisRun || options.stillListed || options.switchInFlight || options.otherMachineUnanswered
+    ? 'retry'
+    : 'draft'
 }
 
 /**

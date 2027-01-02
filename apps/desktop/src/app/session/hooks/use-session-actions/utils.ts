@@ -103,7 +103,7 @@ import {
   unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
-import { askEachAgent, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
+import { askEveryMachine, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
@@ -1838,7 +1838,7 @@ export async function probeStoredSession(
     upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
   if (!isBrowserHostedDesktop()) {
-    return askEachAgent(storedSessionId, publish)
+    return askEveryMachine(storedSessionId, publish)
   }
 
   const elsewhere = ownerOnAnotherMachine(storedSessionId)

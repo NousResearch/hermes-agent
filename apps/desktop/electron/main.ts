@@ -351,7 +351,7 @@ import {
   writeSecretFileAtomic
 } from './hardening'
 import { isHermesProcess } from './hermes-process'
-import { assertNotPassiveSpawn } from './host-backend-singleton'
+import { assertNotPassiveSpawn, passiveSiblingOrRefuse } from './host-backend-singleton'
 import { requestHudClose } from './hud-close'
 import { cursorPointInWindow } from './hud-cursor'
 import { startHudGameOverlayWatch } from './hud-game-overlay'
@@ -9414,7 +9414,7 @@ async function ensureRegistryBackend(
     )
   }
 
-  assertNotPassiveSpawn(passive, key)
+  if (passive) { return passiveSiblingOrRefuse(backendPool, backendScopePrefix(id), profileKey, key) }
   const entry = newPoolEntry()
 
   entry.connectionPromise = connectRegistryBackend(

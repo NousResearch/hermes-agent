@@ -1,9 +1,17 @@
-import { getSession } from '@/hermes'
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
+
+import { ambientOwnerConnectionId } from '@/api/client'
+import { getProfiles, getSession } from '@/hermes'
+import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
 import { canLocateChat, type ChatHolders, gatewayRefused, locateChatRows, rememberedAgent } from '@/store/locate-chats'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import type { SessionInfo } from '@/types/hermes'
 
-export type StoredSessionProbe = { status: 'found'; session: SessionInfo } | { status: 'gone' | 'inconclusive' }
+export type StoredSessionProbe =
+  | { status: 'found'; session: SessionInfo }
+  | { status: 'gone' }
+  /** `otherMachineUnanswered`: another saved machine could hold the chat and did not say. */
+  | { status: 'inconclusive'; otherMachineUnanswered?: boolean }
 
 /** An explicit session 404. A 5xx, a network failure or a proxy's bare 404 proves nothing. */
 export function saysChatIsGone(error: unknown): boolean {
@@ -13,7 +21,7 @@ export function saysChatIsGone(error: unknown): boolean {
 }
 
 /** Native Desktop's lookup of a chat nobody named an agent for: the active agent, then each other one. */
-export async function askEachAgent(
+async function askEachAgent(
   storedSessionId: string,
   publish: (session: SessionInfo) => void
 ): Promise<StoredSessionProbe> {
@@ -165,4 +173,86 @@ export async function findOwnerlessChat(
   } finally {
     looking -= 1
   }
+}
+
+const UNANSWERED: StoredSessionProbe = { status: 'inconclusive', otherMachineUnanswered: true }
+
+/** Looking for a chat starts nothing: a machine not dialed yet, or a sleeping Cloud one, refuses this read. */
+const WITHOUT_STARTING_IT = { passive: true }
+
+/**
+ * One saved machine, asked for its own list of agents and then each of them by id. The list is the
+ * machine's, not the roster's: an SSH or Cloud machine the roster never listed shows one `default` there.
+ */
+async function askMachine(storedSessionId: string, connectionId: string): Promise<StoredSessionProbe> {
+  let agents: string[]
+
+  try {
+    // A managed SSH connection pinned to one agent answers as `default`, the name the app lists it
+    // under and dials it by: Electron sends the pinned name on the wire.
+    agents = sshRemoteProfile(connectionId)
+      ? ['default']
+      : (await getProfiles({ connectionId }, WITHOUT_STARTING_IT)).profiles.map(profile => profile.name)
+  } catch {
+    return UNANSWERED
+  }
+
+  let gone = agents.length > 0
+
+  for (const profile of agents) {
+    try {
+      const session = await getSession(storedSessionId, { connectionId, profile }, WITHOUT_STARTING_IT)
+
+      // The machine and agent asked are the owner, whatever the backend stamped.
+      session.connection_id = connectionId
+      session.profile = profile
+
+      return { status: 'found', session }
+    } catch (error) {
+      gone &&= saysChatIsGone(error)
+    }
+  }
+
+  return gone ? { status: 'gone' } : UNANSWERED
+}
+
+/**
+ * A chat nobody named an owner for was looked up on the machine in front only, and every saved machine
+ * calls an agent `default`. Before that answer stands, each other saved machine is asked by id, with
+ * reads that start and route nothing. The chat is gone only when every machine said so, and a machine
+ * that did not answer, or did not list its agents, proves nothing.
+ */
+async function askOtherMachines(
+  here: StoredSessionProbe,
+  storedSessionId: string,
+  publish: (session: SessionInfo) => void
+): Promise<StoredSessionProbe> {
+  if (here.status === 'found') {
+    return here
+  }
+
+  const front = ambientOwnerConnectionId() ?? 'local'
+
+  const machines = ($connectionsRegistry.get()?.connections ?? []).filter(
+    machine => machine.id !== front && !isAgentToolsOnlyConnection(machine)
+  )
+
+  const answers = await Promise.all(machines.map(machine => askMachine(storedSessionId, machine.id)))
+  const found = answers.find(answer => answer.status === 'found')
+
+  if (found?.status === 'found') {
+    publish(found.session)
+
+    return found
+  }
+
+  return answers.every(answer => answer.status === 'gone') ? here : UNANSWERED
+}
+
+/** Native Desktop's lookup of a chat nobody named an owner for: the machine in front, then the others. */
+export async function askEveryMachine(
+  storedSessionId: string,
+  publish: (session: SessionInfo) => void
+): Promise<StoredSessionProbe> {
+  return askOtherMachines(await askEachAgent(storedSessionId, publish), storedSessionId, publish)
 }

@@ -226,8 +226,17 @@ def _write_txn(conn):
         raise
 
 
-def _pending(conn) -> list[str]:
-    return json.loads(_meta(conn, _PENDING) or "[]")
+def _checkpoint(conn) -> tuple[str, bool, list[str]]:
+    """The cursor is only safe to resume if the queue still accounts for skipped chats."""
+    state = dict(conn.execute("SELECT key, value FROM state_meta WHERE key IN (?, ?, ?)",
+                              (_SCAN_CURSOR, _SCAN_COMPLETE, _PENDING)))
+    with contextlib.suppress(TypeError, ValueError, RecursionError):
+        pending = json.loads(state.get(_PENDING) or "null")
+        # JSON accepts unpaired surrogates that SQLite cannot bind as text.
+        if isinstance(pending, list) and all(isinstance(sid, str) and sid.encode("utf-8") for sid in pending):
+            return state.get(_SCAN_CURSOR) or "", state.get(_SCAN_COMPLETE) is not None, pending
+    # A deferred chat may be behind the cursor even after discovery finished.
+    return "", False, []
 
 
 def repair_legacy_refused_turns(holder, conn) -> dict[str, int]:
@@ -242,12 +251,11 @@ def repair_legacy_refused_turns(holder, conn) -> dict[str, int]:
     if _meta(conn, LEGACY_REFUSAL_REPAIR_DONE) is not None:
         return counts  # a finished store pays this one read per open
     started = time.monotonic()
-    cursor = _meta(conn, _SCAN_CURSOR) or ""
-    complete = _meta(conn, _SCAN_COMPLETE) is not None
+    cursor, complete, pending = _checkpoint(conn)
     found: list[str] = []
     if not complete:
         found, cursor, complete = _discover(conn, cursor, started + _SCAN_BUDGET_S)
-    queue = list(dict.fromkeys([*_pending(conn), *found]))
+    queue = list(dict.fromkeys([*pending, *found]))
     handled: set[str] = set()
     keep: list[str] = []
     for index, session_id in enumerate(queue):
@@ -263,17 +271,20 @@ def repair_legacy_refused_turns(holder, conn) -> dict[str, int]:
     with _write_txn(conn):
         if _meta(conn, LEGACY_REFUSAL_REPAIR_DONE) is None:
             # Merge with what another process queued meanwhile; a deferred chat goes to the back.
-            stored = [sid for sid in _pending(conn) if sid not in handled and sid not in keep]
+            saved_cursor, scanned, pending = _checkpoint(conn)
+            stored = [sid for sid in pending if sid not in handled and sid not in keep]
             remaining = list(dict.fromkeys([*stored, *keep]))
-            complete = complete or _meta(conn, _SCAN_COMPLETE) is not None
+            complete = complete or scanned
             if complete and not remaining:
                 _set_meta(conn, LEGACY_REFUSAL_REPAIR_DONE, "1")
                 conn.execute("DELETE FROM state_meta WHERE key IN (?, ?, ?)", (_SCAN_CURSOR, _SCAN_COMPLETE, _PENDING))
             else:
                 # Another process may have read further: whoever read a range queued its finds.
-                _set_meta(conn, _SCAN_CURSOR, max(cursor, _meta(conn, _SCAN_CURSOR) or ""))
+                _set_meta(conn, _SCAN_CURSOR, max(cursor, saved_cursor))
                 if complete:
                     _set_meta(conn, _SCAN_COMPLETE, "1")
+                else:
+                    conn.execute("DELETE FROM state_meta WHERE key = ?", (_SCAN_COMPLETE,))
                 _set_meta(conn, _PENDING, json.dumps(remaining))
     if counts["repaired"] or counts["deferred"]:
         logger.info("Legacy safety-refusal repair: %(repaired)d chat(s) unlocked, %(skipped)d left as-is, "

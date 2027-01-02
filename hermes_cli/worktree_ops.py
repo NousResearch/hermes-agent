@@ -5,6 +5,7 @@ bounded timeout). Classification helpers fail SAFE toward "preserve". ``cli`` re
 these names; ``_cprint`` is imported lazily from ``cli`` to avoid a cycle.
 """
 import concurrent.futures
+import contextlib
 import json
 import logging
 import os
@@ -1002,6 +1003,14 @@ def _retained_tree_is_live(db_path: str, worktree_path: str, *, pending_only: bo
         return True
 
 
+def _admin_dir(tree: Path) -> Path:
+    """The folder git keeps about a linked *tree* (``gitdir:`` of its ``.git`` file). Raises when unreadable."""
+    link = (tree / ".git").read_text(encoding="utf-8-sig")
+    if not link.startswith("gitdir:"):
+        raise RuntimeError(f"unreadable .git file in {tree}")
+    return (tree / link[len("gitdir:"):].strip()).resolve()
+
+
 def _worktree_lock_reason(repo_root: str, worktree_path: str, timeout: int):
     """``(found, reason)`` from the tree's admin dir (``gitdir:`` of its ``.git`` file, under
     ``<common-dir>/worktrees/``); reason is ``None`` when unlocked and ``""`` for a bare lock.
@@ -1013,10 +1022,7 @@ def _worktree_lock_reason(repo_root: str, worktree_path: str, timeout: int):
     tree = Path(worktree_path)
     if not (tree / ".git").is_file():
         return False, None  # no tree there, or the main checkout
-    link = (tree / ".git").read_text(encoding="utf-8-sig")
-    if not link.startswith("gitdir:"):
-        raise RuntimeError(f"unreadable .git file in {tree}")
-    admin = (tree / link[len("gitdir:"):].strip()).resolve()
+    admin = _admin_dir(tree)
     if admin.parent != (Path(repo_root) / common / "worktrees").resolve():
         return False, None  # a checkout of another repository
     try:
@@ -1085,8 +1091,30 @@ def resumable_pins() -> dict:
         return {}
 
 
+def _last_reflog_entry(log: Path) -> float:
+    """When the last entry of *log* was written, 0.0 without one. The file's own date can be newer:
+    ``git gc`` rewrites the reflog of every worktree."""
+    try:
+        entry = log.read_text(encoding="utf-8-sig", errors="replace").rstrip("\n").rpartition("\n")[2]
+        return min(log.stat().st_mtime, float(entry.partition("\t")[0].split()[-2]))
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def tree_last_used(tree: Path) -> float:
+    """When *tree* was last worked in, without a git process: the newest of its folder, ``HEAD``, its last
+    commit message and its last reflog entry. A commit inside a subfolder moves only the last two, so by
+    its folder a lane in daily use looks days old."""
+    dates = [tree.stat().st_mtime]
+    with contextlib.suppress(OSError, RuntimeError, ValueError):  # not a linked worktree: only its folder tells
+        admin = _admin_dir(tree)
+        dates.append(_last_reflog_entry(admin / "logs" / "HEAD"))
+        dates += [(admin / name).stat().st_mtime for name in ("HEAD", "COMMIT_EDITMSG") if (admin / name).exists()]
+    return max(dates)
+
+
 def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins: Optional[dict] = None) -> list:
-    """Phase 1, stat-only age filter -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
+    """Phase 1, age filter without git processes -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
 
     Kanban trees (``t_<hex>``) belong to the kanban gc. Hermes-made trees age on *max_age_hours*,
     deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
@@ -1104,7 +1132,7 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
             continue
         tier_hours = prune_tier_hours(entry.name, max_age_hours)
         try:
-            mtime = entry.stat().st_mtime
+            mtime = tree_last_used(entry)
             if mtime > now - (tier_hours * 3600):
                 continue  # Too recent — skip
         except Exception:
@@ -1113,10 +1141,25 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
     return candidates
 
 
-def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
+IGNORED_UNCHECKED = "its ignored files could not all be checked for recent use (too many, or unreadable)"
+
+
+def ignored_files_in_use(tree: Path, hours: float) -> str:
+    """Why the ignored files of *tree* keep it, ``""`` when they do not: ``in-use`` when one was written in the
+    last *hours* (an app running on its local database leaves no trace in git), ``unchecked`` when that
+    cannot be told."""
+    from hermes_cli.worktree_archive import ArchiveError
+    from hermes_cli.worktree_retention import newest_ignored_change
+    try:
+        return "in-use" if newest_ignored_change(tree) > time.time() - hours * 3600 else ""
+    except (ArchiveError, OSError, subprocess.SubprocessError):
+        return "unchecked"
+
+
+def _classify_prune_candidates(repo_root: str, candidates: list, max_age_hours: float = 24) -> list:
     """Phase 2, parallel read-only classification -> ``[(entry, mtime, force, verdict, lock_state)]``.
 
-    verdict in ``dirty`` / ``unpushed`` / ``locked-live`` / ``reap`` / ``reap-keep-branch``. Each
+    verdict in ``dirty`` / ``unpushed`` / ``locked-live`` / ``in-use`` / ``unchecked`` / ``reap`` / ``reap-keep-branch``. Each
     check is a read-only query on a distinct worktree (no repo-wide lock), so a bounded pool is
     safe; mutation stays serial. ``git cherry`` verdicts are memoized on disk.
     """
@@ -1162,6 +1205,8 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
         lock_state = _worktree_lock_is_live(repo_root, str(entry), timeout=5)
         if lock_state == "live":
             return (entry, mtime, force, "locked-live", None)
+        if in_use := ignored_files_in_use(entry, prune_tier_hours(entry.name, max_age_hours)):
+            return (entry, mtime, force, in_use, None)
         return (entry, mtime, force, "reap-keep-branch" if keep_branch else "reap", lock_state)
 
     # Enough workers to hide git's per-process startup latency without dozens of gits.
@@ -1209,8 +1254,8 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
             if mtime <= stale_work_cutoff:
                 preserved_stale.append(f"{entry.name} ({reason})")
             continue
-        if verdict == "locked-live":
-            logger.debug("Skipping live-locked worktree: %s", entry.name)
+        if verdict in ("locked-live", "in-use", "unchecked"):
+            logger.debug("Skipping worktree in use: %s", entry.name)
             continue
         blocked = removal_blocked(str(entry))
         if blocked:
@@ -1302,7 +1347,7 @@ def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
         _prune_orphaned_branches(repo_root, max_age_hours=max_age_hours)
         return
 
-    verdicts = _classify_prune_candidates(repo_root, candidates)
+    verdicts = _classify_prune_candidates(repo_root, candidates, max_age_hours)
     preserved_stale, kept_branches = _reap_prune_verdicts(repo_root, verdicts, now - (7 * 24 * 3600))
 
     if preserved_stale:

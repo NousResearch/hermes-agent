@@ -12,7 +12,8 @@ that is not reproducible is in git or in the archive. Not reproducible:
 * an untracked file the snapshot skipped for size (``keep-large-untracked``).
 
 Ignored files (``.env`` copies, caches, build and test output) are disposable: they are not
-archived and are deleted with the tree. Only an embedded repository inside an ignored directory
+archived and are deleted with the tree once it is idle. One written lately means the tree is in
+use (:func:`newest_ignored_change`), since a local database leaves no other trace. Only an embedded repository inside an ignored directory
 keeps it, because its commits may exist nowhere else: dependency stores included (``pip install
 -e git+...`` clones into ``.venv/src/<pkg>``). A walk that cannot finish (an unreadable
 directory, past ``_MAX_ENTRIES``) cannot rule one out, so it keeps too.
@@ -24,6 +25,7 @@ the index: ``git status`` never reports them, so dirty checks must add them.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -101,6 +103,32 @@ def _ignored_entries(wt: Path, env) -> list[str]:
         out = _git(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=normal",
                     "--no-renames"], wt, env)
         return [e[3:] for e in out.split("\0") if e.startswith("!! ")]
+
+
+def newest_ignored_change(wt_path) -> float:
+    """When an ignored file of *wt_path* was last written (a local database, ``.env``, build output), 0.0
+    without one. Dependency stores and caches do not count, and links are not followed. A walk that cannot
+    finish (past ``_MAX_ENTRIES``, or an entry that cannot be read) has no answer: ``ArchiveError`` or
+    ``OSError``, as when git fails."""
+    from hermes_cli.worktree_archive import ArchiveError
+    wt = Path(wt_path)
+    newest, budget = 0.0, _MAX_ENTRIES
+    stack = [str(wt / rel.rstrip("/")) for rel in _ignored_entries(wt, _env(wt))]
+    while stack:
+        if not budget:
+            raise ArchiveError(f"over {_MAX_ENTRIES} ignored entries")
+        budget -= 1
+        path = stack.pop()
+        try:
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode):
+                newest = max(newest, info.st_mtime)
+            elif stat.S_ISDIR(info.st_mode) and os.path.basename(path) not in _OPAQUE_DIRS:
+                with os.scandir(path) as entries:
+                    stack += [entry.path for entry in entries]
+        except FileNotFoundError:  # gone since it was listed, as a database's journal is
+            continue
+    return newest
 
 
 def disposable_dirs(wt_path) -> list[tuple[str, str]]:

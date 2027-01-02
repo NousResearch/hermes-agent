@@ -309,7 +309,7 @@ def audit_worktrees(repo_root: str, *, with_sizes: bool = True,
         if not entry.is_dir():
             continue
         try:
-            age_days = (now - entry.stat().st_mtime) / 86400.0
+            age_days = (now - _ops.tree_last_used(entry)) / 86400.0
         except Exception:
             continue
         try:
@@ -320,6 +320,11 @@ def audit_worktrees(repo_root: str, *, with_sizes: bool = True,
         if older_than_days is not None and verdict in _REAP_VERDICTS and age_days < older_than_days:
             verdict, reason, untracked = "keep", (
                 f"reapable but only {age_days:.1f}d old (--older-than {older_than_days:g})"), []
+        elif older_than_days and verdict in _REAP_VERDICTS and (
+                in_use := _ops.ignored_files_in_use(entry, older_than_days * 24)):
+            verdict, reason, untracked = "keep", (
+                _ops.IGNORED_UNCHECKED if in_use == "unchecked"
+                else f"an ignored file was written within --older-than {older_than_days:g}"), []
         records.append(TreeRecord(
             name=entry.name, path=str(entry), branch=branch,
             age_days=age_days, size_mb=_tree_size_mb(entry) if with_sizes else None,

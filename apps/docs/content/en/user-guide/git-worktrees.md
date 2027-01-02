@@ -237,7 +237,8 @@ repositories' `.worktrees/`:
 | Idle past its tier (`hermes-*`/`subagent-*` 24 h, named trees 72 h), clean and merged or pushed | removed |
 | Idle past its tier with uncommitted changes or unpushed commits | **archived, then removed** |
 | A live hermes lock owner, or any live process whose cwd (Linux: or an open file) is inside | never touched |
-| File, `HEAD` or reflog activity younger than its tier (a deleted file counts through its folder) | never touched |
+| A commit, a checkout or a file written more recently than its tier, ignored files such as a local database included, dependency folders and caches not (a deleted file counts through its folder) | never touched |
+| Ignored files that cannot all be checked for a recent write (over 200,000 of them outside dependency folders, or unreadable) | kept (`keep-unchecked`) |
 | Kanban task trees (`t_<hex>`) | never touched (the Kanban GC owns them) |
 | Any submodule: a gitlink in the index, or a submodule repository kept under the tree's `modules/` (even after `git submodule deinit`) | kept (`keep-submodule-work`: an archive records only the submodule pointer). A clean merged tree is removed only if its submodules were never initialized |
 | An embedded repository anywhere inside, gitignored or not (e.g. `build/tool/.git`) | kept (`keep-unarchivable`) |
@@ -245,7 +246,7 @@ repositories' `.worktrees/`:
 | An untracked file larger than `worktrees.archive_max_file_mb` | kept (`keep-large-untracked`) |
 
 **Ignored files.** Ignored files (`.env` copies, caches, build and test output)
-are not archived and are deleted with the tree. A nested git repository inside
+are not archived and are deleted with the tree once it has been idle past its tier. A nested git repository inside
 an ignored folder is the one exception: it keeps the tree, also inside `node_modules` or
 `.venv` (`pip install -e git+...` clones into `.venv/src/<pkg>`). A folder too big to search
 fully (over 200,000 entries) or one that cannot be read keeps the tree too.

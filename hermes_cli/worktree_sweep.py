@@ -148,8 +148,8 @@ def live_process_pids(paths, exclude=()) -> dict[str, list[int]]:
 
 
 def _last_activity(path: str) -> float:
-    """Newest mtime among the tree's HEAD/reflog, every changed or untracked file, and the
-    directory holding each changed path.
+    """Newest mtime among the tree's HEAD/reflog, every changed, untracked or ignored file
+    (``newest_ignored_change``), and the directory holding each changed path.
 
     The tree dir's own mtime only moves when a top-level entry is created or removed, so a lane
     editing files deep inside for days still looks idle by it. A deleted file has no mtime; its
@@ -157,7 +157,8 @@ def _last_activity(path: str) -> float:
     the classifier's own ``git status`` may rewrite it. ``GIT_OPTIONAL_LOCKS=0`` keeps this probe from refreshing (and re-stamping) the index.
     """
     from hermes_cli._subprocess_compat import workspace_git
-    newest = 0.0
+    from hermes_cli.worktree_archive import ArchiveError
+    from hermes_cli.worktree_retention import newest_ignored_change
     wt = Path(path)
     guarded = workspace_git(path)
     if guarded is None:
@@ -170,7 +171,8 @@ def _last_activity(path: str) -> float:
         status = subprocess.run([git, "status", "--porcelain", "-z", "-uall", "--no-renames"], cwd=path, env=env,
                                 capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
                                 timeout=60, stdin=subprocess.DEVNULL, check=False)
-    except (OSError, subprocess.SubprocessError):
+        newest = newest_ignored_change(path)
+    except (ArchiveError, OSError, subprocess.SubprocessError):
         return time.time()
     if status.returncode != 0:
         return time.time()
@@ -268,7 +270,7 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         if not entry.is_dir() or entry.name in doomed_names:
             continue
         try:
-            age = (now - entry.stat().st_mtime) / 3600
+            age = (now - ops.tree_last_used(entry)) / 3600
         except OSError:
             continue
         kanban = re.match(r"^t_[0-9a-f]+$", entry.name)
@@ -276,7 +278,7 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         action, reason = (("skip-kanban", "owned by kanban gc") if kanban else ("skip-resumable", pinned) if pinned
                           else ("skip-young", "younger than its age tier"))
         decisions.append(Decision(entry.name, str(entry), action, reason, round(age, 1)))
-    verdicts = ops._classify_prune_candidates(repo_root, candidates) if candidates else []
+    verdicts = ops._classify_prune_candidates(repo_root, candidates, max_age_hours) if candidates else []
     # archive_dirty: false is the classic pruner verbatim (I6), which has no process check.
     live = {} if classic_mode(settings) else live_process_pids([str(v[0]) for v in verdicts])
     for entry, mtime, force, verdict, lock_state in verdicts:
@@ -287,6 +289,10 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
             d.action, d.reason = "skip-live-process", f"in use by pid {', '.join(map(str, live[str(entry)][:5]))}"
         elif verdict == "locked-live":
             d.action, d.reason = "skip-live-lock", "lock owner still running"
+        elif verdict == "in-use":
+            d.action, d.reason = "skip-young", "an ignored file was written within its age tier"
+        elif verdict == "unchecked":
+            d.action, d.reason = "keep-unchecked", ops.IGNORED_UNCHECKED
         elif verdict in _ARCHIVE_REASONS and classic_mode(settings):
             d.action, d.reason = f"keep-{verdict}", _ARCHIVE_REASONS[verdict]
         elif verdict in _ARCHIVE_REASONS:
@@ -304,8 +310,13 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         _apply_budget(decisions, settings["max_total_gb"], settings["archive_max_file_mb"])
     if older_than_days is not None:
         for d in decisions:
-            if d.action in _DESTRUCTIVE and d.age_hours < older_than_days * 24:
+            if d.action not in _DESTRUCTIVE:
+                continue
+            if d.age_hours < older_than_days * 24:
                 d.action, d.reason = "skip-young", f"idle {d.age_hours:.1f}h (--older-than {older_than_days:g})"
+            elif in_use := ops.ignored_files_in_use(Path(d.path), older_than_days * 24):
+                d.action, d.reason = (("keep-unchecked", ops.IGNORED_UNCHECKED) if in_use == "unchecked" else
+                                      ("skip-young", f"an ignored file was written within --older-than {older_than_days:g}"))
     return decisions
 
 

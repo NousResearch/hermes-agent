@@ -280,6 +280,24 @@ def test_live_keeps_aws_instance_metadata_and_skips_auto_and_moa(monkeypatch):
     assert seen == {"aws_imds": True, "names": ["bedrock"]}
 
 
+@pytest.mark.parametrize("live,provider,configured,expected", [
+    (True, "local-oai", True, ["warm", "probes"]),
+    (False, "local-oai", True, []),
+    (True, "auto", True, ["probes"]),
+    (True, "local-oai", False, ["probes"]),
+])
+def test_live_checks_prewarm_sdk_before_workers(monkeypatch, live, provider, configured, expected):
+    events = []
+    monkeypatch.setattr("agent.process_bootstrap.prewarm_openai_resource_modules",
+                        lambda: events.append("warm") or True)
+    monkeypatch.setattr("hermes_cli.doctor_connectivity.run_probes",
+                        lambda probes, **kw: events.append("probes") or [])
+    monkeypatch.setattr(fc, "check_entry_static", lambda entry: fc.EntryCheck(
+        provider=entry["provider"], model=entry["model"], configured=configured, auth_ready=configured))
+    fc.run_checks([{"provider": provider, "model": "m"}], live=live)
+    assert events == expected
+
+
 def test_no_latency_when_no_request_was_sent(monkeypatch):
     _route_to(monkeypatch, None)
     result = fc.check_entry_live({"provider": "local-oai", "model": "m"}, _ready())

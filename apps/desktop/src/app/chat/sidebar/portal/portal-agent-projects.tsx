@@ -311,7 +311,6 @@ interface ProjectRowHeaderProps {
   project: PortalProject
   renameLabel: string
   renaming: boolean
-  rowTooltip: string
   sharedLabel?: string
   truncated: boolean
 }
@@ -417,7 +416,6 @@ function ProjectRowHeader({
   project,
   renameLabel,
   renaming,
-  rowTooltip,
   sharedLabel,
   truncated
 }: ProjectRowHeaderProps) {
@@ -519,7 +517,7 @@ function ProjectRowHeader({
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
         // Above the row: beside the name it would cover the row's own New chat and menu buttons.
-        <Tip label={rowTooltip} placement="row" side="top">
+        <Tip label={project.name} placement="row" side="top">
           {labelSpan}
         </Tip>
       ) : (
@@ -846,7 +844,6 @@ function PortalProjectRow({
     }
   }
   const dragHandlers = renaming ? {} : { onDragEnd, onDragLeave, onDragOver, onDragStart, onDrop }
-  const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
   const menuProps: PortalProjectMenuProps = {
     moveDownDisabled,
     moveUpDisabled,
@@ -895,7 +892,6 @@ function PortalProjectRow({
             project={project}
             renameLabel={copy.renameLabel(project.name)}
             renaming={renaming}
-            rowTooltip={rowTooltip}
             sharedLabel={sharedLabel}
             truncated={truncated}
           />

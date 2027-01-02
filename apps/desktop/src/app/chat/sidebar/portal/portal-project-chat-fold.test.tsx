@@ -436,4 +436,5 @@ it("opens the folder name's tip above the row, clear of its New chat and menu bu
   fireEvent.pointerMove(container.querySelector('.portal-project-name')!, { pointerType: 'mouse' })
   const tip = await screen.findByRole('tooltip')
   expect(tip.closest('[data-side]')?.getAttribute('data-side') ?? tip.dataset.side).toBe('top')
+  expect(tip.textContent).toBe('Work')
 })

@@ -13,7 +13,6 @@ import { atom, computed } from 'nanostores'
 import type { Codec } from '@/lib/persisted'
 import { persistentAtom } from '@/lib/persisted'
 import { readKey } from '@/lib/storage'
-import type { UiPreferencesBridge } from '@/lib/ui-preferences/sync'
 
 /** True while the disk door's FIRST scan is in flight. Boot code that must
  *  not mistake a not-yet-registered plugin for a missing one (remembered-route
@@ -160,42 +159,26 @@ export function seedBundledDecisions(ids: readonly string[]): void {
   adoptLocalChoices(migratedIds)
 }
 
-/** The machine's bundled map as the store holds it right now; undefined when it cannot be read. */
-async function storeBundledDecisions(store: UiPreferencesBridge): Promise<Record<string, boolean> | undefined> {
-  try {
-    const snapshot = await store.read()
-
-    return sanitizeDecisions(parseDecisions(snapshot.values[BUNDLED_DECISIONS_KEY] ?? null))
-  } catch {
-    return undefined
-  }
-}
-
 /** Publish the migrated bundled switches to the machine store. Discovery adopts a pre-shared-map
  *  choice while the app's modules evaluate — after boot captured this origin's own keys, so the
  *  first-contact import skips it — and applying the first snapshot can prune it again. Boot passes
- *  this as the sync's `onSynced`, where a write is a normal recorded change.
- *
- *  The store is read before publishing: a peer can save a switch while this app loads, and the map
- *  read at load is older than that answer. Only ids the machine has no entry for are filled in, so a
- *  choice made elsewhere in the meantime stands. */
-export async function recordBundledDecisions(store?: UiPreferencesBridge): Promise<void> {
+ *  this as the sync's `onSynced`, which runs only once the store's own answer is applied here: the
+ *  map below is then the machine's, so an id it already answers keeps that answer and only the ids
+ *  it has no entry for are filled in from this origin. */
+export function recordBundledDecisions(): void {
   if (migratedIds.length === 0) {
     return
   }
 
-  const machine = store ? await storeBundledDecisions(store) : undefined
-  const base = machine ?? $bundledPluginDecisions.get()
+  const shared = $bundledPluginDecisions.get()
   const local = $pluginDecisions.get()
-  const adopted = Object.fromEntries(migratedIds.filter(id => !(id in base) && id in local).map(id => [id, local[id]]))
+  const adopted = Object.fromEntries(migratedIds.filter(id => !(id in shared) && id in local).map(id => [id, local[id]]))
 
-  if (Object.keys(adopted).length === 0) {
-    return
-  }
-
-  // The store's own map plus the missing ids is a recorded change the sync sends on; a whole map
-  // built from the load-time copy would undo an answer a peer saved meanwhile.
-  $bundledPluginDecisions.set({ ...base, ...adopted })
+  // Re-emit the map as a change: the sync records this write and sends it on, so the migrated
+  // choices land in the store instead of staying this origin's. It starts from the store's own
+  // applied answer, so an id the store already answers keeps that answer, and a choice a peer
+  // saved meanwhile stands.
+  $bundledPluginDecisions.set({ ...shared, ...adopted })
 }
 
 /** Write a bundled plugin's switch to the machine map, and mirror it into the per-origin record so

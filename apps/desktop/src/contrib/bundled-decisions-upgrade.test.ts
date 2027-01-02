@@ -75,7 +75,7 @@ it('shares an upgrade’s pre-existing bundled switch on boot and survives a sna
     },
     {
       // main.tsx's boot wiring: publish the migration once the store has answered.
-      onSynced: host => store.recordBundledDecisions(host)
+      onSynced: () => store.recordBundledDecisions()
     }
   )
 
@@ -104,7 +104,7 @@ const JOINED = 'hermes:ui-preferences:generation'
 /** Boot an install that already joined this machine's store: `entry.ts` captures its own keys,
  *  the app's modules register plugins, and `main.tsx` starts the sync, publishing the migration
  *  through `onSynced` once the store was read and its snapshot applied. */
-async function bootJoinedStore(file: string, snapshot?: UiPreferencesSnapshot) {
+async function bootJoinedStore(file: string, snapshot?: UiPreferencesSnapshot, failedReads = 0) {
   const electron = await import('../../electron/ui-preferences')
   const sync = await import('../lib/ui-preferences/sync')
   const { discoverBundledPlugins } = await import('./plugins')
@@ -115,14 +115,25 @@ async function bootJoinedStore(file: string, snapshot?: UiPreferencesSnapshot) {
   discoverBundledPlugins()
 
   const plugins = await import('./plugins-store')
+  let failures = failedReads
+  const read = async () => {
+    if (failures > 0) {
+      failures -= 1
+
+      throw new Error('store unreachable')
+    }
+
+    return electron.readUiPreferences(file)
+  }
+
   const bridge: UiPreferencesBridge = {
     // The host's read of the store, taken before this window's app code loaded.
     ...(snapshot ? { snapshot } : {}),
-    read: async () => electron.readUiPreferences(file),
+    read,
     write: payload => electron.writeUiPreferences(file, electron.parseUiPreferencesWrite(payload))
   }
 
-  const stop = sync.startUiPreferencesSync(bridge, { onSynced: host => plugins.recordBundledDecisions(host) })
+  const stop = sync.startUiPreferencesSync(bridge, { onSynced: () => plugins.recordBundledDecisions() })
 
   return { stop, store: plugins }
 }
@@ -228,6 +239,84 @@ it('keeps a switch a peer saves while this app loads, publishing only the id the
     expect(values[THEME]).toBe(JSON.stringify('dark'))
     expect(store.bundledPluginActive('kanban', true)).toBe(false)
     expect(store.bundledPluginActive('radio', false)).toBe(false)
+  } finally {
+    stop()
+  }
+})
+
+it('follows a peer’s switch on the only migrated id instead of publishing it back', async () => {
+  // Kanban is the one bundled id this origin chose before the shared map existed.
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: true }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  // The host read the store before this window loaded; a peer turns Kanban off after that.
+  const preload = electron.readUiPreferences(file)
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [BUNDLED]: JSON.stringify({ kanban: false }) } })
+  )
+
+  const { store, stop } = await bootJoinedStore(file, preload)
+
+  try {
+    await tick()
+
+    // This window follows the peer: it turns Kanban off here too, and its older choice never
+    // reaches the store.
+    expect(JSON.parse(electron.readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({ kanban: false })
+    expect(store.$bundledPluginDecisions.get()).toEqual({ kanban: false })
+    expect(store.bundledPluginActive('kanban', true)).toBe(false)
+  } finally {
+    stop()
+  }
+})
+
+it('publishes nothing while the store cannot be read, then adopts it when it answers', async () => {
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: true, radio: false }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  const preload = electron.readUiPreferences(file)
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [BUNDLED]: JSON.stringify({ kanban: false }) } })
+  )
+
+  // The store is unreachable for the read the boot makes before publishing.
+  const { store, stop } = await bootJoinedStore(file, preload, 1)
+
+  try {
+    await tick()
+
+    // Nothing was published from this origin's older choice: the peer's answer is untouched.
+    expect(JSON.parse(electron.readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({ kanban: false })
+
+    // The retry reads the store, applies it, and publishes only the id it has no answer for.
+    await tick(6000)
+
+    expect(JSON.parse(electron.readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({
+      kanban: false,
+      radio: false
+    })
+    expect(store.bundledPluginActive('kanban', true)).toBe(false)
+    expect(store.bundledPluginActive('radio', true)).toBe(false)
   } finally {
     stop()
   }

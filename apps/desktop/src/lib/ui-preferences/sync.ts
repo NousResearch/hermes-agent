@@ -189,13 +189,12 @@ function announce(key: string, oldValue: null | string, newValue: null | string)
 }
 
 export interface UiPreferencesSyncOptions {
-  /** Called once after the first successful store contact and snapshot apply, with the host's own
-   *  door so a follow-up can read the store as it is by then. A write made here has a
-   *  store-confirmed base, unlike one made while the app's modules evaluate: boot uses it to
-   *  publish choices created after `captureOwnPreferences` (a plugin migration) without the
-   *  first-contact import dropping them, and without undoing an answer saved meanwhile
-   *  (#167887 review). */
-  onSynced?: (store: UiPreferencesBridge) => void | Promise<void>
+  /** Called once the store's own answer has been APPLIED here, never on the host's preload
+   *  snapshot: that snapshot can predate a write a peer made while the app loaded, and a
+   *  follow-up write made against it would undo that write. Boot uses it to publish choices
+   *  created after `captureOwnPreferences` (a plugin migration) with a store-confirmed base,
+   *  so the first-contact import cannot drop them (#167887 review). */
+  onSynced?: () => void
 }
 
 /**
@@ -357,10 +356,18 @@ export function startUiPreferencesSync(
       writing = false
     }
 
+    // The first-contact hook runs on an answer this window has applied, with the write path
+    // free: its own write is scheduled like any other change.
+    if (!stale && !stopped) {
+      publishSynced()
+    }
+
     if (stale && !stopped) {
       schedule(writeDelay)
       writeDelay = Math.min(writeDelay * 2, MAX_RETRY_DELAY_MS)
     }
+
+    schedule(FLUSH_DELAY_MS)
 
     return !stale && !stopped && !takenOver() && pending.size > 0
   }
@@ -586,6 +593,41 @@ export function startUiPreferencesSync(
   let connectTimer: ReturnType<typeof setTimeout> | null = null
   let connectDelay = RETRY_DELAY_MS
 
+  // The first-contact hook follows the store this window has applied, so a preload snapshot is
+  // refreshed before it runs: publishing on the older snapshot would undo a switch a peer saved
+  // while the app loaded. A read that fails leaves the hook pending instead of running it on
+  // stale data, and the retry (the store's own cadence) runs it on the first snapshot that lands.
+  let synced = false
+  let syncedTimer: ReturnType<typeof setTimeout> | null = null
+
+  const publishSynced = (): void => {
+    if (synced || stopped || !options.onSynced) {
+      return
+    }
+
+    if (!stale) {
+      synced = true
+      options.onSynced()
+
+      return
+    }
+
+    void refresh().then(() => {
+      if (stopped || synced) {
+        return
+      }
+
+      if (!stale) {
+        publishSynced()
+      } else if (syncedTimer === null) {
+        syncedTimer = setTimeout(() => {
+          syncedTimer = null
+          publishSynced()
+        }, RETRY_DELAY_MS)
+      }
+    })
+  }
+
   const connect = (initial: null | UiPreferencesSnapshot | undefined) => {
     connectTimer = null
 
@@ -600,8 +642,8 @@ export function startUiPreferencesSync(
         storeSynced = true
         stale = snapshot === initial
         apply(snapshot, { live: true })
-        void options.onSynced?.(bridge)
         schedule(FLUSH_DELAY_MS)
+        publishSynced()
       })
       .catch(error => {
         if (stopped) {
@@ -642,6 +684,10 @@ export function startUiPreferencesSync(
 
     if (flushTimer !== null) {
       clearTimeout(flushTimer)
+    }
+
+    if (syncedTimer !== null) {
+      clearTimeout(syncedTimer)
     }
 
     if (connectTimer !== null) {

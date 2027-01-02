@@ -61,6 +61,7 @@ export const zhHantChrome = {
       updated: '已更新',
       created: '已建立',
       tokens: '詞元數',
+      name: '名稱',
       manual: '手動',
       preview: '預覽',
       pr: 'PR',

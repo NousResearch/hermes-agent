@@ -2644,6 +2644,7 @@ export const jaOverrides = {
       updated: '更新',
       created: '作成',
       tokens: 'トークン',
+      name: '名前',
       manual: '手動',
       preview: 'プレビュー',
       pr: 'PR',

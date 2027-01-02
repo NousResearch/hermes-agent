@@ -4046,6 +4046,7 @@ export const frOverrides = {
       updated: 'Mise à jour',
       created: 'Création',
       tokens: 'Jetons',
+      name: 'Nom',
       manual: 'Manuel',
       preview: 'Aperçu',
       pr: 'PR',

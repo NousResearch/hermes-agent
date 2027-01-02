@@ -2862,6 +2862,7 @@ export const ruOverrides = {
       updated: 'Обновление',
       created: 'Создано',
       tokens: 'Токены',
+      name: 'Имя',
       manual: 'Вручную',
       preview: 'Превью',
       pr: 'PR',

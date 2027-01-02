@@ -4030,6 +4030,7 @@ export const esOverrides = {
       updated: 'Actualizado',
       created: 'Creado',
       tokens: 'Tokens',
+      name: 'Nombre',
       manual: 'Manual',
       preview: 'Vista previa',
       pr: 'PR',

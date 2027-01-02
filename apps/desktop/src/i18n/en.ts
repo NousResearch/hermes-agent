@@ -3493,6 +3493,7 @@ export const en: Translations = {
       updated: 'Updated',
       created: 'Created',
       tokens: 'Tokens',
+      name: 'Name',
       manual: 'Manual',
       preview: 'Preview',
       pr: 'PR',

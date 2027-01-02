@@ -82,11 +82,19 @@ export const $portalGroupChatsSectionHeight = persistentAtom<null | number>(
   Codecs.json(sanitizeSectionHeight)
 )
 
-/** Only the view follows activity. Keep the stored pin order for a switch back to Manual. */
-export const $portalPinnedByActivity = persistentAtom(
+/** What Pinned can be ordered by: the hand-built pin order, recent activity, or titles alphabetically. */
+export const PINNED_SORT_KEYS = ['manual', 'updated', 'name'] as const
+export type PinnedSortKey = (typeof PINNED_SORT_KEYS)[number]
+
+/** Only the view follows activity or titles. Keep the stored pin order for a switch back to Manual.
+ *  The key predates the Name option and stored a boolean; those values still decode to their order. */
+export const $portalPinnedSortKey = persistentAtom<PinnedSortKey>(
   'hermes.desktop.portalSidebar.pinnedByActivity.global.v1',
-  false,
-  Codecs.bool
+  'manual',
+  {
+    decode: raw => (raw === 'name' ? 'name' : raw === 'updated' || raw === 'true' ? 'updated' : 'manual'),
+    encode: value => value
+  }
 )
 
 /** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the

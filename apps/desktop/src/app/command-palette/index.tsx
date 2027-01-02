@@ -61,6 +61,7 @@ import {
 import { getServers } from '@/lib/mcp-servers'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { $portalPinnedSortKey } from '@/store/agent-sidebar-preferences'
 import { useOpenAfterAppQuestion } from '@/store/app-question'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
@@ -99,6 +100,7 @@ import { luminance } from '@/themes/color'
 import { type ThemeMode, useTheme } from '@/themes/context'
 import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
+import { sortPinnedSessions } from '../chat/sidebar/portal/pinned-sort'
 import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId } from '../chat/sidebar/session-index'
@@ -874,7 +876,11 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // then server-flagged pins, minus our own in-flight unpins.
   const rowsByAnyId = useMemo(() => buildSessionByAnyId(liveRows, [], []), [liveRows])
   const pinnedRows = useResolvedPins(rowsByAnyId, liveRows)
-  const pinnedSessions = useMemo(() => pinnedRows.map(toSessionEntry), [pinnedRows])
+  const pinnedSortKey = useStore($portalPinnedSortKey)
+  const pinnedSessions = useMemo(
+    () => sortPinnedSessions(pinnedRows, pinnedSortKey, { locale }).map(toSessionEntry),
+    [locale, pinnedRows, pinnedSortKey]
+  )
 
   const sessions = useMemo(() => {
     const pinned = new Set(pinnedSessions.map(session => session.id))

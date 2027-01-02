@@ -188,6 +188,7 @@ export const arChrome = {
       updated: 'محدّث',
       created: 'أُنشئ',
       tokens: 'الرموز',
+      name: 'الاسم',
       manual: 'يدوي',
       preview: 'معاينة',
       pr: 'PR',

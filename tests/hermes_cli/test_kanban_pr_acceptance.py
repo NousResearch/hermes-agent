@@ -4,11 +4,13 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
+from hermes_cli.kanban_pr_acceptance import _api
 
 
 @pytest.fixture
@@ -25,7 +27,7 @@ def github(tmp_path, monkeypatch):
                     "baseRef": {"branchProtectionRule": {"requiredStatusChecks": [
                         {"context": "required", "app": {"databaseId": state.get("required_app", 1)}}]}}}}}}
             elif "/rules/branches/" in self.path:
-                value = [[]]
+                value = state.get("rules", [[]])
             elif "/check-runs" in self.path:
                 run = {"id": 42, "name": "required", "head_sha": sha,
                        "app": {"id": 1}, "status": "in_progress" if state["conclusion"] == "pending" else "completed", "conclusion": state["conclusion"],
@@ -69,9 +71,19 @@ def github(tmp_path, monkeypatch):
     shim = tmp_path / "bin"
     shim.mkdir()
     gh = shim / "gh"
-    gh.write_text(f"#!{sys.executable}\nimport sys,urllib.request\n"
+    # gh 2.46 rejects --slurp and combines only array pages under --paginate.
+    gh.write_text(f"#!{sys.executable}\nimport json,sys,urllib.request\n"
+                  "if '--slurp' in sys.argv:\n"
+                  " print('unknown flag: --slurp', file=sys.stderr); raise SystemExit(1)\n"
                   f"u='http://127.0.0.1:{server.server_port}/'+sys.argv[2]\n"
-                  "print(urllib.request.urlopen(u).read().decode())\n")
+                  "value=json.loads(urllib.request.urlopen(u).read().decode())\n"
+                  "if '--paginate' not in sys.argv:\n"
+                  " print(json.dumps(value))\n"
+                  "elif all(isinstance(page, list) for page in value):\n"
+                  " print(json.dumps([item for page in value for item in page]))\n"
+                  "else:\n"
+                  " for page in value:\n"
+                  "  print(json.dumps(page))\n")
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -408,3 +420,27 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_api_combines_rest_arrays_and_preserves_check_run_pages(github):
+    github["rules"] = [[{"type": "creation"}], [{"type": "deletion"}]]
+    assert _api("repos/acme/repo/rules/branches/main", paginate=True) == [
+        [{"type": "creation"}, {"type": "deletion"}]]
+    pages = _api(f"repos/acme/repo/commits/{github['head']}/check-runs", paginate=True)
+    assert [len(page["check_runs"]) for page in pages] == [100, 1]
+
+
+def test_api_rejects_multiple_documents_without_pagination():
+    with patch("hermes_cli.kanban_pr_acceptance.subprocess.run") as run:
+        run.return_value.stdout = '{}\n{}\n'
+        with pytest.raises(ValueError, match="multiple JSON documents for an unpaginated call"):
+            _api("repos/acme/repo/pulls/7")
+
+
+def test_decode_documents_joins_pages_and_rejects_empty():
+    from hermes_cli.kanban_pr_acceptance import _decode_documents
+    assert _decode_documents('[1,2]\n[3]\n') == [[1, 2], [3]]
+    assert _decode_documents('{"total_count":1}{"total_count":1}') == [{"total_count": 1}] * 2
+    with pytest.raises(ValueError):
+        _decode_documents(" \n")

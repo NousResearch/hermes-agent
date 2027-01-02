@@ -301,6 +301,29 @@ KANBAN_REQUEST_CHANGES_SCHEMA = _schema(
     ["reason"],
 )
 
+KANBAN_REASSIGN_SCHEMA = _schema(
+    "kanban_reassign",
+    (
+        "Hand your own live card to another profile as a lane transition — the "
+        "supported worker handoff (e.g. a CLEAN review verdict reassigns the card "
+        "to 'qa'). Proof of run ownership is required; the card returns to its "
+        "lane ('review' when the run came from the review lane) with the claim "
+        "cleared and an 'assigned' audit event. Never counts toward block-loop "
+        "detection, and does NOT complete the card: the next lane owns it from here."
+    ),
+    {
+        "assignee": _prop("string", (
+                "Profile taking the card next (must be installed). Cannot be the "
+                "current assignee."
+        )),
+        "reason": _prop("string", (
+                "Why the card moves — verdict, evidence, or context the next lane "
+                "needs. Stored on the run summary and the 'assigned' event."
+        )),
+    },
+    ["assignee", "reason"],
+)
+
 KANBAN_HEARTBEAT_SCHEMA = _schema(
     "kanban_heartbeat",
     (

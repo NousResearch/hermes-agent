@@ -66,9 +66,18 @@ def restore_loop_triage(conn: sqlite3.Connection, task_id: str, status: str) -> 
     Used before claims as well as promotion: a pre-fix writer may already have
     reached ready/review. Restore the targeted recovery surface without a run
     or release event. Historical, explicitly released escalations pass through.
+
+    A card the new breaker just left ``blocked`` is excluded: its
+    ``block_loop_detected`` event carries ``triage_requires: router_decision``,
+    so triage routing is a router decision, never the reconcile's. Returning
+    ``True`` without the UPDATE makes callers skip it -- ``recompute_ready``
+    neither routes it to triage nor promotes it back to a working lane (the
+    block -> recover -> respawn loop the breaker exists to stop).
     """
     if not is_loop_parked(conn, task_id):
         return False
+    if status == "blocked":
+        return True
     conn.execute(
         "UPDATE tasks SET status = 'triage' WHERE id = ? AND status = ? AND claim_lock IS NULL", (task_id, status),
     )
@@ -81,7 +90,8 @@ def release_loop_park(conn: sqlite3.Connection, task_id: str) -> None:
 
     if is_loop_parked(conn, task_id):
         conn.execute(
-            "UPDATE tasks SET block_kind = NULL, block_recurrences = 0 WHERE id = ?", (task_id,),
+            "UPDATE tasks SET block_kind = NULL, block_reason = NULL, "
+            "block_assignee = NULL, block_recurrences = 0 WHERE id = ?", (task_id,),
         )
         _append_event(conn, task_id, "triage_escalation_recovered", None)
 

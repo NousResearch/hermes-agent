@@ -114,8 +114,9 @@ def _git_out(cwd: Path, *args: str, timeout: int = 30) -> Optional[str]:
 
 # --- Constants ---
 
-# Same-reason block -> unblock -> re-block cycles before routing to ``triage``.
-# Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
+# Same-lane, same-reason block -> unblock -> re-block cycles. At the limit the
+# card stays ``blocked`` (``block_loop_detected``); triage routing is a router
+# decision. Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
 BLOCK_RECURRENCE_LIMIT = 2
 VALID_WORKSPACE_KINDS = {"scratch", "worktree", "dir"}
 
@@ -869,15 +870,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- NULL for legacy/un-typed blocks). Drives routing: ``dependency`` never
     -- sits in ``blocked`` (goes to ``todo`` for parent-gating); the others go
     -- to ``blocked`` for a human. Preserved across unblock so a re-block for
-    -- the SAME kind can be recognised as a loop.
+    -- the SAME cause (kind + lane + reason) can be recognised as a loop.
     block_kind           TEXT,
-    -- Unblock-loop counter. Incremented each time a task is re-blocked for the
-    -- same truly-blocked reason after having been unblocked. When it reaches
-    -- BLOCK_RECURRENCE_LIMIT the task is routed to ``triage`` instead of
-    -- ``blocked`` so a cron can't spin it forever. Reset to 0 only on a
-    -- successful completion — NOT on unblock (resetting on unblock is exactly
-    -- the amnesia that let the loop run unbounded).
+    -- Unblock-loop counter: same-lane, same-reason re-blocks only (see below);
+    -- at BLOCK_RECURRENCE_LIMIT the card STAYS blocked. Reset on completion only.
     block_recurrences    INTEGER NOT NULL DEFAULT 0,
+    -- Lane + reason of the counted block; a re-block differing in either resets the counter.
+    block_reason         TEXT,
+    block_assignee       TEXT,
     -- Wake deadline (epoch) set by ``schedule_task`` from ``--until`` / a
     -- SCHEDULED_UNTIL marker; the dispatcher tick wakes due parks. NULL =
     -- event-park, woken only by unblock.
@@ -2656,6 +2656,8 @@ def complete_task(
                        claim_expires= NULL,
                        worker_pid   = NULL,
                        block_kind   = NULL,
+                       block_reason = NULL,
+                       block_assignee = NULL,
                        block_recurrences = 0
                  WHERE id = ?
                    AND status IN ('running', 'ready', 'blocked', 'review')
@@ -3078,43 +3080,38 @@ def block_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
     kind: Optional[str] = None, expected_run_id: Optional[int] = None,
 ) -> bool:
-    """``running``/``ready`` -> ``blocked`` (or ``todo`` / ``triage``, see
-    :func:`_route_block`). ``kind='dependency'`` with no incomplete parent is
-    re-kinded to ``needs_input`` (sticky) so ``recompute_ready`` cannot
-    promote it into a context-free respawn. ``transient`` still counts
-    toward the loop breaker so a forever-flaky task escalates. True on any
-    transition.
+    """``running``/``ready`` -> ``blocked`` (or ``todo``, see :func:`_route_block`).
+    ``kind='dependency'`` with no incomplete parent is re-kinded to ``needs_input``
+    (sticky). ``transient`` still counts toward the loop breaker. True on any transition.
 
-    An already-``blocked`` card that the failure breaker parked UNTYPED
-    (``block_kind IS NULL``, no live run) is classified in place when *kind*
-    is supplied: ``block_kind``/``block_recurrences`` are set and a ``blocked``
-    audit event is appended, while status, failure evidence and the terminal
-    runs stay exactly as the breaker left them. A typed block, a card with a
-    live run, or a kind-less call on a blocked card are still refused.
+    An already-``blocked`` card the failure breaker parked UNTYPED (``block_kind IS
+    NULL``, no live run) is classified in place when *kind* is supplied (breaker state
+    + a ``blocked`` event); status, evidence and terminal runs stay as the breaker left
+    them. Typed / live-run / kind-less calls are refused.
     """
     if kind is not None and kind not in VALID_BLOCK_KINDS:
         raise ValueError(f"block kind must be one of {sorted(VALID_BLOCK_KINDS)} or None")
     with write_txn(conn):
         cur_row = conn.execute(
-            "SELECT status, block_kind, block_recurrences FROM tasks WHERE id = ?", (task_id,),
+            "SELECT status, assignee, block_kind, block_recurrences, block_reason, block_assignee "
+            "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if cur_row is None:
             return False
         # The breaker (``_record_task_failure``) parks cards ``blocked`` with no
-        # ``block_kind`` and no ``blocked`` event -- the policy is the
-        # supervisor's, not the kernel's -- but the transition guard below only
-        # matches running/ready, so that policy could never be attached later
-        # (#117363). Classify in place; never re-type or flap status. A caller
-        # asserting run ownership (``expected_run_id``) cannot own a parked
-        # card -- its run is over -- so it is refused like any stale worker.
+        # ``block_kind``/event -- the supervisor's policy, not the kernel's -- but the
+        # guard below only matches running/ready, so it could never be attached later
+        # (#117363). Classify in place; never re-type or flap status. A caller asserting
+        # run ownership cannot own a parked card (its run is over): refused.
         if cur_row["status"] == "blocked":
             if kind is None or expected_run_id is not None or _row_get(cur_row, "block_kind") is not None:
                 return False
             classified = conn.execute(
-                "UPDATE tasks SET block_kind = ?, block_recurrences = 1 "
+                "UPDATE tasks SET block_kind = ?, block_recurrences = 1, "
+                "block_reason = ?, block_assignee = ? "
                 "WHERE id = ? AND status = 'blocked' AND block_kind IS NULL "
                 "AND current_run_id IS NULL",
-                (kind, task_id),
+                (kind, reason, _row_get(cur_row, "assignee"), task_id),
             ).rowcount
             if classified != 1:
                 return False
@@ -3135,6 +3132,8 @@ def block_task(
         new_status, event_kind, set_sql, params, payload = _route_block(
             kind, reason, source_status, prev_kind=_row_get(cur_row, "block_kind"),
             prev_recurrences=int(_row_get(cur_row, "block_recurrences") or 0),
+            prev_reason=_row_get(cur_row, "block_reason"),
+            prev_assignee=_row_get(cur_row, "block_assignee"), assignee=_row_get(cur_row, "assignee"),
         )
         if rekind_reason:
             payload["requested_kind"] = requested_kind
@@ -3167,30 +3166,30 @@ def block_task(
 def _route_block(
     kind: Optional[str], reason: Optional[str], source_status: str, *,
     prev_kind: Optional[str], prev_recurrences: int,
+    prev_reason: Optional[str] = None, prev_assignee: Optional[str] = None, assignee: Optional[str] = None,
 ) -> tuple[str, str, str, tuple, dict]:
     """``(new_status, event_kind, set_sql, params, payload)`` for :func:`block_task`.
 
-    ``dependency`` never enters the human ``blocked`` bucket: it waits in
-    ``todo`` for ``recompute_ready``, so a cron never sees a dependency-wait
-    as something to "unblock". Callers that pass ``dependency`` with no
-    incomplete parent are re-kinded to ``needs_input`` before this runs
-    (see :func:`block_task`). Every other kind counts unblock-loop
-    recurrences: block_task only fires from running/ready (AFTER an unblock
-    returned the task to the pool), so a stored ``block_kind`` equal to the
-    incoming one means blocked -> unblocked -> re-block for the same cause
-    (un-typed None compares equal to a prior un-typed block). At
-    ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human.
+    ``dependency`` never enters the human ``blocked`` bucket: it waits in ``todo``
+    for ``recompute_ready`` (callers re-kind a parentless dependency to
+    ``needs_input`` first -- see :func:`block_task`). Other kinds count recurrences
+    only for same-lane, same-reason re-blocks; a differing lane/reason is a
+    sequential transition, not a loop. At ``BLOCK_RECURRENCE_LIMIT`` the card stays
+    ``blocked`` and emits ``block_loop_detected`` -- triage routing is a router decision.
     """
     payload = {"reason": reason, "kind": kind, "source_status": source_status}
     if kind == "dependency":
         return "todo", "dependency_wait", "block_kind    = ?", (kind,), payload
-    recurrences = prev_recurrences + 1 if prev_kind == kind else 1
-    set_sql = "block_kind    = ?,\n                       block_recurrences = ?"
+    same_cause = (prev_kind == kind and prev_assignee == assignee
+                  and (prev_reason or "").strip() == (reason or "").strip())
+    recurrences = prev_recurrences + 1 if same_cause else 1
+    set_sql = "block_kind    = ?,\n                       block_recurrences = ?,\n                       block_reason = ?,\n                       block_assignee = ?"
     payload = {"reason": reason, "kind": kind, "recurrences": recurrences, "source_status": source_status}
     if recurrences >= BLOCK_RECURRENCE_LIMIT:
         payload["limit"] = BLOCK_RECURRENCE_LIMIT
-        return "triage", "block_loop_detected", set_sql, (kind, recurrences), payload
-    return "blocked", "blocked", set_sql, (kind, recurrences), payload
+        payload["triage_requires"] = "router_decision"
+        return "blocked", "block_loop_detected", set_sql, (kind, recurrences, reason, assignee), payload
+    return "blocked", "blocked", set_sql, (kind, recurrences, reason, assignee), payload
 
 
 def redact_review_value(value: Any) -> Any:
@@ -3536,11 +3535,11 @@ def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: b
             if landing_status == "ready" and resume_status == "review"
             else landing_status
         )
-        # ``block_kind``/``block_recurrences`` deliberately survive the unblock:
-        # resetting them is the amnesia that let cron-unblock <-> re-block loop
-        # unbounded; only complete_task clears them. ``consecutive_failures``
-        # (the dispatcher's spawn/crash counter) IS reset — a deliberate unblock
-        # is a fresh start for the retry budget.
+        # ``block_kind``/``block_reason``/``block_assignee``/``block_recurrences``
+        # deliberately survive the unblock: resetting them is the amnesia that let
+        # cron-unblock <-> re-block loop unbounded; only complete_task clears them.
+        # ``consecutive_failures`` (the spawn/crash counter) IS reset — a deliberate
+        # unblock is a fresh start for the retry budget.
         cur = conn.execute(
             "UPDATE tasks SET status = ?, current_run_id = NULL, scheduled_until = NULL, "
             "consecutive_failures = 0, last_failure_error = NULL "
@@ -4056,6 +4055,7 @@ from hermes_cli.kanban_db_workspace import (
     _scratch_workspace,
     add_workspace_waits, refuse_busy_workspace_claim,
 )
+from hermes_cli.kanban_db_handoff import reassign_from_worker
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_worker_log import read_worker_log
 from hermes_cli.kanban_db_dispatch import (

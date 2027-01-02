@@ -521,9 +521,9 @@ def test_kanban_notifier_isolates_per_subscription_failure(tmp_path, monkeypatch
 def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch):
     """A `block_loop_detected` event must reach the subscriber as a triage ping.
 
-    Regression for the silent-triage gap (PR #62712): kanban_db routes a task
-    to `triage` after BLOCK_RECURRENCE_LIMIT re-blocks for the same cause and
-    emits ONLY a `block_loop_detected` event — no `blocked`/`status` event.
+    Regression for the silent-triage gap (PR #62712): kanban_db (pre-fix) routed
+    a task to `triage` after BLOCK_RECURRENCE_LIMIT re-blocks for the same cause
+    and emitted ONLY a `block_loop_detected` event — no `blocked`/`status` event.
     Before `block_loop_detected` joined TERMINAL_KINDS with its own message
     branch, that one transition (the whole point of which is to force human
     attention) produced zero notification and the task stalled in triage
@@ -591,15 +591,15 @@ def _fmt_block_loop(payload):
 
 
 def test_block_loop_technical_kind_uses_neutral_orchestration_wording():
-    """A repeated technical block (transient/capability/untyped) routed to
-    triage is an orchestration handoff with no question for the owner, so the
+    """A repeated technical block (transient/capability/untyped) at the breaker
+    limit is an orchestration handoff with no question for the owner, so the
     ping must not claim a human decision (#111125)."""
     payload = {"reason": "waiting on upstream", "kind": "transient", "recurrences": 2}
     msg = _fmt_block_loop(payload)
     assert "for orchestration attention" in msg
     assert "human decision" not in msg
     # Circuit-breaker visibility is preserved.
-    assert "TRIAGE" in msg
+    assert "BLOCKED" in msg
     assert "waiting on upstream" in msg
 
 
@@ -621,8 +621,8 @@ def test_block_loop_owner_input_keeps_decision_wording():
 # ---------------------------------------------------------------------------
 # Handoffs that hand a decision back to the origin must wake it, not only ping
 # it: `review_requested` (implementation done, waiting for a reviewer) and
-# `block_loop_detected` (routed to triage) are terminal kinds just like
-# `blocked`.
+# `block_loop_detected` (breaker limit hit; card stays blocked) are terminal
+# kinds just like `blocked`.
 # ---------------------------------------------------------------------------
 
 

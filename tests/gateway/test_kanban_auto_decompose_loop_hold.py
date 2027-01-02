@@ -53,8 +53,14 @@ def _park(conn, kind="capability"):
             _make_running_again(conn, tid)
         assert kb.block_task(conn, tid, reason="prerequisite unchanged", kind=kind)
     task = kb.get_task(conn, tid)
-    assert task is not None and task.status == "triage"
+    # The breaker no longer routes to triage: the card stays ``blocked`` with the
+    # loop event; reaching triage is an explicit router/human decision from here.
+    assert task is not None and task.status == "blocked"
     assert any(e.kind == "block_loop_detected" for e in kb.list_events(conn, tid))
+    # Model the router's explicit triage routing. No release event is appended:
+    # the hold surface below is exercised exactly as the pre-fix triage-parked state was.
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='triage' WHERE id=?", (tid,))
     return tid
 
 
@@ -157,7 +163,9 @@ def test_escalation_during_inference_cannot_be_promoted(board, monkeypatch, entr
     with kbc.connect_closing() as conn:
         task = kb.get_task(conn, tid)
         assert task is not None
-        assert (task.status, task.body) == ("triage", None)
+        # The escalation stands as a loop-parked BLOCKED card (the breaker no
+        # longer routes to triage); the promotion still could not release it.
+        assert (task.status, task.body) == ("blocked", None)
         assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
         assert tid not in _dispatch(conn)
 
@@ -371,7 +379,9 @@ def test_bulk_force_rechecks_hold_after_listing(board, monkeypatch, verb):
     command = cli._cmd_specify if verb is specify else cli._cmd_decompose
     assert command(args) == 1
     with kbc.connect_closing() as conn:
-        assert (calls, kb.get_task(conn, tid).status, kb.is_loop_parked(conn, tid)) == ([], "triage", True)
+        # The recheck caught the mid-listing escalation: no aux calls, and the
+        # card stays loop-parked blocked (the breaker no longer routes to triage).
+        assert (calls, kb.get_task(conn, tid).status, kb.is_loop_parked(conn, tid)) == ([], "blocked", True)
 
 
 @pytest.mark.parametrize("source", ["ready", "review"])
@@ -395,8 +405,14 @@ def test_claim_transaction_rechecks_hold(board, source, released):
             assert kb.list_events(conn, tid) == events
 
 
-@pytest.mark.parametrize("source", ["todo", "blocked"])
+@pytest.mark.parametrize("source", ["todo"])
 def test_recompute_restores_recoverable_triage(board, monkeypatch, source):
+    # A loop-parked card that leaked into an active lane (``todo``) is pulled back
+    # to triage. A card the new breaker just left ``blocked`` is deliberately NOT
+    # restored: its ``block_loop_detected`` carries ``triage_requires=router_decision``,
+    # so it stays ``blocked`` for a router/human decision instead of being
+    # auto-routed. That corrected landing is covered by
+    # test_kanban_block_kinds.py::test_cap_hit_card_stays_blocked_across_dispatch_tick_and_claim.
     with kbc.connect_closing() as conn:
         tid = _park(conn)
         with kb.write_txn(conn):

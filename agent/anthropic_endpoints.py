@@ -104,6 +104,34 @@ def _is_deepseek_anthropic_endpoint(base_url: str | None) -> bool:
     return base_url_host_matches(base_url or "", "api.deepseek.com") and "/anthropic" in _normalized_lower(base_url)
 
 
+_GLM_5_2_PREFIXES = ("glm-5.2", "glm-5-2", "glm-5p2")
+_GLM_5_3_PLUS_PREFIXES = ("glm-5.3", "glm-5-3", "glm-5p3", "glm-5.4", "glm-5-4", "glm-5p4")
+
+
+def _matches_version_prefix(name: str, prefixes: tuple[str, ...]) -> bool:
+    for prefix in prefixes:
+        if name == prefix or (name.startswith(prefix) and name[len(prefix)] in ("-", ":", "_", ".")):
+            return True
+    return False
+
+
+def _glm_5_effort_tier(model: str | None) -> str | None:
+    """Return ``"5.2"`` or ``"5.3+"`` for GLM-5.x models that take ``output_config.effort``, else ``None``."""
+    if not isinstance(model, str):
+        return None
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    if _matches_version_prefix(name, _GLM_5_2_PREFIXES):
+        return "5.2"
+    if _matches_version_prefix(name, _GLM_5_3_PLUS_PREFIXES):
+        return "5.3+"
+    return None
+
+
+def _is_zai_anthropic_endpoint(base_url: str | None) -> bool:
+    """Z.AI / BigModel Anthropic Messages hosts (``api.z.ai``, ``open.bigmodel.cn``)."""
+    return base_url_host_matches(base_url or "", "api.z.ai") or base_url_host_matches(base_url or "", "bigmodel.cn")
+
+
 def _is_nous_portal_endpoint(base_url: str | None) -> bool:
     """Nous Portal's Anthropic Messages route (Bearer JWT, verbatim catalog ids, native
     thinking-signature replay). Trusted hosts only: prod ``inference-api.nousresearch.com`` or the

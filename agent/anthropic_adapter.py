@@ -22,16 +22,19 @@ from utils import normalize_proxy_env_vars
 
 from agent.anthropic_credentials import _is_oauth_token, anthropic_route_is_oauth, is_native_anthropic_host
 from agent.anthropic_endpoints import (
-    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_bedrock_runtime_endpoint, _is_kimi_coding_endpoint,
-    _is_minimax_anthropic_endpoint, _is_opencode_endpoint,
-    _is_third_party_anthropic_endpoint, _model_name_is_kimi_family, _normalize_base_url_text,
-    _requires_bearer_auth,
+    _base_url_needs_context_1m_beta, _glm_5_effort_tier, _is_azure_anthropic_endpoint,
+    _is_bedrock_runtime_endpoint, _is_kimi_coding_endpoint, _is_minimax_anthropic_endpoint,
+    _is_opencode_endpoint, _is_third_party_anthropic_endpoint, _is_zai_anthropic_endpoint,
+    _model_name_is_kimi_family, _normalize_base_url_text, _requires_bearer_auth,
 )
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, wire_model_name,
 )
 from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.header_merge import merge_headers_ci
+from agent.reasoning_effort import (
+    GLM52_EFFORTS, GLM52_OVERRIDES, GLM53_EFFORTS, GLM53_OVERRIDES, clamp_effort,
+)
 from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform
 from agent.tool_history_as_text import tool_history_for_request
 
@@ -78,7 +81,10 @@ def _require_sdk(purpose: str, verb: str = "Install it with"):
 
 logger = logging.getLogger(__name__)
 
-THINKING_BUDGET = {"xhigh": 32000, "high": 16000, "medium": 8000, "low": 4000}
+THINKING_BUDGET = {
+    "persistent": 32000, "ultra": 32000, "max": 32000, "xhigh": 32000,
+    "high": 16000, "medium": 8000, "low": 4000, "minimal": 4000,
+}
 _THINKING_REPLY_RESERVE = 4096  # output left for the visible answer: thinking is billed against max_tokens
 _MIN_THINKING_BUDGET = 1024  # Anthropic's documented floor for budget_tokens
 # Hermes effort -> Anthropic adaptive-thinking effort (output_config.effort). 4.7+ exposes
@@ -837,6 +843,15 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
         if adaptive_effort == "xhigh" and not _supports_xhigh_effort(model):
             adaptive_effort = "max"
         return {"thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": adaptive_effort}}
+    glm_tier = _glm_5_effort_tier(model) if _is_zai_anthropic_endpoint(base_url) else None
+    if glm_tier is not None:
+        efforts, overrides = (
+            (GLM52_EFFORTS, GLM52_OVERRIDES) if glm_tier == "5.2" else (GLM53_EFFORTS, GLM53_OVERRIDES)
+        )
+        clamped = clamp_effort(effort, efforts, overrides)
+        if clamped not in efforts:
+            clamped = "high" if glm_tier == "5.2" else "medium"
+        return {"thinking": {"type": "enabled"}, "output_config": {"effort": clamped}}
     budget = THINKING_BUDGET.get(effort, 8000)
     max_tokens = max(effective_max_tokens, budget + _THINKING_REPLY_RESERVE)
     # Claude refuses a max_tokens above the model's own maximum, so there the BUDGET shrinks to fit. A custom

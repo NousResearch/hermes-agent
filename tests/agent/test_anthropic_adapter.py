@@ -1067,6 +1067,72 @@ class TestBuildAnthropicKwargs:
         beta_header = (kwargs.get("extra_headers") or {}).get("anthropic-beta", "")
         assert "fast-mode-2026-02-01" not in beta_header
 
+    def test_zai_glm5_models_use_enabled_thinking_with_output_config_effort(self):
+        """GLM-5.2/5.3/5.4 on Z.AI/BigModel Anthropic routes emit thinking=enabled + output_config.effort."""
+        for base_url in ("https://api.z.ai/api/anthropic", "https://open.bigmodel.cn/api/anthropic"):
+            for model in ("glm-5.4", "glm-5-4", "glm-5p4", "glm-5.3", "glm-5.2", "zai/glm-5.4"):
+                kwargs = build_anthropic_kwargs(
+                    model=model,
+                    messages=[{"role": "user", "content": "hi"}],
+                    tools=None,
+                    max_tokens=16384,
+                    reasoning_config={"enabled": True, "effort": "max"},
+                    base_url=base_url,
+                )
+                assert kwargs["thinking"] == {"type": "enabled"}, (base_url, model)
+                assert kwargs["output_config"] == {"effort": "max"}, (base_url, model)
+                assert "temperature" not in kwargs, (base_url, model)
+
+    def test_zai_glm5_effort_clamping_respects_generation_ladder(self):
+        """GLM-5.2 floors at high; GLM-5.3/5.4 preserve low/medium/high/max and map xhigh to max."""
+        base_url = "https://api.z.ai/api/anthropic"
+        for effort, expected in (("low", "high"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")):
+            kwargs = build_anthropic_kwargs(
+                model="glm-5.2",
+                messages=[{"role": "user", "content": "hi"}],
+                tools=None,
+                max_tokens=16384,
+                reasoning_config={"enabled": True, "effort": effort},
+                base_url=base_url,
+            )
+            assert kwargs["output_config"] == {"effort": expected}, effort
+        for effort, expected in (("minimal", "low"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "max"), ("max", "max")):
+            kwargs = build_anthropic_kwargs(
+                model="glm-5.4",
+                messages=[{"role": "user", "content": "hi"}],
+                tools=None,
+                max_tokens=16384,
+                reasoning_config={"enabled": True, "effort": effort},
+                base_url=base_url,
+            )
+            assert kwargs["output_config"] == {"effort": expected}, effort
+
+    def test_zai_glm4_and_non_zai_routes_stay_on_manual_thinking(self):
+        """GLM-4.6 on Z.AI and GLM-5.4 on non-Z.AI hosts keep legacy budget_tokens without output_config."""
+        for model, base_url in (("glm-4.6", "https://api.z.ai/api/anthropic"), ("glm-5.4", "https://example.invalid/anthropic")):
+            kwargs = build_anthropic_kwargs(
+                model=model,
+                messages=[{"role": "user", "content": "hi"}],
+                tools=None,
+                max_tokens=16384,
+                reasoning_config={"enabled": True, "effort": "max"},
+                base_url=base_url,
+            )
+            assert kwargs["thinking"] == {"type": "enabled", "budget_tokens": 32000}
+            assert "output_config" not in kwargs
+
+    def test_manual_thinking_budget_does_not_collapse_max_effort_to_medium(self):
+        """max/ultra/persistent resolve to the 32000 ceiling (not the 8000 default); minimal resolves to 4000."""
+        for effort, expected_budget in (("max", 32000), ("ultra", 32000), ("persistent", 32000), ("minimal", 4000)):
+            kwargs = build_anthropic_kwargs(
+                model="claude-sonnet-4-20250514",
+                messages=[{"role": "user", "content": "hi"}],
+                tools=None,
+                max_tokens=4096,
+                reasoning_config={"enabled": True, "effort": effort},
+            )
+            assert kwargs["thinking"]["budget_tokens"] == expected_budget, effort
+
 
 # ---------------------------------------------------------------------------
 # Model output limit lookup

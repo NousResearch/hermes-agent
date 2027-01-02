@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- checkpoints.exclude_paths (#125623): one new checkpoints key with its user-facing comment; this defaults file is pure data, so the growth is the key itself
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -476,6 +477,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_total_size_mb": 500,
         # Skip files larger than this (MB) when staging (datasets, model weights). 0 = no filter.
         "max_file_size_mb": 10,
+        # Path globs (``~`` expanded; ``*`` one path component, ``**`` zero or more; a YAML
+        # scalar is one pattern) whose snapshot roots are never snapshotted — installed games /
+        # wine prefixes whose asset trees balloon the store while every file stays under
+        # max_file_size_mb.  Roots only; the protective pre-rollback snapshot is skipped too.
+        "exclude_paths": [],
         # Background sweep (CLI helper thread / gateway housekeeping tick, at most once per
         # min_interval_hours; never on the startup path — its git gc can block for tens of seconds):
         # deletes projects whose last_touch is older than retention_days, GCs the shared store when

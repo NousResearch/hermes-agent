@@ -121,6 +121,7 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub.checkpoint_max_snapshots = 0
     stub.checkpoint_max_total_size_mb = 0
     stub.checkpoint_max_file_size_mb = 0
+    stub.checkpoint_exclude_paths = []
     stub.pass_session_id = False
     stub.ignore_rules = False
     stub._inline_diffs_enabled = False

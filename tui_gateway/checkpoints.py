@@ -43,6 +43,14 @@ def resolve_checkpoints_enabled(cfg: dict | None = None) -> bool:
     return _load_checkpoints_enabled(cfg)
 
 
+def load_checkpoint_exclude_paths(cfg: dict | None = None) -> list[str]:
+    """``checkpoints.exclude_paths`` for TUI-created agents (a YAML scalar is one pattern)."""
+    from agent.checkpoints.exclusions import normalize_exclude_paths
+
+    cp_cfg = (cfg or {}).get("checkpoints", {})
+    return normalize_exclude_paths(cp_cfg.get("exclude_paths", [])) if isinstance(cp_cfg, dict) else []
+
+
 def _resolve_checkpoint_hash(mgr, cwd: str, ref: str) -> str:
     """``/rollback`` number or hash → the checkpoint's hash (``agent/checkpoints/refs.py``, every surface's rule)."""
     from agent.checkpoints.refs import resolve_checkpoint_ref

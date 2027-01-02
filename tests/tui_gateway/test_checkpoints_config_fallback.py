@@ -38,6 +38,26 @@ class TestResolveCheckpointsEnabled:
     """The env-var-first precedence used by ``_make_agent``."""
 
 
+class TestLoadCheckpointExcludePaths:
+    def test_defaults_to_empty_list(self):
+        assert server._load_checkpoint_exclude_paths({}) == []
+        assert server._load_checkpoint_exclude_paths({"checkpoints": True}) == []
+        assert server._load_checkpoint_exclude_paths({"checkpoints": None}) == []
+
+    def test_scalar_string_normalized_to_single_item_list(self):
+        assert server._load_checkpoint_exclude_paths({"checkpoints": {"exclude_paths": "~/Games/**"}}) == [
+            "~/Games/**"
+        ]
+
+    def test_blank_entries_dropped(self):
+        assert server._load_checkpoint_exclude_paths(
+            {"checkpoints": {"exclude_paths": ["", " ", "**/drive_c/**"]}}
+        ) == ["**/drive_c/**"]
+
+    def test_malformed_exclude_paths_returns_empty_list(self):
+        assert server._load_checkpoint_exclude_paths({"checkpoints": {"exclude_paths": 5}}) == []
+
+
 class TestMakeAgentCheckpointsFallback:
     """The env-var → config fallback inside ``_make_agent`` (the wiring).
 
@@ -111,3 +131,9 @@ class TestMakeAgentCheckpointsFallback:
             monkeypatch, {"checkpoints": {"enabled": True}}, env_val="0"
         )
         assert captured.get("checkpoints_enabled") is False
+
+    def test_exclude_paths_reach_agent(self, monkeypatch):
+        captured = self._make_agent_with_checkpoints(
+            monkeypatch, {"checkpoints": {"enabled": True, "exclude_paths": ["**/drive_c/**"]}}
+        )
+        assert captured.get("checkpoint_exclude_paths") == ["**/drive_c/**"]

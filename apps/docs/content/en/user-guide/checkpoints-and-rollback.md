@@ -99,6 +99,7 @@ checkpoints:
   max_snapshots: 20           # max checkpoints per project (enforced via ref rewrite + gc)
   max_total_size_mb: 500      # hard cap on total store size; oldest commits dropped
   max_file_size_mb: 10        # skip any single file larger than this
+  exclude_paths: []          # path globs whose directories are never snapshotted (see below)
 
   # Auto-maintenance (on by default): sweep ~/.hermes/checkpoints/ in the
   # background on the gateway's housekeeping tick (the CLI never runs it)
@@ -115,6 +116,25 @@ checkpoints:
   retention_days: 7
   min_interval_hours: 24
 ```
+
+`exclude_paths` lists path globs (`~` expanded; `*` matches one path component, `**` any
+number) whose directories are never snapshotted — an installed game or wine prefix whose
+asset tree would otherwise be captured whole while every file stays under `max_file_size_mb`,
+and size pruning keeps a project's last snapshot:
+
+```yaml
+checkpoints:
+  exclude_paths:
+    - "**/drive_c/**"
+    - "~/Games/**"
+```
+
+A YAML scalar (`exclude_paths: ~/Games/**`) is read as one pattern. The globs select snapshot
+*roots*: a working directory resolves to its nearest project root (`.git`, `package.json`, ...)
+and that root is skipped when it equals or lies under a pattern. Content nested inside a root
+that is not itself excluded is still captured, subject to `max_file_size_mb` and the store's
+`info/exclude`. An excluded root is never snapshotted, including the protective snapshot
+`/rollback` takes first, so a restore into it cannot be undone.
 
 To disable everything:
 

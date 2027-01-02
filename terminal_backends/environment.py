@@ -732,6 +732,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         return cwd, None
 
     # --- Unified execute() ---
+    def _foreground_prelude(self) -> str:
+        """Shell text put in front of a foreground terminal-tool command."""
+        return ""
+
     def execute(
         self,
         command: str,
@@ -788,6 +792,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # They still run; they only lose the walk up from a deleted directory.
         wrap_kwargs = {"cwd_fallback": allow_cwd_fallback} if _accepts_cwd_fallback(self._wrap_command) else {}
         wrapped = self._wrap_command(exec_command, effective_cwd, **wrap_kwargs)
+        if bounded_capture:  # the foreground terminal tool only, never Hermes' own file and setup commands
+            wrapped = self._foreground_prelude() + wrapped
 
         # Login shell if the snapshot failed (so the user's profile still
         # loads), unless login itself is broken — then non-login is the only path.

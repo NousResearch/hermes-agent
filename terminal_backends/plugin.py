@@ -178,6 +178,9 @@ class SandboxedShell(_GuardedServices, LocalEnvironment):
         self._initial_cwd = self.cwd  # resolved by LocalEnvironment, not yet moved by the login shell
         super().init_session()
 
+    def _foreground_prelude(self) -> str:
+        return ""  # terminal.memory_limit_mb is the local backend's; the sandbox sets its own limits
+
     def get_temp_dir(self) -> str:
         return self._scratch
 

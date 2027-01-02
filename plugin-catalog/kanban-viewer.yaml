@@ -2,7 +2,7 @@ name: kanban-viewer
 title: Kanban Viewer
 repo: https://github.com/kovashikawa/hermes-kanban-viewer
 subdir: plugin
-sha: 6b3b954fbb4b6d68e23f4464cae5505354df85d3
+sha: cd662f7104c347adaf1158842244227362ee4554
 description: >-
   Read-only native Hermes Desktop view of Hermes Kanban boards: overview, board,
   tickets with search, filters and a detail drawer, dependency graph, agent
@@ -12,16 +12,16 @@ description: >-
 maintainer: kovashikawa
 tier: community
 category: desktop
-requires_hermes: ">=1.0.0"
-docs_url: https://github.com/kovashikawa/hermes-kanban-viewer/tree/6b3b954fbb4b6d68e23f4464cae5505354df85d3/plugin#readme
-version: "0.1.0"
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/kovashikawa/hermes-kanban-viewer/tree/cd662f7104c347adaf1158842244227362ee4554/plugin#readme
+version: "0.1.1"
 screenshots:
-  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/overview.png
-  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/board.png
-  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/tickets.png
-  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/dependencies.png
-  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/agents.png
-  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/activity.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/cd662f7104c347adaf1158842244227362ee4554/docs/screenshots/overview.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/cd662f7104c347adaf1158842244227362ee4554/docs/screenshots/board.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/cd662f7104c347adaf1158842244227362ee4554/docs/screenshots/tickets.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/cd662f7104c347adaf1158842244227362ee4554/docs/screenshots/dependencies.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/cd662f7104c347adaf1158842244227362ee4554/docs/screenshots/agents.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/cd662f7104c347adaf1158842244227362ee4554/docs/screenshots/activity.png
 platforms: []
 capabilities:
   provides_tools: []

@@ -473,7 +473,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
               expanded={expanded}
               info={group.primary[1]}
               placeholder={
-                group.primary[1].in_credential_pool
+                !primarySet && group.primary[1].in_credential_pool
                   ? t.settings.credentials.addedWithAuthAdd
                   : t.settings.credentials.pasteLabelKey(group.name)
               }

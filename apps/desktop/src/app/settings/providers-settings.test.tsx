@@ -828,6 +828,19 @@ describe('ProvidersSettings', () => {
     expect(screen.queryByText('Zebra')).toBeNull()
   })
 
+  it('keeps the paste prompt on a `.env` key when `hermes auth add` added another one', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ in_credential_pool: true, is_set: true, provider: 'acme', provider_label: 'Acme', redacted_value: 'ac…me' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    fireEvent.focus(await screen.findByDisplayValue('ac…me'))
+    expect(await screen.findByPlaceholderText('Paste Acme key')).toBeTruthy()
+  })
+
   it('expands and scrolls to the provider named by a ?key= deep link', async () => {
     Element.prototype.scrollIntoView = vi.fn()
     getEnvVars.mockResolvedValue({

@@ -601,6 +601,42 @@ class TestGetHermesDir:
         result = get_hermes_dir("cache/images", "image_cache")
         assert result == legacy
 
+    def test_populated_probe_stops_at_first_entry(self, tmp_path, monkeypatch):
+        """The populated-dir probe must not list the whole directory.
+
+        ``Path.iterdir()`` materialises the full listing before yielding, so a large
+        legacy dir (tens of thousands of files) blocked callers for seconds to minutes.
+        """
+        self._set_home(tmp_path, monkeypatch)
+        legacy = tmp_path / "image_cache"
+        legacy.mkdir()
+        for i in range(50):
+            (legacy / f"{i}.png").write_bytes(b"x")
+        monkeypatch.setattr(Path, "iterdir", lambda self: pytest.fail("full directory listing"))
+        pulled = []
+        real_scandir = os.scandir
+
+        class _Counting:
+            def __init__(self, it):
+                self._it = it
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._it.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                pulled.append(1)
+                return next(self._it)
+
+        monkeypatch.setattr(hermes_constants.os, "scandir", lambda p: _Counting(real_scandir(p)))
+        assert get_hermes_dir("cache/images", "image_cache") == legacy
+        assert len(pulled) == 1
+
 
 
     @pytest.mark.require_symlinks

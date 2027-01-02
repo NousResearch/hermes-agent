@@ -1,5 +1,6 @@
 """Signal plugin registration: configured/validate checks and ``register``."""
 
+import base64
 import logging
 
 from gateway.config import PlatformConfig
@@ -41,12 +42,22 @@ _PLATFORM_HINT = (
     "Images (.png, .jpg, .webp) send as photos, other files as documents; ![alt](url) sends as photos."
 )
 def _parse_send_target(ref):
-    # "group:<id>" is a native group target; an empty id is not explicit.
     stripped = ref.strip()
-    if not stripped.startswith("group:"):
+    if stripped.startswith("group:"):
+        group_id = stripped[len("group:"):].strip()
+        return (f"group:{group_id}", None) if group_id else NOT_EXPLICIT
+
+    # Native targets take precedence over directory names. Only claim canonical
+    # 32-byte GV2 IDs here. Even strict Base64 decoding ignores nonzero pad bits.
+    if len(stripped) != 44:
         return None
-    group_id = stripped[len("group:"):].strip()
-    return (f"group:{group_id}", None) if group_id else NOT_EXPLICIT
+    try:
+        raw = base64.b64decode(stripped, validate=True)
+    except ValueError:
+        return None
+    if len(raw) == 32 and base64.b64encode(raw).decode("ascii") == stripped:
+        return f"group:{stripped}", None
+    return None
 
 
 def register(ctx) -> None:

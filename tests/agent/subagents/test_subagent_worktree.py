@@ -133,14 +133,14 @@ class SubagentWorktreeTests(unittest.TestCase):
         info = sw.create_subagent_worktree(str(repo), "already-ignored")
         self.assertIsNotNone(info)
 
-        self.assertEqual((repo / ".gitignore").read_text(encoding="utf-8"), ".worktrees/\n")
+        self.assertEqual((repo / ".gitignore").read_text(encoding="utf-8-sig"), ".worktrees/\n")
         self.assertEqual(_git(["status", "--porcelain"], repo).stdout.strip(), "")
         common = Path(
             _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
         )
         exclude = common / "info" / "exclude"
         exclude_lines = (
-            exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
+            exclude.read_text(encoding="utf-8-sig").splitlines() if exclude.exists() else []
         )
         self.assertNotIn(".worktrees/", exclude_lines)
 

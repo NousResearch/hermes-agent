@@ -144,7 +144,7 @@ def test_status_line_keeps_every_classic_status_bar_field(monkeypatch):
     monkeypatch.setattr("hermes_cli.cli_modern_layout.hint_pairs", lambda cli: [])
     monkeypatch.setattr("hermes_cli.cli_modern_layout._cwd_label", lambda: "~")
     line = "".join(text for _, text in cli._get_status_bar_fragments())
-    for piece in ("73.2K/1M", "7%", "◎ 28.9%", "◷ 9.0s", "↑ 61 t/s", "⛓ 3", "6h 43m", "⏱ 10s"):
+    for piece in ("73.2K/1M", "7%", "◎ 28.9%", "◷ 9.0s", "↓ 61 t/s", "⛓ 3", "6h 43m", "⏱ 10s"):
         assert piece in line, (piece, line)
 
 
@@ -323,3 +323,28 @@ def test_code_tables_and_wide_tokens_are_never_rewrapped():
         assert rows.count(code) == 2 and "    " + code in rows and "  " + code in rows, rows
         assert table in rows and url in rows, rows
         assert all(len(row) <= 40 for row in rows if row.startswith(("The", "to the", "where"))), rows
+
+
+def test_crowded_status_line_keeps_focus_and_yolo_with_tokens_opted_in(monkeypatch):
+    """``tokens`` is the last opt-in segment, so trimming eats it before focus/yolo."""
+    from cli import HermesCLI
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._modern_layout, cli._status_bar_visible = True, True
+    snapshot = {"model_short": "claude-sonnet", "duration": "15m", "context_percent": 42,
+                "context_length": 200_000, "context_tokens": 84_000, "avg_latency_label": "",
+                "avg_velocity_label": "", "active_background_tasks": 2, "active_background_processes": 2,
+                "active_background_subagents": 3, "goal_active": True, "goal_turns_used": 3,
+                "goal_max_turns": 20, "focus_label": "focus", "session_input_tokens": 300,
+                "session_prompt_tokens": 200_000, "session_output_tokens": 4_500}
+    fields = frozenset({"model", "context_pct", "bg_tasks", "bg_processes", "bg_subagents", "goal",
+                        "duration", "focus", "yolo", "tokens"})
+    monkeypatch.setattr(HermesCLI, "_get_status_bar_snapshot", lambda self: snapshot)
+    monkeypatch.setattr(HermesCLI, "_get_tui_terminal_width", lambda self: 100)
+    monkeypatch.setattr(HermesCLI, "_get_status_bar_field_set", lambda self: fields)
+    monkeypatch.setattr(HermesCLI, "_is_session_yolo_active", lambda self: True)
+    monkeypatch.setattr(HermesCLI, "_vim_mode_label", lambda self: "")
+    monkeypatch.setattr("hermes_cli.cli_modern_layout.hint_pairs", lambda cli: [])
+    monkeypatch.setattr("hermes_cli.cli_modern_layout._cwd_label", lambda: "~")
+    line = "".join(text for _, text in cli._get_status_bar_fragments())
+    assert "focus" in line and "YOLO" in line, line

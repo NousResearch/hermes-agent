@@ -16,7 +16,7 @@ import { fmtDuration } from '../domain/messages.js'
 import { promptCacheLive, promptCacheTimeLeft, promptCacheWidestTimeLeft } from '../domain/usage.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
 import { messages, t as tr } from '../i18n/runtime.js'
-import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
+import { buildSubagentTree, fmtTokens, treeTotals, widthByDepth } from '../lib/subagentTree.js'
 import { useScrollbarSnapshot, useViewportSnapshot } from '../lib/viewportStore.js'
 import type { Theme } from '../theme.js'
 import type { Msg } from '../types.js'
@@ -348,6 +348,7 @@ export interface StatusBarSegments {
   duration: boolean
   latency: boolean
   subagents: boolean
+  tokens: boolean
   tps: boolean
   voice: boolean
 }
@@ -365,7 +366,8 @@ export function statusBarSegments(cols: number): StatusBarSegments {
     subagents: w >= 92,
     cacheHit: w >= 96,
     latency: w >= 104,
-    tps: w >= 110
+    tps: w >= 110,
+    tokens: w >= 118
   }
 }
 
@@ -619,6 +621,7 @@ export function StatusRule({
   bgCount,
   lastTurnEndedAt,
   liveSessionCount,
+  liveTps = null,
   sessionTitle,
   sessionStartedAt,
   turnStartedAt,
@@ -695,8 +698,10 @@ export function StatusRule({
 
   // Whole-segment progressive disclosure for the tail: a segment renders only
   // if it fits in the space left after the pinned essentials, evaluated in
-  // descending priority order — bar, duration, compressions, voice, session
-  // count, bg, cost. Lower-priority segments drop first and nothing truncates
+  // descending priority order — bar, duration, idle/cache state, compressions,
+  // cache hit, latency, tps, voice, session count, bg, subagents, resume hint,
+  // tokens, dev cost. (Render order differs: tokens renders next to tps.)
+  // Lower-priority segments drop first and nothing truncates
   // mid-segment, so status/model/context are never crushed.
   const SEP = stringWidth(' │ ')
   let tailBudget = Math.max(0, leftWidth - essentialWidth)
@@ -741,8 +746,23 @@ export function StatusRule({
   const showCacheHit = segs.cacheHit && ok('cache_hit') && !!cacheHitText && fits(SEP + stringWidth(cacheHitText))
   const latencyText = typeof usage.avg_latency_s === 'number' ? `◷ ${usage.avg_latency_s.toFixed(1)}s` : ''
   const showLatency = segs.latency && ok('latency') && !!latencyText && fits(SEP + stringWidth(latencyText))
-  const tpsText = typeof usage.avg_tps === 'number' ? `↑ ${Math.round(usage.avg_tps)} t/s` : ''
+  // Prefer live streaming throughput while a turn runs: it moves with every
+  // delta. Fall back to the server's per-call rolling average when idle.
+  // liveTps counts deltas, not tokens (streams carry no per-chunk token
+  // count), so label it d/s; the server average is real tokens/s.
+  const liveTpsShown = busy && typeof liveTps === 'number'
+  const tpsValue = liveTpsShown ? liveTps : usage.avg_tps
+  const tpsText = typeof tpsValue === 'number' ? `↓ ${Math.round(tpsValue)} ${liveTpsShown ? 'd/s' : 't/s'}` : ''
   const showTps = segs.tps && ok('tps') && !!tpsText && fits(SEP + stringWidth(tpsText))
+  // Session token totals, same convention as the classic CLI: ↑ the whole prompt
+  // sent to the model (input + cache read + cache write = `usage.prompt`, the
+  // CLI's session_prompt_tokens — NOT the uncached `usage.input`, which would
+  // read near zero on a cached session), ↓ output it produced. Self-hides before
+  // the first billed turn. Its `fits()` runs last among the normal tail segments
+  // (below), so it is the first to drop when the bar is crowded.
+  const tokensIn = typeof usage.prompt === 'number' ? usage.prompt : 0
+  const tokensOut = typeof usage.output === 'number' ? usage.output : 0
+  const tokensText = tokensIn || tokensOut ? `↑ ${fmtTokens(tokensIn)} ↓ ${fmtTokens(tokensOut)}` : ''
 
   const showVoice = segs.voice && ok('voice') && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
   const showSessionCount = !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
@@ -762,6 +782,9 @@ export function StatusRule({
     subagentCount === 1 ? T.status.resumesWhenSubagentFinishes : T.status.resumesWhenSubagentsFinish(subagentCount)
 
   const showResumeHint = !busy && subagentCount > 0 && fits(SEP + stringWidth(resumeHintText))
+  // Lowest-priority normal segment: default-visible from 118 cols but budgeted after
+  // voice / session count / bg / subagents / resume hint, so it can never take their room.
+  const showTokens = segs.tokens && ok('tokens') && !!tokensText && fits(SEP + stringWidth(tokensText))
   // Dev-gated readout (HERMES_DEV_CREDITS), lowest priority,
   // so it consumes tail budget LAST and drops first on a narrow terminal.
   const showDevCredits = !!devCreditsText && fits(SEP + stringWidth(devCreditsText))
@@ -894,6 +917,12 @@ export function StatusRule({
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}
             {tpsText}
+          </Text>
+        ) : null}
+        {showTokens ? (
+          <Text color={t.color.muted} wrap="truncate-end">
+            {' │ '}
+            {tokensText}
           </Text>
         ) : null}
         {showVoice ? (
@@ -1052,6 +1081,8 @@ interface StatusRuleProps {
   bgCount: number
   lastTurnEndedAt?: null | number
   liveSessionCount: number
+  // Client-side instantaneous delta rate (d/s) while streaming; null when idle.
+  liveTps?: null | number
   busy: boolean
   // Context compaction in progress — FaceTicker freezes on "compacting".
   compacting?: boolean

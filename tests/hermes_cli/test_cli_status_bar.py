@@ -477,7 +477,35 @@ class TestRollingLatencyVelocity:
         text = cli_obj._build_status_bar_text(width=140)
 
         assert "\u25f7 3.0s" in text           # mean latency (2+4)/2
-        assert "\u2191 50 t/s" in text          # true throughput 300/6.0
+        assert "\u2193 50 t/s" in text          # true throughput 300/6.0 (output flows down to the client)
+
+    def test_session_tokens_hidden_by_default(self):
+        """``tokens`` is opt-in (like ``total_tokens``): the default bar never shows it."""
+        cli_obj = _attach_agent(
+            _make_cli(),
+            prompt_tokens=10_000, completion_tokens=2_000, total_tokens=12_000,
+            api_calls=5, context_tokens=12_000, context_length=200_000,
+        )
+        cli_obj.agent.session_output_tokens = 4_500
+
+        text = cli_obj._build_status_bar_text(width=140)
+
+        assert "\u2191" not in text and "4.5K" not in text
+
+    def test_session_tokens_opt_in_shows_whole_prompt_up_output_down(self):
+        """``↑`` is the whole prompt sent (input + cache reads/writes), not fresh input only."""
+        cli_obj = _attach_agent(
+            _make_cli(),
+            prompt_tokens=200_000, completion_tokens=2_000, total_tokens=204_500,
+            input_tokens=300, cache_read_tokens=199_700,
+            api_calls=5, context_tokens=12_000, context_length=200_000,
+        )
+        cli_obj.agent.session_output_tokens = 4_500
+
+        with patch.object(cli_mod, "CLI_CONFIG", {"display": {"status_bar": {"fields": ["model", "tokens"]}}}):
+            text = cli_obj._build_status_bar_text(width=140)
+
+        assert "\u2191 200K \u2193 4.5K" in text
 
     def test_latency_hidden_without_history(self):
         cli_obj = _attach_agent(
@@ -549,3 +577,41 @@ class TestCacheHitBaselineReset:
         with patch.object(cli_mod, "CLI_CONFIG", {"display": {"status_bar": {"fields": ["model", "duration"]}}}):
             text = cli_obj._build_status_bar_text(width=80)
         assert "weekly-digest" not in text
+
+
+class TestCrowdedStatusBar:
+    """A crowded wide bar with ``tokens`` opted in keeps the badges that must never vanish."""
+
+    FIELDS = frozenset({"model", "context_pct", "bg_tasks", "bg_processes", "bg_subagents", "goal",
+                        "duration", "focus", "yolo", "tokens"})
+
+    def _crowded(self, monkeypatch, width):
+        cli_obj = _make_cli()
+        cli_obj._status_bar_visible = True
+        snapshot = {
+            "model_short": "claude-sonnet", "duration": "15m", "context_percent": 42,
+            "context_length": 200_000, "context_tokens": 84_000, "avg_latency_label": "",
+            "avg_velocity_label": "", "active_background_tasks": 2, "active_background_processes": 2,
+            "active_background_subagents": 3, "goal_active": True, "goal_turns_used": 3,
+            "goal_max_turns": 20, "focus_label": "focus",
+            "session_input_tokens": 300, "session_prompt_tokens": 200_000,
+            "session_output_tokens": 4_500, "session_total_tokens": 204_800,
+        }
+        monkeypatch.setattr(HermesCLI, "_get_status_bar_snapshot", lambda self: snapshot)
+        monkeypatch.setattr(HermesCLI, "_get_tui_terminal_width", lambda self: width)
+        monkeypatch.setattr(HermesCLI, "_get_status_bar_field_set", lambda self: TestCrowdedStatusBar.FIELDS)
+        monkeypatch.setattr(HermesCLI, "_is_session_yolo_active", lambda self: True)
+        monkeypatch.setattr(HermesCLI, "_vim_mode_label", lambda self: "")
+        return cli_obj
+
+    def test_plain_bar_keeps_focus_and_yolo(self, monkeypatch):
+        text = self._crowded(monkeypatch, 82)._build_status_bar_text(width=82)
+        assert "focus" in text and "YOLO" in text, text
+
+    def test_styled_bar_keeps_focus_and_yolo(self, monkeypatch):
+        line = "".join(text for _, text in self._crowded(monkeypatch, 100)._get_status_bar_fragments())
+        assert "focus" in line and "YOLO" in line, line
+
+    def test_tokens_sits_after_yolo_when_there_is_room(self, monkeypatch):
+        text = self._crowded(monkeypatch, 200)._build_status_bar_text(width=200)
+        assert text.index("YOLO") < text.index("\u2191 200K \u2193 4.5K"), text

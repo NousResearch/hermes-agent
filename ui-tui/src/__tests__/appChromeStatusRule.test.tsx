@@ -420,6 +420,10 @@ describe('StatusRule idle-since read-out', () => {
   })
 })
 
+// Measured: at 130 cols the crowded bar below has room for voice, sessions and bg but only one of
+// subagents or tokens.
+const TIGHT_COLS = 130
+
 describe('StatusRule perf read-outs (cache hit / latency / tps)', () => {
   const perfUsage = {
     ...baseProps.usage,
@@ -437,7 +441,94 @@ describe('StatusRule perf read-outs (cache hit / latency / tps)', () => {
 
     expect(rendered).toContain('◎ 87%')
     expect(rendered).toContain('◷ 3.2s')
-    expect(rendered).toContain('↑ 50 t/s')
+    expect(rendered).toContain('↓ 50 t/s')
+  })
+
+  it('prefers the live streaming delta rate while a turn runs', () => {
+    const element = StatusRule({ ...baseProps, busy: true, cols: 160, liveTps: 12.4, usage: perfUsage })
+
+    // Live sampling counts streamed deltas, not tokens, so it is labelled d/s.
+    expect(textContent(element)).toContain('↓ 12 d/s')
+  })
+
+  it('falls back to the server average once the turn is over', () => {
+    const element = StatusRule({ ...baseProps, busy: false, cols: 160, liveTps: 12.4, usage: perfUsage })
+
+    expect(textContent(element)).toContain('↓ 50 t/s')
+  })
+
+  it('shows session token totals as input-up output-down', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 160,
+      usage: { ...perfUsage, input: 12_300, output: 4_500, prompt: 12_300 }
+    })
+    const rendered = textContent(element)
+
+    expect(rendered).toContain('↑ 12k ↓ 4.5k')
+  })
+
+  // `↑` is the whole prompt sent to the model (input + cache read + cache write), i.e.
+  // `usage.prompt`, matching the CLI's session_prompt_tokens — never the uncached `usage.input`.
+  it('reads the whole prompt total for ↑, not the uncached input', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 160,
+      usage: { ...perfUsage, input: 2_000, output: 4_500, prompt: 200_000 }
+    })
+    const rendered = textContent(element)
+
+    expect(rendered).toContain('↑ 200k ↓ 4.5k')
+    expect(rendered).not.toContain('↑ 2k')
+  })
+
+  it('still shows the prompt total when the prompt was fully cached (input 0)', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 160,
+      usage: { ...perfUsage, input: 0, output: 300, prompt: 150_000 }
+    })
+
+    expect(textContent(element)).toContain('↑ 150k ↓ 300')
+  })
+
+  it('shows the tokens segment from 118 cols, not at 117', () => {
+    const usage = { ...perfUsage, input: 12_300, output: 4_500, prompt: 12_300 }
+
+    expect(textContent(StatusRule({ ...baseProps, cols: 117, usage }))).not.toContain('↑ 12k')
+    expect(textContent(StatusRule({ ...baseProps, cols: 118, usage }))).toContain('↑ 12k ↓ 4.5k')
+  })
+
+  it('hides the tokens segment when the fields filter omits tokens', () => {
+    const usage = { ...perfUsage, input: 12_300, output: 4_500, prompt: 12_300 }
+
+    const without = StatusRule({ ...baseProps, cols: 160, statusBarFields: new Set(['model', 'tps']), usage })
+    const withTokens = StatusRule({ ...baseProps, cols: 160, statusBarFields: new Set(['model', 'tokens']), usage })
+
+    expect(textContent(without)).not.toContain('↑ 12k')
+    expect(textContent(withTokens)).toContain('↑ 12k ↓ 4.5k')
+  })
+
+  it('drops tokens first when the wide bar is crowded: voice / sessions / bg / subagents stay', () => {
+    const crowded = {
+      ...baseProps,
+      bgCount: 2,
+      liveSessionCount: 2,
+      usage: { ...perfUsage, active_subagents: 3, input: 12_300, output: 4_500, prompt: 12_300 },
+      voiceLabel: '◉ rec'
+    }
+
+    // Tight budget: tokens (lowest priority) is the one dropped; every higher-priority segment stays.
+    const tight = textContent(StatusRule({ ...crowded, cols: TIGHT_COLS }))
+
+    expect(tight).toContain('◉ rec')
+    expect(tight).toContain('2 sessions')
+    expect(tight).toContain('2 bg')
+    expect(tight).toContain('⛓ 3')
+    expect(tight).not.toContain('↑ 12k')
+
+    // Same bar with room to spare shows it, so the drop above is budget-driven.
+    expect(textContent(StatusRule({ ...crowded, cols: 200 }))).toContain('↑ 12k ↓ 4.5k')
   })
 
   it('self-hides when the server omits the keys', () => {

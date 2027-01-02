@@ -21,6 +21,29 @@ from tools.schema_sanitizer import lift_root_union_properties, resolve_local_sch
 # that name and log-based tooling filters on it.
 logger = logging.getLogger("model_tools")
 
+_LEAKED_TOOL_ARG_CLOSER_PATTERN = re.compile(
+    r"</(?P<tag>arg_value|parameter)>>?(?P<trailing_ws>\s*)$", re.IGNORECASE
+)
+
+
+def _strip_leaked_tool_arg_closer(key: str, value: Any, schema: dict, root_schema: dict) -> Any:
+    """Remove a trailing tool-argument closer from a string ``path``/``command`` unless its opener is unclosed."""
+    if key not in ("path", "command") or not isinstance(value, str) or not _schema_accepts_kind(schema, "string", root_schema):
+        return value
+    match = _LEAKED_TOOL_ARG_CLOSER_PATTERN.search(value)
+    if match is None:
+        return value
+
+    tag = match.group("tag")
+    prefix = value[:match.start()]
+    opening_pattern = re.compile(rf"<\s*{tag}\b[^>]*>", re.IGNORECASE)
+    closing_pattern = re.compile(rf"</\s*{tag}\s*>", re.IGNORECASE)
+    if len(opening_pattern.findall(prefix)) > len(closing_pattern.findall(prefix)):
+        return value
+
+    logger.debug("coerce_tool_args: stripped leaked trailing tool-argument closer")
+    return prefix + match.group("trailing_ws")
+
 
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce string-typed args to their JSON-Schema types; originals kept on failure."""
@@ -52,6 +75,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(prop_schema, dict):  # unknown name, or a ``true`` schema
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
+        value = args[key] = _strip_leaked_tool_arg_closer(key, value, prop_schema, parameters)
         # A union argument is repaired only where no alternative takes the string as sent ("00123").
         lifted = key not in (registered.get("properties") or {})
         if lifted and isinstance(value, str) and _schema_accepts_kind(prop_schema, "string", parameters):

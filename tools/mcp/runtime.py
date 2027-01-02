@@ -718,7 +718,7 @@ def _kill_windows_process_tree(pid: int, sig: int) -> None:
     for child in descendants:
         with contextlib.suppress(Exception):
             child.terminate()
-    if sig == getattr(_signal, "SIGKILL", _signal.SIGTERM):
+    if sig == 9 or sig == getattr(_signal, "SIGKILL", _signal.SIGTERM):
         _, alive = psutil.wait_procs(descendants, timeout=0)
         for child in alive:
             with contextlib.suppress(Exception):

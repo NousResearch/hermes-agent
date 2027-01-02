@@ -149,6 +149,31 @@ class TestGetDefinitions:
         names = {d["function"]["name"] for d in defs}
         assert names == {"t1", "t2"}
 
+    def test_function_schema_includes_strict_default(self):
+        reg = ToolRegistry()
+        reg.register(
+            name="strict-default",
+            toolset="s1",
+            schema=_make_schema("strict-default"),
+            handler=_dummy_handler,
+        )
+
+        definition = reg.get_definitions({"strict-default"})[0]
+        assert definition["function"]["strict"] is False
+
+    def test_function_schema_preserves_explicit_strict(self):
+        reg = ToolRegistry()
+        schema = {**_make_schema("strict-enabled"), "strict": True}
+        reg.register(
+            name="strict-enabled",
+            toolset="s1",
+            schema=schema,
+            handler=_dummy_handler,
+        )
+
+        definition = reg.get_definitions({"strict-enabled"})[0]
+        assert definition["function"]["strict"] is True
+
 
 
 

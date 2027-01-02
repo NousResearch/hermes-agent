@@ -1004,6 +1004,7 @@ class ToolRegistry:
     @staticmethod
     def _definition(entry) -> dict:
         schema_with_name = {**entry.schema, "name": entry.name}
+        schema_with_name["strict"] = entry.schema.get("strict", False)
         # Runtime-dynamic overrides (e.g. delegate_task limits); the caller's memo is
         # keyed on config.yaml mtime+size, so config changes invalidate it automatically.
         if entry.dynamic_schema_overrides is not None:

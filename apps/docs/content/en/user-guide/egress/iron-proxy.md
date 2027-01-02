@@ -578,6 +578,8 @@ hermes egress log --session ID    # only that session's sandbox
 hermes egress log --limit N       # rows to show (default 50)
 ```
 
+When `--session` matches nothing, that does not prove the session made no requests. With one container per session, cron runs and quiet CLI calls cannot be matched; neither can any session whose container address is translated on the way to the proxy. Only the last 4 MiB of the log is read. Run the command without `--session` to see every sandbox's rows.
+
 With `proxy.enabled` off the command says so and lists nothing, whatever an old log still holds.
 
 iron-proxy's proxy tokens are per provider and shared by every sandbox, so a record names its sandbox only by source address (`remote_addr`). When the Docker backend starts an egress-routed container it appends `{ip, task_id, container, shared}` to `~/.hermes/proxy/sandboxes.jsonl` (0o600), and a request belongs to the newest registration of its IP made before it. The log is per session when each session gets its own container (`terminal.container_persistent: false`); with the default persistent container (`true`) every session of the agent shares one sandbox, so `--session` shows that shared sandbox's rows for each of them. An allowed `CONNECT` is folded into the request it tunnelled; a denied `CONNECT` (host not on the allowlist) is kept, since it is the only trace of the attempt. This is observation only — it never allows or blocks traffic.

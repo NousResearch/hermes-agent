@@ -78,6 +78,34 @@ def test_session_log_lists_only_that_sandboxs_requests_without_secrets(capsys, m
         assert leaked not in " ".join(allowed)
 
 
+def test_printed_fields_never_carry_a_secret(capsys, monkeypatch):
+    """A webhook path is the credential, and only its host says so. Host and method are free text the
+    sandbox chooses, and a refused request still prints them."""
+    _write_egress_state(enabled=True)
+    slack, discord, teams = "Zq8" * 8, "Yw7-" * 17, "Xv6" * 12
+    requests = [
+        ("POST", "hooks.slack.com", f"/services/T0AAAAAAA/B0BBBBBBB/{slack}"),
+        ("POST", "hooks.slack.com:443", f"/triggers/T0AAAAAAA/1234567/{slack}"),
+        ("POST", "discord.com", f"/api/v10/webhooks/123456789012345678/{discord}"),
+        ("POST", "acme.webhook.office.com", f"/webhookb2/{teams}"),
+        ("GET", "", f"/key/{_SECRET_PATH_TOKEN}"),
+        ("GET", "httpbin.org", "/get?token=QSECRET"),
+        ("CONNECT", f"{_SECRET_PATH_TOKEN}.evil.example:443", ""),
+        (_SECRET_PATH_TOKEN, "httpbin.org", "/plain/path"),
+    ]
+    (get_hermes_home() / "proxy" / "iron-proxy.log").write_text("".join(
+        _line(f"2999-01-01T00:00:0{n}.000000000-08:00", "172.17.0.4:5001", *r, 403, action="reject") + "\n"
+        for n, r in enumerate(requests)), encoding="utf-8")
+
+    printed = [" ".join(row) for row in _egress_log(capsys, monkeypatch)]
+
+    assert len(printed) == 1 + len(requests)
+    for secret in (slack, discord, teams, _SECRET_PATH_TOKEN, "QSECRET"):
+        assert not [row for row in printed if secret in row]
+    assert "hooks.slack.com /services/T0AAAAAAA/B0BBBBBBB/" in printed[-1]
+    assert "httpbin.org /plain/path 403" in printed[1]
+
+
 def test_egress_off_exposes_no_request_log(capsys, monkeypatch):
     _write_egress_state(enabled=False)
 

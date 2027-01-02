@@ -252,6 +252,7 @@ def _setup_write_config(console: Console, args: argparse.Namespace, mappings, ca
         console.print(f"  [yellow]⚠ {exc}[/yellow]")
     # ``proxy.upstream_deny_cidrs`` overrides the deny list; None yields the documented safe
     # default-deny set (loopback, IMDS, RFC1918).
+    binary = ip.find_iron_proxy()  # what ``egress start`` will resolve
     iron_cfg = ip.build_proxy_config(
         mappings=mappings,
         ca_cert=ca_crt,
@@ -260,6 +261,7 @@ def _setup_write_config(console: Console, args: argparse.Namespace, mappings, ca
         audit_log=audit_log_path,
         allowed_hosts=allowed,
         upstream_deny_cidrs=proxy_cfg.get("upstream_deny_cidrs"),
+        binary_version=ip.iron_proxy_version(binary) if binary else "",
     )
     cfg_path = ip.write_proxy_config(iron_cfg)
     mappings_path = ip.write_mappings(mappings)
@@ -528,8 +530,10 @@ def cmd_log(args: argparse.Namespace) -> int:
         return 0
     rows = read_requests(session_id=args.session, limit=args.limit)
     if not rows:
-        scope = f" for session {console_safe(args.session)}" if args.session else ""
-        console.print(f"[dim]No outbound requests recorded{scope}.[/dim]")
+        console.print(
+            f"[dim]No logged request could be matched to session {console_safe(args.session)}. It may still have made "
+            "some; `hermes egress log` without --session lists every sandbox's.[/dim]"
+            if args.session else "[dim]No outbound requests recorded.[/dim]")
         return 0
     table = Table(box=None, padding=(0, 2))
     for col in ("Time", "Method", "Host", "Path", "Status", "ms"):

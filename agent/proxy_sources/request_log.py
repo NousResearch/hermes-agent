@@ -5,8 +5,8 @@ group with host/method/path/remote_addr/action/status_code/duration_ms), which H
 ``<HERMES_HOME>/proxy/iron-proxy.log``. This module turns those lines into
 ``{method, host, path, status, ms}`` rows and nothing else: headers never appear in the record, and
 the transform annotations, tunnel traces and optional body capture are never read. The path is
-iron-proxy's ``r.URL.Path`` (no query string); any ``?`` that does appear is cut and the rest runs
-through forced secret redaction, because a token can live in a path segment.
+iron-proxy's ``r.URL.Path`` (no query string); any ``?`` that does appear is cut. Method, host and
+path all run through forced secret redaction, the path together with its host.
 
 Attribution. Proxy tokens are minted per provider and shared by every sandbox, so the token cannot
 name a session. The finest real key in the record is ``remote_addr``: the sandbox container's bridge
@@ -62,9 +62,19 @@ class _Owner:
     shared: bool
 
 
-def _safe_path(raw: object) -> str:
+def _safe(raw: object) -> str:
+    return redact_sensitive_text(str(raw or ""), force=True)
+
+
+def _safe_path(host: str, raw: object) -> str:
+    """A webhook path is a credential only its host identifies, so both are redacted as one URL."""
     path = str(raw or "").split("?", 1)[0].split("#", 1)[0]
-    return redact_sensitive_text(path, force=True) if path else ""
+    origin = f"https://{host}"
+    if host and path:
+        url = _safe(origin + path)
+        if url.startswith(origin):
+            return url[len(origin):]
+    return _safe(path)
 
 
 def _remote_ip(addr: str) -> str:
@@ -92,8 +102,10 @@ def parse_request_line(line: str) -> Optional[_Record]:
         ts = datetime.fromisoformat(str(entry.get("time"))).timestamp()
     except ValueError:
         return None
+    host = str(audit.get("host") or "")
+    # The sandbox chooses method and host too; a refused request still logs them.
     request = EgressRequest(
-        ts=ts, method=method, host=str(audit.get("host") or ""), path=_safe_path(audit.get("path")),
+        ts=ts, method=_safe(method), host=_safe(host), path=_safe_path(host, audit.get("path")),
         status=int(audit.get("status_code") or 0), ms=float(audit.get("duration_ms") or 0.0), action=action)
     return _Record(request, _remote_ip(str(audit.get("remote_addr") or "")))
 

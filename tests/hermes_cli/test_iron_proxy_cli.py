@@ -17,6 +17,7 @@ import pytest
 
 from agent.proxy_sources import iron_proxy as ip
 from hermes_cli import proxy_cli
+import hermes_yaml
 
 
 @pytest.fixture
@@ -63,6 +64,27 @@ def test_cmd_install_failure_returns_1(hermes_home, monkeypatch):
     monkeypatch.setattr(ip, "install_iron_proxy", boom)
     rc = proxy_cli.cmd_install(_args())
     assert rc == 1
+
+
+@pytest.mark.parametrize("version, dns", [
+    ("0.39.0", {"listen": "127.0.0.1:0", "proxy_ip": "127.0.0.1"}),
+    ("iron-proxy v0.42.0", {"listen": "127.0.0.1:0", "proxy_ip": "127.0.0.1"}),
+    ("0.43.0", {"enabled": False}),
+    ("0.50.0", {"enabled": False}),
+    ("", {"enabled": False}),
+])
+def test_cmd_setup_writes_the_dns_block_the_resolved_binary_accepts(hermes_home, monkeypatch, version, dns):
+    """A binary on PATH wins over the pinned one. Before 0.43 iron-proxy has no ``dns.enabled`` field
+    and exits at start on a config that carries it."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(ip, "find_iron_proxy", lambda **kw: hermes_home / "iron-proxy")
+    monkeypatch.setattr(ip, "iron_proxy_version", lambda b: version)
+    monkeypatch.setattr(ip, "ensure_ca_cert", lambda **kw: (hermes_home / "ca.crt", hermes_home / "ca.key"))
+
+    assert proxy_cli.cmd_setup(_args(restart=False)) == 0
+
+    written = hermes_yaml.safe_load((hermes_home / "proxy" / "proxy.yaml").read_text(encoding="utf-8"))
+    assert written["dns"] == dns
 
 
 # ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.error_classifier import FailoverReason
-from agent.interrupt_control import note_model_dispatch
+from agent.interrupt_control import note_model_dispatch, waiting_for_model_wall
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
@@ -249,7 +249,11 @@ def handle_api_interrupt(
         from agent.codex_persistent_turn import request_accepted
         request_accepted(agent)
     else:
-        final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed)."
+        # Name the system producer (lease loss, liveness watchdog, gateway shutdown…) when one
+        # is recorded: the bare timer wall fuses every hard-interrupt path into one
+        # undiagnosable message (#126748). The prefix stays byte-identical for the
+        # ACP/TUI/gateway sentinel suppression.
+        final_response = waiting_for_model_wall(agent, INTERRUPT_WAITING_FOR_MODEL_PREFIX, api_elapsed)
     agent._persist_session(messages, conversation_history)
     return ApiInterruptVerdict("break", thinking_spinner, interrupted, final_response)
 

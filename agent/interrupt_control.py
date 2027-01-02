@@ -30,12 +30,30 @@ def _interrupt_reason(agent) -> Optional[str]:
     return getattr(agent, "_tool_interrupt_reason", None)
 
 
-def interrupt_issuer(agent) -> Optional[str]:
-    """Slug of the system producer behind the pending interrupt, or ``None`` for a human stop."""
+def system_interrupt_cause(agent) -> str:
+    """Human-readable cause recorded by the system producer behind the pending interrupt,
+    or ``""`` for a human stop. Same reason lookup and classification as
+    :func:`interrupt_issuer` (which slugifies this for the turn exit reason); the plain
+    text is for user-facing walls."""
     reason = _interrupt_reason(agent)
     if not reason or reason in USER_INTERRUPT_REASONS:
-        return None
-    return str(reason).strip().replace(" ", "_")
+        return ""
+    return str(reason).strip()
+
+
+def interrupt_issuer(agent) -> Optional[str]:
+    """Slug of the system producer behind the pending interrupt, or ``None`` for a human stop."""
+    return system_interrupt_cause(agent).replace(" ", "_") or None
+
+
+def waiting_for_model_wall(agent, prefix: str, elapsed: float) -> str:
+    """The ``waiting for model response`` diagnostic for a stop that arrived before any text
+    streamed: the stable ``prefix`` (ACP/TUI/gateway suppress on it, so it stays byte-identical)
+    plus the elapsed time, naming the recorded system producer when there is one (#126748).
+    One formatter for every producer so the walls cannot drift apart."""
+    cause = system_interrupt_cause(agent)
+    cause_note = f", cause: {cause}" if cause else ""
+    return f"{prefix}{elapsed:.1f}s elapsed{cause_note})."
 
 
 def _hard_stop_event(agent):

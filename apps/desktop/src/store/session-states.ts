@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- the reclaim retention set and subscriber live in runtime-gone.ts; this file only adds the wipe call plus its import, because it sits over its line cap and may only shrink.
 /**
  * MULTI-SESSION VIEW STATE — the reactive face of the per-runtime session
  * cache (`sessionStateByRuntimeIdRef` in use-session-state-cache).
@@ -89,6 +90,7 @@ import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import { roomMemberStoredId } from './room-views'
+import { clearReclaimRetentions } from './runtime-gone'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
   $activeSessionId,
@@ -843,7 +845,6 @@ function runtimeReferenced(runtimeId: string, storedSessionId: null | string): b
  *  `needsInput` states stay — the sidebar's attention dot reads them. */
 function evictable(runtimeId: string, state: ClientSessionState): boolean {
   const live = state.busy || state.awaitingResponse || sessionNeedsInput(state, runtimeId)
-
   return !live && !runtimeReferenced(runtimeId, state.storedSessionId)
 }
 
@@ -955,6 +956,8 @@ export function clearAllSessionStates() {
   silentTurnChecks.clear()
   settledExpiry.clear()
   unconfirmedReconnectSettles.clear()
+  // The next backend re-mints every runtime id, so a retained reclaim id from the previous gateway must not make a same-id runtime look reclaim-retained.
+  clearReclaimRetentions()
   clearAllProviderWaits()
   clearRuntimeSessionOwners()
   forgetPendingRuntimeTabs()

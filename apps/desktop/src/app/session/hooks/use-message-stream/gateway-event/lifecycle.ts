@@ -3,11 +3,14 @@ import {
   type GatewayEventName,
   type ProjectsChangedPayload,
   registryBackendScopeKey,
+  type SessionReclaimedPayload,
   type SessionsChangedPayload
 } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import type { ClientSessionState } from '@/app/types'
+import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
@@ -31,10 +34,10 @@ import { syncBackgroundProfileAvatars } from '@/store/portal-agent-avatar-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
-import { markRuntimeGone } from '@/store/runtime-gone'
-import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import { isReclaimRetained, markRuntimeGone, retainAfterReclaim } from '@/store/runtime-gone'
+import { $activeSessionId, getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, dropSessionState, publishSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
 import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
@@ -214,17 +217,123 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
   'platforms.changed': () => notifyPlatformsChanged()
 }
 
-/** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
-function healReclaimedRuntime(runtimeId: string): void {
+/** The dead runtime's still-visible activity/tool claims, retired for the held slice. Null when nothing changed to publish. */
+function settleDeadRuntimeState(current: ClientSessionState): ClientSessionState | null {
+  const hasStreamBubble = current.messages.some(message => message.pending || message.id === current.streamId)
+  const messages = sealOpenToolParts(
+    hasStreamBubble ? finalizeInterruptedMessages(current.messages, current.streamId) : current.messages
+  )
+  const dirty =
+    current.awaitingResponse ||
+    current.busy ||
+    current.needsInput ||
+    Boolean(current.streamId) ||
+    current.turnStartedAt !== null ||
+    current.turnLive ||
+    current.heartbeatSettledStreamId != null ||
+    current.pendingBranchGroup !== null ||
+    messages !== current.messages
+
+  if (!dirty) {
+    return null
+  }
+
+  return {
+    ...current,
+    messages,
+    awaitingResponse: false,
+    busy: false,
+    heartbeatSettledStreamId: null,
+    needsInput: false,
+    pendingBranchGroup: null,
+    streamId: null,
+    turnStartedAt: null,
+    turnLive: false
+  }
+}
+
+function healReclaimedRuntime(runtimeId: string, knownStoredId?: string | null): void {
   // Healing synchronously unbinds tiles, so capture the reader first.
   const held = $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
-  markRuntimeGone(runtimeId)
+  markRuntimeGone(runtimeId, knownStoredId)
 
-  if (held) {
+  if (held || isReclaimRetained(runtimeId)) {
     return
   }
 
+  // The active view renders directly from this runtime's slice, so dropping it
+  // here makes an already-painted chat flash empty until the explicit durable
+  // resume rebinds it. Seal its open tool rows and activity flags, and hold
+  // the slice until the atom moves off it (see `retainAfterReclaim`).
+  if ($activeSessionId.get() === runtimeId) {
+    const current = $sessionStates.get()[runtimeId]
+
+    if (current) {
+      retainAfterReclaim(runtimeId)
+
+      const settled = settleDeadRuntimeState(current)
+
+      if (settled) {
+        publishSessionState(runtimeId, settled)
+      }
+
+      return
+    }
+  }
+
   dropSessionState(runtimeId)
+}
+
+function onSessionReclaimed(ctx: GatewayEventContext): boolean {
+  const { deps, event, payload } = ctx
+
+  if (event.type !== 'session.reclaimed') {
+    return false
+  }
+
+  // The backend reclaimed a live session we may still be holding (idle
+  // TTL, LRU cap, or the WS-orphan reap). Without this the runtime id
+  // stays cached until something fails against it, which reads as the
+  // session vanishing rather than being reclaimed. Drop the cached state
+  // now — the stored row is untouched, so the sidebar keeps the
+  // conversation and reopening it resumes from the DB.
+  const reclaimPayload = payload as SessionReclaimedPayload | undefined
+  const reclaimedRuntimeId = String(reclaimPayload?.session_id ?? '')
+
+  // The compression/reclaim lifecycle invalidates the keyed context
+  // breakdown so the statusbar gauge refetches instead of serving the
+  // pre-compression figure (#94001). The breakdown cache keys on the
+  // STORED id; the reclaim payload carries it alongside the runtime id.
+  // Coerce and trim once: the payload is untyped wire data, so a non-string or
+  // padded value never reaches the healer or the resume path raw.
+  const reclaimedStoredId = String(reclaimPayload?.stored_session_id ?? '').trim()
+
+  if (reclaimedRuntimeId) {
+    // Heal while the cached stored-id mapping is still intact, then drop if unheld.
+    healReclaimedRuntime(reclaimedRuntimeId, reclaimedStoredId || null)
+    invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
+    // A prompt keyed to the dead runtime must not outlive it. The runtime id
+    // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
+    // new runtime's turn-end clears can never remove an entry keyed to THIS
+    // one — a stale approval would re-mount the floating "needs approval"
+    // bar whenever the reclaimed conversation is reopened (#86577).
+    clearAllPrompts(reclaimedRuntimeId)
+    clearClarifyRequest(undefined, reclaimedRuntimeId)
+    // A tile bound to the reclaimed runtime would otherwise render an
+    // empty transcript forever: its view reads $sessionStates[runtime]
+    // and its resume effect is gated on !runtimeId, so a
+    // bound tile never re-resumes (#82620). Unbind it so the effect
+    // refires against the intact stored session — and purge the wiring
+    // cache's entry, or resumeTile's warm path would hand the dead
+    // runtime straight back instead of cold-resuming a live one.
+    unbindTileRuntime(reclaimedRuntimeId)
+    deps.sessionStateByRuntimeIdRef.current.delete(reclaimedRuntimeId)
+  }
+
+  // The row's ended_at moved, so refresh the lists that render it.
+  notifySessionsChanged()
+
+  return true
 }
 
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
@@ -303,46 +412,7 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (event.type === 'session.reclaimed') {
-    // The backend reclaimed a live session we may still be holding (idle
-    // TTL, LRU cap, or the WS-orphan reap). Without this the runtime id
-    // stays cached until something fails against it, which reads as the
-    // session vanishing rather than being reclaimed. Drop the cached state
-    // now — the stored row is untouched, so the sidebar keeps the
-    // conversation and reopening it resumes from the DB.
-    const reclaimedRuntimeId = String((payload as { session_id?: string } | undefined)?.session_id ?? '')
-
-    // The compression/reclaim lifecycle invalidates the keyed context
-    // breakdown so the statusbar gauge refetches instead of serving the
-    // pre-compression figure (#94001). The breakdown cache keys on the
-    // STORED id; the reclaim payload carries it alongside the runtime id.
-    const reclaimedStoredId = String((payload as { stored_session_id?: string } | undefined)?.stored_session_id ?? '')
-
-    if (reclaimedRuntimeId) {
-      // Heal while the cached stored-id mapping is still intact, then drop if unheld.
-      healReclaimedRuntime(reclaimedRuntimeId)
-      invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
-      // A prompt keyed to the dead runtime must not outlive it. The runtime id
-      // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
-      // new runtime's turn-end clears can never remove an entry keyed to THIS
-      // one — a stale approval would re-mount the floating "needs approval"
-      // bar whenever the reclaimed conversation is reopened (#86577).
-      clearAllPrompts(reclaimedRuntimeId)
-      clearClarifyRequest(undefined, reclaimedRuntimeId)
-      // A tile bound to the reclaimed runtime would otherwise render an
-      // empty transcript forever: its view reads $sessionStates[runtime]
-      // (just dropped) and its resume effect is gated on !runtimeId, so a
-      // bound tile never re-resumes (#82620). Unbind it so the effect
-      // refires against the intact stored session — and purge the wiring
-      // cache's entry, or resumeTile's warm path would hand the dead
-      // runtime straight back instead of cold-resuming a live one.
-      unbindTileRuntime(reclaimedRuntimeId)
-      deps.sessionStateByRuntimeIdRef.current.delete(reclaimedRuntimeId)
-    }
-
-    // The row's ended_at moved, so refresh the lists that render it.
-    notifySessionsChanged()
-
+  if (onSessionReclaimed(ctx)) {
     return true
   }
 

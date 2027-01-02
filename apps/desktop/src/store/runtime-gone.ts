@@ -7,7 +7,7 @@ import {
   resetBackgroundPollingGuard,
   resetBackgroundPollingGuardAfterRebind
 } from './session-gone-latch'
-import { $sessionStates, $sessionTiles, unbindTileRuntime } from './session-states'
+import { $sessionStates, $sessionTiles, dropSessionState, unbindTileRuntime } from './session-states'
 
 export {
   isSessionGone,
@@ -73,7 +73,9 @@ const healedRuntimes = new Set<string>()
 const MAX_CONSECUTIVE_HEALS = 3
 
 /** Resolve the durable identity behind a runtime id. The cached session state is
- *  authoritative; a tile that resumed before the state landed is the fallback. */
+ *  authoritative; a tile that resumed before the state landed is the fallback.
+ *  `markRuntimeGone`'s payload id is offered only after both miss — a conflicting
+ *  payload must never override the identity this window already resolved. */
 function storedIdForRuntime(runtimeId: string): null | string {
   const cached = $sessionStates.get()[runtimeId]?.storedSessionId
 
@@ -105,14 +107,14 @@ export function noteRuntimeAlive(runtimeId: string): void {
  *  it pulls are themselves bounded (the tile resume effect single-flights
  *  through `resumingRef` and latches its own terminal errors; the route resume
  *  backs off over `MAX_RESUME_RETRIES`). */
-export function markRuntimeGone(runtimeId: string): boolean {
+export function markRuntimeGone(runtimeId: string, knownStoredId?: string | null): boolean {
   if (!runtimeId || healedRuntimes.has(runtimeId)) {
     return false
   }
 
   healedRuntimes.add(runtimeId)
 
-  const storedId = storedIdForRuntime(runtimeId)
+  const storedId = storedIdForRuntime(runtimeId) || knownStoredId
 
   if (!storedId) {
     // No durable identity to resume from — a never-persisted draft, or a
@@ -146,4 +148,62 @@ export function markRuntimeGone(runtimeId: string): boolean {
 export function resetRuntimeGoneHealing(): void {
   healedRuntimes.clear()
   healsByStoredId.clear()
+  clearReclaimRetentions()
 }
+
+/** Runtimes whose transcript `session.reclaimed` kept on screen while the
+ *  durable resume was in flight (#122507). The backend re-mints a fresh runtime
+ *  id on resume and never publishes against the reclaimed one again, so the
+ *  publish-time eviction in `session-states` can never reach it — it would
+ *  otherwise park one full transcript per idle-timeout of the visible chat
+ *  until a gateway switch.
+ *
+ *  Dropped the moment the atom leaves the runtime: the primary view resolves
+ *  only `$sessionStates[$activeSessionId]`, so once the atom moves the slice is
+ *  unreachable from every surface and this is memory, not pixels. A warm switch
+ *  onto a sibling is untouched — the gate is retention membership, not "the
+ *  previous atom value".
+ *
+ *  shortcut: retained while `$activeSessionId` never moves — a reclaim whose
+ *  resume is declined (no durable id, heal budget spent, tombstoned, or a
+ *  request the route-resume effect cannot consume) holds its transcript until
+ *  the user leaves the chat. Bounded by window lifetime; upgrade if reclaim can
+ *  be cancelled or durable resume guaranteed without keeping the full transcript. */
+const retainedAfterReclaim = new Set<string>()
+
+/** Keep `runtimeId`'s transcript visible through a reclaim, until the resume
+ *  that replaces it rebinds the pane. Callers must already have decided the
+ *  runtime is the atom-visible one; nothing here re-derives that. */
+export function retainAfterReclaim(runtimeId: string): void {
+  retainedAfterReclaim.add(runtimeId)
+}
+
+/** Is `runtimeId` currently reclaim-retained? The reclaim handler asks before re-sealing a duplicate report. */
+export function isReclaimRetained(runtimeId: string): boolean {
+  return retainedAfterReclaim.has(runtimeId)
+}
+
+/** A gateway wipe re-mints every runtime id, so drop every retention entry:
+ *  a stale one would make a same-id runtime minted after the switch look
+ *  reclaim-retained. Called by `clearAllSessionStates`. */
+export function clearReclaimRetentions(): void {
+  retainedAfterReclaim.clear()
+}
+
+/** Named subscriber: not folded into the preview-scope watcher in `session-states`, which also fires on mount and owns rail scope, not session-state lifetime. */
+$activeSessionId.subscribe(() => {
+  if (retainedAfterReclaim.size === 0) {
+    return
+  }
+
+  const live = $activeSessionId.get()
+
+  for (const runtimeId of Array.from(retainedAfterReclaim)) {
+    if (runtimeId === live) {
+      continue
+    }
+
+    retainedAfterReclaim.delete(runtimeId)
+    dropSessionState(runtimeId)
+  }
+})

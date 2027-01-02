@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $projectTree } from '@/store/project-tree'
 import { approvalKindFields, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
+import { $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
+import { retainAfterReclaim } from '@/store/runtime-gone'
 import {
   $activeSessionId,
   $messagingSessions,
@@ -14,6 +16,7 @@ import {
   $attentionSessionIds,
   $sessionStates,
   $sessionTiles,
+  clearAllSessionStates,
   closeSessionTile,
   publishSessionState,
   recordSessionEventScope
@@ -44,7 +47,20 @@ beforeEach(() => {
   $selectedStoredSessionId.set(null)
   $unreadFinishedSessionIds.set([])
   clearAllPrompts()
+  clearAllSessionStates()
 })
+
+/** The reclaim handler's retention, driven at the store seam where the
+ *  bookkeeping it must eventually release is observable. */
+function retainAndRebind(reclaimedRuntimeId: string, reboundRuntimeId: string) {
+  $activeSessionId.set(reclaimedRuntimeId)
+  publishSessionState(reclaimedRuntimeId, state('stored-1', { busy: true }))
+  retainAfterReclaim(reclaimedRuntimeId)
+
+  // The durable resume rebinds the pane onto a FRESH runtime id (the backend
+  // re-mints on resume), so the atom leaves the reclaimed one.
+  $activeSessionId.set(reboundRuntimeId)
+}
 
 describe('publish-time eviction', () => {
   it('releases an unreferenced settled transcript while keeping status and its unread dot', () => {
@@ -232,5 +248,58 @@ describe('closeSessionTile eviction', () => {
     clearAllPrompts('rt-1')
 
     expect($attentionSessionIds.get()).not.toContain('stored-1')
+  })
+})
+
+/**
+ * #122507 follow-up: `session.reclaimed` keeps the visible primary transcript
+ * while its runtime is durably resumed. The backend re-mints a fresh runtime id
+ * on resume, so nothing publishes against the dead one again — the leak
+ * `session-states.ts` names for closed tiles would otherwise park one full
+ * transcript per idle-timeout of the visible chat, forever.
+ */
+describe('post-reclaim retention', () => {
+  it('drops the retained transcript and its bookkeeping once the resume rebinds the atom', () => {
+    setSessionProviderWait('rt-1', 'loading model into memory')
+    retainAndRebind('rt-1', 'rt-2')
+
+    // The dead runtime is neither atom-visible nor tile-bound any more, so its
+    // state AND the per-runtime ledgers dropSessionState clears are gone.
+    expect($sessionStates.get()['rt-1']).toBeUndefined()
+    // A mid-load reap leaves the status row keyed to a runtime nothing reads.
+    expect($providerWaitSessions.get()['rt-1']).toBeUndefined()
+  })
+
+  // The negative that matters: a drop guard written as "drop whatever the atom
+  // left" would pass every other case here and destroy the warm-switch
+  // repaint, which reads the outgoing session's slice.
+  it('leaves an unretained session alone across an unrelated atom change', () => {
+    $activeSessionId.set('rt-warm')
+    publishSessionState('rt-warm', state('stored-1', { busy: true }))
+    publishSessionState('rt-warm', state('stored-1', { busy: false }))
+
+    $activeSessionId.set('rt-other')
+
+    expect($sessionStates.get()['rt-warm']).toBeDefined()
+  })
+
+  it('does not grow the retention set across a gateway wipe', () => {
+    // Retain WITHOUT the rebind: the wipe must clear a live retention entry.
+    // (Rebinding first would let the subscriber alone empty the set, and this
+    // test would pass with no wipe at all.)
+    $activeSessionId.set('rt-1')
+    publishSessionState('rt-1', state('stored-1', { busy: true }))
+    retainAfterReclaim('rt-1')
+
+    clearAllSessionStates()
+
+    // A stale retention entry would make a runtime id minted again after the
+    // switch look reclaim-retained and get dropped on its first atom change.
+    $activeSessionId.set('rt-1')
+    publishSessionState('rt-1', state('stored-1', { busy: true }))
+
+    $activeSessionId.set('rt-2')
+
+    expect($sessionStates.get()['rt-1']).toBeDefined()
   })
 })

@@ -70,6 +70,10 @@ foreach ($key in $global:_hermesKeys) {
 foreach ($property in $composed.PSObject.Properties) {
     Set-Item -Path "env:$($property.Name)" -Value ([string]$property.Value)
 }
+# Google Cloud SDK entry points use Python's environment search path for their
+# own legacy imports. Keep Hermes importability for this shell, but stop the SDK
+# from resolving `utils` from the Hermes checkout.
+$env:CLOUDSDK_PYTHON_ARGS = '-E'
 # This checkout, not whichever `hermes` PATH finds. A function beats PATH,
 # an alias, and the MSIX execution alias. It runs only while the shell is
 # inside this worktree.

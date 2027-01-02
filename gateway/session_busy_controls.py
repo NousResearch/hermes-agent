@@ -12,6 +12,8 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
+_COMPACTION_POLL_S = 0.25
+
 
 def dismiss_job_suggestions(authority, ref, cause=None) -> int:
     """New input from the person while this session's running turn shows a job suggestion card (a local
@@ -76,13 +78,37 @@ async def resume_and_interrupt(authority, actor, ref, interrupt_admission_id, *,
     # Otherwise even an empty view counts the lift, so a read in flight is discarded.
     if not kept and live.hold_stops == stops:
         lift(live)
-    if not interrupt_admission_id or authority.runner._draining:
+    if not _still_runs(authority, ref, live, interrupt_admission_id):
         return
+    from gateway.run_compression_hold import compression_active_for_decision
+    if await compression_active_for_decision(authority.runner, live.route) is False:
+        await _interrupt_running(authority, actor, ref, live, interrupt_admission_id)
+        return
+    # Cutting the turn now would throw its summary away and the next turn would write it again.
+    from gateway.session_runtime_workers import track_mutation
+    track_mutation(authority, _interrupt_after_compaction(authority, actor, ref, live, interrupt_admission_id))
+
+
+def _still_runs(authority, ref, live, admission_id):
+    return bool(admission_id and not authority.runner._draining and authority.sessions.get(ref.session_id) is live
+                and live.event_stream.execution.get('admission_id') == admission_id)
+
+
+async def _interrupt_after_compaction(authority, actor, ref, live, admission_id):
+    """Interrupt *admission_id* once its summary is saved. Stop does not come here: it ends both at once."""
+    from gateway.run_compression_hold import compression_active_for_decision
+    while _still_runs(authority, ref, live, admission_id):
+        if await compression_active_for_decision(authority.runner, live.route) is False:
+            await _interrupt_running(authority, actor, ref, live, admission_id)
+            return
+        await asyncio.sleep(_COMPACTION_POLL_S)
+
+
+async def _interrupt_running(authority, actor, ref, live, admission_id):
     from gateway.session_managed_worker import interrupt_managed
-    execution = live.event_stream.execution
-    if execution.get('admission_id') != interrupt_admission_id:
+    if not _still_runs(authority, ref, live, admission_id):
         return
-    generation = execution['execution_generation']
+    generation = live.event_stream.execution['execution_generation']
     try:
         if not interrupt_managed(authority, actor, ref, generation):
             await authority.interrupt(actor, ref, generation)

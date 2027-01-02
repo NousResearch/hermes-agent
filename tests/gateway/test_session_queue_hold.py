@@ -404,6 +404,41 @@ async def test_send_next_runs_the_queued_message_first_and_the_rest_in_order(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('stop', [False, True], ids=['summary-finishes', 'person-presses-stop'])
+async def test_send_next_lets_a_running_summary_finish_and_stop_does_not(tmp_path, monkeypatch, stop):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    compacting, probed = True, asyncio.Event()
+
+    async def in_flight(session_key):
+        probed.set()
+        return compacting
+    authority.runner._session_has_compression_in_flight = in_flight
+    with db:
+        await _submit(authority, 'A')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        queued = await _submit(authority, 'B')
+        try:
+            reply = await _call(conn, 'prompt.send_queued_next', admission_id=queued.admission_id)
+            assert 'error' not in reply, reply
+            for _ in range(2):  # the waiting interrupt keeps reading the lock and keeps its hands off
+                probed.clear()
+                await asyncio.wait_for(probed.wait(), 30)
+            assert not turn.release.is_set(), 'the running summary was thrown away'
+            if stop:
+                generation = authority._handle(REF).execution_generation
+                await _call(conn, 'session.interrupt', execution_generation=generation)
+            else:
+                compacting = False
+            await asyncio.wait_for(turn.release.wait(), 30)
+        finally:
+            turn.release.set()
+            await asyncio.wait_for(authority.sessions['s'].task, 30)
+        assert turn.ran == ['A', 'B']
+
+
+@pytest.mark.asyncio
 async def test_queueing_and_send_next_never_read_the_launch_source_on_the_owner_loop(tmp_path, monkeypatch):
     import hermes_state_loop_guard as guard
     db, authority = _authority(tmp_path, monkeypatch)

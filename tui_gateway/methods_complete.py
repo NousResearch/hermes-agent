@@ -243,7 +243,13 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
         if is_context:
             text = f"@{prefix_tag or ('folder' if is_dir else 'file')}:{rel}{suffix}"
         elif word.startswith("~"):
-            text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            try:
+                text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            except ValueError:
+                # Same reserved-device trap as the root relpath above, one level
+                # up: a reserved name inside the home directory makes the home
+                # relpath refuse too. Skip the entry, never crash the listing.
+                continue
         else:
             text = ("./" if word.startswith("./") else "") + rel + suffix
         items.append(_item(text, "dir" if is_dir else "", entry + suffix))

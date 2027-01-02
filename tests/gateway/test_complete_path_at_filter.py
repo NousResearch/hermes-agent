@@ -368,3 +368,31 @@ def test_reserved_device_name_entry_is_skipped_not_fatal(tmp_path, monkeypatch):
     texts = [it["text"] for it in items]
     assert not any("nul" in t for t in texts), texts
     assert "@file:readme.md" in texts, texts
+
+
+def test_home_relpath_raises_skips_entry_not_listing(tmp_path, monkeypatch):
+    """The ``~/`` branch derives a second ``relpath`` against the home dir; a reserved
+    name *in the home directory* must skip that entry, not crash the listing. Home is
+    distinct from the completion root here so the root guard cannot mask the home one."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "readme.md").write_text("x")
+    (home / ".env").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    real_relpath = os.path.relpath
+
+    def flaky(path, start=os.curdir):
+        if os.path.basename(str(path)) == ".env" and start == os.path.expanduser("~"):
+            raise ValueError("path is on a different mount")
+        return real_relpath(path, start)
+
+    monkeypatch.setattr(os.path, "relpath", flaky)
+
+    items = server._path_completion_items("~/", str(tmp_path), None, True)
+
+    texts = [it["text"] for it in items]
+    assert "~/readme.md" in texts, texts
+    assert not any(".env" in t for t in texts), texts

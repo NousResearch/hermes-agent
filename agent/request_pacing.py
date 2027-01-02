@@ -366,7 +366,7 @@ def _announce(agent: Any, ticket: Ticket, waited: float) -> None:
 
 def end_waits(agent: Any) -> None:
     """The session of ``agent`` is over: a request of it that still waits for its turn is never sent."""
-    if agent is not None:
+    with contextlib.suppress(AttributeError):  # no agent was built yet: nothing of it waits
         agent._session_ended = True
 
 
@@ -590,13 +590,14 @@ class _HeldStream:
 
 
 def auxiliary_stream(call: Any) -> Any:
-    """:func:`auxiliary` for a call that may return a stream: the turn lasts until the stream is over."""
+    """:func:`auxiliary` for a call that may return a stream: under ``max_in_flight`` the turn lasts until it is over."""
     @functools.wraps(call)
     def paced(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
         ticket = _start_auxiliary(client, kwargs.get("model"), options.get("provider"))
         try:
             reply = call(client, kwargs, **options)
-            if not hasattr(reply, "choices"):  # a shim may answer a streaming request with the whole reply
+            # Only a cap counts open streams; a shim may also answer a streaming request with the whole reply.
+            if ticket.cap_key and not hasattr(reply, "choices"):
                 return _HeldStream(reply, ticket)
         except BaseException as exc:
             _settle_auxiliary(ticket, exc)

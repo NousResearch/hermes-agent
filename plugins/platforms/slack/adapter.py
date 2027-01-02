@@ -75,7 +75,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
-    from .file_urls import is_slack_file_url, is_slack_signin_redirect
+    from .file_urls import is_slack_file_url, is_slack_signin_page, is_slack_signin_redirect
     from .adapter_authorship import (
         USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, strip_own_mention, unfurl_part)
     from .adapter_forwarded import (
@@ -98,7 +98,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
-    from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
+    from file_urls import is_slack_file_url, is_slack_signin_page, is_slack_signin_redirect  # type: ignore
 
 
 logger = logging.getLogger(__name__)
@@ -179,10 +179,11 @@ class _SlackFileTooLarge(ValueError):
         self.limit = limit
 
 
-async def _read_slack_download_body(response: Any, html_label: str, max_bytes: Optional[int]) -> bytes:
+async def _read_slack_download_body(
+    response: Any, html_label: str, max_bytes: Optional[int], allow_html: bool) -> bytes:
     response.raise_for_status()
     content_type = response.headers.get("content-type", "")
-    if "text/html" in content_type:
+    if "text/html" in content_type and not allow_html:
         raise ValueError(
             f"Slack returned HTML instead of {html_label} (content-type: {content_type}); "
             "check bot token scopes and file permissions, or a cross-origin "
@@ -1465,7 +1466,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         message = str(exc)
         if isinstance(exc, _SlackFileTooLarge):  # streaming cap: size missing or understated
             return capped_attachment_notice("Slack", file_label, exc.limit)
-        if "Slack returned HTML instead of media" in message or "non-image data" in message:
+        if "Slack returned HTML instead of" in message or "non-image data" in message:
             return (
                 f"Slack attachment access failed for {file_label}: Slack returned an HTML/login or non-media response. "
                 "This usually means a scope, auth, or file-permission problem.")
@@ -4989,8 +4990,11 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         if not ext and mimetype:
             mime_to_ext = {v: k for k, v in SUPPORTED_DOCUMENT_TYPES.items()}
             ext = mime_to_ext.get(mimetype, "")
+        is_html = (mimetype or "").startswith("text/html")
         raw_bytes = await self._download_slack_file_bytes(
-            url, team_id=team_id, max_bytes=_slack_attachment_limit("document"))
+            url, team_id=team_id, max_bytes=_slack_attachment_limit("document"), allow_html=is_html)
+        if is_html and len(raw_bytes) != f.get("size") and is_slack_signin_page(raw_bytes):
+            raise ValueError("Slack returned HTML instead of file bytes (sign-in page)")
         cached_path = await cache_document_from_bytes_async(
             raw_bytes, original_filename or f"document{ext or '.bin'}")
         doc_mime = SUPPORTED_DOCUMENT_TYPES.get(ext, mimetype or "application/octet-stream")
@@ -6461,10 +6465,11 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
 
     async def _download_slack_file_bytes(
         self, url: str, team_id: str = "", *, html_label: str = "file bytes",
-        max_bytes: Optional[int] = None) -> bytes:
+        max_bytes: Optional[int] = None, allow_html: bool = False) -> bytes:
         """Download a Slack file with the bot token (3 attempts on 429/5xx/timeout). URL must pass
         ``is_safe_url`` AND the Slack-CDN allowlist (token exfiltration); redirects are
-        re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached.
+        re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached, unless
+        ``allow_html``: the file itself is HTML, so the caller checks for the sign-in page.
         Stream under ``max_bytes`` (default: the inbound media cap) before the cache helpers run."""
         import httpx
         from utils.url_safety import (
@@ -6492,10 +6497,12 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
                             "GET", download_url, headers={"Authorization": f"Bearer {bot_token}"},
                         ) as response:
                             if response.status_code not in (301, 302, 303, 307, 308):
-                                return await _read_slack_download_body(response, html_label, max_bytes)
+                                return await _read_slack_download_body(
+                                    response, html_label, max_bytes, allow_html)
                             target = redirect_target_from_response(response)
                             if not target:
-                                return await _read_slack_download_body(response, html_label, max_bytes)
+                                return await _read_slack_download_body(
+                                    response, html_label, max_bytes, allow_html)
                         if not await asyncio.to_thread(is_safe_url, target):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "

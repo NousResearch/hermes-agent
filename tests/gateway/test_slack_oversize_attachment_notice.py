@@ -1,8 +1,10 @@
 """A Slack document the 20 MB size gate skips is still named in the turn, beside the user's text,
 so the agent can tell the user why "see attached" arrived with nothing attached."""
 
+import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from gateway.config import PlatformConfig
@@ -114,3 +116,37 @@ async def test_a_skipped_files_notice_never_hides_a_command_caption(adapter, mon
     msg_event = adapter.handle_message.call_args[0][0]
     assert msg_event.get_command() == "goal"
     assert "not downloaded" not in msg_event.text
+
+
+HTML_REPORT = b"<html><body><h1>Q3 report</h1><a href='https://slack.com/signin'>Slack</a></body></html>"
+SIGN_IN = b"<!DOCTYPE html><html><title>Slack</title><a href='https://slack.com/signin'>Sign in</a></html>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, mimetype, body, delivered", [
+    ("report.html", "text/html", HTML_REPORT, True),
+    ("report.html", "text/html", SIGN_IN, False),
+    ("report.pdf", "application/pdf", SIGN_IN, False),
+])
+async def test_html_response_is_the_file_or_a_named_failure(
+        adapter, monkeypatch, name, mimetype, body, delivered):
+    """A file Slack declares as HTML is delivered; Slack's sign-in page in place of a file is named instead."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, headers={"content-type": "text/html; charset=utf-8"}, content=body))
+    monkeypatch.setattr("utils.url_safety.create_ssrf_safe_async_client",
+                        lambda **kw: httpx.AsyncClient(**kw, transport=transport, trust_env=False))
+    adapter.handle_message = AsyncMock()
+
+    await adapter._handle_slack_message({
+        "text": "summarize this", "user": "U_USER", "channel": "D123", "channel_type": "im",
+        "ts": "1234567890.000009", "blocks": [], "attachments": [],
+        "files": [{"mimetype": mimetype, "name": name, "size": len(HTML_REPORT),
+                   "url_private_download": f"https://files.slack.com/files-pri/T1-F1/download/{name}"}],
+    })
+
+    event = adapter.handle_message.call_args[0][0]
+    assert ("<h1>Q3 report</h1>" in event.text) is delivered
+    assert bool(event.media_urls) is delivered
+    assert (f"Slack attachment access failed for {name}" in event.text) is not delivered

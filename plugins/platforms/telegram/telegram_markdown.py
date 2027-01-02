@@ -378,35 +378,9 @@ def to_markdown_v2(content: str, *, expand_tables: bool = True) -> str:
         content = map_outside_code(content, normalize_latex_macros)
     text = _wrap_markdown_tables(content) if expand_tables else content
 
-    # 1) Protect fenced code blocks (``` ... ```)
-    #    Per MarkdownV2 spec, \ and ` inside pre/code must be escaped.
-    #    A fence still opens on its own line — the opening ``` must be the
-    #    first triple-backtick run on that line and must end it — but the
-    #    line may carry arbitrary leading whitespace (list/blockquote-
-    #    nested code indents fences by 4+ spaces) or lead-in prose
-    #    ("Here is the code: ```"), both of which the line-start-only
-    #    anchor silently downgraded from <pre> to escaped literal text.
-    #    Requiring the rest of the opening line to be backtick-free is
-    #    what keeps *inline* triple backticks (e.g. "the syntax is
-    #    ```x``` inline") out of the match: a closing run can never sit
-    #    on the same line as the opener, and the tempered prefix cannot
-    #    skip past an earlier run to a later one.  The closing fence must
-    #    sit on its own line (any indent), with optional trailing
-    #    whitespace and an optional ``\r`` so CRLF-terminated fences
-    #    (Windows-authored content) match too.
-    def _protect_fenced(m):
-        prefix = m.group(1)   # lead-in text / indent before the opening fence
-        opening = m.group(2)  # opening ``` (with optional language) and newline
-        body = m.group(3)     # code body (may be empty)
-        closing = m.group(4)   # closing fence (with its indent)
-        body = body.replace('\\', '\\\\').replace('`', '\\`')
-        return prefix + _ph(opening + body + closing)
-
-    text = re.sub(
-        r'(?m)^((?:(?!```)[^\n])*)(```[^`\n]*\n)([\s\S]*?)(^[ \t]*```)[ \t]*\r?$',
-        _protect_fenced,
-        text,
-    )
+    # 1) Protect fenced code blocks (``` ... ```) in source order so a mid-line quoted ```
+    #    cannot steal a real block's closing fence, and accepted closing fences are consumed.
+    text = _stash_fenced_code(text, _ph)
 
     # 2) Protect inline code (`...` and GFM's backtick-free ``...``) in one pass.
     text = _stash_inline_code(text, _ph)
@@ -706,6 +680,97 @@ def _stash_bare_urls(text: str, stash) -> str:
         out += [text[pos:m.start()], stash(_escape_mdv2(text[m.start():stop]))]
         pos = stop
     return ''.join(out) + text[pos:]
+
+
+_FENCE_TAG_TAIL_RE = re.compile(r'^[A-Za-z0-9_+.#/:=,-]*[ \t]*\r?\Z')
+_FENCE_CLOSE_TAIL_RE = re.compile(r'^[ \t]*\r?\Z')
+
+
+def _classify_fence_lines(
+    text: str,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int] | None], list[int]]:
+    """Scan *text* line by line for candidate ``` openers (with priority tier) and closing fences.
+
+    Opener tiers (lower wins when competing for the same closing fence):
+    - ``0``: own-line fence with empty or tag-shaped info string (``python``, ``text/plain``)
+    - ``1``: lead-in prose followed by ``` and an empty or tag-shaped tail
+    - ``2``: backwards-compatible catch-all (any other backtick-free tail)
+    """
+    lines: list[tuple[int, int]] = []
+    opener: list[tuple[int, int] | None] = []
+    close_end: list[int] = []
+    start = 0
+    for m in re.finditer("\n", text):
+        lines.append((start, m.start()))
+        start = m.end()
+    lines.append((start, len(text)))
+    last_idx = len(lines) - 1
+
+    for idx, (ls, le) in enumerate(lines):
+        fence_pos = text.find("```", ls, le)
+        if fence_pos < 0 or "`" in text[fence_pos + 3:le]:
+            opener.append(None)
+            close_end.append(-1)
+            continue
+        own_line = not text[ls:fence_pos].strip(" \t")
+        after = text[fence_pos + 3:le]
+        close_end.append(fence_pos + 3 if own_line and _FENCE_CLOSE_TAIL_RE.match(after) else -1)
+        if idx == last_idx:
+            opener.append(None)
+        elif _FENCE_TAG_TAIL_RE.match(after):
+            opener.append((0 if own_line else 1, fence_pos))
+        else:
+            opener.append((2, fence_pos))
+    return lines, opener, close_end
+
+
+def _stash_fenced_code(text: str, stash) -> str:
+    """Stash fenced ```...``` blocks behind placeholders, escaping ``\\`` and `` ` `` in their bodies.
+
+    Resolves competing opener candidates in source order so a ``` run quoted inside a line of prose
+    cannot steal a real block's closing fence, and once a block is accepted its closing fence is
+    consumed and can never open a later block.
+    """
+    if "```" not in text:
+        return text
+    lines, opener, close_end = _classify_fence_lines(text)
+    n = len(lines)
+    next_closer = [-1] * n
+    next_tier0 = [n] * n
+    next_strong = [n] * n
+    closer_seen, tier0_seen, strong_seen = -1, n, n
+    for i in range(n - 1, -1, -1):
+        next_closer[i], next_tier0[i], next_strong[i] = closer_seen, tier0_seen, strong_seen
+        if close_end[i] >= 0:
+            closer_seen = i
+        op = opener[i]
+        if op is not None and op[0] <= 1:
+            strong_seen = i
+            if op[0] == 0:
+                tier0_seen = i
+
+    out: list[str] = []
+    pos, i = 0, 0
+    while i < n:
+        op = opener[i]
+        c = next_closer[i] if op is not None else -1
+        if op is None or c < 0:
+            i += 1
+            continue
+        tier, fence_pos = op
+        if (tier == 1 and next_tier0[i] < c) or (tier == 2 and (next_strong[i] < c or next_closer[c] >= 0)):
+            i += 1
+            continue
+        _, le = lines[i]
+        cls, cle = lines[c]
+        body = text[le + 1:cls].replace('\\', '\\\\').replace('`', '\\`')
+        out.append(text[pos:fence_pos])
+        out.append(stash(text[fence_pos:le + 1] + body + text[cls:close_end[c]]))
+        pos, i = cle, c + 1
+    if not out:
+        return text
+    out.append(text[pos:])
+    return ''.join(out)
 
 
 def _stash_inline_code(text: str, stash) -> str:

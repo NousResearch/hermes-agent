@@ -162,12 +162,14 @@ _WS_ORPHAN_REAP_SLEEP_SLACK_S = 0.5
 # heartbeats) idled this long; 600s = the turn-liveness watchdog so "wedged" means the same. 0 disables.
 _WS_ORPHAN_ACTIVITY_STALE_S = _ws_orphan_setting("HERMES_TUI_WS_ORPHAN_ACTIVITY_STALE_S", "ws_orphan_activity_stale_s", 600.0)
 _WS_ORPHAN_INTERRUPT_REAP_POLL_S = 1.0
-# Interrupt-then-reap poll budget: a turn that never settles (thread hung in a syscall) would
-# reschedule the 1s poll forever; after this many polls, log loudly and force-reap.
-# If an interrupted turn never settles (agent thread hung in a syscall, supervisor lost), each 1s poll would
-# otherwise reschedule forever — trading the old leak-one-worker bug for leak-one-session-plus-timer-chain
-# (review finding, PR #90373). After this many polls we log loudly and force-reap, mirroring the
-# pre-existing stuck-`running` safety net's role of breaking the deadlock.
+# Interrupt-then-reap poll budget: if an interrupted turn never settles (agent thread hung in a
+# syscall, supervisor lost), each 1s poll would otherwise reschedule forever — trading the old
+# leak-one-worker bug for leak-one-session-plus-timer-chain (review finding, PR #90373). When the
+# budget runs out, the reaper re-samples the turn's activity clock: a turn that is producing again
+# keeps its session, drops back to the grace-cadence poll and releases the interrupt claim (so a
+# reattach is not fenced with 4009 behind an unsettled claim), while a turn whose activity stayed
+# stale is force-reaped. The budget stays the bounded safety net for genuinely hung turns,
+# mirroring the pre-existing stuck-`running` safety net's role of breaking the deadlock.
 _WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS = 60
 _TURN_SETTLE_BEFORE_CLOSE_SECONDS = 5.0
 _DETAIL_SECTION_NAMES = ("thinking", "tools", "subagents", "activity")

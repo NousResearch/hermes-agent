@@ -1,6 +1,7 @@
 """Orphan callbacks own only their detachment, never a later reconnect."""
 
 from contextlib import nullcontext
+import logging
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -385,3 +386,153 @@ def test_ws_orphan_reap_rearm_spares_post_wake_reconnect(monkeypatch):
     clocks["wall"] += 18.0
     timers[1].callback()
     assert reaped == []
+
+
+def test_exhausted_interrupt_budget_keeps_the_session_open(monkeypatch, caplog):
+    """A detached turn that never settles inside the interrupt poll budget but
+    is producing again must not have its row ended underneath it: at budget
+    exhaustion the reaper keeps the session, slows the poll to the grace
+    cadence, warns once for the detachment, and releases the interrupt claim
+    (so a reattach is not fenced with 4009); once the turn settles, the
+    session is torn down exactly once and the timer chain ends."""
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, callback):
+            self.delay = delay
+            self.callback = callback
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    sid = "slow-detached-turn"
+    activity = {"seconds_since_activity": 999.0}  # stale while the budget burns
+    session = dict(
+        transport=server._detached_ws_transport,
+        running=True,
+        agent=SimpleNamespace(get_activity_summary=lambda: dict(activity)),
+    )
+    interrupts = []
+    teardowns = []
+    monkeypatch.setattr(server, "_sessions", {sid: session})
+    monkeypatch.setattr(server, "_pending_ws_reaps", {})
+    monkeypatch.setattr(server.threading, "Timer", Timer)
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 20)
+    monkeypatch.setattr(server, "_WS_ORPHAN_ACTIVITY_STALE_S", 600)
+    monkeypatch.setattr(server, "_session_has_active_delegations", lambda *a: False)
+    monkeypatch.setattr(server, "_interrupt_session_turn",
+                        lambda *a, **kw: interrupts.append(a) or False)
+    monkeypatch.setattr(server, "_teardown_popped_session",
+                        lambda s, **kw: teardowns.append(s) or True)
+
+    server._schedule_ws_orphan_reap(sid)
+    assert server._pending_ws_reaps[sid] is timers[-1]
+
+    # First fire: the stale detached turn is interrupted once and polled at 1s.
+    timers[-1].callback()
+    assert session.get("_client_gone_interrupt_requested")
+    assert len(interrupts) == 1
+    assert timers[-1].delay == server._WS_ORPHAN_INTERRUPT_REAP_POLL_S
+
+    # Burn the rest of the budget with the activity clock still stale.
+    for _ in range(server._WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS - 1):
+        timers[-1].callback()
+    assert session["_client_gone_interrupt_polls"] == server._WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS
+    assert sid in server._sessions
+
+    # The turn starts producing again just as the budget runs out: the next
+    # poll takes the bounded-recovery path instead of ending the session.
+    activity["seconds_since_activity"] = 0
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="tui_gateway.server"):
+        timers[-1].callback()
+    assert sid in server._sessions
+    assert session.get("running") is True
+    assert session.get("_client_gone_slow_poll_logged") is True
+    assert len([r for r in caplog.records if "producing again" in r.getMessage()]) == 1
+    # The claim and the budget are released: no 4009 fence, fresh polls later.
+    assert "_client_gone_interrupt_requested" not in session
+    assert "_client_gone_interrupt_polls" not in session
+    assert server._reattach_refusal(1, sid, session) is None
+    # The poll slowed to the actual grace cadence (20s), not the 1s poll.
+    assert timers[-1].delay == server._WS_ORPHAN_REAP_GRACE_S == 20
+    assert server._pending_ws_reaps.get(sid) is timers[-1]
+    assert len(interrupts) == 1  # no second interrupt while the turn produces
+
+    # While the turn keeps producing, the grace poll just defers — no second
+    # warning for this detachment, no new interrupt.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="tui_gateway.server"):
+        timers[-1].callback()
+    assert not [r for r in caplog.records if "producing again" in r.getMessage()]
+    assert timers[-1].delay == server._WS_ORPHAN_REAP_GRACE_S
+    assert len(interrupts) == 1
+
+    # The turn settles: the session is torn down exactly once and no timer
+    # is left chained.
+    session["running"] = False
+    timer_count = len(timers)
+    timers[-1].callback()
+    assert sid not in server._sessions
+    assert teardowns == [session]
+    assert sid not in server._pending_ws_reaps
+    assert len(timers) == timer_count
+
+
+def test_exhausted_interrupt_budget_reaps_a_stuck_turn(monkeypatch, caplog):
+    """The bounded path survives the slow-poll change: a detached turn whose
+    activity clock stays stale for the whole interrupt poll budget is
+    force-reaped at budget exhaustion — the session and its timer do not
+    park forever."""
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, callback):
+            self.delay = delay
+            self.callback = callback
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    sid = "stuck-detached-turn"
+    session = dict(
+        transport=server._detached_ws_transport,
+        running=True,
+        agent=SimpleNamespace(get_activity_summary=lambda: {"seconds_since_activity": 999.0}),
+    )
+    teardowns = []
+    monkeypatch.setattr(server, "_sessions", {sid: session})
+    monkeypatch.setattr(server, "_pending_ws_reaps", {})
+    monkeypatch.setattr(server.threading, "Timer", Timer)
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 20)
+    monkeypatch.setattr(server, "_WS_ORPHAN_ACTIVITY_STALE_S", 600)
+    monkeypatch.setattr(server, "_session_has_active_delegations", lambda *a: False)
+    monkeypatch.setattr(server, "_interrupt_session_turn", lambda *a, **kw: False)
+    monkeypatch.setattr(server, "_teardown_popped_session",
+                        lambda s, **kw: teardowns.append(s) or True)
+
+    server._schedule_ws_orphan_reap(sid)
+    # Burn the whole budget: the session survives every poll inside it.
+    for _ in range(server._WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS):
+        timers[-1].callback()
+        assert sid in server._sessions
+    assert session["_client_gone_interrupt_polls"] == server._WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS
+
+    # One more poll crosses the budget with the activity clock still stale:
+    # force-reap. The row ends, teardown runs once, no timer stays chained.
+    timer_count = len(timers)
+    with caplog.at_level(logging.ERROR, logger="tui_gateway.server"):
+        timers[-1].callback()
+    assert sid not in server._sessions
+    assert teardowns == [session]
+    assert sid not in server._pending_ws_reaps
+    assert len(timers) == timer_count
+    assert any("force-reaping" in r.getMessage() for r in caplog.records)

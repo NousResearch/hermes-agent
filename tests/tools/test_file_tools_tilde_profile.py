@@ -44,6 +44,29 @@ class TestExpandTilde:
         with patch("hermes_constants.get_subprocess_home", return_value="/opt/data/profiles/coder/home"):
             assert ft._expand_tilde("") == ""
 
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("path", ["~/scratch/file.txt", "~//scratch/file.txt", "~///scratch/file.txt"])
+    def test_consecutive_slashes_keep_profile_home(self, path):
+        """~//scratch must stay under the profile home, not become /scratch (#53432)."""
+        home = "/opt/data/profiles/coder/home"
+        with patch("hermes_constants.get_subprocess_home", return_value=home):
+            result = ft._expand_tilde(path)
+        assert result == os.path.join(home, "scratch/file.txt")
+
+    @pytest.mark.platforms("posix")
+    def test_named_user_and_traversal_stay_out_of_profile_home(self):
+        home = "/opt/data/profiles/coder/home"
+        with patch("hermes_constants.get_subprocess_home", return_value=home):
+            bare = ft._expand_tilde("~")
+            named = ft._expand_tilde("~nosuchuser123/file.txt")
+            traversed = os.path.normpath(
+                ft._expand_tilde("~/" + ("../" * 8) + "etc/passwd"))
+            not_root = os.path.normpath(ft._expand_tilde("~//etc/passwd"))
+        assert bare == home
+        assert named == "~nosuchuser123/file.txt"
+        assert traversed == "/etc/passwd"
+        assert not_root == os.path.join(home, "etc/passwd")
+
 
 # ---------------------------------------------------------------------------
 # Integration: _resolve_path_for_task uses profile home

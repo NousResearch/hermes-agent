@@ -911,6 +911,26 @@ describe('GatewaySettings', () => {
     })
   })
 
+  it('clears the previous host’s hidden profile pin and port when saving another SSH host', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localConnection,
+      mode: 'ssh',
+      sshHost: 'first-box',
+      sshPort: 2222,
+      sshRemoteProfile: 'research'
+    })
+
+    render(<GatewaySettings />)
+    fireEvent.change(await screen.findByDisplayValue('first-box'), { target: { value: 'second-box' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save for next restart' }))
+
+    await waitFor(() =>
+      expect(saveConnectionConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'ssh', sshHost: 'second-box', sshPort: null, sshRemoteProfile: '' })
+      )
+    )
+  })
+
   it('shows the remote cause for an unclassified SSH test failure, not the generic copy', async () => {
     getConnectionConfig.mockResolvedValue({
       ...localConnection,

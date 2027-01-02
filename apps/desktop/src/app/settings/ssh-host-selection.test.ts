@@ -8,7 +8,8 @@ const state = {
   sshUser: 'operator',
   sshPort: 2222,
   sshKeyPath: '/keys/linux',
-  sshRemoteHermesPath: '/opt/hermes'
+  sshRemoteHermesPath: '/opt/hermes',
+  sshRemoteProfile: 'research'
 }
 
 describe('selectSshHost', () => {
@@ -19,7 +20,8 @@ describe('selectSshHost', () => {
       sshUser: '',
       sshPort: null,
       sshKeyPath: '',
-      sshRemoteHermesPath: ''
+      sshRemoteHermesPath: '',
+      sshRemoteProfile: ''
     })
   })
 

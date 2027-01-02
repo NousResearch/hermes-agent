@@ -134,12 +134,18 @@ class _CDPServer:
 
 @pytest.fixture
 def cdp_server(monkeypatch):
-    """Start a CDP mock and route tool resolution to it."""
+    """Start a CDP mock and route tool resolution to it.
+
+    The SSRF floor is off by default here: these tests exercise the CDP payload/redaction path, not
+    the private-network guard. Tests that cover the guard opt in by patching
+    ``eval_ssrf_guard_active`` to True (the guard reads it at call time).
+    """
     server = _CDPServer()
     ws_url = server.start()
     monkeypatch.setattr(
         browser_cdp_tool, "_resolve_cdp_endpoint", lambda: ws_url
     )
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: False)
     try:
         yield server
     finally:
@@ -837,7 +843,11 @@ def test_tab_management_stays_usable_while_a_tab_is_private(monkeypatch, cdp_ser
     if allowed:
         assert result["success"] is True and len(sent) == 1
     else:
-        assert "private or internal address" in result["error"] and sent == []
+        # The refusal names the floor that fired: the private-address floor for a private target,
+        # the cloud-metadata floor for PRIVATE_URL (the metadata endpoint, checked first).
+        assert sent == []
+        assert ("private or internal address" in result["error"]
+                or "cloud metadata endpoint" in result["error"])
 
 
 def test_private_guard_inactive_does_not_probe(monkeypatch, cdp_server):

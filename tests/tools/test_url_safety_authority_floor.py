@@ -67,7 +67,23 @@ IDNA_DOT_METADATA = [
 
 class TestFloorAcceptsTemplatedUrlLiterals:
     @pytest.mark.parametrize("code", TEMPLATED_CODE)
-    def test_local_browser_runs_templated_dev_server_urls(self, local_browser, code):
+    def test_local_browser_refuses_templated_dev_server_urls(self, local_browser, code):
+        """A local browser backend is not a bypass for the private-address floor either.
+
+        The floor lifts only when the owner opts in with ``browser.allow_private_urls: true``.
+        """
+        verdict = browser_use_cli._code_url_verdict(code)
+
+        assert verdict.blocked is not None
+
+    @pytest.mark.parametrize("code", TEMPLATED_CODE)
+    def test_local_browser_runs_templated_dev_server_urls_when_opted_in(self, monkeypatch, code):
+        """With the owner opt-in the floor lifts and a dev-server URL runs as before."""
+        monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: True)
+        monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: True)
+        monkeypatch.setattr(browser_url_policy, "hybrid_routes_locally", lambda url: False)
+        monkeypatch.setattr(browser_url_policy, "check_website_access", lambda url: None)
+
         assert browser_use_cli._code_url_verdict(code).blocked is None
 
     @pytest.mark.parametrize("url", [

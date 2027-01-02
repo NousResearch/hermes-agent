@@ -120,10 +120,14 @@ def _url_policy_error(url: str, *, auto_local: bool = False) -> Optional[dict]:
     Credential-NAMED query params (``?token=``, ``?signature=``) are deliberately not a floor: magic links,
     OAuth callbacks and signed CDN assets are how the agent signs in, and a cloud browser already sees every
     cookie of the session. Hermes' own secrets in a URL are caught by ``_secret_url_error``."""
-    from browser.session_cloud import allow_private_urls, is_local_backend
+    from browser.session_cloud import allow_private_urls
     if is_always_blocked_url(url):  # unconditional: IMDS via any browser exfiltrates host credentials (#16234)
         return _err("Blocked: URL targets a cloud metadata endpoint")
-    if not is_local_backend() and not auto_local and not allow_private_urls() and not is_safe_url(url):
+    # The private-address floor applies to every backend. A local browser backend must not become the
+    # bypass for loopback / RFC1918 / VPC / Docker / CGNAT targets; the floor lifts only when the owner
+    # explicitly opts in with browser.allow_private_urls: true (auto_local relaxes it for the hybrid
+    # local sidecar, which is the caller's own address space).
+    if not auto_local and not allow_private_urls() and not is_safe_url(url):
         return _err("Blocked: URL targets a private or internal address")
     blocked = check_website_access(url)
     if blocked:
@@ -143,11 +147,13 @@ def evaluate_url_safety(url: str, *, auto_local: bool = False) -> Optional[dict]
 
 
 def eval_ssrf_guard_active() -> bool:
-    """True when page-driven private-network access must be guarded: a non-local backend (cloud browser,
-    off-host CDP, or a containerized terminal whose host browser reaches networks it can't) without
-    ``browser.allow_private_urls``."""
-    from browser.session_cloud import allow_private_urls, is_local_backend
-    return not is_local_backend() and not allow_private_urls()
+    """True when page-driven private-network access must be guarded: every backend (cloud browser,
+    off-host CDP, a containerized terminal whose host browser reaches networks it can't, or a local
+    Chromium) without ``browser.allow_private_urls``. A local backend is not a bypass for the floor:
+    it would otherwise be a way to reach loopback / RFC1918 / VPC / Docker / CGNAT targets that the
+    same policy blocks for every other backend."""
+    from browser.session_cloud import allow_private_urls
+    return not allow_private_urls()
 
 
 def url_blocked(url: str) -> bool:

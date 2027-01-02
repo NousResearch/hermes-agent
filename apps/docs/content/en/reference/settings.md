@@ -404,6 +404,8 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `computer_use.allow_unsigned_driver` | `false` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.autostart` | `false` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.ax_max_elements` | `200` |  |  | [Advanced settings](./advanced-settings.md) |
+| `computer_use.block_sensitive_apps` | `true` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
+| `computer_use.blocked_apps` | empty |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.capability_manifest` | empty |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.capture_after_mode` | `"som"` |  |  | [Advanced settings](./advanced-settings.md) |
 | `computer_use.cua_telemetry` | `false` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
@@ -411,6 +413,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `computer_use.native_wayland` | `false` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.no_overlay` | unset |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.permission_mode` | `"standard"` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
+| `computer_use.unblocked_apps` | empty |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 
 ## context [#context]
 

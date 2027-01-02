@@ -999,6 +999,9 @@ class MCPServerTask:
             )
             return await self._park_initial_failure(exc, _RATE_LIMITED_PARK, budget)
         budget.initial_retries += 1
+        # Cap the first-connect wait so a slow warmup still fits the discovery
+        # deadline. An unreachable server parks after that window; it is not lost.
+        budget.backoff = min(budget.backoff, _models._INITIAL_CONNECT_BACKOFF_CAP)
         if budget.initial_retries > _models._MAX_INITIAL_CONNECT_RETRIES:
             if self._single_instance and not self._is_http():
                 logger.warning(

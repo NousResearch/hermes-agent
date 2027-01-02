@@ -39,7 +39,7 @@ _log = logging.getLogger("hermes_cli.web_server")
 def _memory_provider_options() -> list[str]:
     """Discovered memory providers for the ``memory.provider`` select.
 
-    Directory-scan only (no provider imports), so safe at module import time. ``""``
+    Directory-scan only (no provider imports), so cheap enough per request. ``""``
     (built-in only) is always first; a discovery failure leaves only that.
     The literal ``builtin`` alias is deliberately NOT offered — built-in memory is not a
     provider plugin; ``_normalize_memory_provider_name`` maps legacy aliases back to ``""``.
@@ -75,7 +75,9 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "IANA timezone (e.g. America/New_York). Blank uses the system timezone.",
         *_timezone_options(), searchable=True, clearable=True,
     ),
-    "memory.provider": _select("Memory provider plugin", *_memory_provider_options()),
+    # Built-in memory only: signed-out callers read this schema as is, and installed providers are the
+    # owner's data. ``_schema_with_dynamic_provider_options`` adds them per request.
+    "memory.provider": _select("Memory provider plugin", ""),
     "model": {
         "type": "string",
         "description": "Default model (e.g. anthropic/claude-sonnet-4.6)",
@@ -473,7 +475,8 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
     try:
         cfg = load_config()
     except Exception:  # pragma: no cover - schema must survive config errors
-        return CONFIG_SCHEMA
+        return {**CONFIG_SCHEMA, "memory.provider": {
+            **CONFIG_SCHEMA["memory.provider"], "options": _memory_provider_options()}}
 
     try:
         from hermes_cli.plugins import discover_plugins

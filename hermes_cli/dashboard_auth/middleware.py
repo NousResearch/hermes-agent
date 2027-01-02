@@ -70,6 +70,17 @@ def _path_is_public(path: str) -> bool:
         path.startswith(p) if p.endswith("/") else path == p for p in _GATE_PUBLIC_PREFIXES)
 
 
+# Public paths that show a signed-in caller more. With a login on the request the gate judges them like
+# any other path: an expired login is refreshed, or gets the 401 its client signs in again on, instead
+# of a signed-out 200 the client would keep.
+_GATED_FOR_A_LOGIN: frozenset[str] = frozenset({"/api/config/schema"})
+
+
+def _presents_login(request: Request) -> bool:
+    return bool(_extract_bearer(request)
+                or any(read_session_cookies(request, webapp_sign_in.cookie_gateway(request))))
+
+
 def _safe_next_target(request: Request) -> str:
     """URL-encoded ``next`` value for the login redirect, or ``""``. Only same-origin paths outside
     the auth flow and ``/api`` are kept (query preserved); dropped deep links fall back to the
@@ -381,7 +392,8 @@ async def gated_auth_middleware(
     own_origin = _own_origin_writes(request)
     other_page = not own_origin and _browser_says_other_page(request)
     cookie_logout = (own_origin or other_page) and request.url.path == "/auth/logout"
-    if _path_is_public(request.url.path) and not cookie_logout:
+    if (_path_is_public(request.url.path) and not cookie_logout
+            and not (request.url.path in _GATED_FOR_A_LOGIN and _presents_login(request))):
         return await call_next(request)
     # RFC 8252 native-app bearer path: the same provider-minted access token the cookie flow
     # stores, verified with the same provider stack, no cookie read or set. A presented-but-

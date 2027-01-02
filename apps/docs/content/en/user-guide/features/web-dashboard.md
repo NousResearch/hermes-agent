@@ -866,7 +866,7 @@ Returns the default configuration values.
 
 ### GET /api/config/schema
 
-Returns a schema describing every config field — type, description, category, and select options where applicable. The frontend uses this to render the correct input widget for each field.
+Returns a schema describing every config field — type, description, category, and select options where applicable. The frontend uses this to render the correct input widget for each field. A caller that is not signed in gets the built-in select options only, without the providers your `config.yaml` or plugins add. Behind the sign-in gate, a request that carries an expired login is refreshed, or gets a 401, like any other API route.
 
 ### PUT /api/config
 

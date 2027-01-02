@@ -17,13 +17,14 @@ from hermes_cli.web_routers._common import (
     redacted_credential_preview, scoped_to_thread,
 )
 from hermes_cli.web_routers.save_gate import SAVE_GATE
+from hermes_cli.web_routers.status import _status_caller_verified
 from agent.secret_scope import refresh_installed_secret_scope
 from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.config_version_stamp import settle_form_stt, shown_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
-    _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
+    CONFIG_SCHEMA, _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
     _validated_main_model_selection,
 )
 from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
@@ -133,7 +134,12 @@ async def get_defaults():
 
 
 @config_router.get("/api/config/schema")
-async def get_schema(profile: Optional[str] = None):
+async def get_schema(profile: Optional[str] = None,
+                     request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    # The route is public (``PUBLIC_API_PATHS``), but the merge below names what config.yaml and the
+    # plugin folders hold: a signed-out caller gets the built-in schema, whichever profile it asks for.
+    if not await _status_caller_verified(request):
+        return {"fields": CONFIG_SCHEMA, "category_order": _CATEGORY_ORDER}
     # Discovery-driven provider options (voice command providers + memory
     # provider plugins) are merged per-request so providers added after server
     # start still show up, scoped to the requested profile's config. That merge

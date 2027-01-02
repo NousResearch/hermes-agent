@@ -15,6 +15,9 @@ without any external IDP.  Exercises:
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -197,6 +200,83 @@ def test_plugin_assets_pass_gate_while_api_stays_gated(gated_app):
     assert r2.status_code == 401, (
         "/api/auth/me should still be gated"
     )
+
+
+@pytest.mark.parametrize("gated", [True, False], ids=["sign-in-gate", "session-token"])
+def test_config_schema_names_the_owners_providers_to_verified_callers_only(gated_app, monkeypatch, gated):
+    """``/api/config/schema`` stays public, but provider names from config.yaml are the owner's data:
+    a signed-out caller reads the built-in options, and its ``?profile=`` cannot probe which exist."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(
+        "tts:\n  providers:\n    mycompany-voice: {type: command, command: 'true'}\n", encoding="utf-8")
+    monkeypatch.setattr(web_server.app.state, "auth_required", gated)
+
+    def voices(url="/api/config/schema"):
+        response = gated_app.get(url)
+        assert response.status_code == 200, response.text
+        return response.json()["fields"]["tts.provider"]["options"]
+
+    anonymous = voices()
+    assert "edge" in anonymous and "mycompany-voice" not in anonymous
+    assert voices("/api/config/schema?profile=no-such-profile") == anonymous
+    if gated:
+        _complete_stub_login(gated_app)
+    else:
+        gated_app.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    assert "mycompany-voice" in voices()
+
+
+def _schema_voices(response):
+    assert response.status_code == 200, response.text
+    return response.json()["fields"]["tts.provider"]["options"]
+
+
+def test_config_schema_refreshes_an_expired_login_instead_of_answering_signed_out(gated_app):
+    """A client keeps the schema it got, so an expired login must not read as signed out here: its
+    cookies are refreshed, and one that cannot be refreshed gets the gate's 401."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(
+        "tts:\n  providers:\n    mycompany-voice: {type: command, command: 'true'}\n", encoding="utf-8")
+
+    _complete_stub_login(gated_app)
+    for cookie in list(gated_app.cookies.jar):  # the browser drops the access cookie when it expires
+        if SESSION_AT_COOKIE in cookie.name:
+            gated_app.cookies.jar.clear(cookie.domain, cookie.path, cookie.name)
+    refreshed = gated_app.get("/api/config/schema")
+    assert "mycompany-voice" in _schema_voices(refreshed)
+    assert any(SESSION_AT_COOKIE in value for value in refreshed.headers.get_list("set-cookie"))
+
+    gated_app.cookies.clear()
+    bearer = gated_app.get("/api/config/schema", headers={"Authorization": "Bearer expired"})
+    assert (bearer.status_code, bearer.json()["reason"]) == (401, "invalid_or_expired_session")
+    dead = gated_app.get("/api/config/schema", headers={"Cookie": f"__Host-{SESSION_AT_COOKIE}=expired"})
+    assert (dead.status_code, dead.json()["reason"]) == (401, "invalid_or_expired_session")
+    assert any(SESSION_AT_COOKIE in value and "Max-Age=0" in value for value in dead.headers.get_list("set-cookie"))
+
+
+def test_config_schema_hides_memory_plugins_installed_before_start_from_signed_out_callers():
+    """The built-in schema is built on import, so a memory plugin already on disk when the server
+    starts must not be frozen into it. Needs a fresh process: this one has imported it already."""
+    from hermes_constants import get_hermes_home
+    plugin = get_hermes_home() / "plugins" / "mycompany-memory"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text('"""register_memory_provider"""\n', encoding="utf-8")
+    script = """
+import json
+from fastapi.testclient import TestClient
+from hermes_cli import web_server
+client = TestClient(web_server.app, base_url="http://127.0.0.1")
+def options(headers):
+    response = client.get("/api/config/schema", headers=headers)
+    return response.json()["fields"]["memory.provider"]["options"]
+print(json.dumps([options({}), options({web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})]))
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8",
+                            env={**os.environ, "HERMES_HOME": str(get_hermes_home())}, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    signed_out, signed_in = json.loads(result.stdout.splitlines()[-1])
+    assert signed_out == [""]
+    assert "mycompany-memory" in signed_in
 
 
 # ---------------------------------------------------------------------------

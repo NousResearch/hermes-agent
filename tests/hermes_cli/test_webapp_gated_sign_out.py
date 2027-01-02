@@ -107,6 +107,7 @@ def test_signing_out_ends_every_login_behind_the_gate(gated, sign_out, sign_in):
     assert browser.get("/api/auth/me").status_code == 200
     sign_out()
     _signed_out(browser.get("/api/auth/me"))
+    _signed_out(browser.get("/api/config/schema"))  # public, but a login on it is judged, never refreshed here
     _signed_out(browser.post("/api/webapp/socket-ticket?socket=host-terminal"))
     _signed_out(browser.post("/api/auth/ws-ticket"))
     page = browser.get("/", follow_redirects=False)

@@ -61,6 +61,7 @@ export function ChoiceButton({
   disabled,
   keyShortcuts,
   onClick,
+  onFocus,
   selected
 }: {
   active?: boolean
@@ -69,6 +70,7 @@ export function ChoiceButton({
   disabled?: boolean
   keyShortcuts?: string
   onClick: () => void
+  onFocus?: () => void
   selected?: boolean
 }) {
   // `active` is the keyboard cursor on the live card (arrow-key navigation);
@@ -88,6 +90,7 @@ export function ChoiceButton({
       data-highlighted={active || undefined}
       disabled={disabled}
       onClick={onClick}
+      onFocus={onFocus}
       type="button"
     >
       <KeyBadge char={char} preview={active} selected={Boolean(selected)} />

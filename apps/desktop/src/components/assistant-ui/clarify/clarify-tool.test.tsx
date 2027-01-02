@@ -550,20 +550,20 @@ describe('ClarifyTool keyboard navigation', () => {
     })
   })
 
-  it('picks the highlighted choice with Enter when a choice button is focused but not clicked, then confirms', async () => {
+  it('picks the focused choice with Enter when a choice button is focused but not clicked, then confirms', async () => {
     const { request } = renderLiveClarify()
     const production = screen.getByRole('button', { name: /production/ })
 
-    production.focus()
+    act(() => production.focus())
     expect(production.getAttribute('aria-pressed')).toBe('false')
     expect(document.activeElement).toBe(production)
 
     fireEvent.keyDown(window, { key: 'Enter' })
-    expect(screen.getByRole('button', { name: /staging/ }).getAttribute('aria-pressed')).toBe('true')
+    expect(production.getAttribute('aria-pressed')).toBe('true')
     fireEvent.keyDown(window, { key: 'Enter' })
 
     await waitFor(() => {
-      expect(request).toHaveBeenCalledWith(...lock('staging'))
+      expect(request).toHaveBeenCalledWith(...lock('production'))
     })
   })
 
@@ -622,6 +622,77 @@ describe('ClarifyTool recommended option', () => {
     await waitFor(() => {
       expect(request).toHaveBeenCalledWith(...lock('staging'))
     })
+  })
+})
+
+describe('ClarifyTool Space', () => {
+  const pressed = (name: RegExp) => screen.getByRole('button', { name }).getAttribute('aria-pressed')
+
+  it('picks the highlighted choice without sending it, toggles a multi-select, and opens Other', () => {
+    const { request } = renderLiveClarify()
+
+    fireEvent.keyDown(window, { key: 'ArrowDown' })
+    fireEvent.keyDown(window, { key: ' ' })
+    fireEvent.keyDown(window, { key: ' ' })
+    expect([pressed(/staging/), pressed(/production/)]).toEqual(['false', 'true'])
+
+    fireEvent.keyDown(window, { key: 'ArrowDown' })
+    fireEvent.keyDown(window, { key: ' ' })
+    expect(window.document.activeElement?.tagName).toBe('TEXTAREA')
+    expect(request).not.toHaveBeenCalled()
+
+    cleanup()
+    renderLiveClarify({ multiSelect: true })
+    fireEvent.keyDown(window, { key: ' ' })
+    expect(pressed(/staging/)).toBe('true')
+    // A held key repeats; it must not flip the pick back and forth.
+    fireEvent.keyDown(window, { key: ' ', repeat: true })
+    expect(pressed(/staging/)).toBe('true')
+    fireEvent.keyDown(window, { key: ' ' })
+    expect(pressed(/staging/)).toBe('false')
+  })
+
+  it('never sends an earlier pick when Tab reached another choice, and arrows release its focus', async () => {
+    const { request } = renderLiveClarify()
+    const focus = (name: RegExp) => act(() => screen.getByRole('button', { name }).focus())
+
+    fireEvent.keyDown(window, { key: ' ' })
+    focus(/production/)
+    expect(pressed(/staging/)).toBe('true')
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(request).not.toHaveBeenCalled()
+    expect([pressed(/staging/), pressed(/production/)]).toEqual(['false', 'true'])
+
+    fireEvent.keyDown(window, { key: 'ArrowUp' })
+    expect(window.document.activeElement).toBe(window.document.body)
+    fireEvent.keyDown(window, { key: 'Enter' })
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await waitFor(() => expect(request).toHaveBeenCalled())
+    expect(JSON.stringify(request.mock.calls)).toContain('staging')
+    expect(JSON.stringify(request.mock.calls)).not.toContain('production')
+  })
+
+  it('acts on the choice Tab reached, and leaves Space alone in a text field or beside a draft', () => {
+    renderLiveClarify()
+
+    act(() => screen.getByRole('button', { name: /production/ }).focus())
+    fireEvent.keyDown(window, { key: ' ' })
+    expect(pressed(/production/)).toBe('true')
+
+    cleanup()
+    renderLiveClarify()
+    act(() => screen.getByRole('textbox').focus())
+    expect(fireEvent.keyDown(screen.getByRole('textbox'), { key: ' ' })).toBe(true)
+
+    act(() => screen.getByRole<HTMLElement>('textbox').blur())
+    const composer = window.document.createElement('div')
+    composer.setAttribute('data-slot', 'composer-rich-input')
+    composer.textContent = 'none of these'
+    window.document.body.append(composer)
+
+    fireEvent.keyDown(window, { key: ' ' })
+    composer.remove()
+    expect([pressed(/staging/), pressed(/production/)]).toEqual(['false', 'false'])
   })
 })
 

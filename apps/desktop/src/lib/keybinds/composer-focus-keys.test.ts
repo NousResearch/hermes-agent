@@ -212,7 +212,21 @@ describe('composerFocusKeysAllowed', () => {
     expect(allowed('z', 'type')).toBe(true)
     expect(allowed('4', 'type')).toBe(true)
     expect(allowed('?', 'type')).toBe(true)
-    expect(allowed(' ', 'type')).toBe(true)
+  })
+
+  it('gives a live clarify card Space, except while a message is being written', () => {
+    const card = document.createElement('div')
+    card.setAttribute('data-clarify-choices', '2')
+    const composer = document.createElement('div')
+    composer.setAttribute('data-slot', 'composer-rich-input')
+    document.body.append(card, composer)
+
+    const reachesComposer = () => composerFocusKeysAllowed(keydown({ key: ' ', target: document.body }), 'type')
+
+    expect(reachesComposer()).toBe(false)
+
+    composer.textContent = 'none of these,'
+    expect(reachesComposer()).toBe(true)
   })
 
   it('leaves every key alone for a clarify card in a background tab', () => {

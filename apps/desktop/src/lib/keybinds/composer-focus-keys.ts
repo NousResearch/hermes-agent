@@ -105,6 +105,9 @@ export function isActivateOnEnterTarget(target: EventTarget | null): boolean {
 /**
  * True when a live clarify card binds THIS key, so type-to-focus must yield it.
  *
+ * The card owns Space only while no message is being written: with a draft on
+ * screen, Space continues that draft. The card's own handler asks this too.
+ *
  * The card owns Enter plus the shortcuts it actually renders — `1..N` and
  * `A..` for its N choices. It does NOT own the
  * rest of the alphabet: typing a real message instead of picking an option is a
@@ -125,6 +128,10 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
 
   if (event.key === 'Enter') {
     return true
+  }
+
+  if (event.key === ' ') {
+    return !queryAllVisible<HTMLElement>('[data-slot="composer-rich-input"]').some(el => el.textContent?.trim())
   }
 
   // "Other" is the row past the last choice.

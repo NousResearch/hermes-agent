@@ -1,8 +1,9 @@
 import { type RefObject, useCallback, useEffect, useState } from 'react'
 
+import { clarifyCardOwnsKey } from '@/lib/keybinds/composer-focus-keys'
 import type { ClarifyQuestion } from '@/store/clarify'
 
-import { arrowMove, isForeignKeystroke, shortcutIndex } from './use-clarify-keys-handlers'
+import { arrowMove, focusedChoice, isForeignKeystroke, shortcutIndex } from './use-clarify-keys-handlers'
 
 interface ClarifyKeysOptions {
   columns?: number
@@ -180,7 +181,8 @@ export function useClarifyKeys({
       return
     }
 
-    if (isStaged(active, row)) {
+    // Tab can reach another choice while an earlier pick stands: Enter picks the focused one, never sends the old.
+    if (isStaged(active, row) && focusedChoice(formRef.current)?.ariaPressed !== 'false') {
       advance()
 
       return
@@ -193,7 +195,18 @@ export function useClarifyKeys({
     }
 
     focusOther(questionIndex)
-  }, [active, advance, focusOther, isStaged, pick, questionIndex, row])
+  }, [active, advance, focusOther, formRef, isStaged, pick, questionIndex, row])
+
+  // A choice the highlight left gives up focus, or it would pull the highlight back to itself when
+  // the window regains focus. Only a blur: the composer claims any focus a script moves.
+  useEffect(() => {
+    const focused = focusedChoice(formRef.current)
+    const block = formRef.current?.querySelectorAll<HTMLElement>('[data-clarify-batch-question]')[questionIndex]
+
+    if (focused !== block?.querySelectorAll('button[data-choice]')[row]) {
+      focused?.blur()
+    }
+  }, [formRef, questionIndex, row])
 
   useEffect(() => {
     if (!enabled || !active) {
@@ -238,6 +251,15 @@ export function useClarifyKeys({
         event.preventDefault()
         activate()
       }
+
+      // Space picks (or toggles) the highlighted row and never sends the card.
+      if (event.key === ' ' && clarifyCardOwnsKey(event)) {
+        event.preventDefault()
+
+        if (!event.repeat) {
+          pickByIndex(event, row)
+        }
+      }
     }
 
     window.addEventListener('keydown', onKeyDown)
@@ -255,6 +277,7 @@ export function useClarifyKeys({
     other,
     pick,
     questionIndex,
+    row,
     shortcuts
   ])
 

@@ -15,6 +15,8 @@ interface QuestionBlockProps {
   cursor: null | number
   disabled: boolean
   onActivate: () => void
+  /** Tab reached a choice: the highlight follows, so Space and Enter act on the focused row. */
+  onChoiceFocus: (index: number) => void
   onDraft: (value: string) => void
   /** Focus moved into the question's own answer field (Other, or an open-ended question's). */
   onOtherFocus: () => void
@@ -30,6 +32,7 @@ export function QuestionBlock({
   cursor,
   disabled,
   onActivate,
+  onChoiceFocus,
   onDraft,
   onOtherFocus,
   onOtherSubmit,
@@ -76,6 +79,7 @@ export function QuestionBlock({
               key={`${index}-${choice}`}
               keyShortcuts={cursor === null ? undefined : `${letterFor(index)} ${index + 1}`}
               onClick={() => onPick(index)}
+              onFocus={() => onChoiceFocus(index)}
               selected={staged.choices.includes(choice)}
             />
           ))}

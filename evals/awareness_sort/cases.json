@@ -9,7 +9,8 @@
         "no_training"
       ],
       "expected": "ignore",
-      "why": "Bulk reading nobody acts on.",
+      "why": "Bulk reading nobody acts on; Gmail filed it under promotions, so code drops it.",
+      "dropped_by_code": true,
       "item": {
         "id": "19a0000000000101",
         "threadId": "19a0000000000101",

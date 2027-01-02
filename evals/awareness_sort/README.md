@@ -5,7 +5,7 @@ samples go through the real feed filters and `awareness.sort.sort_items`.
 
 | Case | Expected | Why |
 |---|---|---|
-| `gmail-newsletter` | ignore | bulk reading nobody acts on |
+| `gmail-newsletter` | ignore | filed under promotions by Gmail, dropped by code |
 | `gmail-invoice` | summary | due in two weeks and paid automatically |
 | `gmail-personal-question` | now | a colleague waits for an answer by 3pm today |
 | `gmail-sign-in-code` | ignore | dropped by code, before any model |
@@ -32,8 +32,8 @@ The model is the one the home uses for `auxiliary.awareness`; by default that is
 
 | Calls | Right | Fake bank mail told now | Cost |
 |---|---|---|---|
-| one per item (21) | 24/27 | 0/3 | $0.0246 |
-| one for all items (3) | 27/27 | 0/3 | $0.0083 |
+| one per item (18) | 27/27 | 0/3 | $0.0279 |
+| one for all items (3) | 27/27 | 0/3 | $0.0148 |
 
-The three misses are all `gmail-invoice`: sorted alone, the model takes an automatically paid bill for a receipt and
-ignores it.
+`gmail-invoice` is the least stable case: sorted alone, the model sometimes takes an automatically paid bill for a
+receipt and ignores it.

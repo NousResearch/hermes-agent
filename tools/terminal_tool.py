@@ -876,10 +876,10 @@ def _ensure_terminal_env_bridged() -> None:
     in-process agents, desktop cron ticker, ACP) would otherwise fall back to the
     local backend even when config selects docker — running on the host the user
     meant to sandbox. Explicit keys in the ``terminal`` section override matching
-    env values (possibly stale from ``hermes setup``); env values for omitted keys
-    are preserved. Without a terminal section an existing TERMINAL_ENV is kept and
-    defaults are backfilled only when none is set. A per-turn terminal scope
-    suppresses the bridge entirely: writing scope values into the process-global
+    env values (possibly stale from ``hermes setup``); env values for omitted keys are preserved. The section
+    includes the managed scope's keys, and is the last good one while config.yaml cannot be parsed. Without a
+    terminal section an existing TERMINAL_ENV is kept and defaults are backfilled only when none is set. A per-turn
+    terminal scope suppresses the bridge entirely: writing scope values into the process-global
     env would re-create the first-writer-wins cross-profile leak the scope fixes.
 
     Ambient ``os.environ`` is the *launch* profile's authority only. Under a
@@ -907,10 +907,10 @@ def _ensure_terminal_env_bridged() -> None:
     _terminal_config_bridge_attempted = True
     # Never let a config problem take the terminal tool down.
     with _quiet("terminal config → env fallback bridge failed"):
-        from hermes_cli.config import apply_terminal_config_to_env, read_raw_config
+        from hermes_cli.config import apply_terminal_config_to_env  # health: allow PLC0415 -- a failing config import must not break the tool
+        from hermes_cli.config_effective import load_user_config_effective  # health: allow PLC0415 -- a failing config import must not break the tool
 
-        raw_config = read_raw_config()
-        if isinstance(raw_config.get("terminal"), dict):
+        if isinstance(load_user_config_effective(backup=False).get("terminal"), dict):
             apply_terminal_config_to_env(env=None, override=True)
         elif "TERMINAL_ENV" not in os.environ:
             apply_terminal_config_to_env(env=None, override=False)

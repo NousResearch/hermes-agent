@@ -125,14 +125,15 @@ describe('lastErrorSummary', () => {
 })
 
 describe('cronEditorUpdates', () => {
+  const opened = { deliver: 'local', model: 'old', name: 'Old', prompt: '', provider: 'p', schedule: '0 8 * * *' }
+
   it('omits prompt when saving a script-only job with an empty prompt', () => {
     expect(
       cronEditorUpdates(
         { deliver: 'local', model: '', name: 'Weekly', prompt: '', provider: '', schedule: '0 9 * * 1' },
-        { scriptOnlyJob: true }
+        { opened, scriptOnlyJob: true }
       )
     ).toEqual({
-      deliver: 'local',
       name: 'Weekly',
       schedule: '0 9 * * 1'
     })
@@ -142,7 +143,7 @@ describe('cronEditorUpdates', () => {
     expect(
       cronEditorUpdates(
         { deliver: 'email', model: '', name: 'Weekly', prompt: 'note', provider: '', schedule: '0 9 * * 1' },
-        { scriptOnlyJob: true }
+        { opened, scriptOnlyJob: true }
       ).prompt
     ).toBe('note')
   })
@@ -157,7 +158,7 @@ describe('cronEditorUpdates', () => {
         provider: 'anthropic',
         schedule: '0 9 * * *'
       },
-      { scriptOnlyJob: false }
+      { opened, scriptOnlyJob: false }
     )
 
     expect(updates.model).toBe('claude-sonnet-4')
@@ -167,17 +168,24 @@ describe('cronEditorUpdates', () => {
   it('clears a previous pin when the override is reset to default', () => {
     const updates = cronEditorUpdates(
       { deliver: 'local', model: '', name: 'Daily', prompt: 'go', provider: '', schedule: '0 9 * * *' },
-      { scriptOnlyJob: false }
+      { opened, scriptOnlyJob: false }
     )
 
     expect(updates.model).toBe(null)
     expect(updates.provider).toBe(null)
   })
 
+  it('sends nothing for an unchanged form, and an instruction the user cleared', () => {
+    const script = { ...opened, prompt: 'note' }
+
+    expect(cronEditorUpdates({ ...opened }, { opened, scriptOnlyJob: false })).toEqual({})
+    expect(cronEditorUpdates({ ...script, prompt: '' }, { opened: script, scriptOnlyJob: true })).toEqual({ prompt: '' })
+  })
+
   it('never touches model fields on script-only jobs', () => {
     const updates = cronEditorUpdates(
       { deliver: 'local', model: 'x', name: 'Weekly', prompt: '', provider: 'y', schedule: '0 9 * * 1' },
-      { scriptOnlyJob: true }
+      { opened, scriptOnlyJob: true }
     )
 
     expect('model' in updates).toBe(false)

@@ -168,6 +168,20 @@ function jobProvider(job: CronJob): string {
   return asText(job.provider).trim()
 }
 
+/** What the edit form opens with: a save sends only what differs from it. */
+function openedValues(job: CronJob): EditorValues {
+  const model = jobModel(job)
+
+  return {
+    deliver: jobDeliver(job),
+    model,
+    name: jobName(job),
+    prompt: jobPrompt(job),
+    provider: model && jobProvider(job),
+    schedule: jobScheduleExpr(job)
+  }
+}
+
 function cronParts(expr: string): null | string[] {
   const parts = expr.trim().replace(/\s+/g, ' ').split(' ')
 
@@ -634,14 +648,17 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
 
       notify({ kind: 'success', title: c.created, message: truncate(jobTitle(created), 60) })
     } else if (editor.mode === 'edit') {
-      const scriptOnlyJob = jobIsScriptOnly(editor.job)
+      const updates = cronEditorUpdates(values, {
+        opened: openedValues(editor.job),
+        scriptOnlyJob: jobIsScriptOnly(editor.job)
+      })
 
       const {
         value: updated,
         refreshError,
         stale
       } = await mutateAndRefreshCronJobs(profile, () =>
-        updateCronJob(editor.job.id, cronEditorUpdates(values, { scriptOnlyJob }), {
+        updateCronJob(editor.job.id, updates, {
           listed: true,
           profile: editor.job.profile
         })

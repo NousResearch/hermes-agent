@@ -1,6 +1,7 @@
 import type { AutomationBlueprint, CronJob, CronJobCreatePayload, CronJobUpdates } from '@/hermes'
 
 import {
+  type CronEditorSaveValues,
   cronEditorUpdates,
   cronModelChoiceValue,
   jobIsScriptOnly,
@@ -12,9 +13,8 @@ import { remembersLastRun, runLimit, withRememberLastRun } from './routine-model
 import { composeSchedule, pickForSchedule, type SchedulePick } from './routine-schedule'
 
 // The routine sheet's form state and its translation to the existing create/update payloads. Edits
-// go through the same `cronEditorUpdates` the classic editor uses, so a field the user did not touch
-// is never rewritten; the redesign's extra fields (run limit, remember last run) are sent only when
-// they changed.
+// go through the same `cronEditorUpdates` the classic editor uses, and every field is sent only when
+// the user changed it, so a save never rewrites what the agent or the CLI changed meanwhile.
 
 /** Radix selects reject '', so "follow the default model" rides this sentinel (as in the classic editor). */
 export const MODEL_DEFAULT = '__default__'
@@ -126,35 +126,31 @@ export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
   }
 }
 
-export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates {
-  const before = draftFromJob(job)
-  const schedule = draft.pick ? composeSchedule(draft.pick) : ''
-  const stored = before.pick ? composeSchedule(before.pick) : ''
+function editorValues(draft: RoutineDraft): CronEditorSaveValues {
+  return {
+    ...modelFields(draft),
+    deliver: draft.deliver || 'local',
+    name: draft.name,
+    prompt: draft.prompt,
+    schedule: draft.pick ? composeSchedule(draft.pick) : ''
+  }
+}
+
+/** What a save changes: `draft` against `opened`, the draft as the sheet opened. Never against `job`,
+ *  which follows the list while the sheet is open: an untouched field would then look edited. */
+export function updatePayload(draft: RoutineDraft, opened: RoutineDraft, job: CronJob): CronJobUpdates {
+  const catchUp = draft.catchUp === opened.catchUp ? undefined : catchUpValue(draft.catchUp)
 
   const updates = cronEditorUpdates(
-    {
-      ...modelFields(draft),
-      catchUp: draft.catchUp === before.catchUp ? undefined : catchUpValue(draft.catchUp),
-      deliver: draft.deliver || 'local',
-      name: draft.name.trim(),
-      prompt: draft.prompt,
-      // An untouched schedule is sent back as stored, so a natural phrase is never re-parsed. A
-      // one-shot keeps its instant verbatim: recomposing YYYY-MM-DDTHH:MM would drop seconds/offset.
-      schedule:
-        schedule === stored
-          ? job.schedule?.kind === 'once'
-            ? (job.schedule.run_at ?? schedule)
-            : (job.schedule?.expr ?? schedule)
-          : schedule
-    },
-    { scriptOnlyJob: jobIsScriptOnly(job) }
+    { ...editorValues(draft), catchUp },
+    { opened: editorValues(opened), scriptOnlyJob: jobIsScriptOnly(job) }
   )
 
-  if (draft.runLimit !== before.runLimit) {
+  if (draft.runLimit !== opened.runLimit) {
     updates.repeat = limitValue(draft.runLimit)
   }
 
-  if (draft.remember !== before.remember) {
+  if (draft.remember !== opened.remember) {
     updates.context_from = withRememberLastRun(job.context_from, draft.remember)
   }
 

@@ -934,8 +934,25 @@ describe('editing a routine', () => {
     fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Flights' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
 
-    expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, expect.objectContaining({ name: 'Flights' }), listedBy('ops'))
+    expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, { name: 'Flights' }, listedBy('ops'))
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
+  })
+
+  it('keeps what the agent changed while the sheet was open: a rename sends only the name', async () => {
+    api.updateCronJob.mockResolvedValue(failing)
+    selectRoutine(refOf({ id: failing.id, profile: 'ops' }))
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+    const edit = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
+
+    // The list refreshes under the open sheet with the agent's new instruction, time and model.
+    const changed = { model: 'm', prompt: 'New words', provider: 'p', schedule: { expr: '0 18 * * *', kind: 'cron' } }
+    act(() => setCronJobs([brief, { ...failing, ...changed }, paused]))
+
+    fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Flights' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
+
+    expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, { name: 'Flights' }, listedBy('ops'))
   })
 })
 
@@ -1040,11 +1057,7 @@ describe('sending a routine to the Inbox', () => {
     fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Digest' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
 
-    expect(api.updateCronJob).toHaveBeenCalledWith(
-      brief.id,
-      expect.objectContaining({ deliver: 'inbox,telegram', name: 'Digest' }),
-      listedBy('default')
-    )
+    expect(api.updateCronJob).toHaveBeenCalledWith(brief.id, { name: 'Digest' }, listedBy('default'))
   })
 
   it('does not offer the Inbox to a script-only routine', async () => {

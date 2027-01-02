@@ -213,6 +213,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const developer = useStore($interfaceMode) === 'advanced'
   const agentChoice = useHasAgentChoice()
   const [draft, setDraft] = useState(() => initialDraft(sheet, job, activeProfile))
+  const [opened] = useState(draft)
   const [start, setStart] = useState<null | StartFrom>(null)
   const [template, setTemplate] = useState<AutomationBlueprint | null>(null)
   const [error, setError] = useState<DraftError | null>(null)
@@ -245,7 +246,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   async function save(attempt: null | PausedAttempt) {
     return source.mutate(job?.connection_id, async isCurrent => {
       if (job) {
-        return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
+        return updateCronJob(job.id, updatePayload(draft, opened, job), source.scopeFor(job))
       }
 
       const scope = source.createScope(draft.profile)

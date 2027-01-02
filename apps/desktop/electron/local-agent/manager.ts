@@ -106,7 +106,7 @@ export class LocalAgent {
   private sourceLost = false
   /** The borrowed build that cannot read the saved data, with nothing to replace it. */
   private rejected: null | string = null
-  /** Builds found usable in this launch: every backend start asks for the payload. */
+  /** Builds found usable since the borrowed one was chosen: every backend start asks for the payload. */
   private readonly usable = new Map<string, Promise<boolean>>()
 
   constructor(private readonly host: LocalAgentHost) {
@@ -130,6 +130,11 @@ export class LocalAgent {
 
   private save(record: AgentRecord | null): void {
     writeRecord(this.host.root, record)
+
+    if (record?.borrowed !== this.record?.borrowed) {
+      this.usable.clear()
+    }
+
     this.record = record
     this.host.apply(record)
   }
@@ -225,7 +230,11 @@ export class LocalAgent {
       this.host.log(`[local-agent] ${dir}: ${detail}`)
 
       // Older installs have no such check.
-      return code !== 'incompatible'
+      if (code === 'incompatible') {
+        this.usable.delete(dir)
+
+        return false
+      }
     }
 
     return true
@@ -237,7 +246,6 @@ export class LocalAgent {
     if (!known) {
       known = this.canRead(dir, payload)
       this.usable.set(dir, known)
-      void known.then(ok => ok || this.usable.delete(dir))
     }
 
     return known

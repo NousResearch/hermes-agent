@@ -619,4 +619,24 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect((await agent.payload())!.root).toBe(path.join(kept, 'agent-payload'))
     expect(checkCompatible).toHaveBeenCalledOnce()
   })
+
+  test('a build refused after disconnecting is not reused from memory', async () => {
+    const builds = [payload(path.join(tmp, 'a'), OLD), payload(path.join(tmp, 'b'), OLD)]
+    let refused = ''
+    const run = launch(OLD, {
+      findExisting: async (skip = []) => builds.find(dir => !skip.includes(dir)) ?? null,
+      checkCompatible: async found => {
+        if (found.root === refused) {
+          throw new LocalAgentFailure('incompatible', 'newer')
+        }
+      }
+    })
+    await run.install()
+    await run.agent.payload()
+    refused = path.join(builds[0], 'agent-payload')
+    await run.agent.act('remove')
+    await run.install()
+    expect(run.seen.record?.borrowed).toBe(builds[1])
+    expect((await run.agent.payload())!.root).toBe(path.join(builds[1], 'agent-payload'))
+  })
 })

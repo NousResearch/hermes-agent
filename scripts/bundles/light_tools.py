@@ -87,7 +87,7 @@ def carry_libcurl(git: Path, target: str, programs: Path) -> Moves:
     lib = git / "libexec/curl/lib"
     lib.mkdir(parents=True)
     shutil.copyfile(curl, lib / _LIBCURL)
-    for line in subprocess.check_output(["ldd", str(curl)], text=True, encoding="utf-8").splitlines():
+    for line in subprocess.check_output(["ldd", str(curl)], text=True, encoding="utf-8", timeout=60).splitlines():
         name, _, path = line.strip().partition(" => ")
         if path.startswith("/") and not name.startswith(_GLIBC):
             shutil.copyfile(path.split(" (")[0], lib / name)

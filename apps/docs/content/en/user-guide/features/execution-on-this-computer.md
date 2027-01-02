@@ -90,7 +90,7 @@ computer-use driver come with the app too.
 
 The app puts these tools in its own data folder the first time you allow an agent, so the first command takes
 longer. Full Desktop does that only when your computer lacks at least one of them, and then sets up the whole set
-(about 400 MB); its local agent does not use them. **Hermes Light**, which has no agent of its own, always sets
+(over 400 MB); its local agent does not use them. **Hermes Light**, which has no agent of its own, always sets
 them up, with the computer-use driver. A Desktop app installed from source offers the copies Hermes has already
 installed for itself.
 

@@ -27,7 +27,7 @@ def _staged(tmp_path: Path) -> Path:
 def test_stages_git_without_the_programs_it_does_not_need(tmp_path):
     entry = _staged(tmp_path)
     assert {path.name for path in (entry / "libexec/git-core").iterdir()} == {"git", "git-submodule"}
-    assert "v2.56.1" in (entry / "NOTICE").read_text(encoding="utf-8")
+    assert "v2.56.1" in (entry / "NOTICE").read_text(encoding="utf-8-sig")
 
 
 @pytest.mark.platforms("posix")
@@ -49,8 +49,7 @@ def test_moved_git_makes_repositories_and_the_users_template_setting_wins(tmp_pa
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_GLOBAL": str(config)}
 
     def git(*args: str) -> str:
-        return subprocess.run([link, *args], env=env, cwd=tmp_path, capture_output=True, text=True,
-                              encoding="utf-8", check=True).stdout.strip()
+        return subprocess.check_output([link, *args], env=env, cwd=tmp_path, text=True, encoding="utf-8").strip()
 
     assert Path(git("--exec-path")).resolve() == entry / "libexec/git-core"
     git("init", "-q", "first repo")

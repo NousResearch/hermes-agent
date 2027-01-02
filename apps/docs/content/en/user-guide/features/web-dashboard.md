@@ -1010,7 +1010,7 @@ same auth gate as the rest of `/api/`.
 | `DELETE /api/credentials/pool/{provider}/{index}` | Remove a key (1-based index) |
 | `GET /api/memory` | Active provider + installed providers + built-in file sizes. A provider that is not turned on has `not_loaded: true`: its readiness was not looked up |
 | `PUT /api/memory/provider` | Select a provider (empty = built-in only) |
-| `POST /api/memory/reset` | Reset built-in memory. Body: `{target: all\|memory\|user}` |
+| `POST /api/memory/reset` | Reset built-in memory and ask the profile's sessions to rebuild their stored system prompt on the next turn. Body: `{target: all\|memory\|user}` |
 | `POST /api/gateway/start` · `/stop` · `/restart` | Gateway lifecycle (backgrounded) |
 | `POST /api/ops/doctor` · `/security-audit` · `/backup` · `/import` | Diagnostics & maintenance (backgrounded; tail via `/api/actions/{name}/status`) |
 | `GET /api/ops/hooks` | Configured shell hooks + allowlist status |

@@ -35,7 +35,7 @@ _ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
 _OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
                                    'queue', 'steer', 'resume', 'voice', 'rollback', 'bg', 'btw',
                                    'discard', 'save', 'agents'})
-_CONTROL_COMMANDS = frozenset({'title'})
+_CONTROL_COMMANDS = frozenset({'title', 'swarm'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
 # cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have

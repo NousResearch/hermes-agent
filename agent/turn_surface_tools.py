@@ -36,6 +36,8 @@ class TurnSurfaceToolsMixin:
     _hud_turn_pending: bool = False  # the NEXT turn was submitted from the HUD
     _hud_turn: bool = False  # the current turn was
     _turn_surface_tools: tuple[dict[str, Any], ...] = ()  # definitions this turn's requests add
+    _swarm_turn_snapshot: Any = None  # frozen SwarmTurnSnapshot for the current turn
+    _swarm_pending_turn_kind: str = "user"  # turn kind for the next bind_turn_swarm_state call
 
 
 def _name(tool: Any) -> Any:

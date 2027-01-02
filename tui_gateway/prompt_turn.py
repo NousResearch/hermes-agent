@@ -984,7 +984,16 @@ def _invoke_agent(
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
     # when message.complete is "").
     from gateway.response_filters import SilenceMarkerStreamHold
-    hold = SilenceMarkerStreamHold() if _is_bot_mode_session(session) else None
+    from agent.swarm import SWARM_NUDGE_PROMPT, is_swarm_session_active, set_pending_turn_kind
+    if isinstance(text, str) and text == SWARM_NUDGE_PROMPT:
+        set_pending_turn_kind(agent, "nudge")
+    elif display_kind is not None or not session.get("_turn_user_input"):
+        set_pending_turn_kind(agent, "worker_wake")
+    else:
+        set_pending_turn_kind(agent, "user")
+    hold = SilenceMarkerStreamHold() if (
+        _is_bot_mode_session(session) or is_swarm_session_active(agent)
+    ) else None
 
     def _stream(delta):
         if getattr(agent, "_mute_notification_reply", False):
@@ -1243,7 +1252,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     # The receipt verifies the stored row's body, which keeps the model's text as written;
     # only the delivered copy drops a silence marker.
     receipt = _persisted_turn_receipt(st, raw, status)
-    if _is_bot_mode_session(session):
+    if _is_bot_mode_session(session) or bool(result.get("swarm_turn")):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
     if receipt:
@@ -1518,6 +1527,9 @@ def _run_prompt_submit(
             goal_followup = _goal_followup_after_turn(
                 sid, session, st.result, status, raw,
                 user_message=goal_reply)
+            if goal_followup is None and isinstance(st.result, dict) and st.result.get("swarm_schedule_nudge"):
+                from agent.swarm import SWARM_NUDGE_PROMPT
+                goal_followup = SWARM_NUDGE_PROMPT
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
             # Goal judge + loop tick evaluation mutate persisted state AFTER message.complete: publish the

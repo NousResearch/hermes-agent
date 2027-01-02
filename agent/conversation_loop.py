@@ -1800,6 +1800,7 @@ def run_conversation(
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope(), turn_job_proposals(agent) as job_turn:
+        result: Any = None
         try:
             result = job_turn.result = _run_conversation_turn(
                 agent, user_message,
@@ -1818,7 +1819,9 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            from agent.swarm import settle_conversation_turn
             from agent.turn_usage import flush_pending_moa_usage
+            settle_conversation_turn(agent, result)
             flush_pending_moa_usage(agent)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a

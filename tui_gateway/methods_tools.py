@@ -1000,10 +1000,19 @@ def _cmd_skills(rid, params, session, name, arg):
     return _run_pending_review(rid, "skills", arg, session, unknown=_SKILLS_USAGE)
 
 
+def _cmd_swarm(rid, params, session, name, arg):
+    """/swarm [on|off|status] — toggle per-session Swarm Mode without starting a turn."""
+    from agent.swarm import handle_swarm_command
+    sid = (session or {}).get("session_key") or getattr((session or {}).get("agent"), "session_id", None)
+    with _session_db(session) as db, _persistence_for(db) as persistence:  # ty: ignore[unresolved-reference]
+        return _exec_out(rid, handle_swarm_command(
+            db, sid, arg, persistence=persistence, agent=(session or {}).get("agent")))
+
+
 _SLASH_BUILTINS = {
     "queue": _cmd_queue, "q": _cmd_queue, "learn": _cmd_learn, "plan": _cmd_plan, "init": _cmd_init,
     "moa": _cmd_moa, "focus": _cmd_focus, "retry": _cmd_retry, "steer": _cmd_steer, "goal": _cmd_goal,
-    "loop": _cmd_loop, "undo": _cmd_undo, "backup": _cmd_snapshot,
+    "loop": _cmd_loop, "undo": _cmd_undo, "backup": _cmd_snapshot, "swarm": _cmd_swarm,
     "compress": _cmd_compress, "compact": _cmd_compress,
     "memory": _cmd_memory, "skills": _cmd_skills}
 

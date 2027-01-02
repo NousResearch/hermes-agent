@@ -1711,7 +1711,10 @@ def build_turn_context(
     active_system_prompt = agent._cached_system_prompt
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
     from agent.delegation_backends import apply_requested_tool_rebuild
+    from agent.swarm import bind_turn_swarm_state
+
     apply_requested_tool_rebuild(agent)
+    bind_turn_swarm_state(agent, user_message=original_user_message, display_kind=persist_user_display_kind)
     bind_turn_tools(agent)
 
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
@@ -1744,6 +1747,9 @@ def build_turn_context(
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
     )
+    from agent.swarm import swarm_user_context_note
+    if swarm_note := swarm_user_context_note(agent):
+        plugin_user_context = f"{plugin_user_context}\n\n{swarm_note}" if plugin_user_context else swarm_note
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:

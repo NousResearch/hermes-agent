@@ -1271,6 +1271,16 @@ class GatewaySessionCommandsMixin:
                 os.remove(temp_path)
                 os.rmdir(temp_dir)
 
+    async def _handle_swarm_command(self, event: MessageEvent) -> str:
+        """Handle /swarm [on|off|status] — toggle per-session Swarm Mode via the shared owner."""
+        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]
+            return self._session_db_unavailable_reply()  # ty: ignore[missing-attribute]
+        session_entry = await self.async_session_store.get_or_create_session(event.source)  # ty: ignore[missing-attribute]
+        from agent.swarm import handle_swarm_command
+        return await asyncio.to_thread(
+            handle_swarm_command, store, session_entry.session_id, event.get_command_args().strip(), persistence=store
+        )
+
     async def _handle_title_command(self, event: MessageEvent) -> str:
         """Handle /title command — set or show the current session's title."""
         source = event.source

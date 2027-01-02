@@ -229,6 +229,9 @@ def _serialise_value(value: Any) -> Optional[dict]:
     """Convert a pending message value to a JSON-serialisable dict."""
     if hasattr(value, "text"):  # MessageEvent-like object
         result: dict[str, Any] = {"text": getattr(value, "text", "")}
+        prepared = getattr(value, "_gateway_pending_stt_text", None)
+        if isinstance(prepared, str) and prepared and getattr(value, "_gateway_pending_stt_transcripts", None):
+            result["prepared_text"] = prepared
         for attr in ("session_id", "platform", "sender_id", "sender_name", "reply_to", "media",
                      "raw_event"):
             val = getattr(value, attr, None)
@@ -475,7 +478,7 @@ def _recover_one_payload(persistence, path: Path, payload: dict[str, Any], *,
             raise
         return True
     session_key, data = payload.get("session_key", ""), payload.get("data", {})
-    text = data.get("text", "")
+    text = data.get("prepared_text") or data.get("text", "")
     if not text or not session_key:
         logger.warning("Cannot recover structurally invalid pending message from %s; "
                        "the flush file has been preserved", path)

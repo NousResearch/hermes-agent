@@ -114,7 +114,7 @@ async def test_busy_ingress_followup_reenters_admission_in_order(monkeypatch, ma
         seen.append((event, session_key, deferred_session.get()))
 
     adapter._process_message_background = admitted
-    adapter._spawn_drain_task(adapter._pending_messages.pop(KEY), KEY)
+    adapter._spawn_drain_task(KEY)
     await adapter._session_tasks[KEY]
     assert seen == [(first, KEY, None)]
     assert runner._overflow_queue(KEY) == [second]
@@ -155,7 +155,7 @@ async def test_steer_without_adapter_drain_returns_on_receipt(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_shutdown_discards_human_and_hands_back_admitted_wake(monkeypatch):
+async def test_shutdown_preserves_human_and_hands_back_admitted_wake(monkeypatch):
     runner, adapter, ctx, calls = _setup(monkeypatch)
     human = _event("human", "m-1")
     wake = _event("[wake]", None, internal=True)
@@ -167,7 +167,7 @@ async def test_shutdown_discards_human_and_hands_back_admitted_wake(monkeypatch)
     await _finish_turn(runner, adapter, ctx, {"final_response": "done", "messages": []}, MARKERS["ended-holder"])
 
     assert calls == []
-    assert _queued(runner, adapter) == [wake]
+    assert _queued(runner, adapter) == [wake, human]
 
 
 @pytest.mark.asyncio

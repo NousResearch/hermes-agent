@@ -1,7 +1,7 @@
 """A wake admitted before a restart drain begins must still run.
 
 Its producer was told the wake was delivered and will not retry it, so the drain gate and
-the pending follow-up discard must not drop it (#138123).
+pending follow-up preservation must not drop it (#138123).
 """
 
 import asyncio
@@ -46,7 +46,7 @@ async def test_wake_claimed_before_drain_runs():
 
 
 @pytest.mark.asyncio
-async def test_wake_queued_before_drain_survives_the_pending_discard():
+async def test_wake_queued_before_drain_runs_while_human_input_waits():
     runner, adapter, source, _turns = wake_route()
     key = adapter._event_session_key(MessageEvent(text="", source=source))
     adapter._active_sessions[key] = asyncio.Event()  # a turn is running in this chat
@@ -61,14 +61,13 @@ async def test_wake_queued_before_drain_survives_the_pending_discard():
     event, text = await runner._run_agent_drain_pending(
         {"final_response": "done"}, adapter, source, key
     )
-    assert (event, text) == (None, None)  # other follow-ups are still discarded
+    assert (event, text) == (None, None)
+    assert adapter._pending_messages[key].text == "a human follow-up"
 
 
 @pytest.mark.asyncio
 async def test_wake_queued_behind_human_follow_ups_still_runs_during_the_drain():
-    """Two human follow-ups ahead of the wake: the drain discards the first and stages the second
-    for the drain gate to reject, which used to strand the receipted wake behind it. The wake runs
-    next; the follow-ups around it stay queued in order, as they do without a wake."""
+    """The receipted wake runs next. All three human follow-ups stay queued in order."""
     runner, adapter, source, _turns = wake_route()
     key = adapter._event_session_key(MessageEvent(text="", source=source))
     adapter._active_sessions[key] = asyncio.Event()  # a turn is running in this chat
@@ -83,5 +82,35 @@ async def test_wake_queued_behind_human_follow_ups_still_runs_during_the_drain()
         {"final_response": "done"}, adapter, source, key
     )
     assert text == WAKE and event.internal
-    assert adapter._pending_messages[key].text == "second human follow-up"
-    assert [e.text for e in runner._overflow_queue(key)] == ["third human follow-up"]
+    assert adapter._pending_messages[key].text == "first human follow-up"
+    assert [e.text for e in runner._overflow_queue(key)] == ["second human follow-up", "third human follow-up"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior", [None, {"compression_exhausted": True}, {"failure_reason": "content_policy_blocked"}])
+async def test_receipted_wakes_run_after_settlement_even_behind_human_input(prior):
+    runner, adapter, source, turns = wake_route()
+    opener = MessageEvent(text="first", source=source)
+    human = MessageEvent(text="human", source=source)
+    key = adapter._event_session_key(opener)
+    settled = False
+
+    async def handler(event):
+        nonlocal settled
+        if event is opener:
+            runner._enqueue_fifo(key, human, adapter)
+            for text in ("wake A", "wake B"):
+                await deliver_wake(adapter, text=text, source=source)
+            runner._draining = True
+            assert await runner._run_agent_drain_pending(prior, adapter, source, key) == (None, None)
+            settled = True
+        else:
+            assert settled and event.internal
+            turns.append(event.text)
+
+    adapter.set_message_handler(handler)
+    await adapter.handle_message(opener)
+    await drain(adapter)
+    assert turns == ["wake A", "wake B"]
+    assert adapter._pending_messages[key] is human
+    assert not runner._overflow_queue(key)

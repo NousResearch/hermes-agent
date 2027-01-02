@@ -284,3 +284,22 @@ def test_drain_transcript_spool_skips_parseable_non_dict_payload(tmp_path, monke
     replayed = []
     assert drain_transcript_spool("sess-1", replayed.append) == (1, 0)
     assert replayed == [{"role": "user", "content": "hi"}]
+
+
+@pytest.mark.parametrize("caption,prepared,clips,expected", [
+    ("", "voice transcript", ["voice transcript"], "voice transcript"),
+    ("caption", "caption and transcript", ["transcript"], "caption and transcript"),
+    ("caption", "transcription unavailable", [], "caption"),
+])
+def test_voice_recovery_uses_only_successfully_prepared_text(tmp_path, monkeypatch, caption, prepared, clips, expected):
+    from types import SimpleNamespace
+
+    directory = _make_flush_dir(tmp_path)
+    monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: directory)
+    event = SimpleNamespace(text=caption, session_id="s", _gateway_pending_stt_text=prepared,
+                            _gateway_pending_stt_transcripts=clips)
+    assert flush_pending_to_file({"chat": event}) == 1
+    assert json.loads(next(directory.glob("*.json")).read_text())["data"]["text"] == caption
+    store = MagicMock()
+    assert recover_pending_to_db(store) == 1
+    assert store.messages.append.call_args.args[1].content == expected

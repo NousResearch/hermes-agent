@@ -1,7 +1,7 @@
 name: sheets
 title: Hermes Sheets
 repo: https://github.com/Adolanium/hermes-sheets
-sha: c43eae3044f89b220b413ff40dd22f77fc5f5298
+sha: 78e8d37b4b0a32ab0fae7ec805929ff1086eb034
 description: >-
   An agentic spreadsheet. Ask for a sheet and a Hermes agent finds the rows on
   the web, each with its source, or bring your own. Hermes suggests typed
@@ -27,13 +27,13 @@ description: >-
 maintainer: Adolanium
 tier: community
 category: desktop
-requires_hermes: ">=0.22.6"
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/Adolanium/hermes-sheets#readme
-version: "0.1.12"
-image: https://raw.githubusercontent.com/Adolanium/hermes-sheets/c43eae3044f89b220b413ff40dd22f77fc5f5298/docs/assets/catalog.png
+version: "0.1.13"
+image: https://raw.githubusercontent.com/Adolanium/hermes-sheets/78e8d37b4b0a32ab0fae7ec805929ff1086eb034/docs/assets/catalog.png
 screenshots:
-  - https://raw.githubusercontent.com/Adolanium/hermes-sheets/c43eae3044f89b220b413ff40dd22f77fc5f5298/docs/assets/hero.jpg
-  - https://raw.githubusercontent.com/Adolanium/hermes-sheets/c43eae3044f89b220b413ff40dd22f77fc5f5298/docs/assets/built.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-sheets/78e8d37b4b0a32ab0fae7ec805929ff1086eb034/docs/assets/hero.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-sheets/78e8d37b4b0a32ab0fae7ec805929ff1086eb034/docs/assets/built.png
 capabilities:
   provides_tools:
     - sheets_list

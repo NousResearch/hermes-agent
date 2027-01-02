@@ -7135,9 +7135,10 @@ export interface ToolCompletePayload {
   labels?: ToolLabel[] | null
   image_path?: string | null
 }
-/** ``agent_callbacks`` tool_gen_callback. */
+/** Sent when a call opens, and once more with ``detail`` when its short argument is complete. */
 export interface ToolGeneratingPayload {
   name: string
+  detail?: string | null
 }
 /** ``tool_progress._progress_output_risk``. */
 export interface ToolOutputRiskPayload {

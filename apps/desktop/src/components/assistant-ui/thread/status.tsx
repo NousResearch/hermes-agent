@@ -250,7 +250,7 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
   // The draft each timer fired for, not a flag: another draft, or another chat's, starts from neither.
   const [revealed, setRevealed] = useState<DraftingTool['since']>()
   const [abandoned, setAbandoned] = useState<DraftingTool['closedAt']>()
-  const { closedAt, name = '', since } = drafting ?? {}
+  const { closedAt, detail, name = '', since } = drafting ?? {}
 
   useEffect(() => {
     if (!name) {
@@ -287,7 +287,7 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
 
   const live = revealed === since && (closedAt === undefined || abandoned !== closedAt)
 
-  return live && name ? toolDraftingLabel(name) : ''
+  return live && name ? toolDraftingLabel(name, detail) : ''
 }
 
 // A prompt and its answer, twice: the shape of the tail about to land.

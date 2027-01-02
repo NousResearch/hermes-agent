@@ -6,6 +6,7 @@ import type {
 import { approvalJobs } from '../lib/approvalJobs.js'
 
 import { patchOverlayState } from './overlayStore.js'
+import { turnController } from './turnController.js'
 import { patchUiState } from './uiStore.js'
 
 // Canonical-gateway event handling extracted from createGatewayEventHandler:
@@ -145,6 +146,8 @@ export function openCanonicalApproval(
     prompt_id: shared.prompt_id
   }
 
+  // The call is written and waits for the user; its real row comes with `tool.start`.
+  turnController.pruneTransient()
   patchOverlayState({
     approval: {
       // Only an explicit false (tirith warning) drops the permanent-allow option.

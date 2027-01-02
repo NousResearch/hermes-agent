@@ -1096,6 +1096,8 @@ class _CodexResponseAssembler:
     # Live consumption only: Relay's finalizer replays the same frames and must not raise again.
     abort_degenerate_args = False
     on_reasoning_started: Callable | None = None
+    on_tool_started: Callable[[str], None] | None = None
+    on_tool_arguments: Callable[[str, str, str], None] | None = None  # (item id, tool name, fragment)
 
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
@@ -1143,6 +1145,8 @@ class _CodexResponseAssembler:
             self.next_output_sequence += 1
         if "function_call" in str(item_type):
             self.has_tool_calls = True
+            if name := str(_event_field(item, "name", "") or ""):
+                self._safe(self.on_tool_started, "on_tool_started", name)
             if item_id:
                 announced_sequence, announced_index = self.announced_output_order[item_id]
                 self.pending_function_calls[item_id] = {
@@ -1213,6 +1217,7 @@ class _CodexResponseAssembler:
         if "delta" in event_type:
             delta = _event_field(event, "delta", "") or ""
             pending["arguments"] += delta
+            self._safe(self.on_tool_arguments, "on_tool_arguments", key, str(_event_field(pending["item"], "name", "") or ""), delta)
             if self.abort_degenerate_args:
                 # Deferred: it needs httpx, which the fresh-install CI env lacks when it loads this module.
                 from agent.repetition_guard import ToolArgsWhitespaceWatch
@@ -1397,7 +1402,7 @@ class _CodexResponseAssembler:
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
     on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
-    ended_by_us: Callable[[], bool] | None = None,
+    on_tool_started=None, on_tool_arguments=None, ended_by_us: Callable[[], bool] | None = None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1406,6 +1411,7 @@ def _consume_codex_event_stream(
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
     ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary
     callback); ``on_reasoning_started`` when a reasoning item opens, before any of its text;
+    ``on_tool_started`` when a function call opens and ``on_tool_arguments`` per piece of its arguments;
     ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
     tool item; ``on_first_delta`` one-shot; ``on_event`` every event before any processing; ``interrupt_check()``
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
@@ -1415,6 +1421,7 @@ def _consume_codex_event_stream(
                                         on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
     assembler.abort_degenerate_args = abort_degenerate_args
     assembler.on_reasoning_started = on_reasoning_started
+    assembler.on_tool_started, assembler.on_tool_arguments = on_tool_started, on_tool_arguments
     try:
         for event in event_iter:
             if on_event is not None:
@@ -1481,6 +1488,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     import httpx as _httpx
     from openai import APIConnectionError as _APIConnectionError
     from agent import relay_llm
+    from agent.tool_draft_detail import ToolDraftDetails
     transport_errors = (_httpx.RemoteProtocolError, _httpx.ReadTimeout, _httpx.ReadError, _httpx.ConnectError, ConnectionError)
     active_client = client or agent._ensure_primary_openai_client(reason="codex_stream_direct")
     max_stream_retries, model = 1, api_kwargs.get("model")
@@ -1730,6 +1738,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
                     abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
+                    on_tool_started=_live(lambda name: agent._fire_tool_gen_started(name)), on_tool_arguments=_live(ToolDraftDetails(agent).feed),
                     ended_by_us=_killed,
                 )
                 _settle_unended_answer(agent, final, str(getattr(active_client, "base_url", "") or ""), killed=_killed())

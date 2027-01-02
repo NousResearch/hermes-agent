@@ -13,7 +13,8 @@ _FREEFORM_EVENTS = frozenset({
 _PRESENTATION_CALLBACKS = (
     "stream_delta_callback", "interim_assistant_callback", "clarify_context_callback", "reasoning_callback",
     "reasoning_started_callback", "turn_finishing_callback", "tool_progress_callback",
-    "tool_start_callback", "tool_complete_callback", "tool_gen_callback", "reaction_callback",
+    "tool_start_callback", "tool_complete_callback", "tool_gen_callback", "tool_gen_detail_callback",
+    "reaction_callback",
 )
 
 

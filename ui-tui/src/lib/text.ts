@@ -176,9 +176,9 @@ export const toolTrailLabel = (name: string) =>
     .map(p => p[0]!.toUpperCase() + p.slice(1))
     .join(' ') || name
 
-export const formatToolCall = (name: string, context = '') => {
+export const formatToolCall = (name: string, context?: null | string) => {
   const label = toolTrailLabel(name)
-  const preview = compactPreview(context, 64)
+  const preview = compactPreview(context ?? '', 64)
 
   return preview ? `${label}("${preview}")` : label
 }
@@ -282,7 +282,11 @@ export const splitToolDuration = (call: string) => {
   return match ? { label: match[1]!, duration: match[2]! } : { label: call, duration: '' }
 }
 
-export const isTransientTrailLine = (line: string) => line.startsWith('drafting ') || line === 'analyzing tool output…'
+export const DRAFTING_PREFIX = 'drafting '
+
+export const isDraftingTrailLine = (line: string) => line.startsWith(DRAFTING_PREFIX)
+
+export const isTransientTrailLine = (line: string) => isDraftingTrailLine(line) || line === 'analyzing tool output…'
 
 export const sameToolTrailGroup = (label: string, entry: string) =>
   entry === `${label} ✓` ||

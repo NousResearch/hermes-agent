@@ -19,14 +19,15 @@ import {
 import {
   boundedLiveRenderText,
   compactPreview,
+  DRAFTING_PREFIX,
   estimateTokensRough,
   formatToolCall,
   formatToolLabels,
+  isDraftingTrailLine,
   parseToolTrailResultLine,
   pick,
   splitToolDuration,
-  thinkingPreview,
-  toolTrailLabel
+  thinkingPreview
 } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type {
@@ -861,8 +862,8 @@ export const ToolTrail = memo(function ToolTrail({
       continue
     }
 
-    if (line.startsWith('drafting ')) {
-      const label = toolTrailLabel(line.slice(9).replace(/…$/, '').trim())
+    if (isDraftingTrailLine(line)) {
+      const label = line.slice(DRAFTING_PREFIX.length).replace(/…$/, '').trim()
 
       groups.push({
         color: t.color.text,

@@ -6,6 +6,7 @@ import { toggleTodoCollapsed, useTurnSelector } from '../app/turnStore.js'
 import { $uiState } from '../app/uiStore.js'
 import { blockRenders } from '../domain/blockLayout.js'
 import { appendToolShelfMessage } from '../lib/liveProgress.js'
+import { isDraftingTrailLine } from '../lib/text.js'
 import type { ActiveTool, DetailsMode, Msg, SectionVisibility } from '../types.js'
 
 import { MessageLine } from './messageLine.js'
@@ -35,6 +36,7 @@ export const StreamingAssistant = memo(function StreamingAssistant({
   const streamPendingTools = useTurnSelector(state => state.streamPendingTools)
   const streaming = useTurnSelector(state => state.streaming)
   const activeTools = useTurnSelector(state => state.tools)
+  const drafting = useTurnSelector(state => state.turnTrail.find(isDraftingTrailLine))
   const showStreamingArea = Boolean(streaming)
 
   if (!progress.showProgressArea && !showStreamingArea && !activeTools.length) {
@@ -60,6 +62,11 @@ export const StreamingAssistant = memo(function StreamingAssistant({
     })
   } else if (streamPendingTools.length) {
     blocks.push({ key: 'pending-tools', msg: { kind: 'trail', role: 'system', text: '', tools: streamPendingTools } })
+  }
+
+  // Last, like the call itself: the text above it is finished.
+  if (drafting) {
+    blocks.push({ key: 'drafting', msg: { kind: 'trail', role: 'system', text: '', tools: [drafting] } })
   }
 
   const detailsCtx = { commandOverride: detailsModeCommandOverride, detailsMode, sections }

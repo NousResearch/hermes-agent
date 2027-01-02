@@ -21,7 +21,7 @@ from utils import safe_json_loads
 logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
-_TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
+_TURN_ATTRS = ("tool_gen_callback", "tool_gen_detail_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
                "reasoning_started_callback", "turn_finishing_callback",
                "tool_result_metadata_callback",
                *local_desktop_ui.CALLBACK_ATTRS)
@@ -39,6 +39,7 @@ def wire(turn, agent) -> dict:
     previous = {name: getattr(agent, name, None) for name in _TURN_ATTRS}
     publish = turn._publish_execution
     agent.tool_gen_callback = lambda name: publish("tool.generating", {"name": str(name or "")})
+    agent.tool_gen_detail_callback = lambda name, detail: publish("tool.generating", {"name": name, "detail": detail})
 
     def print_fn(*args, **kwargs):
         publish("agent.print", {"text": str(kwargs.get("sep", " ")).join(str(a) for a in args)})

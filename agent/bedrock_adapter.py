@@ -1401,11 +1401,12 @@ def normalize_converse_stream_events(event_stream) -> SimpleNamespace:
 
 def stream_converse_with_callbacks(
     event_stream, on_text_delta=None, on_tool_start=None, on_reasoning_delta=None,
-    on_interrupt_check=None, on_event=None,
+    on_interrupt_check=None, on_event=None, on_tool_input=lambda *_: None,
 ) -> SimpleNamespace:
     """boto3 ``converse_stream()`` response + callbacks → the ``normalize_converse_response()`` shape.
     ``on_text_delta`` only fires while no toolUse block has been seen (as on the Anthropic/chat_completions
-    paths); ``on_interrupt_check`` True stops streaming; ``on_event`` fires for EVERY event before branching
+    paths); ``on_tool_input(call id, tool name, fragment)`` per piece of a call's arguments;
+    ``on_interrupt_check`` True stops streaming; ``on_event`` fires for EVERY event before branching
     and its exceptions are swallowed so a watchdog hook can never abort the stream.
 
     Blocks are keyed by the ``contentBlockIndex`` Bedrock stamps on every contentBlockStart/Delta/Stop:
@@ -1464,7 +1465,9 @@ def stream_converse_with_callbacks(
                 if on_text_delta and not has_tool_use:
                     on_text_delta(text)
             elif "toolUse" in delta and current_tool is not None:
-                current_tool["input_json"] += delta["toolUse"].get("input", "")
+                fragment = delta["toolUse"].get("input", "")
+                current_tool["input_json"] += fragment
+                on_tool_input(current_tool["toolUseId"], current_tool["name"], fragment)
             elif "reasoningContent" in delta:
                 reasoning = delta["reasoningContent"]
                 if isinstance(reasoning, dict) and (reasoning.get("text", "") or reasoning.get("signature") or _encode_redacted(reasoning.get("redactedContent"))):

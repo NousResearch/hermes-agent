@@ -1301,7 +1301,8 @@ class GatewayAgent:
         turn.seen.add(stripped)  # shown: by its deltas, the callback, or the print above
 
     def _on_tool_generating(self, payload, stream_callback, starts):
-        if self.tool_gen_callback is not None:
+        # A frame with a ``detail`` is the same call again; the callback hears of each call once.
+        if self.tool_gen_callback is not None and not payload.get("detail"):
             self.tool_gen_callback(payload.get("name"))
 
     def _on_tool_progress(self, payload, stream_callback, starts):

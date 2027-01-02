@@ -168,8 +168,10 @@ const DRAFTING_KEY: Record<RunCategory, string> = {
  * Nothing runs yet, so this never borrows the live verb ("Running"): that one
  * belongs to the tool's own row, which appears when the tool starts.
  */
-export function toolDraftingLabel(toolName: string): string {
-  return translateNow(`assistant.tool.drafting.${DRAFTING_KEY[toolCategory(toolName)]}`)
+export function toolDraftingLabel(toolName: string, detail?: null | string): string {
+  const label = translateNow(`assistant.tool.drafting.${DRAFTING_KEY[toolCategory(toolName)]}`)
+
+  return detail ? `${label} ${detail}` : label
 }
 
 /** The thing a tool acted on, as the header should name it. */

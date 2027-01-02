@@ -1200,8 +1200,13 @@ def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit
 
 
 @pytest.mark.parametrize("limit", [3, 4])
-def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
-    """When no user turn fits inside the bounded tail, return setup rows only (#121880)."""
+def test_bound_model_input_without_hygiene_anchors_on_user_outside_the_window(limit):
+    """When no user turn fits inside the bounded tail, keep the newest user turn as the anchor plus
+    the newest rows that fit — never collapse the conversation to setup rows only.
+
+    Zero conversation rows leaves the model with no referent for the new message (it then guesses
+    from other chats). A user-anchored payload still opens on a user turn, so the tool-call
+    ordering rule from #121880 holds."""
     from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
@@ -1213,8 +1218,36 @@ def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
     ]
     bounded = bound_model_input_without_hygiene(rows, limit)
 
-    assert bounded == [rows[0]]
+    assert bounded == [rows[0], rows[1], rows[4]]
+    assert [r["role"] for r in bounded[:2]] == ["system", "user"]
     assert len(bounded) <= limit
+
+
+def test_bound_model_input_without_hygiene_keeps_context_across_a_long_tool_loop():
+    """The turn after one long tool loop (no user row in the last ``limit`` rows, no compaction
+    summary) must still reach the model with the newest user request and the final reply — the
+    referent of a short approval — instead of an empty transcript."""
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
+
+    limit = 12
+    rows = [
+        {"role": "system", "content": "instructions"},
+        {"role": "user", "content": "put the honest quiz back on the homepage"},
+    ]
+    for i in range(20):
+        rows.append({"role": "assistant", "tool_calls": [{"id": f"c{i}", "function": {"name": "t"}}]})
+        rows.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"result {i}"})
+    rows.append({"role": "assistant", "content": "want me to link it in v28?"})
+
+    bounded = bound_model_input_without_hygiene(rows, limit)
+
+    assert len(bounded) <= limit
+    assert bounded[0] is rows[0]
+    assert bounded[1] is rows[1], "the newest user message must ride along as the anchor"
+    assert bounded[-1] is rows[-1], "the newest assistant reply must survive"
+    assert [r["role"] for r in bounded[:2]] == ["system", "user"]
+    # No orphan tool result opens the kept tail.
+    assert bounded[2].get("role") != "tool"
 
 
 @pytest.mark.asyncio

@@ -40,5 +40,9 @@ export const LIVE_ENGINES: Record<LiveEngineMode, LiveEngine> = {
   'grok-live': {
     create: (handlers, owner) => new RealtimeSocketLiveSession('grok-live', handlers, owner),
     prewarm: (owner, history) => prewarmLiveGrant('grok-live', owner, history)
+  },
+  'qwen-live': {
+    create: (handlers, owner) => new RealtimeSocketLiveSession('qwen-live', handlers, owner),
+    prewarm: (owner, history) => prewarmLiveGrant('qwen-live', owner, history)
   }
 }

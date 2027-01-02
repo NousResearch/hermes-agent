@@ -15,6 +15,8 @@ VOICE_DEFAULTS = {
     #                 (no Google plan covers Live)
     #   elevenlabs-live — ElevenLabs Realtime speech-to-speech over WebSocket; needs an ElevenLabs
     #                 API key ($0.08/min + model tokens, from the plan's credits); never picked by auto
+    #   qwen-live     — Qwen-Audio-Realtime (Alibaba Bailian / DashScope) speech-to-speech over
+    #                 WebSocket; needs a Bailian API key + business-space id; never picked by auto
     # A live engine answers small talk, general knowledge and arithmetic itself and hands real
     # work (tools, files, accounts, current information) to Hermes, which answers with the model
     # and tools you have selected. Existing configs keep "chained" (config migration v58).
@@ -84,6 +86,16 @@ VOICE_DEFAULTS = {
         # Extra sentences appended to the ElevenLabs voice persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" overrides ELEVENLABS_API_KEY for this mode only
+    },
+    "qwen_live": {
+        # Qwen-Audio-Realtime (Alibaba Bailian / DashScope) speech-to-speech over WebSocket;
+        # needs a Bailian API key plus the business-space id. Never picked by auto.
+        "model": "",  # empty = qwen-audio-3.1-realtime-flash (speech/voice/qwen_live.py)
+        "voice": "longanqian_v3.1",  # a Bailian Qwen-Audio voice name
+        # Extra sentences appended to the Qwen-Audio voice persona (tone, pacing, language).
+        "instructions": "",
+        # optional "api_key" / "workspace_id" / "region" override DASHSCOPE_API_KEY /
+        # DASHSCOPE_WORKSPACE_ID / DASHSCOPE_REGION for this mode only
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from speech.voice import elevenlabs_live, gemini_live, grok_live, live
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live, qwen_live
 from speech.voice.live_policy import greeting_text, voice_section
 
 CHAINED_MODE = "chained"
@@ -68,6 +68,10 @@ def _elevenlabs_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> 
     return elevenlabs_live.create_elevenlabs_session(voice, req.history)
 
 
+def _qwen_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
+    return qwen_live.create_qwen_session(req, voice)
+
+
 LIVE_ENGINES: dict[str, LiveEngine] = {
     engine.mode: engine
     for engine in (
@@ -79,6 +83,9 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
                    gemini_live.resolve_gemini_live_status, _gemini_live_session),
         LiveEngine("elevenlabs-live", frozenset({"elevenlabs", "elevenlabslive", "eleven-live", "11labs"}),
                    elevenlabs_live.elevenlabs_live_status, _elevenlabs_live_session),
+        LiveEngine("qwen-live", frozenset({"qwen", "qwenlive", "qwen-audio", "qwen-audio-live",
+                                           "bailian", "bailian-live", "dashscope"}),
+                   qwen_live.qwen_live_status, _qwen_live_session),
     )
 }
 # Auto picks the first engine the profile can start. ElevenLabs is opt-in only: its key is the
@@ -119,7 +126,7 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
         mode = auto_candidates[0] if auto_candidates else CHAINED_MODE
     active = engines.get(mode) or {
         "available": False,
-        "reason": None if selected == CHAINED_MODE else "no realtime voice credential (OpenAI, xAI or Gemini)",
+        "reason": None if selected == CHAINED_MODE else "no realtime voice credential (OpenAI, xAI, Gemini or DashScope)",
         "model": "",
         "voice": "",
     }

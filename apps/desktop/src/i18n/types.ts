@@ -3325,6 +3325,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineElevenLabsLiveNeedsKey: string
     voiceEngineElevenLabsLiveShort: string
     voiceEngineGrokLiveShort: string
+    voiceEngineQwenLive: string
+    voiceEngineQwenLiveNeedsKey: string
+    voiceEngineQwenLiveShort: string
     voiceEngineSignIn: (account: string) => string
     voiceDictation: string
     speakReplies: string

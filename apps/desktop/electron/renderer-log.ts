@@ -43,7 +43,7 @@ let didReportConsoleMessageSignatureDrift = false
 
 /** Warnings that reach desktop.log: Bot Chat wake, and Voice Chat's per-turn
  *  latency, transcription fallbacks and spoken-reply failures. */
-const DIAGNOSTIC_WARNING_PREFIXES = ['[bot-wake] ', '[voice-timing] ', '[voice-stt] ', '[voice-tts] ']
+const DIAGNOSTIC_WARNING_PREFIXES = ['[bot-wake] ', '[voice-timing] ', '[voice-stt] ', '[voice-tts] ', '[realtime-voice] ']
 
 function isConsoleMessageDetails(value: unknown): value is ConsoleMessageDetails {
   if (typeof value !== 'object' || value === null) {

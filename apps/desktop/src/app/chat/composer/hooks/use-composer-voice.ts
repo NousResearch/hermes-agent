@@ -415,6 +415,9 @@ export function useComposerVoice({
 
       autoRefusedRef.current = []
       callOwnerRef.current = snapshotVoiceOwner(voiceActionHost)
+      console.warn(
+        `[realtime-voice] begin: mode=${mode} liveMode=${liveMode ?? 'none'} engineAvailable=${isLiveEngineMode(mode) ? (engineStatusFor(status, mode)?.available ?? 'n/a') : 'n/a'} statusOk=${status !== null}`
+      )
       setActiveLiveMode(liveMode)
       setVoiceConversationActive(true)
       recordFeatureUse('voice_conversation')

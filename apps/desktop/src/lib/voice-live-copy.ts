@@ -31,6 +31,11 @@ export const ENGINE_COPY: Record<
     label: c.voiceEngineGrokLive,
     needsKey: c.voiceEngineGrokLiveNeedsKey,
     short: c.voiceEngineGrokLiveShort
+  }),
+  'qwen-live': c => ({
+    label: c.voiceEngineQwenLive,
+    needsKey: c.voiceEngineQwenLiveNeedsKey,
+    short: c.voiceEngineQwenLiveShort
   })
 }
 

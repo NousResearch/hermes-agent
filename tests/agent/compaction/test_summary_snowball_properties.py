@@ -30,6 +30,7 @@ from collections.abc import Callable
 from typing import Any
 
 import hermes_scope
+import pytest
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
@@ -268,6 +269,48 @@ def test_quotes_with_any_line_separator_round_trip_and_stay_in_their_section(par
     summary = "## Goal\nnarrative" + _build_verbatim_user_section([{"role": "user", "content": text}])
     assert [q.text for q in carried_sections(summary).quotes] == [text]
     assert without_code_built_sections(summary) == "## Goal\nnarrative"
+
+
+def test_repeated_user_quotes_round_trip_without_duplicating_copied_sections():
+    # The two blue messages are different user turns. A copied section is not.
+    texts = ["Use blue.", "Use red.", "Use blue."]
+    section = _build_verbatim_user_section([{"role": "user", "content": text} for text in texts])
+    for summary in (section, section + section):
+        quotes = carried_sections(summary).quotes
+        assert [q.text for q in quotes] == texts
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_repeated_opening_brief_survives_the_next_compaction(fallback):
+    c = _compressor(rewrite_only=True)
+    first = c._generate_summary([
+        *_exchange("Use blue."),
+        *_exchange("Use red."),
+        *_exchange("Use blue."),
+    ])
+    assert [q.text for q in carried_sections(first).quotes] == ["Use blue.", "Use red.", "Use blue."]
+    later = _exchange("Check the labels.")
+    second = c._build_static_fallback_summary(later, reason="test outage") if fallback else c._generate_summary(later)
+    assert [q.text for q in carried_sections(second).quotes] == ["Check the labels.", "Use blue."]
+
+
+def test_repeated_opening_survives_forced_compactions():
+    c = _compressor(rewrite_only=True)
+    rows = [
+        {"role": "system", "content": "sys"},
+        *_exchange("Use blue."),
+        *_exchange("Use red."),
+        *_exchange("Use blue."),
+        {"role": "user", "content": "Check the labels."},
+    ]
+    rows = c.compress(rows, force=True)
+    rows = c.compress(
+        rows + [{"role": "assistant", "content": "Noted."}, *_exchange("Compare the headings."),
+                {"role": "user", "content": "Continue."}],
+        force=True,
+    )
+    summary = next(_content_text_for_contains(r.get("content")) for r in rows if is_compaction_summary_message(r))
+    assert [q.text for q in carried_sections(summary).quotes][-1] == "Use blue."
 
 
 def test_carried_opening_quote_yields_to_later_corrections():

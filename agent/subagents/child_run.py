@@ -201,6 +201,10 @@ def _signal_child_stop(child: Any, *reason: str, tool_reason: str = "parent dele
                 and hasattr(child, "_interrupt_requested")):
             child._interrupt_requested = True
 
+# Tail of the child's streamed text returned when it times out, fails or is stopped (~3k tokens).
+_PARTIAL_OUTPUT_CHARS = 12_000
+
+
 # ── 0-API-call timeout diagnostic ────────────────────────────────────────────
 
 def _format_thread_stack(frame: Any, indent: str) -> list[str]:
@@ -845,7 +849,7 @@ def _apply_stop_metadata(
 
 
 def _build_result_entry(
-    child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
+    child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome, streamed: str = "",
 ) -> dict[str, Any]:
     """Parent-visible result entry (status, exit_reason, tool trace, tokens).
     ``status``/``exit_reason``/``truncated`` follow the ``_run_single_child`` contract; a structured failure always
@@ -874,8 +878,17 @@ def _build_result_entry(
             messages = messages[start:]
         partial = next((t for m in reversed(messages) if m.get("role") == "assistant"
                         and (t := flatten_message_text(m.get("content")).strip()) not in placeholders), "")
+        # The streamed text also holds the reply it was writing. A stop mid-reply returns that reply as
+        # final_response: it is the child's work then, not a placeholder.
+        interrupt_note = summary.strip()
+        if streamed not in {"", "Operation interrupted."}:
+            partial = streamed
+            if interrupt_note in streamed:
+                interrupt_note = "Operation interrupted."
         if partial:
-            interrupt_note, summary = summary.strip(), partial
+            summary = partial
+        else:
+            interrupt_note = ""
         if (stale_after := result.get("_stale_stop_seconds")) is not None:
             # The heartbeat's stale verdict stopped it (``await_child``): a timeout, as when it never unwinds.
             status = exit_reason = "timeout"
@@ -894,6 +907,8 @@ def _build_result_entry(
         # The loop returns the error text as final_response, which would otherwise read as "completed". Never report a
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
         status, exit_reason = "failed", "error"
+        if streamed:
+            result = {**result, "error": result.get("error") or summary}
     else:
         # exit_reason tells the parent HOW the task ended. A declared schema still violated after the bounded retry
         # does NOT fail the run: the child's raw final text is the deliverable (audits of up to 68 min were written
@@ -902,6 +917,8 @@ def _build_result_entry(
         # mistake it for validated output.
         exit_reason = _unfailed_exit_reason(result)
         status = "completed" if usable_summary else "failed"
+    if status == "failed" and streamed:
+        summary = streamed  # what it wrote before failing; the error keeps its own field
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
     # Result entry contract: see the _run_single_child docstring.
@@ -1052,6 +1069,8 @@ class _ChildRun:
     deferred_future: Any = None
     turn_exit_reason: Optional[str] = None  # the child turn's own exit reason (who stopped it)
     final_entry: Optional[dict[str, Any]] = None
+    # Bounded copy of the streamed reply text: a timeout returns the child's useful work instead of ``summary: None``.
+    streamed_parts: list = field(default_factory=list)
 
     def settle(self, entry: dict[str, Any]) -> dict[str, Any]:
         """The run's result entry, with how this stopped child may resume; kept for the durable record."""
@@ -1068,7 +1087,18 @@ class _ChildRun:
         """Stream callback forwarding the child's reply text up the progress relay so gateway watch windows mirror it
         live (subagent.text → message.delta). Inert under CLI/TUI: their progress handlers ignore non-tool events."""
         if delta:
+            self.streamed_parts.append(delta)
+            if len(self.streamed_parts) > 512:
+                self.streamed_parts[:] = ["".join(self.streamed_parts)[-2 * _PARTIAL_OUTPUT_CHARS:]]
             _safe_progress(self.child_progress_cb, "subagent.text", preview=delta)
+
+    def partial_output(self) -> str:
+        """The last ``_PARTIAL_OUTPUT_CHARS`` of what the child streamed so far (empty when it streamed nothing).
+        Redacted before the cut, which falls between words: half a secret would match no redaction rule."""
+        text = redact_child_text("".join(self.streamed_parts), force=False)
+        if len(text) > _PARTIAL_OUTPUT_CHARS:
+            text = "[earlier output omitted] " + text[-_PARTIAL_OUTPUT_CHARS:].partition(" ")[2]
+        return text.strip()
 
     def attach_worktree(self, entry_dict: dict[str, Any]) -> dict[str, Any]:
         """Inspect + prune the child worktree, reporting into the entry (no-op without isolation)."""
@@ -1328,7 +1358,8 @@ class _ChildRun:
             _err += f" Diagnostic: {diagnostic_path}"
         status = "timeout" if is_timeout else "error"
         _error_entry = {
-            "task_index": task_index, "status": status, "summary": None, "error": _err, "exit_reason": status,
+            "task_index": task_index, "status": status, "summary": self.partial_output() or None, "error": _err,
+            "exit_reason": status,
             "api_calls": child_api_calls, "duration_seconds": duration,
             "timeout_seconds": timeout_cause if is_timeout else None,
             "timed_out_after_seconds": duration if is_timeout else None,
@@ -1339,7 +1370,9 @@ class _ChildRun:
             "_child_role": getattr(child, "_delegate_role", None),
             "diagnostic_path": diagnostic_path,
         }
-        _error_entry = self.finish_failed(_error_entry, _late_pending_steer, preview=f"Timed out after {duration}s" if is_timeout else str(exc))
+        _error_entry = self.finish_failed(
+            _error_entry, _late_pending_steer, preview=f"Timed out after {duration}s" if is_timeout else str(exc),
+            summary=_error_entry["summary"] or "")
         close_deferred = is_timeout and not future.done()
         if close_deferred:
             self.deferred_future = future

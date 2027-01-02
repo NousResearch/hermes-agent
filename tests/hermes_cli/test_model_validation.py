@@ -2,6 +2,7 @@
 
 import base64
 import json
+import uuid
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -176,6 +177,110 @@ class TestFetchApiModels:
         assert probe["models"] == ["local-model"]
         assert probe["resolved_base_url"] == base + "/v1"
         assert probe["used_fallback"] is True
+
+    # -- anthropic_messages Bearer retry (openmodel.ai takes x-api-key on /messages, bearer on /models)
+
+    def _probe_with(self, monkeypatch, handler, **kw):
+        import hermes_cli.models as mod
+
+        # Unique host per call: the timeout case writes the 60s negative cache entry.
+        host = f"gw-{uuid.uuid4().hex[:8]}.invalid"
+        monkeypatch.setattr(mod, "_urlopen_model_catalog_request", handler)
+        return mod.probe_api_models("key", f"https://{host}/v1", api_mode="anthropic_messages", **kw)
+
+    def test_probe_api_models_retries_with_bearer_after_http_401_in_anthropic_mode(self, monkeypatch):
+        import io
+        import urllib.error
+
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.get_header("Authorization"))
+            if req.get_header("Authorization") == "Bearer key":
+                return io.BytesIO(b'{"data": [{"id": "claude-fable-5"}]}')
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        probe = self._probe_with(monkeypatch, handler)
+        assert probe["models"] == ["claude-fable-5"]
+        assert seen[:2] == [None, None] and seen[2] == "Bearer key"
+
+    def test_probe_api_models_stops_after_one_bearer_pass_when_both_uris_401(self, monkeypatch):
+        import urllib.error
+
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        probe = self._probe_with(monkeypatch, handler)
+        assert probe["models"] is None
+        assert len(seen) == 4, seen  # 2 URL candidates x (native pass + one bearer pass)
+
+    def test_probe_api_models_stops_after_one_bearer_pass_when_both_uris_403(self, monkeypatch):
+        import urllib.error
+
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+        probe = self._probe_with(monkeypatch, handler)
+        assert probe["models"] is None
+        assert len(seen) == 4, seen
+
+    def test_probe_api_models_no_bearer_retry_when_401_then_timeout(self, monkeypatch):
+        import urllib.error
+
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.get_header("Authorization"))
+            if len(seen) == 1:
+                raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+            raise TimeoutError()
+
+        probe = self._probe_with(monkeypatch, handler)
+        assert probe["models"] is None
+        assert seen == [None, None]  # no bearer pass after the timeout
+
+    def test_probe_api_models_does_not_retry_on_http_500_in_anthropic_mode(self, monkeypatch):
+        import urllib.error
+
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.get_header("Authorization"))
+            raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, None)
+
+        probe = self._probe_with(monkeypatch, handler)
+        assert probe["models"] is None
+        assert seen == [None, None]
+
+    def test_probe_api_models_does_not_retry_on_timeout_in_anthropic_mode(self, monkeypatch):
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.get_header("Authorization"))
+            raise TimeoutError()
+
+        probe = self._probe_with(monkeypatch, handler)
+        assert probe["models"] is None
+        assert seen == [None]  # timeout breaks the URL sweep, one call only
+
+    def test_probe_api_models_keeps_custom_authorization_in_anthropic_mode(self, monkeypatch):
+        import urllib.error
+
+        seen = []
+
+        def handler(req, **kw):
+            seen.append(req.get_header("Authorization"))
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        probe = self._probe_with(monkeypatch, handler, request_headers={"Authorization": "Custom abc"})
+        assert probe["models"] is None
+        assert seen == ["Custom abc", "Custom abc"]  # no bearer retry overriding provider auth
 
 
 class TestModelApiModeNormalization:

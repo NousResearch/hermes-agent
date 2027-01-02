@@ -26,6 +26,19 @@ from urllib.parse import quote
 _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
 _SEP = " · "
 
+# Metadata key on the streamed path's trailing footer send (``run_turn_persistence``): the body
+# already streamed, so the footer goes out as a message of its own. Every adapter still receives a
+# plain text send; adapters that render a footer differently (a card's footer slot instead of a
+# standalone message) key off this flag instead of guessing from the text.
+RUNTIME_FOOTER_METADATA_KEY = "_runtime_footer"
+
+
+def trailing_footer_metadata(thread_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """``thread_metadata`` for the streamed trailing footer send, marked with ``RUNTIME_FOOTER_METADATA_KEY``.
+
+    Returns a new dict; the caller's metadata is left untouched."""
+    return {**(thread_metadata or {}), RUNTIME_FOOTER_METADATA_KEY: True}
+
 
 def _home_relative_cwd(cwd: str) -> str:
     """Return *cwd* with ``$HOME`` collapsed to ``~``.  Empty string if unset."""

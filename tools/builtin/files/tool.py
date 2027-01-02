@@ -1453,10 +1453,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         # breaks every json.loads consumer (execute_code RPC, strict tool-message
         # providers) — #90322.
         if result_dict.get("truncated"):
-            result_dict["_hint"] = (
-                f"Results truncated. Use offset={offset + limit} to see more, "
-                "or narrow with a more specific pattern or file_glob."
-            )
+            result_dict["_hint"] = _search_truncation_hint(result_dict.get("limit_reason"), offset + limit)
         elif target == "content" and offset == 0 and not is_programmatic_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
@@ -1464,6 +1461,18 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         return tool_error(str(e))
+
+
+def _search_truncation_hint(reason: str | None, next_offset: int) -> str:
+    if reason == "output_limit":
+        return (
+            "Search hit the output size limit. Use a narrower path, pattern or file_glob. "
+            "A higher offset cannot read past this limit."
+        )
+    return (
+        f"Results truncated. Use offset={next_offset} to see more, "
+        "or narrow with a more specific pattern or file_glob."
+    )
 
 
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,

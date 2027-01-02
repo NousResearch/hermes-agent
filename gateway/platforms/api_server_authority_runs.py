@@ -103,6 +103,7 @@ def run_projection(adapter, run_id):
     from gateway.platforms.api_server_store import authority_store
     saved = admission_result(authority_store(authority), row['admission_id'])
     result = saved.get('result', {}) if saved else {}
+    terminal_fields = {}
     if row['status'] == 'terminal' and row['outcome'] != 'steering':
         if row['outcome'] == 'interrupted':
             status = 'cancelled'
@@ -111,8 +112,11 @@ def run_projection(adapter, run_id):
             # the stream did for the same receipt (an iteration-budget handoff settles
             # `completed` but is a failed run). A committed failure is never read back as success.
             from gateway.platforms.api_server_runs import terminal_run_status
-            mapped = terminal_run_status(result)[0]
+            mapped, fields = terminal_run_status(result)
             status = 'failed' if row['outcome'] == 'failed' and mapped == 'completed' else mapped
+            if status == mapped:
+                terminal_fields = {key: fields[key] for key in
+                                   ('completed', 'partial', 'interrupted', 'turn_exit_reason') if key in fields}
     pending, progress = [], {}
     live = authority.sessions.get(row['target_session_id'])
     if live is not None and row['status'] == 'started':
@@ -126,7 +130,8 @@ def run_projection(adapter, run_id):
     if _lost_room_turn(row, saved):
         # Not a Stop: the room shows why its turn ended. Every room home reads ``interrupted`` as failed.
         status, progress = 'interrupted', {**progress, 'error': 'member gateway restarted'}
-    return {**progress, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
+    return {**progress, **terminal_fields, 'pending_controls': pending, 'run_id': run_id, 'status': status,
+            'session_id': row['target_session_id'],
             'admission_id': row['admission_id'], 'execution_generation': row['generation'],
             'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {}}
 

@@ -1,6 +1,7 @@
 """image.attach_bytes, pdf.attach, and billing tests (split from test_tui_gateway_server.py)."""
 from pathlib import Path
 import pytest
+from agent.image_routing import build_native_content_parts
 from tui_gateway import server
 import shutil
 import sys
@@ -104,6 +105,105 @@ def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     )
     assert "error" in resp
     assert resp["error"]["code"] == 4017
+
+
+@pytest.mark.parametrize("data", [
+    b"not an image",
+    b"<html><body><svg></svg></body></html>",
+    b"<?xml version='1.0'?><!DOCTYPE html><html><body><svg></svg></body></html>",
+], ids=["text", "html-inline-svg", "xhtml-inline-svg"])
+@pytest.mark.parametrize("name", [{}, {"filename": "shot.png"}, {"ext": "jpg"}])
+def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name, data):
+    """Neither the ``.png`` fallback nor the client's name makes arbitrary bytes an image."""
+    import base64
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    session = _session()
+    monkeypatch.setitem(server._sessions, "abx7", session)
+
+    resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
+        "session_id": "abx7", "content_base64": base64.b64encode(data).decode(), **name}})
+    assert resp["error"]["code"] == 4017
+    assert not session.get("attached_images")
+    assert not (tmp_path / "images").exists()
+
+
+_EPS = (b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n%%EndComments\n"
+        b"newpath 0 0 moveto 10 10 lineto stroke\nshowpage\n%%EOF\n")
+
+
+def _iptc(embedded):
+    """An IPTC file whose "jpeg" image data is *embedded*; Pillow opens that data as whatever format it is."""
+    fields = [((3, 60), b"\x01\x00"), ((3, 20), b"\x0a"), ((3, 30), b"\x0a"), ((3, 120), b"\x05"), ((8, 10), embedded)]
+    return b"".join(bytes([0x1C, *tag]) + len(value).to_bytes(2, "big") + value for tag, value in fields) + bytes(5)
+
+
+@pytest.mark.platforms("posix")  # the stand-in is a shell script named as Pillow looks it up there
+@pytest.mark.parametrize("data", [_EPS, _iptc(_EPS)], ids=["eps", "eps-in-iptc"])
+def test_image_attach_bytes_never_starts_ghostscript(monkeypatch, tmp_path, data):
+    import base64
+    from PIL import EpsImagePlugin
+    marker, gs = tmp_path / "gs-ran", tmp_path / "bin" / "gs"
+    gs.parent.mkdir()
+    gs.write_text(f"#!/bin/sh\n: > '{marker}'\n")
+    gs.chmod(0o755)
+    monkeypatch.setenv("PATH", str(gs.parent), prepend=":")
+    monkeypatch.setattr(EpsImagePlugin, "gs_binary", None)  # Pillow remembers an earlier lookup
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setitem(server._sessions, "abx9", _session())
+
+    resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
+        "session_id": "abx9", "content_base64": base64.b64encode(data).decode(), "filename": "shot.png"}})
+    assert resp["error"]["code"] == 4017
+    assert not marker.exists() and not (tmp_path / "images").exists()
+
+
+def _big_tiff():
+    import io
+    from PIL import Image
+    raw = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(raw, format="TIFF", big_tiff=True)
+    return raw.getvalue()
+
+
+_SVG = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+_SVG_DOCTYPE = (b"<?xml version='1.0'?>\n<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'svg11.dtd' [\n"
+                b"<!ENTITY ns_svg 'http://www.w3.org/2000/svg'>\n]>\n")
+
+
+@pytest.mark.parametrize("name", ["", "shot.png", "own"])
+@pytest.mark.parametrize("own, data, stored", [
+    ("scan.tif", _big_tiff, ".png"),
+    ("shot.png", lambda: b"P3 1 1 255 0 0 0", ".png"),
+    ("art.svg", lambda: _SVG, ".svg"),
+    ("art.svg", lambda: b"<!-- exported -->" + _SVG, ".svg"),
+    ("art.svg", lambda: b"\xef\xbb\xbf" + _SVG, ".svg"),
+    ("art.svg", lambda: _SVG_DOCTYPE + _SVG, ".svg"),
+    ("art.svg", lambda: b"<!DOCTYPE svg [<!ENTITY label 'a]>b'>]>" + _SVG, ".svg"),
+    ("art.svg", lambda: b"<!--" + b"x" * 70_000 + b"-->" + _SVG, ".svg"),
+    ("art.svg", lambda: b"<svg:svg xmlns:svg='http://www.w3.org/2000/svg'/>", ".svg"),
+], ids=["bigtiff", "ppm", "svg", "svg-comment", "svg-bom", "svg-doctype", "svg-entity-bracket", "svg-long-comment", "svg-prefixed"])
+def test_image_attach_bytes_accepts_images_without_a_listed_signature(monkeypatch, tmp_path, own, data, stored, name):
+    """The signature table does not know these. What is stored is what the name says, so the model
+    gets a real PNG, or no image part for an SVG, never other bytes labelled ``image/png``."""
+    import base64
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(sys.modules["cli"], "_IMAGE_EXTENSIONS", {".png", ".tif", ".svg"})
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setitem(server._sessions, "abx8", _session())
+
+    resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
+        "session_id": "abx8", "content_base64": base64.b64encode(data()).decode(),
+        "filename": own if name == "own" else name}})
+    path = Path(resp["result"]["path"])
+    assert path.suffix == stored
+    parts, skipped = build_native_content_parts("look", [str(path)])
+    if stored == ".svg":
+        assert path.read_bytes() == data() and skipped == [str(path)] and len(parts) == 1
+    else:
+        assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,iVBORw0KGgo")
 
 
 def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path):

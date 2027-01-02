@@ -41,6 +41,9 @@ async def test_upload_is_authorized_private_staging_not_legacy_execution(tmp_pat
         assert path.parent == home / 'cache/images' and path.read_bytes() == PNG
         assert path.stat().st_mode & 0o777 == 0o600
         assert result['mime'] == 'image/png' and result['bytes'] == len(PNG)
+        converted = (await upload(content_base64=base64.b64encode(b'P3 1 1 255 0 0 0').decode(), filename=''))['result']
+        assert converted['mime'] == 'image/png' and converted['path'].endswith('.png')
+        assert Path(converted['path']).read_bytes().startswith(PNG[:8])  # what only Pillow reads is stored as PNG
         second = await upload()
         assert second['result']['path'] != str(path)
         assert live.task is None and not transcript_rows(db, 's')
@@ -60,7 +63,10 @@ async def test_upload_is_authorized_private_staging_not_legacy_execution(tmp_pat
             assert denied['error']['message'] == reason, denied
         for changes in [{'session_id': ''}, {'session_id': ['s']}, {'profile_home': str(tmp_path)},
                         {'content_base64': 'not base64'}, {'content_base64': ''},
+                        {'content_base64': base64.b64encode(b'not an image').decode()},
+                        {'content_base64': base64.b64encode(b'not an image').decode(), 'filename': ''},
                         {'content_base64': base64.b64encode(b'x' * (25 * 1024 * 1024 + 1)).decode()},
+                        {'content_base64': base64.b64encode(b'P3 1 1 255 0 0 0').decode(), 'filename': 'bad.ppm'},
                         {'filename': 'bad.bmp'}, {'filename': 'bad.svg'},
                         {'content_base64': base64.b64encode(b'BMbad').decode(), 'filename': ''}]:
             denied = await upload(**changes)

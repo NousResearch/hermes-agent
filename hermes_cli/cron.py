@@ -734,6 +734,19 @@ def _script_health_issue(script: str) -> Optional[str]:
     return None
 
 
+def _job_script_issues(job: dict[str, Any]) -> list[str]:
+    issues = []
+    script = str(job.get("script") or "").strip()
+    if job.get("no_agent") and not script:
+        issues.append("no-agent job has no script")
+    if script and (script_issue := _script_health_issue(script)):
+        issues.append(script_issue)
+    monitor = str(job.get("monitor_script") or "").strip()
+    if monitor and (monitor_issue := _script_health_issue(monitor)):
+        issues.append(f"monitor {monitor_issue}")
+    return issues
+
+
 def _credential_block_still_present(job: dict[str, Any]) -> bool:
     """Re-run only the scheduler's provider-credential probe; True unless it now clearly passes.
     Skill, delivery and MCP blocks are not re-checked here (loading a skill can run its setup)."""
@@ -805,11 +818,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
         if issue:
             issues.append(issue)
-    script = str(job.get("script") or "").strip()
-    if job.get("no_agent") and not script:
-        issues.append("no-agent job has no script")
-    if script and (script_issue := _script_health_issue(script)):
-        issues.append(script_issue)
+    issues.extend(_job_script_issues(job))
     workdir = str(job.get("workdir") or "").strip()
     if workdir and not Path(workdir).expanduser().exists():
         issues.append(f"workdir not found: {workdir}")

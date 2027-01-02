@@ -60,7 +60,9 @@ def market(tmp_path, monkeypatch, feed):
     return root / "profiles", feed
 
 
-def place(home, *, key="art-engine", sha=PIN, source=REPO + "#plugins/art", extra=""):
+def place(
+    home, *, key="art-engine", sha=PIN, pin=None, source=REPO + "#plugins/art", extra=""
+):
     folder = home / "plugins" / key
     folder.mkdir(parents=True)
     (folder / "plugin.yaml").write_text(
@@ -71,7 +73,12 @@ def place(home, *, key="art-engine", sha=PIN, source=REPO + "#plugins/art", extr
         "pinned": True,
         "revision": sha,
         "source": source,
-        "catalog": {"name": "art", "sha": sha, "pin": sha, "repo": REPO},
+        "catalog": {
+            "name": "art",
+            "sha": sha,
+            "pin": sha if pin is None else pin,
+            "repo": REPO,
+        },
     }
     (folder.parent / ".install-metadata.json").write_text(
         json.dumps({key: record}), encoding="utf-8"
@@ -172,15 +179,14 @@ def test_review_and_readback_bind_the_actual_agent(market, monkeypatch):
     "change",
     [
         {"name": "some/repo"},
-        {"ref": "main"},
-        {"ref": PIN + " "},
+        {"version": PIN},
         {"required": "false"},
         {"repo": REPO},
         {"subdir": "elsewhere"},
         {"granted_capabilities": ["conversation.cards"]},
     ],
 )
-def test_only_pinned_catalog_names(change):
+def test_only_catalog_names(change):
     with pytest.raises(PackError):
         inspect_dependencies([{**PLUGIN, **change}], profile="alpha")
 
@@ -199,6 +205,7 @@ def test_optional_skip_recheck_and_independent_retry(market):
     plugins = [{**PLUGIN, "required": False}, {"name": "absent", "ref": PIN}]
     art, absent = inspect_dependencies(plugins, profile="alpha")
     assert not art.required and absent.status == "not_found" and not absent.action
+    assert absent.ref == ""
     declined = verify_dependency(art, profile="alpha", outcome="declined")
     assert declined.attempt == "declined" and not declined.ready
     assert prepare_dependency(declined, profile="alpha") == art
@@ -228,29 +235,103 @@ def test_review_must_still_match_catalog(market, changes, status, monkeypatch):
     assert now.status == status and not now.action and not now.ready
 
 
-def test_an_agent_keeps_its_own_pin_when_the_catalog_reviews_a_newer_commit(market):
+@pytest.mark.parametrize(
+    "declared", [{"name": "art"}, PLUGIN], ids=["name-only", "older-ref"]
+)
+def test_an_agent_plugin_follows_the_catalog(market, declared):
     profiles, data = market
-    before = inspect()
+
+    def look():
+        (row,) = inspect_dependencies([declared], profile="alpha")
+        return row
+
+    before = look()
     data["entries"][0]["sha"] = OTHER
     with pytest.raises(ReviewChanged):  # what the user read is no longer the live listing
         prepare_dependency(before, profile="alpha")
-    now = inspect()
-    assert (now.status, now.ref, now.catalog_ref) == ("missing", PIN, OTHER)
-    assert prepare_dependency(now, profile="alpha").ref == PIN
-    folder = place(profiles / "alpha")
-    assert inspect().status == "disabled"  # the agent's own pin
+    now = look()
+    assert (now.status, now.ref, now.catalog_ref) == ("missing", OTHER, OTHER)
+    assert now.required and prepare_dependency(now, profile="alpha").ref == OTHER
+    folder = place(profiles / "alpha", sha=OTHER)
+    assert look().status == "disabled"
     data["entries"][0]["sha"] = "c" * 40
-    record = json.loads(
-        (folder.parent / ".install-metadata.json").read_text(encoding="utf-8")
+    later = look()  # installed from a commit the catalog had reviewed
+    assert (later.status, later.ref, later.installed_ref) == ("disabled", "c" * 40, OTHER)
+    meta = folder.parent / ".install-metadata.json"
+    record = json.loads(meta.read_text(encoding="utf-8"))[folder.name]
+    del record["catalog"]
+    meta.write_text(
+        json.dumps({folder.name: {**record, "catalog_name": "art"}}), encoding="utf-8"
     )
-    record[folder.name]["revision"] = OTHER
-    record[folder.name]["catalog"].update(sha=OTHER, pin=OTHER)
-    (folder.parent / ".install-metadata.json").write_text(
-        json.dumps(record), encoding="utf-8"
+    assert look().status == "disabled"  # the older record layout
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({"requires_hermes": ">=9999"}, "incompatible"),
+        (
+            {
+                "requires_hermes": ">=9999",
+                "capabilities": {"requires_env": ["NEW_KEY"]},
+            },
+            "incompatible",
+        ),
+        ({"capabilities": {"requires_env": ["NEW_KEY"]}}, "needs_setup"),
+    ],
+    ids=["newer-hermes", "newer-hermes-and-key", "new-key"],
+)
+def test_earlier_install_uses_its_own_requirements(
+    market, change, expected, monkeypatch
+):
+    monkeypatch.setattr(
+        "hermes_cli.plugins_manifest.running_hermes_version", lambda: "1.0.0"
     )
-    assert inspect().status == "version_conflict"  # reviewed for neither
-    data["entries"][0]["sha"] = OTHER
-    assert inspect().status == "disabled"  # the user updated the plugin
+    profiles, data = market
+    home = profiles / "alpha"
+    folder = place(home, extra="requires_env: [ART_KEY]\n")
+    (home / "config.yaml").write_text("plugins: {enabled: [art-engine]}\n")
+    (home / ".env").write_text("ART_KEY=fixture-only\n")
+    assert inspect().ready
+    entry = data["entries"][0]
+    entry.update(sha=OTHER, **change)
+    assert inspect().status == "ready"
+    (home / ".env").unlink()
+    assert inspect().missing_env == ("ART_KEY",)
+
+    manifest = folder / "plugin.yaml"
+    declared = manifest.read_text(encoding="utf-8")
+    manifest.write_text(declared + "requires_hermes: '>=9999'\n", encoding="utf-8")
+    assert inspect().status == "incompatible"  # its own release no longer runs here
+    manifest.write_text("name: art-engine\nrequires_env: []\n", encoding="utf-8")
+    keyless = inspect()  # an empty list declares that it needs no keys
+    assert (keyless.status, keyless.missing_env) == ("ready", ())
+    manifest.write_text("name: art-engine\n", encoding="utf-8")
+    listed = tuple(entry["capabilities"]["requires_env"])
+    assert inspect().missing_env == listed  # no list of its own: the catalog's applies
+    manifest.write_text(declared, encoding="utf-8")
+
+    data["removed"] = [{"name": "art-engine", "reason": "Recalled"}]
+    assert inspect().status == "recalled"
+    data["removed"] = []
+
+    (absent,) = inspect_dependencies([PLUGIN], profile="beta")
+    if expected == "incompatible":
+        assert (absent.status, absent.action, absent.requires_env) == (
+            "incompatible",
+            None,
+            (),
+        )
+        (preview,) = inspect_dependencies([PLUGIN], profile="beta", catalog_only=True)
+        assert (preview.status, preview.requires_env) == ("incompatible", ())
+        with pytest.raises(ReviewChanged):
+            prepare_dependency(absent, profile="beta")
+    else:
+        assert (absent.status, absent.action) == ("missing", "review_install")
+        assert absent.requires_env == ("NEW_KEY",)
+
+    entry["sha"] = PIN  # the same release is now the current one
+    assert inspect().status == expected
 
 
 def test_recall_by_repo_catalog_or_installed_key_even_with_a_previous_exception(
@@ -291,14 +372,17 @@ def test_same_sha_does_not_authorize_a_different_subdirectory(market):
 
 
 def test_installed_pin_and_subdir_are_not_interchangeable(market):
-    profiles, _ = market
+    profiles, data = market
     alpha = profiles / "alpha"
-    folder = place(alpha, sha=OTHER)
+    folder = place(alpha, sha=OTHER, pin="")  # picked by hand with --ref
     conflict = inspect()
     assert conflict.installed and conflict.installed_ref == OTHER
     assert conflict.status == "version_conflict" and conflict.action is None
     with pytest.raises(ReviewChanged):
         prepare_dependency(conflict, profile="alpha")
+    data["entries"][0]["sha"] = OTHER
+    assert inspect().status == "disabled"  # the catalog reviews that commit now
+    data["entries"][0]["sha"] = PIN
     meta = folder.parent / ".install-metadata.json"
     records = json.loads(meta.read_text(encoding="utf-8"))
     row = records[folder.name]
@@ -329,6 +413,8 @@ def test_pinned_clone_of_the_entrys_own_source_counts_as_that_plugin(market):
     assert status({folder.name: record}) == ("disabled", "review_enable")
     moved = {**record, "revision": OTHER}
     assert status({folder.name: moved}) == ("version_conflict", None)
+    earlier = {**moved, "reviewed_pin": OTHER}  # installed at an earlier catalog pin
+    assert status({folder.name: earlier}) == ("disabled", "review_enable")
     unpinned = {**record, "pinned": False}
     assert status({folder.name: unpinned}) == ("conflict", None)
     other = {**record, "source": REPO + "#plugins/different"}

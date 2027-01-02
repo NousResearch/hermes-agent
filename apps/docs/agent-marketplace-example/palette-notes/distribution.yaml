@@ -5,7 +5,6 @@ author: Hermes Agent contributors
 license: MIT
 plugins:
   - name: accent-picker
-    ref: "1b6b4148f3c6d11617caa9bca7b5ad634cba7df6"
     required: false
 marketplace:
   title: Palette Notes

@@ -144,8 +144,10 @@ _WS_AUTH_TIMEOUT = 20.0
 # Last-resort read bound: an unsurfaced relay-side close (CLOSE_WAIT) would leave us "connected" with inbound stopped.
 # The library keepalive (ping_interval/ping_timeout below) should catch a dead relay first, but a relay-side
 # close the transport never surfaces (observed as a CLOSE_WAIT socket with the loop parked on recv, #98097)
-# leaves the gateway "connected" while inbound stops; this timeout forces the normal reconnect path instead.
+# leaves the gateway "connected" while inbound stops. Probe that path explicitly before reconnecting: a healthy
+# relay may legitimately publish no application frames for longer than this interval.
 _WS_READ_IDLE_TIMEOUT = 300.0
+_WS_LIVENESS_TIMEOUT = 20.0
 _WS_MAX_MESSAGE_BYTES = 2_000_000
 _WS_MEMBERSHIP_KIND = 44100  # Buzz channel-membership event — live DM discovery
 _WS_MEMBERSHIP_SUB_ID = "hermes-buzz-membership"
@@ -1150,21 +1152,30 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 backoff = min(backoff * 2, 30.0)
 
     async def _ws_read_loop(self, websocket, subscriptions: dict[str, Optional[str]]) -> None:
-        """Read frames until the relay closes; a close or an idle read raises ConnectionError to reconnect."""
+        """Read frames until the relay closes; reconnect only when an idle connection fails a ping probe."""
         frame_iter = websocket.__aiter__()
         while True:
             read_task = asyncio.ensure_future(frame_iter.__anext__())
             try:
-                done, _ = await asyncio.wait(
-                    {read_task}, timeout=_WS_READ_IDLE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
-                )
-                if not done:
-                    # wait_for() cancels and then waits for its awaitable to acknowledge the cancellation.
-                    # A transport receive stuck below asyncio can ignore that cancellation forever, leaving the
-                    # adapter healthy-looking. Detach the read instead so the outer loop can close and reconnect.
-                    raise ConnectionError(
-                        f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s; assuming the connection went silent"
+                while True:
+                    done, _ = await asyncio.wait(
+                        {read_task}, timeout=_WS_READ_IDLE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
                     )
+                    if done:
+                        break
+                    try:
+                        pong_waiter = await websocket.ping()
+                        await asyncio.wait_for(pong_waiter, timeout=_WS_LIVENESS_TIMEOUT)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        # wait_for() cancels and then waits for its awaitable to acknowledge cancellation. A
+                        # transport receive stuck below asyncio can ignore that forever, so leave it detached and
+                        # let the outer loop close the connection after this independent ping proves it unhealthy.
+                        raise ConnectionError(
+                            f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and liveness probe failed; "
+                            "assuming the connection went silent"
+                        ) from exc
                 raw = read_task.result()
             except StopAsyncIteration:
                 # A clean relay close is still a disconnect: raising sends it through the same

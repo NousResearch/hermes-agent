@@ -116,9 +116,10 @@ class _ScriptedWebSocket(_FakeWebSocket):
     a clean close.
     """
 
-    def __init__(self, anext_behavior):
+    def __init__(self, anext_behavior, ping_behavior=None):
         super().__init__()
         self._anext_behavior = anext_behavior
+        self._ping_behavior = ping_behavior
         self.exited = False
 
     async def __aenter__(self):
@@ -132,6 +133,44 @@ class _ScriptedWebSocket(_FakeWebSocket):
 
     async def __anext__(self):
         return await self._anext_behavior()
+
+    async def ping(self):
+        if self._ping_behavior is not None:
+            return await self._ping_behavior()
+        waiter = asyncio.get_running_loop().create_future()
+        waiter.set_result(None)
+        return waiter
+
+
+@pytest.mark.asyncio
+async def test_websocket_read_idle_keeps_live_quiet_connection(monkeypatch):
+    """Application silence is normal; a successful ping must keep the subscription open."""
+    adapter = _make_adapter()
+    monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.01)
+    probes_seen = asyncio.Event()
+    ping_calls = 0
+
+    async def silent_anext():
+        await asyncio.Event().wait()
+
+    async def successful_ping():
+        nonlocal ping_calls
+        ping_calls += 1
+        if ping_calls == 2:
+            probes_seen.set()
+        waiter = asyncio.get_running_loop().create_future()
+        waiter.set_result(None)
+        return waiter
+
+    websocket = _ScriptedWebSocket(silent_anext, successful_ping)
+    task = asyncio.create_task(adapter._ws_read_loop(websocket, {}))
+    try:
+        await asyncio.wait_for(probes_seen.wait(), 5.0)
+        assert not task.done(), "a live quiet connection was mistaken for a dead relay"
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 @pytest.mark.asyncio
@@ -148,6 +187,7 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
 
     adapter = _make_adapter()
     monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.05)
+    monkeypatch.setattr(_buzz_mod, "_WS_LIVENESS_TIMEOUT", 0.05, raising=False)
     caplog.set_level(logging.WARNING)
     states = []
     monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda status, **kw: states.append(kw["platform_state"]))
@@ -165,8 +205,11 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
             await release_parked_receive.wait()
             raise
 
+    async def dead_ping():
+        return asyncio.get_running_loop().create_future()
+
     def fake_connect(*args, **kwargs):
-        ws = _ScriptedWebSocket(dead_anext)
+        ws = _ScriptedWebSocket(dead_anext, dead_ping)
         sockets.append(ws)
         return ws
 

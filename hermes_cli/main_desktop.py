@@ -25,6 +25,10 @@ from hermes_cli import desktop_parked_update as parked_update, macos_app_swap as
 from hermes_cli.desktop_console import (
     desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
 )
+from hermes_cli.macos_signing import (
+    CODESIGN_TIMEOUT_SECONDS, codesign_failure_detail, codesign_sign_path,
+    codesign_verify, is_macho_file,
+)
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -653,11 +657,6 @@ def _desktop_macos_local_signing_identity() -> Optional[str]:
         return None
 
 
-def _codesign_verify(codesign: str, app: Path, **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
-        [codesign, "--verify", "--deep", "--strict", str(app)], capture_output=True, **kwargs)
-
-
 def _macos_signature_summary(codesign: str, app: Path) -> Optional[dict]:
     """Best-effort signing identity of a ``.app`` bundle: ``{team, identifier, verified}``.
 
@@ -686,7 +685,7 @@ def _macos_signature_summary(codesign: str, app: Path) -> Optional[dict]:
     return {
         "team": None if team in (None, "not set") else team,
         "identifier": field("Identifier"),
-        "verified": _codesign_verify(codesign, app, check=False).returncode == 0,
+        "verified": codesign_verify(codesign, app, check=False).returncode == 0,
     }
 
 
@@ -734,7 +733,7 @@ def _desktop_macos_has_valid_real_signature(app: Path) -> bool:
         output = f"{info.stdout}\n{info.stderr}"
         if info.returncode != 0 or "TeamIdentifier=" not in output or "TeamIdentifier=not set" in output:
             return False
-        return _codesign_verify(codesign, app, check=False).returncode == 0
+        return codesign_verify(codesign, app, check=False).returncode == 0
     except Exception:
         return False
 
@@ -759,19 +758,13 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
     def sign_path(
         path: Path, *, entitlements: Optional[Path] = None, identifier: Optional[str] = None,
         runtime: bool = True) -> None:
-        args = [codesign, "--force", "--sign", identity, "--timestamp=none"]
-        if runtime:
-            args += ["--options", "runtime"]
-        if entitlements is not None and entitlements.exists():
-            args += ["--entitlements", str(entitlements)]
-        if identifier and identity == "-":
-            # Ad-hoc signatures get a cdhash-only DR by default; pin an
-            # identifier-based DR so TCC has something stable to persist.
-            args += ["--requirements", f'=designated => identifier "{identifier}"']
-        args.append(str(path))
-        subprocess.run(args, check=True, capture_output=True)
+        codesign_sign_path(
+            codesign, path, identity=identity, entitlements=entitlements,
+            identifier=identifier, runtime=runtime,
+        )
 
-    # 1) Standalone Mach-O files (native modules, dylibs, crashpad handler),
+    # 1) Standalone Mach-O files detected by magic header (native modules,
+    #    dylibs, Electron helpers like app_shim_loader / chrome_crashpad_handler),
     #    compared relative to the app root — the absolute path always contains
     #    the outer Hermes.app component.
     contents = app / "Contents"
@@ -782,7 +775,7 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
             continue  # nested helper apps are signed as bundles below
         for name in files:
             fp = root_path / name
-            if name in {"chrome_crashpad_handler", "spawn-helper"} or fp.suffix in {".node", ".dylib"}:
+            if not fp.is_symlink() and is_macho_file(fp):
                 standalone.append(fp)
     for fp in sorted(standalone, key=lambda p: len(p.parts), reverse=True):
         sign_path(fp, runtime=False)
@@ -803,7 +796,11 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
 
     # 3) The main bundle, with the app's own entitlements.
     sign_path(app, entitlements=ent_main, identifier=_desktop_macos_bundle_id(app))
-    _codesign_verify(codesign, app, check=True)
+    verified = codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace")
+    if verified.returncode != 0:
+        detail = codesign_failure_detail(verified)
+        message = f"codesign verification failed for {app} (exit {verified.returncode})"
+        raise RuntimeError(f"{message}: {detail}" if detail else message)
     return True
 
 
@@ -813,17 +810,24 @@ def _macos_legacy_adhoc_resign(codesign: str, app: Path) -> bool:
     prompt is recoverable, deletion is not)."""
     try:
         result = subprocess.run(
-            [codesign, "--force", "--deep", "--sign", "-", str(app)], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            [codesign, "--force", "--deep", "--sign", "-", str(app)], check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=CODESIGN_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
+            detail = codesign_failure_detail(result)
+            suffix = f": {detail}" if detail else ""
             print(
-                f"  (warning: legacy ad-hoc re-sign failed (exit {result.returncode}); "
+                f"  (warning: legacy ad-hoc re-sign failed (exit {result.returncode}){suffix}; "
                 "leaving safeStorage keychain item untouched)"
             )
             return False
-        if _codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace").returncode != 0:
+        verified = codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace")
+        if verified.returncode != 0:
+            detail = codesign_failure_detail(verified)
+            suffix = f": {detail}" if detail else ""
             print(
-                "  (warning: legacy ad-hoc re-sign did not pass strict verification; "
+                f"  (warning: legacy ad-hoc re-sign did not pass strict verification{suffix}; "
                 "leaving safeStorage keychain item untouched)"
             )
             return False
@@ -903,7 +907,7 @@ def _desktop_macos_relaunchable_fixup(
                 # credentials. Keep the existing bundle and name the remedy.
                 print(
                     f"  ✗ macOS signing identity {configured!r} did not produce a verified "
-                    f"signature, and the installed app is publisher-signed (Team ID "
+                    f"signature ({exc}), and the installed app is publisher-signed (Team ID "
                     f"{target_sig['team']}); keeping it (no ad-hoc fallback). Fix the identity "
                     "(e.g. `hermes desktop --setup-tcc-identity` or edit "
                     "desktop.macos_signing_identity in config.yaml) and update again."

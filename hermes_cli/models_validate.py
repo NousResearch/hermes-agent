@@ -650,23 +650,39 @@ def _nous_portal_recommended_names() -> set[str]:
 
 
 def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
-    """The managed llama.cpp runtime: the staged library on disk is the source of truth, not the
-    live listing. The router's model list is spawn-only (a GGUF landed after its start is
-    invisible to GET /models until a bounce), so validating a freshly downloaded model against
-    the live listing rejects the very file the user just staged — the Local Models "Use" flow
-    and the composer picker could never succeed for a non-catalog model. A staged id accepts
-    (case-insensitive: typing matches the file name, the router registers the preset id);
-    anything else falls through to the live listing, which stays authoritative for ids that
-    were never downloaded here."""
+    """The router lists models only at startup. Accept fresh downloads it hasn't seen
+    yet, but respect an explicit refusal in its launch plan. Unstaged ids still fall
+    through to the live listing."""
     from hermes_cli.local_runtime.bootstrap import staged_model_ids
+    from hermes_cli.local_runtime.growth import is_managed_endpoint
+    from hermes_cli.local_runtime.presets import read_preset_decisions
 
-    staged = {sid.lower() for sid in staged_model_ids()}
-    if req.lookup.strip().lower() in staged:
-        return _accept_with_note(
-            f"Note: `{req.requested}` was not found in the live /v1/models listing "
-            "but is downloaded in the managed local-models library — accepted."
-        )
-    return None
+    staged = staged_model_ids()
+    lookup = req.lookup.strip()
+    model_id = (
+        lookup
+        if lookup in staged
+        else next((sid for sid in staged if sid.lower() == lookup.lower()), None)
+    )
+    if not model_id:
+        return None
+
+    # A detected external server can serve the same id under a different memory budget.
+    if not req.base_url or is_managed_endpoint(req.base_url):
+        decision = read_preset_decisions().get(model_id)
+        if decision and decision.refusal:
+            # The estimator prefixes its reason with the absolute GGUF path.
+            reason = decision.refusal.rsplit(": ", 1)[-1]
+            return _verdict(
+                accepted=False,
+                persist=False,
+                recognized=True,
+                message=f"{model_id}: {reason}",
+            )
+    return _accept_with_note(
+        f"Note: `{req.requested}` was not found in the live /v1/models listing "
+        "but is downloaded in the managed local-models library — accepted."
+    )
 
 
 def _owns_catalog_endpoint(normalized: str, base_url: Optional[str]) -> bool:

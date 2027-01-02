@@ -1633,8 +1633,8 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
 
 
 def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
-    """COMMON PATH part 2: normalize the model name for the target provider, validate it, and
-    accept config-declared models the remote catalog lacks."""
+    """COMMON PATH part 2: normalize and validate the pick. Config declarations can
+    fill catalog gaps, but cannot override an explicit refusal of a recognized model."""
     from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
     st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
@@ -1675,7 +1675,7 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
 
     st.validation = validation
     if not validation.get("accepted"):
-        if not declared:
+        if not declared or validation.get("recognized"):
             return st.fail(
                 validation.get("message", "Invalid model"), new_model=st.new_model,
                 target_provider=st.target_provider, provider_label=st.provider_label)

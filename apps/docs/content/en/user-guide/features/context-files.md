@@ -119,6 +119,17 @@ Hermes is compatible with Cursor IDE's `.cursorrules` file and `.cursor/rules/*.
 
 This means your existing Cursor conventions automatically apply when using Hermes.
 
+Each `.mdc` rule loads by the type its front matter declares, as in Cursor:
+
+| Front matter | What Hermes does |
+|---|---|
+| `alwaysApply: true`, or no front matter | The rule text goes into the system prompt |
+| `globs: <patterns>` | One line in a rule index; the text is added to the tool result the first time a file tool names a matching file. `*.tsx` matches at any depth, `src/**/*.{ts,tsx}` is relative to the project |
+| `description: <text>` only | One index line with the description; the agent reads the file when it fits the task |
+| `alwaysApply: false` and nothing else | One index line marked manual |
+
+Patterns may be unquoted (`globs: *.ts, *.tsx`), quoted, or a list, and a trailing `# comment` is ignored. Subagents and files touched only through the terminal get no automatic attachment: the index tells the agent to read the rule itself.
+
 ## How Context Files Are Loaded
 
 ### At startup (system prompt)

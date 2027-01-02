@@ -13,7 +13,8 @@ import shlex
 from pathlib import Path
 from typing import Dict, Any, Optional, Set
 
-from agent.prompt_builder import _read_text_with_timeout, _scan_context_content, _truncate_content
+from agent.cursor_rules import CursorRule, parse_rule
+from agent.prompt_builder import _CONTEXT_FILE_CANDIDATES, _read_text_with_timeout, _scan_context_content, _truncate_content
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,6 @@ _HINT_FILENAMES = ["AGENTS.override.md", "AGENTS.md", "agents.md", "CLAUDE.md", 
 # touch of that directory. Over the ceiling: head+tail kept, marker with the path so the agent can read_file it,
 # and a WARNING in the log (the old 8k silent tail-chop cut apps/desktop/AGENTS.md for months unnoticed).
 _MAX_HINT_CHARS = 32_000
-_PATH_ARG_KEYS = {"path", "file_path", "workdir"}
 _COMMAND_TOOLS = {"terminal"}
 _MAX_ANCESTOR_WALK = 5  # ancestor levels walked per path — bounds deep-path scans
 
@@ -167,6 +167,19 @@ def _is_home_like_working_dir(working_dir: Path) -> bool:
     return False
 
 
+def _glob_cursor_rules(working_dir: Path) -> list[CursorRule]:
+    """The ``.cursor/rules`` of *working_dir* that attach by file, or [] when a higher-priority context type
+    (AGENTS.md, ...) is the one startup loaded: it shadows them there, so it does here."""
+    if not (working_dir / ".cursor" / "rules").is_dir():
+        return []
+    for kind, finder in _CONTEXT_FILE_CANDIDATES.items():
+        found = [(label, content) for label, _path, content in finder(working_dir) if content]
+        if found:
+            rules = [parse_rule(label, content) for label, content in found if label.endswith(".mdc")]
+            return [r for r in rules if r.globs and not r.always and r.body] if kind == "cursorrules" else []
+    return []
+
+
 class SubdirectoryHintTracker:
     """Track which directories the agent visits and load hints on first access.
 
@@ -199,6 +212,7 @@ class SubdirectoryHintTracker:
         # symlinks/hardlinks/copies is never re-sent. Seeded with the CWD hint
         # file prompt_builder already loaded.
         self._loaded_digests: set[str] = set()
+        self._cursor_rules: Optional[list[CursorRule]] = None  # glob rules not attached yet; read on first use
         found = _first_hint_file(self.working_dir)
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
@@ -223,11 +237,13 @@ class SubdirectoryHintTracker:
         # own first-visit hints (startup never loaded context files for it).
         self._loaded_dirs = {self.working_dir}
         self._loaded_digests = set()
+        self._cursor_rules = None
         found = _first_hint_file(self.working_dir)
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
 
-    def check_tool_call(self, tool_name: str, tool_args: dict[str, Any], result: Any = None) -> Optional[str]:
+    def check_tool_call(self, tool_name: str, tool_args: dict[str, Any], result: Any = None,
+                        task_id: Optional[str] = None) -> Optional[str]:
         """Return formatted hint text for newly visited directories, or None. A hint file whose whole
         text is already in *result* (the row the model gets) is not repeated: reading
         ``apps/desktop/AGENTS.md`` doubled it. Judged by the text, never by the arguments, so a slice,
@@ -242,27 +258,55 @@ class SubdirectoryHintTracker:
         directories = self._extract_directories(tool_name, tool_args, result)
         shown = _shown_text(result) if directories else ""
         all_hints = [h for d in directories if (h := self._load_hints_for_directory(d, shown))]
+        all_hints += self._cursor_rule_hints(self._named_files(tool_name, tool_args, result), task_id)
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
-    def _extract_directories(self, tool_name: str, args: dict[str, Any], result: Any = None) -> list:
-        """Extract directory paths from tool call arguments."""
-        candidates: set[Path] = set()
-        for key in _PATH_ARG_KEYS:
-            val = args.get(key)
-            if isinstance(val, str) and val.strip():
-                self._add_path_candidate(val, candidates)
-        cmd = args.get("command", "") if tool_name in _COMMAND_TOOLS else None
-        if isinstance(cmd, str):
-            self._extract_paths_from_command(cmd, candidates)
-        # A V4A patch names its files only in its ``*** Update File:`` headers, never in ``path``. The result
-        # lists them resolved (a relative header follows the terminal's ``cd``); a failed patch has only the headers.
+    def _cursor_rule_hints(self, files: list[str], task_id: Optional[str]) -> list[str]:
+        """Bodies of the glob-scoped ``.cursor/rules`` covering a file this call named, each once. A relative path is
+        resolved like the file tools do it (the session's directory after a ``cd``); patterns start at the project."""
+        from terminal_backends.workspace_paths import _resolve_path_for_task
+
+        hints = []
+        for raw in files:
+            try:
+                if self._cursor_rules is None:
+                    self._cursor_rules = _glob_cursor_rules(self.working_dir)
+                if not self._cursor_rules:
+                    break
+                path = _resolve_path_for_task(raw, task_id) if task_id else self.working_dir / Path(raw).expanduser()
+                rel = Path(path).resolve().relative_to(self.working_dir).as_posix()
+            except (OSError, ValueError, RuntimeError):  # unreadable, or outside the project
+                continue
+            for rule in [r for r in self._cursor_rules if r.matches(rel)]:
+                self._cursor_rules.remove(rule)
+                body = _truncate_content(_scan_context_content(rule.body, rule.label), rule.label,
+                                         max_chars=_MAX_HINT_CHARS, queue_warning=False)
+                hints.append(f"[Cursor rule for {rel}: {rule.label}]\n{body}")
+        return hints
+
+    @staticmethod
+    def _named_files(tool_name: str, args: dict[str, Any], result: Any) -> list[str]:
+        """Files a file tool's call names: its path argument, or a V4A patch's ``*** Update File:`` headers. The result
+        lists those resolved (a relative header follows the terminal's ``cd``); a failed patch has only the headers."""
+        named = [v for k in ("path", "file_path") if isinstance(v := args.get(k), str) and v.strip()]
         v4a = args.get("patch") if tool_name == "patch" else None
         if isinstance(v4a, str) and v4a.strip():
             from tools.builtin.files.tool import _collect_v4a_header_paths
             collected = _collect_v4a_header_paths(v4a)
             headers = collected[0] if isinstance(collected, tuple) else ()  # a string is a refusal
-            for raw in _result_dict(result).get("files_modified") or headers:
-                self._add_path_candidate(raw, candidates)
+            named += _result_dict(result).get("files_modified") or headers
+        return named
+
+    def _extract_directories(self, tool_name: str, args: dict[str, Any], result: Any = None) -> list:
+        """Extract directory paths from tool call arguments."""
+        candidates: set[Path] = set()
+        workdir = args.get("workdir")
+        for val in [*self._named_files(tool_name, args, result), workdir]:
+            if isinstance(val, str) and val.strip():
+                self._add_path_candidate(val, candidates)
+        cmd = args.get("command", "") if tool_name in _COMMAND_TOOLS else None
+        if isinstance(cmd, str):
+            self._extract_paths_from_command(cmd, candidates)
         return list(candidates)
 
     def _add_path_candidate(self, raw_path: str, candidates: set[Path]):

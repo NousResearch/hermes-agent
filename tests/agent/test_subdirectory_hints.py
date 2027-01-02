@@ -524,3 +524,56 @@ class TestDirectlyReadHintFile:
     def test_a_call_that_never_showed_it_still_gets_the_hint(self, project, tool, args, result):
         hints = SubdirectoryHintTracker(str(project)).check_tool_call(tool, args, json.dumps(result))
         assert hints and "Use FastAPI" in hints
+
+
+def _rule(project, name, front, body):
+    rules = project / ".cursor" / "rules"
+    rules.mkdir(parents=True, exist_ok=True)
+    (rules / name).write_text(f"---\n{front}\n---\n{body}", encoding="utf-8")
+
+
+def test_cursor_rules_load_by_type(tmp_path, monkeypatch):
+    """Only an always-apply rule's body rides the system prompt, the others are one index line each. A glob rule's body
+    arrives once, with the first file call it covers, resolved like the file tool does after a ``cd``."""
+    from agent.context_file_sources import list_context_file_sources
+    from agent.prompt_builder import build_context_files_prompt
+    from tools.terminal_tool import record_session_cwd
+
+    _rule(tmp_path, "style.mdc", "alwaysApply: true", "ALWAYS body")
+    _rule(tmp_path, "react.mdc", "description: React rules\nglobs: src/**/*.tsx  # web\nalwaysApply: false", "GLOB body")
+    _rule(tmp_path, "deploy.mdc", "description: Deploy steps", "DEPLOY body")
+    (tmp_path / "src").mkdir()
+
+    prompt = build_context_files_prompt(cwd=str(tmp_path), skip_soul=True)
+    assert "ALWAYS body" in prompt and "GLOB body" not in prompt and "DEPLOY body" not in prompt
+    assert "alwaysApply" not in prompt and "# web" not in prompt
+    assert "- .cursor/rules/deploy.mdc: Deploy steps\n" in prompt
+    assert "- .cursor/rules/react.mdc: React rules (files: src/**/*.tsx)" in prompt
+    assert {s["label"][14:]: s["status"] for s in list_context_file_sources(cwd=str(tmp_path), skip_soul=True)} == {
+        "style.mdc": "loaded", "react.mdc": "on_demand", "deploy.mdc": "on_demand"}
+
+    tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
+    record_session_cwd("rules-cd", str(tmp_path / "src"))  # what the terminal's ``cd src`` records
+    assert tracker.check_tool_call("read_file", {"path": "other.py"}, "{}", "rules-cd") is None
+    hint = tracker.check_tool_call("read_file", {"path": "App.tsx"}, "{}", "rules-cd")
+    assert "GLOB body" in hint and "DEPLOY body" not in hint
+    assert tracker.check_tool_call("write_file", {"path": "Other.tsx"}, "{}", "rules-cd") is None
+
+    (tmp_path / "AGENTS.md").write_text("root rules", encoding="utf-8")  # shadows .cursor/rules at startup, so here too
+    args = {"path": str(tmp_path / "src" / "App.tsx")}
+    assert SubdirectoryHintTracker(working_dir=str(tmp_path)).check_tool_call("read_file", args) is None
+
+
+@pytest.mark.parametrize("front", [
+    "globs: *.ts, *.tsx  # web",
+    'globs: "*.ts, *.tsx"',
+    'globs: ["*.ts", "*.tsx"]\nalwaysApply: false',
+    "globs:\n  - '*.ts'\n  - '*.tsx'",
+    'globs:\n- "*.ts"\n- "*.tsx"',
+    "globs: **/*.{ts,tsx}",
+])
+def test_cursor_rule_globs_in_every_spelling_attach(tmp_path, front):
+    _rule(tmp_path, "web.mdc", front, "WEB body")
+    for name, covered in {"App.ts": True, "web/App.tsx": True, "App.tsy": False, "ts": False}.items():
+        hint = SubdirectoryHintTracker(working_dir=str(tmp_path)).check_tool_call("read_file", {"path": name})
+        assert bool(hint) is covered, name

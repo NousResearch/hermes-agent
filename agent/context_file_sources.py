@@ -19,12 +19,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent import prompt_builder as _pb
+from agent.cursor_rules import parse_rule
 from agent.model_metadata import estimate_tokens_rough
 
 # status -> (glyph, note shown after the token count; "" = none)
 _STATUS_DISPLAY = {
     "loaded": ("✓", ""),
     "truncated": ("◐", "truncated — over context_file_max_chars"),
+    "on_demand": ("○", "not loaded yet — a scoped Cursor rule, added when it applies"),
     "shadowed": ("○", "not loaded — higher-priority context type wins"),
     "blocked": ("✗", "not loaded — blocked by the prompt-injection scan"),
     "flagged": ("⚠", "loaded — matched prompt-injection pattern(s); review the file"),
@@ -66,7 +68,7 @@ def list_context_file_sources(
 
     Same signature semantics as ``build_context_files_prompt`` (``cwd=None`` → launch dir, install-tree guard
     unless *allow_install_tree_fallback*). Keys: ``label``, ``path``, ``chars``, ``est_tokens``, ``loaded``
-    and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed.
+    and ``status`` ∈ loaded / truncated / flagged / on_demand / shadowed / blocked / empty / unreadable / skipped / suppressed.
     """
     cwd_path = _pb._context_cwd_path(cwd)
     max_chars = _pb._get_context_file_max_chars(context_length)
@@ -84,6 +86,8 @@ def list_context_file_sources(
             winner = kind
             # The builder caps the rendered ``## label`` section, not the raw file.
             status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
+            if label.endswith(".mdc") and status != "blocked" and not parse_rule(label, content).always:
+                status = "on_demand"
         else:
             status = "shadowed"
         sources.append(_entry(label, path, content, status))

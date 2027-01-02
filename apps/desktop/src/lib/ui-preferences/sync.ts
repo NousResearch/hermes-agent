@@ -307,6 +307,7 @@ export function startUiPreferencesSync(
 
     pending.clear()
     pendingBase.clear()
+    fillKeys.clear()
 
     if (ready && !stopped) {
       void bridge.read().then(
@@ -530,8 +531,14 @@ export function startUiPreferencesSync(
       for (const [key, value] of adopted.values) {
         // Two unsent changes for one key: merge a JSON record per entry (the closed tab's edit
         // rebased onto this tab's), so neither tab's toggle of another plugin is dropped.
+        // An explicit delete (`null`) is a choice, never something to merge away.
         const held = pending.get(key) ?? null
-        const merged = held === null || held === value ? value : rebaseWrite(adopted.bases.get(key) ?? null, held, value)
+        const merged =
+          value === null || held === null || held === value
+            ? value
+            : rebaseWrite(adopted.bases.get(key) ?? null, held, value)
+
+        fillKeys.delete(key)
 
         pending.set(key, merged)
 

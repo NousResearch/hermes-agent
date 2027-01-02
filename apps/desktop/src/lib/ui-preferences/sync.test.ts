@@ -181,15 +181,27 @@ describe('machine UI preferences sync', () => {
 
     const plugins = await import('@/contrib/plugins-store')
 
+    // This file shares module state (isolate: false): start from a known map.
+    plugins.$pluginDecisions.set({ kanban: true })
+    plugins.$bundledPluginDecisions.set({})
     plugins.seedBundledDecisions(['kanban'])
 
     const store = memoryStore(null)
 
     // main.tsx's boot wiring: the migration is published once the store has answered.
     stop = startUiPreferencesSync(store.bridge, { onSynced: plugins.recordBundledDecisions })
-    await vi.runAllTimersAsync()
 
-    expect(store.snapshot().values[BUNDLED_DECISIONS]).toBe(JSON.stringify({ kanban: true }))
+    try {
+      await vi.runAllTimersAsync()
+
+      expect(store.snapshot().values[BUNDLED_DECISIONS]).toBe(JSON.stringify({ kanban: true }))
+    } finally {
+      // Stop first: resetting the shared map under a running sync would leave it pending here.
+      stop()
+      stop = () => undefined
+      plugins.$pluginDecisions.set({})
+      plugins.$bundledPluginDecisions.set({})
+    }
   })
 
   it('sends a migration’s record write as fill-if-absent', async () => {

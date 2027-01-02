@@ -176,8 +176,11 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
   const held = into.values.get(name) ?? null
   const incoming = doc.values[name] ?? null
 
+  // An explicit delete (`null`) is a choice, never something to merge away.
   const merged =
-    held === null || held === incoming ? incoming : rebaseWrite(doc.bases[name] ?? null, held, incoming)
+    incoming === null || held === null || held === incoming
+      ? incoming
+      : rebaseWrite(doc.bases[name] ?? null, held, incoming)
 
   into.values.set(name, merged)
 

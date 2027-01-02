@@ -140,12 +140,44 @@ let migrationPublished = false
 const pendingBundledToggles: Record<string, boolean> = {}
 const unsavedBundled: Record<string, boolean> = {}
 
-/** Every window's saved bundled switches plus the ones this window could not store yet. */
+/** True while this module writes the shared map itself, so its own change is not read as another
+ *  window's answer. */
+let writingBundled = false
+
+/** Set the shared map as this window's own change. */
+function setBundledMap(next: Record<string, boolean>): void {
+  writingBundled = true
+
+  try {
+    $bundledPluginDecisions.set(next)
+  } finally {
+    writingBundled = false
+  }
+}
+
+/** Every window's saved bundled switches plus the ones this window could not store yet. The
+ *  atom carries a peer's live answer even when storage refused a write here, so it outranks the
+ *  stored map while still keeping every id only that map has. */
 function bundledDecisions(): Record<string, boolean> {
   const stored = parseDecisions(readKey(BUNDLED_DECISIONS_KEY))
+  const held = $bundledPluginDecisions.get()
 
-  return { ...(stored ? sanitizeDecisions(stored) : $bundledPluginDecisions.get()), ...unsavedBundled }
+  return { ...(stored ? sanitizeDecisions(stored) : held), ...held, ...unsavedBundled }
 }
+
+// Another window's answer for an id outranks a switch this window could not store: keeping the
+// refused entry would revive it over theirs on this window's next toggle (#167887 review).
+$bundledPluginDecisions.listen(value => {
+  if (writingBundled) {
+    return
+  }
+
+  for (const id of Object.keys(unsavedBundled)) {
+    if (id in value) {
+      delete unsavedBundled[id]
+    }
+  }
+})
 
 /** Fill in the ids the machine map has no answer for from this origin's pre-shared-map choices.
  *  Returns true when it adopted something. */
@@ -158,7 +190,7 @@ function adoptLocalChoices(ids: readonly string[]): boolean {
     return false
   }
 
-  $bundledPluginDecisions.set({ ...shared, ...adopted })
+  setBundledMap({ ...shared, ...adopted })
 
   return true
 }
@@ -208,9 +240,16 @@ export function recordBundledDecisions(): void {
 
   // Re-emit the map as a change: the sync records this write and sends it on, so the migrated
   // choices land in the store instead of staying this origin's.
-  $bundledPluginDecisions.set(next)
+  setBundledMap(next)
 
-  // With nothing but the migration in this write, the commit fills only the ids the store still
+  // A stored map now carries this window's refused switches too.
+  if (readKey(BUNDLED_DECISIONS_KEY) === JSON.stringify(next)) {
+    for (const id of Object.keys(unsavedBundled)) {
+      delete unsavedBundled[id]
+    }
+  }
+
+  // With nothing but the migration in this write, the fill keys keep only the ids the store still
   // lacks: an answer a peer saved between our read and this write then stands (#167887 review).
   if (Object.keys(switched).length === 0) {
     writeKey(BUNDLED_DECISIONS_KEY, JSON.stringify(next), { fillIfAbsent: true })
@@ -226,7 +265,7 @@ export function recordBundledDecisions(): void {
 function saveBundledDecision(id: string, enabled: boolean) {
   const next = { ...bundledDecisions(), [id]: enabled }
 
-  $bundledPluginDecisions.set(next)
+  setBundledMap(next)
 
   // persistentAtom persists best-effort: keep what storage refused, so the next toggle in this
   // window starts from it instead of the older stored map and reverse it.

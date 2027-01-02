@@ -118,21 +118,31 @@ it('keeps an installed plugin’s newer off when a bundled toggle mirrors into t
   expect($bundledPluginDecisions.get().probe).toBe(true)
 })
 
-it('keeps a bundled switch storage refused when the next toggle in this window lands', async () => {
-  const setItem = Storage.prototype.setItem
-  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+/** Make this origin's storage refuse writes to *key* (a full disk) until the returned restore runs. */
+function refuseStorageFor(key: string): () => void {
+  const storage = window.localStorage
+  const setItem = storage.setItem
 
-  // The machine map was stored before, and the disk is full from here on.
-  window.localStorage.setItem(bundled, JSON.stringify({ kanban: true }))
-  Storage.prototype.setItem = function (key: string, value: string) {
-    if (key === bundled) {
+  storage.setItem = (name: string, value: string) => {
+    if (name === key) {
       throw new DOMException('full', 'QuotaExceededError')
     }
 
-    return setItem.call(this, key, value)
+    setItem.call(storage, name, value)
   }
 
+  return () => {
+    storage.setItem = setItem
+  }
+}
+
+it('keeps a bundled switch storage refused when the next toggle in this window lands', async () => {
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
   const handles = { activate: async () => undefined, deactivate: () => undefined }
+
+  // The machine map was stored before, and the disk is full from here on.
+  window.localStorage.setItem(bundled, JSON.stringify({ kanban: true }))
+  const restore = refuseStorageFor(bundled)
 
   try {
     publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
@@ -144,6 +154,34 @@ it('keeps a bundled switch storage refused when the next toggle in this window l
 
     expect($bundledPluginDecisions.get()).toEqual({ kanban: true, probe: false, radio: false })
   } finally {
-    Storage.prototype.setItem = setItem
+    restore()
+    // One write storage takes clears what it refused, so nothing leaks into the next test.
+    await setPluginEnabled('probe', false)
+  }
+})
+
+it('lets another window’s newer switch win over one this window could not store', async () => {
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+  const handles = { activate: async () => undefined, deactivate: () => undefined }
+  const restore = refuseStorageFor(bundled)
+
+  try {
+    publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' }, handles)
+    publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
+
+    // This window turns Probe off and storage refuses it.
+    await setPluginEnabled('probe', false)
+    expect($bundledPluginDecisions.get()).toEqual({ probe: false })
+
+    // Another window answers Probe on: their answer outranks the switch storage never took.
+    $bundledPluginDecisions.set({ probe: true })
+
+    // A later toggle here must not revive the refused `probe: false` over that answer.
+    await setPluginEnabled('radio', false)
+
+    expect($bundledPluginDecisions.get()).toEqual({ probe: true, radio: false })
+  } finally {
+    restore()
+    await setPluginEnabled('radio', false)
   }
 })

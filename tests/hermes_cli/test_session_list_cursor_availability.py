@@ -9,6 +9,7 @@ import pytest
 from hermes_cli import profiles
 from hermes_cli.web_routers import profiles as routes
 from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
 from tests.fixtures.session_list_cursor import (
     BASE, CHANGES, MANY, ONE, SIDE, follow, get, ids, imported, keyed, make_client, make_failing, make_homes, merge, pairs, store, totals, walk,
 )
@@ -136,46 +137,81 @@ def test_an_absent_store_keeps_its_place_but_no_cursor_alone(client, homes, monk
     assert sorted(rows) == sorted(world.readable())
 
 
-@pytest.mark.parametrize("seed", range(10))
+LISTS = {"all": {}, "plan": {"search": "plan"}, "cli": {"source": "cli"}, "worker": {"profile": "worker"}}
+
+
+@pytest.mark.parametrize("seed", range(24))
 def test_changes_over_flapping_profiles_match_a_fresh_read(client, homes, monkeypatch, seed):
-    """Each list is narrowed from one shared token, as a client with several open lists reads."""
+    """Each list is narrowed from one shared token, as a client with several open lists reads. Meanwhile profiles fail,
+    lose their store or are removed, and ``show_subagents`` changes."""
     rng = random.Random(seed)
     world = Places(monkeypatch, homes, rng)
-    shared = get(client, MANY, cursor_paging=1, order="recent", limit=100)["changes_token"]
-    lists = {}
-    for title, ask in ((None, {}), ("plan", {"search": "plan"})):
-        body = get(client, MANY, cursor_paging=1, order="recent", limit=100, sort_keys=1, **ask)
-        lists[title] = [ask, keyed(body), shared, {}]
-    narrowed = set()
-    for turn in range(6):
+    fresh = {"cursor_paging": 1, "order": "recent", "limit": 100, "sort_keys": 1}
+    shown = dict.fromkeys(NAMES, False)
+    for name in NAMES:
+        with store(world.homes[name]) as s:
+            s.sessions.create(NewSession(session_id="run", source="subagent", parent_session_id=next(iter(world.rows[name])),
+                                         model_config={"_delegate_from": next(iter(world.rows[name]))}))
+            s.messages.append("run", NewMessage(role="user", content="plan", timestamp=BASE + 60))
+        if rng.random() < 0.2:
+            world.put(name, rng.choice(["storeless", "ok"]))
+
+    def flip(name):
+        shown[name] = not shown[name]
+        home = world.homes[name]
+        home = home.parent / f".{name}-away" if world.state[name] == "gone" else home
+        (home / "config.yaml").write_text(f"sessions:\n  show_subagents: {str(shown[name]).lower()}\n", encoding="utf-8")
+
+    first = get(client, MANY, cursor_paging=1, order="recent", limit=2)
+    lists = {title: [keyed(get(client, MANY, **fresh, **ask)), first["changes_token"], {}] for title, ask in LISTS.items()}
+
+    def narrow(title, ask, limit):
+        """The first read of a narrowed list: its changes at once, or a page that carries the token on."""
+        _, token, counts = lists[title]
+        if first["next_cursor"] and rng.random() < 0.5:
+            page = get(client, MANY, before_cursor=first["next_cursor"], since=token, narrow_cursor=1, order="recent",
+                       limit=limit, sort_keys=1, **ask)
+            counts.update(totals(page))
+            token = page["changes_token"]
+            return get(client, MANY, since=token, with_totals=1, sort_keys=1, limit=limit, **ask)
+        return get(client, MANY, since=token, narrow_cursor=1, order="recent", with_totals=1, sort_keys=1, limit=limit, **ask)
+
+    last = rng.choice([0, 1, 3])
+    for turn in range(last + 1):
         for name in NAMES:
-            if rng.random() < 0.4:
-                world.put(name, rng.choice(["ok", "ok", "failing"]))
-        for name in NAMES:
-            if rng.random() < 0.3:
+            states = ["ok", "ok", "ok", "failing", "storeless", "gone"]
+            if name in ("default", "worker"):  # one is always there, the other is asked for by name
+                states.remove("gone")
+            if turn == last:
+                states.remove("failing")
+            if rng.random() < 0.3 or (turn == last and world.state[name] == "failing"):
+                world.put(name, rng.choice(states))
+            if rng.random() < 0.15:
+                flip(name)
+            if rng.random() < 0.4 and world.state[name] in ("ok", "failing"):
                 with store(world.homes[name]) as s:
                     s.sessions.set_title(rng.choice(sorted(world.rows[name])), f"{rng.choice(['plan', 'other'])} t{turn}")
-        if turn == 5:
-            for name in NAMES:
-                world.put(name, "ok")
-        for title, entry in lists.items():
-            ask, held, token, counts = entry
-            extra = {"order": "recent"} if title in narrowed else {"order": "recent", "narrow_cursor": 1}
-            body = get(client, MANY, since=token, with_totals=1, sort_keys=1, limit=rng.choice([1, 2, 50]), **extra, **ask)
-            narrowed.add(title)
-            if body["reset"]:
-                body = get(client, MANY, cursor_paging=1, order="recent", limit=100, sort_keys=1, **ask)
-                entry[1:] = [keyed(body), body["changes_token"], totals(body)]
-                continue
-            merge(held, body)
-            counts.update(body.get("profile_totals", {}))
-            entry[2] = body["next_token"]
-            if body["has_more"] or turn == 5:
-                entry[2] = follow(client, MANY, entry[2], held, counts, **{k: v for k, v in ask.items()})
-    for title, (ask, held, _, counts) in lists.items():
-        now = get(client, MANY, cursor_paging=1, order="recent", limit=100, sort_keys=1, **ask)
+        for title, ask in LISTS.items():
+            held, token, counts = lists[title]
+            limit = rng.choice([1, 2, 50])
+            while True:
+                body = (narrow(title, ask, limit) if turn == 0 and token == first["changes_token"] else
+                        get(client, MANY, since=token, with_totals=1, sort_keys=1, limit=limit, **ask))
+                if body["reset"]:
+                    body = get(client, MANY, **fresh, **ask)
+                    held, token, counts = keyed(body), body["changes_token"], totals(body)
+                    break
+                merge(held, body)
+                counts.update(body.get("profile_totals", {}))
+                token = body["next_token"]
+                if not body["has_more"]:
+                    break
+            lists[title] = [held, token, counts]
+    for title, ask in LISTS.items():
+        now = get(client, MANY, **fresh, **ask)
+        held, _, counts = lists[title]
         assert held == keyed(now), title
-        assert counts == totals(now), title
+        assert {n: c for n, c in counts.items() if c} == {n: c for n, c in totals(now).items() if c}, title
 
 
 # ── one store ──

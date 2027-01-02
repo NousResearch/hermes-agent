@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 from hermes_cli import session_list_cursor as codec
 from hermes_cli.session_list_cursor import BadToken, ListFilters, as_dict, as_digest, as_int, as_list, as_text
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import show_subagent_sessions, subagent_listing_scope
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import _session_count
 from persistence.conversation.sessions import SessionChangeMark, SessionListKey, SessionQuery
@@ -275,9 +275,16 @@ def _list_ask(limit, profile, full, search, active_before, max_messages, exclude
     return _ListAsk(limit, profile, parsed, full, row_filter, sort_keys)
 
 
-def _carried(held: Optional[_Seen], subagents: bool) -> _Seen:
+def _carried(held: Optional[_Seen], subagents: bool, home) -> _Seen:
     """Another list's mark, for a list narrowed from it: its rows were read then."""
-    return _Seen(None, unread=True) if held is None or held.mark is None else _Seen(held.mark, subagents)
+    if held is None:
+        return _Seen(None, unread=True)
+    if held.mark is None:  # no store then, or not readable: the narrowed list knows no more
+        return held
+    # A source filter leaves delegate runs out on purpose. A changed setting does not show in the journal.
+    if held.subagents != subagents and (subagents or not show_subagent_sessions(home)):
+        return _Seen(None, unread=True)
+    return _Seen(held.mark, subagents)
 
 
 def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
@@ -290,13 +297,14 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
     reads: dict[str, _Read] = {}
     seen: dict[str, Optional[_Seen]] = {}
     first, marks = walk is None, walk is None or narrow
+    if carried is not None:
+        carried = _rebound(targets, carried, ask)
     now = time.time()
 
     def read(store, name, home):
         query, place = ask.query(home), places[name]
         if marks:
-            seen[name] = (_mark(store, query.include_subagents) if carried is None
-                          else _carried(carried.get(name), query.include_subagents))
+            seen[name] = _mark(store, query.include_subagents) if carried is None else carried[name]
         got = _read(store, query, ask.limit, place, first=first, count=place.total is None, full=ask.full,
                     keep=ask.keep(store))
         r._tag_rows([row for _, row in (*got.rows, *got.pins)], name, now)
@@ -326,7 +334,7 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
             "next_cursor": _next(ask.scope, shared or (walk.shared if walk else None), places, bool(rows), unread),
             **keys}
     if marks:
-        body["changes_token"] = _issued(ask.changes_scope, seen, targets, not ask.row_filter.exclude_pinned,
+        body["changes_token"] = _issued(ask.changes_scope, {**(carried or {}), **seen}, targets, not ask.row_filter.exclude_pinned,
                                         ask.filters.order)
     return body
 
@@ -334,7 +342,7 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
 def _issued(scope: str, seen: dict, targets, allowed: bool = True, order: str = "recent") -> Optional[str]:
     if not allowed or any(s is None for s in seen.values()):
         return None
-    return _token_out(scope, {name: seen.get(name, _Seen(None)) for name, _ in targets}, order)
+    return _token_out(scope, {**{name: _Seen(None) for name, _ in targets}, **seen}, order)
 
 
 @dataclass
@@ -421,7 +429,9 @@ def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take
 
 
 def _rebound(targets, seen: dict[str, _Seen], ask: _ListAsk) -> dict[str, _Seen]:
-    return {name: _carried(seen.get(name), ask.query(home).include_subagents) for name, home in targets}
+    """*seen* for the narrowed list. Only naming a profile leaves the others out: one that is gone resets the read."""
+    others = seen if ask.profile in ("", "all") else {}
+    return {**others, **{name: _carried(seen.get(name), ask.query(home).include_subagents, home) for name, home in targets}}
 
 
 def _list_changes(ask: _ListAsk, since, narrow: bool = False, totals: bool = False) -> dict[str, Any]:

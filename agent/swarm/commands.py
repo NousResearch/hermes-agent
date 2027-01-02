@@ -45,6 +45,29 @@ def _delegation_available(agent: Any) -> bool:
     return True
 
 
+def _unsupported_runtime_reason(agent: Any) -> str | None:
+    """Swarm dispatch gating only governs Hermes-dispatched tools, not external-process/ACP runtimes."""
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+
+    if agent is not None:
+        api_mode = getattr(agent, "api_mode", None)
+        provider = getattr(agent, "provider", None)
+        if api_mode == "codex_app_server" or (isinstance(provider, str) and _is_external_process_provider(provider)):
+            return "Cannot enable Swarm mode on external-process/ACP runtimes (tools run outside Hermes dispatch)."
+        return None
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config()
+        model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+        provider = model_cfg.get("provider") if isinstance(model_cfg, dict) else None
+        if isinstance(provider, str) and _is_external_process_provider(provider):
+            return "Cannot enable Swarm mode on external-process/ACP runtimes (tools run outside Hermes dispatch)."
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
 def handle_swarm_command(
     db: Any,
     session_id: str | None,
@@ -61,6 +84,8 @@ def handle_swarm_command(
         state = load_state(db, session_id, persistence=persistence)
         return f"Swarm mode is {'ON' if state.role == 'swarm' else 'OFF'}."
     if sub in ("on", "enable", "true"):
+        if (runtime_err := _unsupported_runtime_reason(agent)) is not None:
+            return runtime_err
         if not _delegation_available(agent):
             return "Cannot enable Swarm mode: delegate_task is disabled in this session."
         res, saved = toggle_session(db, session_id, True, persistence=persistence)

@@ -1405,7 +1405,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                         if isinstance(result, dict) and result.get("swarm_schedule_nudge"):
                             from agent.swarm import SWARM_NUDGE_PROMPT
-                            nudge_kwargs = {**kwargs, "persist_user_message": False, "persist_user_display_kind": None}
+                            nudge_kwargs = {
+                                **kwargs,
+                                "conversation_history": result.get("messages") or kwargs.get("conversation_history"),
+                                "persist_user_message": False,
+                                "persist_user_display_kind": None,
+                            }
                             result = agent.run_conversation(SWARM_NUDGE_PROMPT, **nudge_kwargs)
                             _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:

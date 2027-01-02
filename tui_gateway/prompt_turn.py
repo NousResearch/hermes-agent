@@ -987,7 +987,7 @@ def _invoke_agent(
     from agent.swarm import SWARM_NUDGE_PROMPT, is_swarm_session_active, set_pending_turn_kind
     if isinstance(text, str) and text == SWARM_NUDGE_PROMPT:
         set_pending_turn_kind(agent, "nudge")
-    elif display_kind is not None:
+    elif display_kind is not None or not session.get("_turn_user_input"):
         set_pending_turn_kind(agent, "worker_wake")
     else:
         set_pending_turn_kind(agent, "user")

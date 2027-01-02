@@ -753,7 +753,6 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.
     files = await _command_files(authority, params, canonical, definition is not None)
     if definition is not None and (canonical in _INFO_READS or canonical in _OWNER_COMMANDS
-                                   or canonical == 'swarm'
                                    or authority._handle(ref).execution_state == 'idle'):
         await before()  # mid-run the busy dispatcher fires it once it accepts the command (``BUSY_ACCEPTED``)
     if runner_command is not None:
@@ -775,14 +774,6 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if canonical in _OWNER_COMMANDS:
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)
-    if canonical == 'swarm':
-        from agent.swarm import handle_swarm_command
-        store = getattr(authority, 'persistence', None) or getattr(authority.runner, 'persistence', None)
-        db = store or getattr(authority.runner, 'session_db', None)
-        def _run_swarm():
-            with _profile_runtime_scope(home):
-                return handle_swarm_command(db, ref.session_id, arg, persistence=store)
-        return {'type': 'exec', 'output': await asyncio.to_thread(_run_swarm)}
 
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')

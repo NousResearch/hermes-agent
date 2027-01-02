@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from agent.context_references import inert_references
 from agent.proxy_bypass import is_loopback_host
+from agent.redact import redact_for_egress
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import loopback_peer_uid
 from gateway.platforms._shared import profile_scoped as _profile_scoped
@@ -262,8 +263,6 @@ def redact_outbound(text: str) -> str:
     and e-mail addresses before text ships to a remote peer."""
     if not text:
         return text
-    from agent.redact import redact_for_egress
-
     return _EMAIL_RE.sub(lambda m: "[redacted-email]" if m.group(1) else m.group(0), redact_for_egress(text))
 
 
@@ -328,11 +327,52 @@ def post_callback(url: str, body: bytes, headers: dict, *, localhost_mode: bool,
         return response.status_code  # the peer's body is never read: only the status matters
 
 
+_AUDIT_SCAN_CHARS = 2000
+_AUDIT_SUMMARY_CHARS = 500
+# A private-key header with no footer of its kind after it: PEM and PGP armor.
+_UNCLOSED_KEY_RE = re.compile(r"-----BEGIN([A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?![\s\S]*-----END\1)")
+# A quoted string and its closing quote, empty when the text ends first. JSON inside a JSON string comes first,
+# because its quotes are only escaped characters to the string around it. Python bytes carry a ``b`` prefix.
+_QUOTED_RES = tuple((quote, re.compile(
+    rf"(?<![^\s:=,\[({{])[bB]?{re.escape(quote)}(?:(?!{re.escape(quote)})(?:\\.|[^\\]))*+({re.escape(quote)}|)", re.DOTALL))
+    for quote in ('\\"', '"', "'"))
+
+
+def _cut_for_audit(text: str) -> str:
+    """The start of a long *text*, ended so that the scrub still sees what the cut left unfinished. Past the
+    summary's length an unfinished word or quoted value is dropped: it only shows if masking shortens the text.
+    A last word that starts inside the summary is kept: it may be the whole message."""
+    text = text[:_AUDIT_SCAN_CHARS]
+    cut = max(text.rfind(sep, _AUDIT_SUMMARY_CHARS) for sep in " \n\"',")  # minified JSON has no spaces
+    text = text[:cut + 1 or _AUDIT_SCAN_CHARS]
+    if key := _UNCLOSED_KEY_RE.search(text):
+        text = text[:key.start()] + "[REDACTED PRIVATE KEY]"
+    while True:  # a dropped quote can lie inside an earlier value, which then lacks its closing quote
+        unfinished = {quote: m.start() for quote, quoted in _QUOTED_RES
+                      for m in quoted.finditer(text) if not m.group(1)}
+        late = [start for start in unfinished.values() if start >= _AUDIT_SUMMARY_CHARS]
+        if not late:
+            return text.rstrip("\\") + "".join(unfinished)  # half an escape would swallow the closing quote
+        text = text[:min(late)]
+
+
+def _audit_summary(text: str) -> str:
+    """The first 500 characters of *text*, masked before the clip: a token cut at the limit would no longer
+    match its pattern. Only the start is scanned, because the scrub is slow on some repeated text and a peer
+    may send 1 MB."""
+    if len(text) > _AUDIT_SCAN_CHARS:
+        text = _cut_for_audit(text)
+    return redact_for_egress(text, urls=True)[:_AUDIT_SUMMARY_CHARS]
+
+
 def audit(direction: str, peer: str, task_id: str, summary: str) -> None:
-    """Append an audit record (direction: inbound | outbound | push). Never raises."""
+    """Append an audit record (direction: inbound | outbound | push). Never raises.
+
+    Inbound text arrives here as the peer sent it, so credentials are masked like in the other logs."""
     try:
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
-        rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id, "summary": (summary or "")[:500]}
+        rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id,
+               "summary": _audit_summary(summary or "")}
         with (mkdir_under_hermes_home(get_hermes_home()) / "a2a_audit.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:

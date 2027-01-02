@@ -308,6 +308,30 @@ class TestAudit:
         assert rec["peer"] == "peer-y"
         assert rec["task_id"] == "task-1"
 
+    @pytest.mark.parametrize("lead, token", (
+        ("use ", "gh" + "p_" + "Qq7zP2mX9vLk4nRt8wYb1cDf6gHj3sA05tUv"),
+        ("x" * 489 + " ", "gh" + "p_" + "Qq7zP2mX9vLk4nRt8wYb1cDf6gHj3sA05tUv"),
+        ("get https://files.example/report?access_token=", "plainvalue0123456789"),
+    ), ids=("whole", "cut_by_the_length_limit", "url_query"))
+    def test_inbound_credential_is_masked_in_the_audit_log(self, monkeypatch, tmp_path, lead, token):
+        """A credential a peer pastes into a task must not stay readable in the audit log, whole, as the
+        part left of the summary's length limit, or inside a URL."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        adapter, base = _make_live_adapter(monkeypatch)
+
+        async def run():
+            assert await adapter.connect() is True
+            try:
+                await asyncio.to_thread(_post_json, base + "/", _send_body(lead + token))
+            finally:
+                await adapter.disconnect()
+
+        asyncio.run(run())
+        records = [json.loads(line) for line in (tmp_path / "a2a_audit.jsonl").read_text().splitlines()]
+        inbound = next(r for r in records if r["direction"] == "inbound")
+        assert inbound["summary"].startswith(lead.strip()) and len(inbound["summary"]) <= 500
+        assert token[:10] not in json.dumps(records)
+
     @pytest.mark.parametrize("move", ("delete", "rename"))
     def test_audit_skips_a_deleted_or_renamed_profile_home(self, monkeypatch, tmp_path, move):
         from tests.fixtures.dead_profile_home import dead_named_home

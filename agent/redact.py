@@ -46,7 +46,7 @@ from agent.redact_headers import (
     _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
     redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
 )
-from agent.redact_partial_keys import _redact_partial_private_keys
+from agent.redact_partial_keys import _PEM_KEY_END_RE, _PGP_KEY_END_RE, _redact_partial_private_keys, mask_whole_blocks
 from agent.redact_hermes_home import _is_under_hermes_home
 from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
@@ -991,7 +991,7 @@ def _redact_private_key_blocks(text: str) -> str:
     flag/connection-string passes: those stop a value at whitespace, so masking
     ``AccountKey=-----BEGIN`` first would break the PEM header and leave the body visible."""
     if "-----BEGIN" in text and "-----END" in text:  # no END, no match: skip the quadratic scan
-        text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+        text = mask_whole_blocks(_PRIVATE_KEY_RE, _PEM_KEY_END_RE, text)
     if "PRIVATE KEY-----" in text:
         text = _redact_partial_private_keys(text)
     if "LS0tLS1CRUdJTi" in text:
@@ -1000,7 +1000,7 @@ def _redact_private_key_blocks(text: str) -> str:
             text,
         )
     if "END PGP PRIVATE KEY BLOCK" in text:  # no END, no match: skip the quadratic scan
-        text = _PGP_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+        text = mask_whole_blocks(_PGP_PRIVATE_KEY_RE, _PGP_KEY_END_RE, text)
     if "Private-Lines:" in text:
         text = _PUTTY_PRIVATE_LINES_RE.sub(
             lambda m: m.group(1) + "[REDACTED PRIVATE KEY]" + m.group("eol"), text
@@ -1739,6 +1739,7 @@ _BEARER_RESIDUE_RE = re.compile(
     r"(?<![A-Za-z0-9_])Bearer\s+(?:\[[^\]]+\]|[A-Za-z0-9._~+/-]{20,}=*)",
     re.IGNORECASE,
 )
+_BEARER_OPAQUE_RE = re.compile(r"(?<![A-Za-z0-9_])Bearer\s+[A-Za-z0-9._~+/-]{20,}=*", re.IGNORECASE)
 
 
 def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool = False) -> str:
@@ -1763,7 +1764,8 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
 @as_read
 def _redact_bearer_residue(text: str) -> str:
     if "earer" in text.lower():  # IGNORECASE regex; the gate must fold case too (#108807)
-        text = _BEARER_RESIDUE_RE.sub("Bearer [redacted]", text)
+        end = text.rfind("]") + 1  # past the last "]" no bracket closes, and each open one would scan to the end
+        text = _BEARER_RESIDUE_RE.sub("Bearer [redacted]", text[:end]) + _BEARER_OPAQUE_RE.sub("Bearer [redacted]", text[end:])
     return text
 
 

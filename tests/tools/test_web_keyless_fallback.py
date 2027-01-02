@@ -191,6 +191,21 @@ class TestExaTextParsing:
         )
         assert len(keyless_mcp._parse_exa_search_text(text, limit=2)) == 2
 
+    def test_page_text_in_an_excerpt_never_ends_or_rewrites_a_result(self):
+        """Excerpts quote front matter, rules and ``URL:`` lines; only Exa's own header starts a result."""
+        page = [
+            "---", "Title: Front matter", "URL: https://quoted.example", "---", "Intro", "---", "Title: Quoted", "URL: /x", "Tags: x",
+            "Author: Someone", "Highlights: of the year", "last line",
+        ]
+        text = (
+            "Title: Wrapped\n\t\t title\nURL: https://a.example\nPublished: N/A\nAuthor: N/A\nHighlights:\n" + "\n".join(page)
+            + "\n\n---\n\nTitle: Second\nURL: https://b.example\nPublished: N/A\nAuthor: N/A\nHighlights:\nother"
+        )
+        results = keyless_mcp._parse_exa_search_text(text, limit=5)
+        assert [(r["title"], r["url"], r["description"]) for r in results] == [
+            ("Wrapped title", "https://a.example", " ".join(page)), ("Second", "https://b.example", "other"),
+        ]
+
 
 class TestKeylessCalls:
     def test_parallel_search_shapes_results(self):

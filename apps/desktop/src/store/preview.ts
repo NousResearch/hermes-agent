@@ -4,13 +4,7 @@ import { atom, computed } from 'nanostores'
 import { togglePaneReveal, withoutPaneOverlays } from '@/components/pane-shell'
 import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import {
-  $layoutTree,
-  $narrowViewport,
-  dismissTreePane,
-  isPaneVisible,
-  setTreeSideCollapsed
-} from '@/components/pane-shell/tree/store'
+import { $layoutTree, $narrowViewport, dismissTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import type { AgentFile } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
@@ -30,12 +24,20 @@ import { normalize } from '@/lib/text'
 
 import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
-import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
+import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from './layout'
 import { agentPageOr, keepAgentTab, turnAgent } from './preview-agent-tab'
 import { adoptClosedPages, rememberClosedPages } from './preview-closed-page'
 import { previewCommentOwner, roomInFront, roomOfOpen } from './preview-comment-owner'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
-import { $previewOpening, clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX, previewPaneAway } from './preview-explicit'
+import {
+  $previewOpening,
+  clearExplicitPreviewOpen,
+  noteExplicitPreviewOpen,
+  preparePreviewOpen,
+  PREVIEW_TILE_PREFIX,
+  previewPaneAway,
+  selectOpenedPreview
+} from './preview-explicit'
 import {
   $adoptingDraftId,
   $draftMachine,
@@ -1072,7 +1074,7 @@ export function isSilentPreviewTabUpdate(): boolean {
   return silentPreviewTabUpdate
 }
 
-/** Run a tab write, `silent` when it is not about the chat on screen. */
+/** Silence automatic reveal for a background chat or a link that will select its own group. */
 export function updateTabs(silent: boolean, write: () => void) {
   silentPreviewTabUpdate = silent
 
@@ -1465,7 +1467,9 @@ export function openPreview(
    *  whose stored session id has not bound yet). */
   ownerConnectionId?: null | string,
   /** Pin the tab, so a file of another chat shows in the one on screen. */
-  pin = false
+  pin = false,
+  /** Origin of a link in a classic preview. */
+  originGroupId?: string
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1516,23 +1520,15 @@ export function openPreview(
   keepAgentTab(turnAgent(agentRuntimeId, who), tab)
   forgetReplacedPage(existing, target.url)
 
-  // An explicit open in the wide redesign is an intent to SEE the page in the
-  // side panel: restore that column BEFORE the mirror docks the new pane, so
-  // dismissed side panes are back in place to receive it. Background owners
-  // (a tile's tab, a hidden session) never open someone else's side.
-  if (!offscreen && (tab.pinned || owner === focusedOwner)) {
-    $previewOpening.set({ browser: target.kind === 'url', tabId: id })
+  // A background chat can open a file without an agent runtime. Only an
+  // open for the focused chat or a shared pin may restore the current side.
+  const foreground = !offscreen && (tab.pinned || owner === focusedOwner)
+  const sourceGroupId = foreground ? preparePreviewOpen(id, target.kind === 'url', originGroupId) : undefined
 
-    if ($portalShell.get() && !$narrowViewport.get()) {
-      setTreeSideCollapsed(fileBrowserSide(), false)
-    }
-  }
-
-  // One open for opener tracking: the tab write re-shows the rail's current
-  // selection before `id` is selected (a stale one while a non-preview tab is in
-  // front), and that pass must not become the new tab's opener.
+  // Replaying the current selection on write would reopen a collapsed side
+  // or displace Files before a linked preview reaches its source split.
   holdTabOpeners(() => {
-    updateTabs(offscreen, () => {
+    updateTabs(!foreground || !!sourceGroupId, () => {
       $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
       setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
     })
@@ -1544,9 +1540,9 @@ export function openPreview(
       return
     }
 
-    noteExplicitPreviewOpen(id)
-    selectRightRailTab(id)
-    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    if (selectOpenedPreview(id, sourceGroupId)) {
+      $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    }
   }, () => $layoutTree.get())
 }
 

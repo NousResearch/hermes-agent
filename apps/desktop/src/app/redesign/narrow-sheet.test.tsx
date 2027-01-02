@@ -15,8 +15,17 @@ import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-st
 import { findGroupOfPane, group, type LayoutNode, setGroupMinimized, split } from '@/components/pane-shell/tree/model'
 import { NarrowOverlays, narrowOverlayWidth } from '@/components/pane-shell/tree/renderer/narrow-overlays'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $layoutTree, $narrowViewport, declareDefaultTree, setTreePaneHidden, watchContributedPanes } from '@/components/pane-shell/tree/store'
+import {
+  $collapsedTreeSides,
+  $layoutTree,
+  $narrowViewport,
+  declareDefaultTree,
+  setTreePaneHidden,
+  setTreeSideCollapsed,
+  watchContributedPanes
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { localPreviewTarget } from '@/lib/local-preview'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { revealDesktopPaneForSession } from '@/store/pane-focus'
@@ -155,6 +164,36 @@ it.each([
 
   act(() => toggleBrowserTab())
   expect(sheet()).toBeNull()
+})
+
+it('keeps a linked note in its saved zone when a classic split hint reaches the sheet', async () => {
+  const note = localPreviewTarget('/vault/target.md')!
+  act(() => openPreview(note))
+  const target = pane(0)
+  await waitFor(() => expect(sheet()).toBe(target))
+  const zone = findGroupOfPane($layoutTree.get()!, target)!.id
+  const origin = findGroupOfPane($layoutTree.get()!, 'workspace')!.id
+  expect(zone).not.toBe(origin)
+  const collapsed = $collapsedTreeSides.get()
+
+  try {
+    act(() => {
+      togglePaneReveal(target, 'close')
+      setTreeSideCollapsed('right', true)
+      $layoutTree.set(setGroupMinimized($layoutTree.get()!, zone, true))
+    })
+    const saved = zones()
+    expect(sheet()).toBeNull()
+
+    act(() => openPreview({ ...note }, undefined, undefined, undefined, undefined, false, origin))
+    await waitFor(() => expect(sheet()).toBe(target))
+    expect(findGroupOfPane($layoutTree.get()!, target)?.id).toBe(zone)
+    expect($collapsedTreeSides.get().has('right')).toBe(true)
+    expect(zones()).toEqual(saved)
+    expect($rightRailActiveTabId.get()).toBe($previewTabs.get()[0]!.id)
+  } finally {
+    act(() => $collapsedTreeSides.set(collapsed))
+  }
 })
 
 it('keeps a closed sheet closed for an agent, whose page is the selected one, and moves an open one to it', async () => {

@@ -23,7 +23,7 @@ import {
   undismissTreePanes
 } from '@/components/pane-shell/tree/store'
 import { previewTabInAnyProfile } from '@/store/preview'
-import { $previewOpening, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { $previewOpening, PREVIEW_TILE_PREFIX, type PreviewOpening } from '@/store/preview-explicit'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
@@ -71,7 +71,7 @@ function followTree(tree: LayoutNode | null, prev: LayoutNode | null): void {
   }
 }
 
-function noteOpening(opening: null | { browser: boolean; tabId: string }): void {
+function noteOpening(opening: null | PreviewOpening): void {
   if (!opening) {
     return
   }
@@ -86,8 +86,10 @@ function noteOpening(opening: null | { browser: boolean; tabId: string }): void 
   folded.delete(paneId)
   undismissTreePanes([paneId])
 
-  // A narrow window shows it in the sheet, and the column stays as folded as it is saved.
-  if (zone?.minimized && !showsInSheet(paneId)) {
+  // A link will move a folded target to its source split. Restoring the old
+  // split here would make the target look visible and keep it there instead.
+  const linkedElsewhere = opening.sourceGroupId && opening.sourceGroupId !== zone?.id
+  if (zone?.minimized && !linkedElsewhere && !showsInSheet(paneId)) {
     setTreeGroupMinimized(zone.id, false)
   }
 }

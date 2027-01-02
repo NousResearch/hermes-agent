@@ -109,6 +109,23 @@ it('a minimized column with several tabs stays minimized when the user returns',
   expect([zone().panes.length, zone().minimized]).toEqual([2, true])
 })
 
+it('opening a file for a background chat leaves the current side closed until a foreground open', async () => {
+  const { preview, tree } = await setup(true)
+  const { localPreviewTarget } = await import('@/lib/local-preview')
+  const note = localPreviewTarget('/vault/source.md')!
+
+  preview.openPreview(note)
+  tree.setTreeSideCollapsed('right', true)
+  preview.openPreview(localPreviewTarget('/vault/target.md')!, 'chat-2')
+
+  expect(preview.$previewTabs.get()).toHaveLength(2)
+  expect(preview.$previewTarget.get()?.path).toBe(note.path)
+  expect(tree.$collapsedTreeSides.get().has('right')).toBe(true)
+
+  preview.openPreview(note)
+  expect(tree.$collapsedTreeSides.get().has('right')).toBe(false)
+})
+
 it('closing the Browser shuts the side panel it opened, and leaves one that was open', async () => {
   const { preview, tree } = await setup(true)
   const shown = () => tree.isPaneVisible('portal-overview')

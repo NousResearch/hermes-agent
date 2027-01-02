@@ -22,16 +22,23 @@ import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
+import { usePaneGroup } from '@/components/pane-shell/pane-visibility'
+import { findGroup } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
+  desktopFsGatewayApi,
   desktopFsRequestRouteKey,
   desktopFsSessionOwner,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   isReadFileErrorResult,
+  readDesktopFileDataUrl,
   readDesktopFileText,
   type TextFileSource,
   writeDesktopFileText
@@ -46,6 +53,7 @@ import { shikiLanguageForFilename, wrapsLongLines } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
 import {
   decodeHashFragment,
+  isPreviewFileHref,
   noteDirectory,
   rehypePreviewHeadingIds,
   rehypePreviewSourceLines,
@@ -53,9 +61,11 @@ import {
   scrollPreviewHeading
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
 import { openFileHistory } from '@/store/file-history'
+import { $rightRailActiveTabId } from '@/store/layout'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -64,9 +74,11 @@ import {
   type PreviewTarget
 } from '@/store/preview'
 import { previewDraft, resumablePreviewEditor, setPreviewDraft } from '@/store/preview-edit'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $portalShell } from '@/store/shell-variant'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { EditorSelectionToChat } from './editor-selection-to-chat'
@@ -204,6 +216,7 @@ interface LocalPreviewState {
   text?: string
   /** The read `text` came from; a save needs it to keep the file's line endings. */
   source?: TextFileSource
+  textKey?: string
   loading: boolean
   /** Some bytes are not UTF-8: they were read as U+FFFD, and writing `text` back would destroy them. */
   lossy?: boolean
@@ -418,19 +431,112 @@ const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string
 
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
 
-async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
-  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
+// Each open supplies a fresh target, even when it reuses a tab. Keep the jump
+// off the file URL and out of persisted tabs, and consume it once after load.
+const pendingHeadings = new WeakMap<PreviewTarget, string>()
 
-  if (!preview) {
-    return
+async function resolveLiteralNoteLink(target: string, cwd?: string, sessionId?: string) {
+  const scope = { sessionId }
+  const remote = isDesktopFsRemoteMode(scope) || (await chatRunsElsewhere(scope))
+
+  if (!remote && typeof window.hermesDesktop?.normalizePreviewTarget !== 'function') {
+    return null
   }
 
-  // A pinned note can be another machine's than the chat on screen. What it links to is on the
-  // note's machine too, so it opens for the note's chat, and pinned like the note to be seen here.
-  const focused = $focusedStoredSessionId.get()
-  const away = preview.kind === 'file' && previewFileMachine(sessionId) !== previewFileMachine(focused)
+  const literal = await normalizeOrLocalPreviewTarget(target, cwd, scope)
 
-  openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away)
+  // Remote classification alone doesn't confirm a file exists. Text reads supply
+  // a size and HTML supplies a data URL, but images and PDFs defer their read.
+  if (!literal || !remote || literal.byteSize !== undefined || literal.dataUrl) {
+    return literal
+  }
+
+  if (literal.previewKind !== 'image' && literal.previewKind !== 'pdf') {
+    return null
+  }
+
+  // Supply the initial render with these bytes. The file watch can still refresh them.
+  const path = literal.path || literal.source
+  const dataUrl = await readDesktopFileDataUrl(path, scope).catch(() => null)
+
+  if (dataUrl) {
+    return { ...literal, dataUrl }
+  }
+
+  // Files over the gateway's data URL limit still belong in their own tab.
+  const stat = await desktopFsGatewayApi<{ size: number }>('stat', path, scope).catch(() => null)
+
+  return stat?.size !== undefined ? literal : null
+}
+
+// Only the latest link may select a tab. Observe changes while resolving it:
+// comparing the final tab id would miss a switch away and back.
+let noteNavigation = 0
+
+function advanceNoteNavigation() {
+  return ++noteNavigation
+}
+
+async function openLinkedNote(target: string, groupId: string, filePath?: string, sessionId?: string) {
+  const cwd = noteDirectory(filePath)
+  const heading = isPreviewFileHref(target) ? /^(.+\.md)#(.+)$/i.exec(target) : null
+  const request = advanceNoteNavigation()
+
+  // Classic mirrors the focused split into the rail even on pointerdown,
+  // before the user picks a tab. Only the source group's selection owns
+  // this lookup. The single tool panel and standalone previews use the rail.
+  const tree = $layoutTree.get()
+  const sourcePane = tree && findGroup(tree, groupId)?.active
+  const origin = !$portalShell.get() && sourcePane?.startsWith(`${PREVIEW_TILE_PREFIX}:`) ? groupId : undefined
+  const cancel = () => {
+    if (request === noteNavigation) {
+      advanceNoteNavigation()
+    }
+  }
+  // Closing the narrow sheet or switching to a tool leaves the preview selected in the rail.
+  const stopSheet = $shownOverlayPane.get()?.startsWith(`${PREVIEW_TILE_PREFIX}:`)
+    ? $shownOverlayPane.listen(cancel)
+    : undefined
+  const stopTab = origin ? undefined : $rightRailActiveTabId.listen(cancel)
+  const stopSession = $focusedStoredSessionId.listen(cancel)
+  const stopPane = $layoutTree.listen(next => {
+    // Minimizing keeps the active tab, but a late reveal would reopen its group.
+    const source = next && findGroup(next, groupId)
+    if (sourcePane && (source?.active !== sourcePane || source.minimized)) {
+      cancel()
+    }
+  })
+
+  try {
+    // A native path may literally contain '#'. A file: URL uses it as a delimiter.
+    const literal = heading && !/^file:/i.test(target) ? await resolveLiteralNoteLink(target, cwd, sessionId) : null
+
+    if (request !== noteNavigation) {
+      return
+    }
+
+    const preview = literal ?? (await normalizeOrLocalPreviewTarget(heading?.[1] ?? target, cwd, { sessionId }))
+
+    if (!preview || request !== noteNavigation) {
+      return
+    }
+
+    if (heading && !literal) {
+      pendingHeadings.set(preview, heading[2])
+    }
+
+    // A pinned note can be another machine's than the chat on screen. What it links to is on the
+    // note's machine too, so it opens for the note's chat, and pinned like the note to be seen here.
+    const focused = $focusedStoredSessionId.get()
+    const away = preview.kind === 'file' && previewFileMachine(sessionId) !== previewFileMachine(focused)
+
+    openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away, origin)
+  } finally {
+    stopSheet?.()
+    stopTab?.()
+    stopSession()
+    stopPane()
+  }
 }
 
 // Same doors as chat links: web → ExternalLink (in-app browser, Cmd/Ctrl for
@@ -438,6 +544,7 @@ async function openLinkedNote(target: string, filePath?: string, sessionId?: str
 // rail, `#fragment` → scroll this note (the hash must never reach the router).
 function MarkdownLink({ children, className, href, node: _node, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
   const { filePath, sessionId } = useContext(PreviewNoteContext)
+  const groupId = usePaneGroup()
   const raw = href?.trim() ?? ''
   const fileTarget = previewTargetFromMarkdownHref(raw)
   const linkClass = cn(MARKDOWN_LINK_CLASS, className)
@@ -465,7 +572,7 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
         event.stopPropagation()
 
         if (fileTarget) {
-          void openLinkedNote(fileTarget, filePath, sessionId)
+          void openLinkedNote(fileTarget, groupId, filePath, sessionId)
 
           return
         }
@@ -473,6 +580,7 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
         const root = event.currentTarget.closest('[data-preview-markdown]')
 
         if (root) {
+          advanceNoteNavigation()
           scrollPreviewHeading(root, decodeHashFragment(raw))
         }
       }}
@@ -1120,6 +1228,29 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
   }
 }
 
+function textPreviewModes(isMarkdown: boolean, diff: string | undefined, userMode: PreviewViewMode | null, htmlSource: boolean) {
+  const hasDiff = Boolean(diff?.trim())
+  // Order the toggle reads left→right; default lands on the most useful view.
+  const modes: PreviewViewMode[] = []
+
+  if (isMarkdown || htmlSource) {
+    modes.push('rendered')
+  }
+
+  modes.push('source')
+
+  if (hasDiff) {
+    modes.push('diff')
+  }
+
+  const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+  // The pane hands an HTML file over only once Source was picked; that pick
+  // outranks the diff-first default.
+  const mode: PreviewViewMode = userMode && modes.includes(userMode) ? userMode : htmlSource ? 'source' : autoMode
+
+  return { mode, modes }
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
   autoReloadKey?: number
   initialSource?: boolean
@@ -1208,6 +1339,37 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
   )
 
+  // A watch rechecks the same document. Manual reloads and changes of owner or file start a new one.
+  const textKey = JSON.stringify([fsCacheKey, sessionId, filePath, target.url, target.previewKind, forcePreview, reloadKey])
+
+  useEffect(() => {
+    const fragment = pendingHeadings.get(target)
+
+    if (
+      !fragment ||
+      editing ||
+      state.textKey !== textKey ||
+      state.text === undefined ||
+      state.language !== 'markdown'
+    ) {
+      return
+    }
+
+    // A reused tab may show source, and a late diff must not hide the heading.
+    if (userMode !== 'rendered') {
+      setUserMode('rendered')
+
+      return
+    }
+
+    const root = readViewRef.current?.querySelector('[data-preview-markdown]')
+
+    if (root) {
+      pendingHeadings.delete(target)
+      scrollPreviewHeading(root, fragment)
+    }
+  }, [editing, state.language, state.text, state.textKey, target, textKey, userMode])
+
   // In source mode HTML files take the same path as plain text files; the
   // pane owns the rendered (webview) mode. `previewKind === 'binary'` arrives
   // when the file is forcibly previewed past the binary refusal screen.
@@ -1231,7 +1393,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         return
       }
 
-      setState({ loading: true })
+      // Keep the scroller mounted during the browser watch's initial reconciliation.
+      setState(prev => (prev.textKey === textKey && prev.language === 'markdown' ? prev : { loading: true }))
 
       try {
         if (isImage || isPdf) {
@@ -1256,7 +1419,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         }
 
         const { shouldBlock, state: nextState } = buildTextPreviewState(result, target.language, forcePreview)
-        setState(nextState)
+        setState({ ...nextState, textKey })
 
         if (!shouldBlock) {
           const diff = await loadOptionalFileDiff(filePath, sessionId)
@@ -1303,7 +1466,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     tabId,
     target.dataUrl,
     target.language,
-    target.url
+    target.url,
+    textKey
   ])
 
   useEffect(() => {
@@ -1629,24 +1793,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
-    const hasDiff = Boolean(state.diff && state.diff.trim())
-    // Order the toggle reads left→right; default lands on the most useful view.
-    const modes: PreviewViewMode[] = []
-
-    if (isMarkdown || onSelectRendered) {
-      modes.push('rendered')
-    }
-
-    modes.push('source')
-
-    if (hasDiff) {
-      modes.push('diff')
-    }
-
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
-    // The pane hands an HTML file over only once Source was picked; that pick
-    // outranks the diff-first default.
-    const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
+    const { mode, modes } = textPreviewModes(isMarkdown, state.diff, userMode, Boolean(onSelectRendered))
     const selectMode = (next: PreviewViewMode) => {
       placeRef.current = null
 

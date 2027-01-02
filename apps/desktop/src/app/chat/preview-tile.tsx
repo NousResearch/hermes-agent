@@ -516,9 +516,12 @@ export function watchPreviewTiles(): void {
       return
     }
 
-    const active = groupId && tree ? findGroup(tree, groupId)?.active : undefined
+    const group = groupId && tree ? findGroup(tree, groupId) : undefined
+    const active = group?.active
 
-    if (!active?.startsWith(`${PREVIEW_TILE_PREFIX}:`)) {
+    // Moving a tab out can activate its neighbor in a minimized group.
+    // Mirroring that selection would reveal the neighbor and reopen the group.
+    if (group?.minimized || !active?.startsWith(`${PREVIEW_TILE_PREFIX}:`)) {
       return
     }
 

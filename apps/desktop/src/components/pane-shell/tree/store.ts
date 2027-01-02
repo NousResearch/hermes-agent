@@ -24,6 +24,7 @@ import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../worksp
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
 import { settlePaneChange } from './dock-weights'
 import { zoneKeepingFront } from './kept-front'
+import { previewSourceLayout } from './link-preview'
 import {
   allPaneIds,
   anchorsFirst,
@@ -1002,18 +1003,18 @@ export function treeSideOfPane(paneId: string): TreeSide | null {
  * App intent "show pane X" (a preview target landed, ⌘G opened review, …):
  * open its side, unhide it, and bring it to the front of its group.
  */
-export function revealTreePane(paneId: string) {
-  // Reveal beats a Close: un-dismiss and let adoption put the pane back.
-  if ($dismissedPanes.get().has(paneId)) {
-    setDismissed(paneId, false)
+export function revealTreePane(paneId: string, preferredGroupId?: string) {
+  // A close or a layout replacement can leave a registered pane out of the tree.
+  setDismissed(paneId, false)
+  if ($layoutTree.get() && !paneGroup(paneId)) {
+    adoptContributedPanes()
   }
 
-  // A layout replacement can omit a still-registered pane without dismissing
-  // it. Reconcile that saved contribution before claiming to reveal it.
-  const currentTree = $layoutTree.get()
-
-  if (currentTree && !findGroupOfPane(currentTree, paneId)) {
-    adoptContributedPanes()
+  // A link can finish after the layout changed. The sheet owns its own
+  // selection and must leave the saved split and its minimized tabs intact.
+  const moved = previewSourceLayout($layoutTree.get(), paneId, preferredGroupId, isPaneVisible(paneId))
+  if (moved) {
+    commit(moved)
   }
 
   // Reveal beats a hide too: clear the persisted hide-only record, or the
@@ -1034,9 +1035,7 @@ export function revealTreePane(paneId: string) {
     setTreeSideCollapsed(side, false)
   }
 
-  const hiddenNow = $hiddenTreePanes.get()
-
-  if (hiddenNow.has(paneId)) {
+  if ($hiddenTreePanes.get().has(paneId)) {
     setTreePaneHidden(paneId, false)
     // Reactive unhide preserves a visible sibling. Explicit reveal must also
     // front this pane and restore its group below.

@@ -1255,6 +1255,8 @@ def _restart_slash_worker(sid: str, session: dict):
     with contextlib.suppress(Exception):
         worker.close()
     try:
+        from tools.context import require_host_feature
+        require_host_feature("local_worker", "The slash worker")  # before the config read
         new_worker = _SlashWorker(session["session_key"], getattr(agent, "model", _resolve_model()),
                                   profile_home=session.get("profile_home"),
                                   provider=getattr(agent, "provider", None) or None,

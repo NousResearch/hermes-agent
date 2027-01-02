@@ -339,6 +339,33 @@ for key, value in (("group_allowed_chats_env", "MY_CHAT_GROUP_ALLOWED_CHATS"),
 ctx.register_platform(**kwargs)
 ```
 
+## Background activity after a turn
+
+`BasePlatformAdapter.has_background_work(session_key)` is a synchronous, read-only
+query for work that can still produce a completion for that conversation. Pass the
+canonical session key, including its profile namespace. It reports live background
+delegations and running terminal jobs with `notify_on_complete=True`; silent
+servers, watch-only jobs and completed work do not keep an indicator alive. It
+uses in-memory registry state without polling a remote process or reading config.
+An empty key returns `False`. It does not include the foreground turn and does not
+start, stop or take ownership of work.
+
+The native Discord adapter uses this method to keep typing while a conversation's
+workers run after the foreground turn ends. It also sets `supports_automation_typing = True`
+so completion notices can start a typing refresh, including when the gateway
+recovers a queued notice after a restart. This flag defaults to `False`. Only opt
+in if your adapter can clear the indicator without inbound processing hooks.
+Overriding `send_typing` alone does not opt in.
+
+One channel can have several session owners, including different profiles.
+Stopping one owner must not stop siblings. On an idle `/stop`, the gateway calls
+`invalidate_session_typing(session_key, chat_id)` if the adapter provides it.
+Return `True` if you retired an owner. Do this synchronously so the gateway can
+terminate the session's processes before waiting for `stop_typing`. Check for
+new owners before stopping a shared indicator. Discord drains typing on both
+disconnect and shutdown, but only shutdown cancels message processing.
+Plugins must not import the process or delegation registries directly.
+
 ## Public helpers for platform plugins
 
 A platform adapter needs more of core than a tool plugin does. These names are public: `hermes plugins

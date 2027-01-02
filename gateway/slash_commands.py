@@ -778,21 +778,32 @@ class GatewaySlashCommandsMixin(
         # active_turn_token that may still protect an undelivered reply handed off to delivery).
         idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
         scheduled_idle = self._schedule_stop_durable_targets(idle_targets)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # Retire only the current owner before yielding. Transport cleanup may wait on a rate limit.
+        retired = self._invalidate_idle_typing(adapter, session_key, source.chat_id)
         killed = await stop_chat_processes(processes)
         await self._await_stop_durable_targets(scheduled_idle)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if killed or interrupted or revoked:
-            return stopped_reply("gateway.stop.stopped", killed)
+        stopped = killed or interrupted or revoked
+        if retired or not stopped:
+            await self._clear_idle_typing(adapter, event)
+        return stopped_reply("gateway.stop.stopped", killed) if stopped else t("gateway.stop.no_active")
+
+    @staticmethod
+    def _invalidate_idle_typing(adapter, session_key: str, chat_id: str) -> bool:
+        invalidate = getattr(type(adapter), "invalidate_session_typing", None)
+        return bool(invalidate and invalidate(adapter, session_key, chat_id))
+
+    async def _clear_idle_typing(self, adapter, event: MessageEvent) -> None:
+        source = event.source
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
         # that died without a final send.
         # Best-effort clear so /stop always dismisses a phantom "is thinking...". See #32295.
-        adapter = getattr(self, "adapters", {}).get(source.platform)
         try:
             if adapter and hasattr(adapter, "_stop_typing_with_metadata"):
                 await adapter._stop_typing_with_metadata(source.chat_id, self._reply_metadata(event))
         except Exception:
             logger.debug("Failed to clear typing on /stop with no active agent", exc_info=True)
-        return t("gateway.stop.no_active")
 
     async def _handle_platform_command(self, event: MessageEvent) -> str:
         """Handle ``/platforms [list|pause|resume <name>]`` — status (bare or ``list``), and manual

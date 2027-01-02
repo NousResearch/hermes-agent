@@ -446,9 +446,61 @@ def _staged_venv_dir() -> Path | None:
     return None
 
 
+def _check_cpu_numpy_compat(issues: list[str]) -> None:
+    """Warn on pre-x86-64-v2 CPUs when installed NumPy >= 2.4 would crash with SIGILL (#171760),
+    or when an enabled plugin declares a requirement incompatible with the legacy override."""
+    from hermes_platform.host.facts import has_x86_64_v2
+
+    if has_x86_64_v2():
+        return
+    import importlib.metadata
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        installed = importlib.metadata.version("numpy")
+    except importlib.metadata.PackageNotFoundError:
+        installed = None
+    if installed is not None:
+        try:
+            parsed = Version(installed)
+        except InvalidVersion:
+            parsed = None
+        if parsed is not None:
+            if parsed.release[:2] >= (2, 4):
+                _fail_and_issue(
+                    f"numpy {installed} requires x86-64-v2 (SSE4.2/POPCNT)",
+                    "(CPU lacks x86-64-v2; importing numpy will crash with SIGILL)",
+                    "Run `hermes update` to resolve a fresh environment with compatible numpy 2.3.5, then restart Hermes",
+                    issues,
+                )
+            else:
+                check_ok(f"numpy {installed}", "(compatible with pre-x86-64-v2 CPU)")
+
+    # Reuse the PM host-override check so doctor names any enabled plugin that conflicts.
+    from pm.plugin_declarations import read_python_declaration
+    from pm.workspace import enabled_plugin_entries, host_override_conflict, host_override_dependencies
+
+    overrides = host_override_dependencies()
+    if not overrides:
+        return
+    for _plugins_dir, name, plugin_dir in enabled_plugin_entries(skip_invalid_secondary=True):
+        try:
+            declaration = read_python_declaration(plugin_dir)
+        except (OSError, ValueError, TypeError):
+            continue
+        reason = host_override_conflict(declaration, overrides)
+        if reason:
+            _fail_and_issue(
+                f"Plugin '{name}' conflicts with pre-x86-64-v2 CPU NumPy override",
+                f"({reason})",
+                f"Run `hermes plugins disable {name}`, then `hermes update`",
+                issues,
+            )
+
+
 @doctor_check()
 def _check_python_environment(should_fix: bool, f: Finding) -> None:
-    """Interpreter, linked SQLite, venv, macOS TCC anchors/FDA/grants, version-file drift."""
+    """Interpreter, linked SQLite, venv, CPU ISA compat, macOS TCC anchors/FDA/grants, version-file drift."""
     v, label = sys.version_info, f"Python {'.'.join(map(str, sys.version_info[:3]))}"
     if v < (3, 8):
         _fail_and_issue(label, "(3.10+ required)", "Upgrade Python to 3.10+", f.issues)
@@ -479,6 +531,8 @@ def _check_python_environment(should_fix: bool, f: Finding) -> None:
     else:
         check_bool(sys.prefix != sys.base_prefix, "Virtual environment active",
                    ("Not in virtual environment", "(recommended)"))
+    with warn_on_error("CPU/NumPy compatibility check failed: {e}", ""):
+        _check_cpu_numpy_compat(f.issues)
     # macOS TCC interpreter anchor (#95596): dylib-complete re-land of the mechanism reverted in #95563.
     # Silent on non-macOS.
     check_macos_tcc_anchor(should_fix=should_fix)

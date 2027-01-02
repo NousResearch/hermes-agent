@@ -20,6 +20,7 @@ STARTUP_IMPORTS = (
     ("PyJWT", "jwt", "encode"),
     ("pydantic-core", "pydantic_core._pydantic_core", "SchemaValidator"),
     ("pydantic", "pydantic", "BaseModel"),
+    ("numpy", "numpy", "__version__"),
 )
 
 # What a rebuild takes beyond merging the image's uv cache onto the data volume: the generation

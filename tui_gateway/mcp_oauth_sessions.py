@@ -35,9 +35,8 @@ def _shutdown_listener(rec: dict[str, Any]) -> None:
     rec["httpd"] = None
 
 
-def register_flow(flow, *, httpd=None) -> dict[str, Any]:
-    """Register a callback-relay flow so both RPC and card starts share ownership checks."""
-    rec = {
+def _new_record(flow, *, httpd=None) -> dict[str, Any]:
+    return {
         "session_id": flow.flow_id,
         "server_name": flow.server_name,
         "hermes_home": flow.hermes_home,
@@ -45,7 +44,33 @@ def register_flow(flow, *, httpd=None) -> dict[str, Any]:
         "httpd": httpd,
         "created_at": time.time(),
     }
+
+
+def register_flow(flow, *, httpd=None) -> dict[str, Any]:
+    """Register a callback-relay flow so both RPC and card starts share ownership checks."""
+    rec = _new_record(flow, httpd=httpd)
     with _sessions_lock:
+        _sessions[flow.flow_id] = rec
+    return rec
+
+
+def _reserve_flow(flow) -> dict[str, Any]:
+    """Check the pending cap and duplicate guard, then reserve the row, under one lock.
+
+    The row counts as active immediately (a fresh flow's worker is not done), so a concurrent
+    ``start_flow`` sees it; ``start_flow`` removes it again if the receiver bind or worker start
+    fails.
+    """
+    with _sessions_lock:
+        active = [r for r in _sessions.values() if not r["flow"].worker_done]
+        if len(active) >= _MAX_PENDING:
+            raise RuntimeError("Too many MCP OAuth flows are already in progress")
+        if any(
+            r["server_name"] == flow.server_name and r["hermes_home"] == flow.hermes_home
+            for r in active
+        ):
+            raise RuntimeError(f"MCP OAuth for '{flow.server_name}' is already in progress")
+        rec = _new_record(flow)
         _sessions[flow.flow_id] = rec
     return rec
 
@@ -70,25 +95,31 @@ def start_flow(
         client_redirect_uri = _validate_client_redirect_uri(client_redirect_uri)
     cutoff = time.time() - _SESSION_TTL_SECONDS
     with _sessions_lock:
-        for sid in [sid for sid, rec in _sessions.items() if rec["created_at"] < cutoff]:
+        for sid in [
+            sid
+            for sid, rec in _sessions.items()
+            if rec["created_at"] < cutoff and rec["flow"].worker_done
+        ]:
+            # Never expire a flow whose worker is still running: popping it and shutting
+            # down its listener would strand a live callback relay.
             _shutdown_listener(_sessions.pop(sid))
-    with _sessions_lock:
-        active = [r for r in _sessions.values() if not r["flow"].worker_done]
-        if len(active) >= _MAX_PENDING:
-            raise RuntimeError("Too many MCP OAuth flows are already in progress")
-        if any(r["server_name"] == server_name and r["hermes_home"] == hermes_home for r in active):
-            raise RuntimeError(f"MCP OAuth for '{server_name}' is already in progress")
 
     session_id = secrets.token_urlsafe(24)
     flow = DashboardOAuthFlow(
         flow_id=session_id, server_name=server_name, hermes_home=hermes_home,
         redirect_uri="", reconnect_live=reconnect_live, persist_config=persist_config)
-    httpd = choose_callback_receiver(flow, cfg, client_redirect_uri)
-    rec = register_flow(flow, httpd=httpd)
-    threading.Thread(
-        target=run_worker, args=(hermes_home, server_name, dict(cfg), reconnect_live),
-        kwargs={"flow": flow, "on_done": lambda: _shutdown_listener(rec)},
-        daemon=True, name=f"mcp-oauth-{server_name}").start()
+    rec = _reserve_flow(flow)
+    try:
+        rec["httpd"] = choose_callback_receiver(flow, cfg, client_redirect_uri)
+        threading.Thread(
+            target=run_worker, args=(hermes_home, server_name, dict(cfg), reconnect_live),
+            kwargs={"flow": flow, "on_done": lambda: _shutdown_listener(rec)},
+            daemon=True, name=f"mcp-oauth-{server_name}").start()
+    except Exception:
+        with _sessions_lock:
+            _sessions.pop(session_id, None)
+        _shutdown_listener(rec)
+        raise
     try:
         auth_url = None
         deadline = time.time() + url_timeout

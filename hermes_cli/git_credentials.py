@@ -249,6 +249,37 @@ def is_credential_required_error(result: subprocess.CompletedProcess) -> bool:
     return _CREDENTIAL_REQUIRED_RE.search("\n".join(parts)) is not None
 
 
+def _run_git(argv: list[str], *, env: Mapping[str, str], timeout=None, check=False,
+             capture_output=False, **kwargs) -> subprocess.CompletedProcess:
+    """Run one Git attempt with bounded cleanup, propagating failures to the caller."""
+    from hermes_cli._subprocess_compat import IS_WINDOWS, _close_job, kill_and_drain
+    from hermes_cli.local_runtime.processes import spawn_server
+
+    if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout and stderr arguments may not be used with capture_output")
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    kwargs["creationflags"] = kwargs.get("creationflags", 0) | windows_hide_flags()
+    if not IS_WINDOWS:
+        kwargs.setdefault("process_group", 0)
+    # As in bounded_probe_run, a Windows job reaches helpers even after their
+    # intermediate Git launcher exits and taskkill can no longer find them.
+    proc, job = spawn_server(argv, env=env, **kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except BaseException as exc:
+        _close_job(job)
+        drained = kill_and_drain(proc, 1)
+        if isinstance(exc, subprocess.TimeoutExpired) and drained is not None:
+            exc.output, exc.stderr = drained
+        raise
+    _close_job(job)
+    result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
+
+
 def run_git_with_credential_fallback(
     argv: list[str], url: str, *, env: Mapping[str, str], **run_kwargs,
 ) -> subprocess.CompletedProcess:
@@ -264,13 +295,13 @@ def run_git_with_credential_fallback(
     # Username", and the refusal below is never classified. Same drop _credential_fill does.
     env.pop("GIT_ASKPASS", None)
     env.pop("SSH_ASKPASS", None)
-    result = subprocess.run(argv, env=env, **run_kwargs)  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
+    result = _run_git(argv, env=env, **run_kwargs)
     if result.returncode == 0 or not url or not is_credential_required_error(result):
         return result
     auth_env = with_git_auth(env, url)
     if auth_env == env:
         return result
-    result = subprocess.run(argv, env=auth_env, **run_kwargs)  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
+    result = _run_git(argv, env=auth_env, **run_kwargs)
     sent = _auth_headers(auth_env)
     rejected: list[str] = []
     # The first credential (typically GITHUB_TOKEN from .env) was refused too: it is stale or
@@ -286,7 +317,7 @@ def run_git_with_credential_fallback(
         sent |= headers
         logger.warning("%s rejected the credential from %s; retrying with %s",
                        _https_origin(url), ", ".join(rejected) or "the stored credential", source)
-        result = subprocess.run(argv, env=candidate_env, **run_kwargs)  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
+        result = _run_git(argv, env=candidate_env, **run_kwargs)
         if result.returncode != 0 and is_credential_required_error(result):
             rejected.append(source)
     if result.returncode != 0 and "GITHUB_TOKEN/GH_TOKEN" in rejected and isinstance(result.stderr, str):

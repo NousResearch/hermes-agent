@@ -81,7 +81,7 @@ def test_update_check_never_runs_the_ambient_credential_helper(tmp_path, monkeyp
     import http.server
     import threading
 
-    from hermes_cli import plugins_cmd
+    from hermes_cli import git_credentials, plugins_cmd
     from hermes_cli.plugins_updates import default_ls_remote
 
     class AsksForCredentials(http.server.BaseHTTPRequestHandler):
@@ -103,11 +103,16 @@ def test_update_check_never_runs_the_ambient_credential_helper(tmp_path, monkeyp
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")  # a run that reaches git's prompt fails, never waits
     monkeypatch.setattr(plugins_cmd, "_resolve_git_executable", lambda: shutil.which("git"))
+    # Plain HTTP exercises refusal routing only. Stored credentials require HTTPS.
+    url = f"http://127.0.0.1:{server.server_port}/plugin.git"
+    refused = []
+    monkeypatch.setattr(git_credentials, "with_git_auth", lambda env, remote: refused.append(remote) or env)
     try:
         with pytest.raises(RuntimeError):
-            default_ls_remote(f"http://127.0.0.1:{server.server_port}/plugin.git")
+            default_ls_remote(url)
     finally:
         server.shutdown()
         server.server_close()
 
+    assert refused == [url]
     assert not ran.exists(), "ls-remote ran the ambient credential helper"

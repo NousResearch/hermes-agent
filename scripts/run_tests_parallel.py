@@ -39,6 +39,8 @@ Environment:
                          takes a slot from the machine-wide pool that all
                          runs, vitest too, share (scripts/run_tests/slots.py), so an
                          explicit count is still bounded by the pool.
+                         The default is also clamped to a cgroup memory.max
+                         cap; see _default_job_count().
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -189,6 +191,78 @@ _SLICE_WEIGHTS_FILE = "scripts/run_tests_slice_weights.json"
 _SLICE_WEIGHT_FLOOR_SECONDS = 8.0
 # One per-file progress line (_print_progress), as it reads in a CI job log.
 _PROGRESS_LINE = re.compile(r"[✓✗] (tests[/\\].+?\.py) \((?:[^()]*, )?(\d+(?:\.\d+)?)s\)\s*$")
+
+# Conservative per-worker memory budget: one ``python -m pytest <file>``
+# subprocess commonly peaks at 150-250MB RSS. Used only to clamp the default
+# job count inside a finite memory.max (container, CI job, MemoryMax= scope).
+# Without the clamp, cpu_count workers on a many-core host can overrun the
+# cap and the kernel OOM-kills the cgroup's top-level process: the caller,
+# not a test.
+_ASSUMED_WORKER_RSS_BYTES = 300 * 1024 * 1024
+
+
+def _cgroup_memory_max_bytes(
+    proc_cgroup: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> int | None:
+    """Effective cgroup-v2 memory cap of this process, or ``None`` if
+    unavailable/unlimited.
+
+    cgroup-v2 limits are hierarchical: a leaf whose own ``memory.max`` is
+    ``max`` is still bound by any finite ancestor. So walk from this
+    process's cgroup up to the visible root and take the smallest finite
+    ``memory.max``. Levels without the file (the host root) or with ``max``
+    are skipped. Self-contained on purpose: this script runs standalone
+    without importing the package.
+    """
+    try:
+        lines = proc_cgroup.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return None
+    v2 = next((ln for ln in lines if ln.startswith("0::")), None)
+    if v2 is None:
+        return None
+    parts = [p for p in v2.partition("::")[2].split("/") if p]
+    limits = []
+    for depth in range(len(parts), -1, -1):
+        try:
+            raw_limit = cgroup_root.joinpath(*parts[:depth], "memory.max").read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            continue
+        if raw_limit.isdigit():  # "max" means no cap at this level
+            limits.append(int(raw_limit))
+    return min(limits) if limits else None
+
+
+def _default_job_count() -> int:
+    """Default ``-j`` worker count.
+
+    ``HERMES_TEST_WORKERS`` is an explicit override and is always honored
+    verbatim, uncapped — the caller stated intent. Absent that, the
+    default is ``_default_workers()`` (all CPUs on CI, at most 8 locally),
+    but when this process runs inside a cgroup with a finite ``memory.max``,
+    that default is clamped so the spawned worker fleet fits the cap instead
+    of getting the whole cgroup OOM-killed.
+    """
+    env_override = os.environ.get("HERMES_TEST_WORKERS", "").strip()
+    if env_override:
+        return int(env_override)
+    workers_default = _default_workers()
+    mem_max = _cgroup_memory_max_bytes()
+    if mem_max is None:
+        return workers_default
+    mem_capped = max(1, mem_max // _ASSUMED_WORKER_RSS_BYTES)
+    if mem_capped >= workers_default:
+        return workers_default
+    print(
+        f"⚠ run_tests_parallel: detected a cgroup memory.max={mem_max // (1024 * 1024)}MiB "
+        f"cap — clamping default -j from {workers_default} to "
+        f"{mem_capped} (~{_ASSUMED_WORKER_RSS_BYTES // (1024 * 1024)}MiB/worker budget) to "
+        "avoid the kernel OOM-killing this process. Pass -j/--jobs or set "
+        "HERMES_TEST_WORKERS explicitly to override.",
+        file=sys.stderr,
+    )
+    return mem_capped
 
 
 def _split_pathspec(value: str) -> list[str]:
@@ -1601,8 +1675,8 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-j", "--jobs", type=int,
-                        default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
-                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally, bounded by the shared worker-slot pool)")
+                        default=_default_job_count(),
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, else all CPUs on CI, <=8 locally, clamped to fit a cgroup memory.max, bounded by the shared worker-slot pool)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

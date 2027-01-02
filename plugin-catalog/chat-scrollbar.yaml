@@ -1,0 +1,32 @@
+name: chat-scrollbar
+repo: https://github.com/denohk/hermes-desktop-chat-scrollbar
+sha: faa4e4744adc97ffdef23ff0256430179e7db48a
+title: Hermes Desktop - Chat Scrollbar & Chats Map
+description: >-
+  Hermes Desktop plugin (Hermes Agent for Desktop): always-visible, VS Code style
+  scrollbars for the chat transcript AND for the middle Chats pane (projects +
+  conversations), because the built-in thumb is transparent until hover. The
+  chat rail adds a draggable thumb, a tick per turn (you / Hermes / system /
+  error), hover preview of the nearest message and click-to-jump. The Chats list
+  rail adds a colour tick per project, a tick per chat row with the current chat
+  lit, hover preview and click-to-jump. The map button opens every project and
+  its chats with the current one highlighted; a compact action bar adds ALL
+  (expand every project and load every page of chats), SHRINK (fold everything
+  back to titles), back / forward through visited chats and a star to bookmark
+  favourites (listed on top of the map). Rail and button sizes follow the pane
+  size and the app UI scale, so one build fits laptops, 4K monitors and tiled
+  panes. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no agent
+  tools, hooks, middleware or env vars. No network calls, no telemetry, no stored
+  content beyond the plugin's own settings, visit history and bookmark list.
+maintainer: denohk
+tier: community
+category: desktop
+version: "1.5.0"
+docs_url: https://github.com/denohk/hermes-desktop-chat-scrollbar/blob/faa4e4744adc97ffdef23ff0256430179e7db48a/README.md
+requires_hermes: ">=1.0.7"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

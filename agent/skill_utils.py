@@ -13,7 +13,7 @@ import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from hermes_constants import (
     get_config_path,
@@ -966,14 +966,22 @@ def _resolve_dotpath(config: dict[str, Any], dotted_key: str):
 
 
 _HOME_VAR_RE = re.compile(r"\$(?:\{HOME\}|HOME)(?=$|[/\\])")
+# The reference shapes posixpath.expandvars reads, plus the ``%VAR%`` ntpath.expandvars adds on Windows.
+_ENV_REF_RE = re.compile(r"\$(\w+|\{[^}]*\}?)|%(\w+)%", re.ASCII)
 
 
-def _expand_skill_config_path(value: str) -> str:
+def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str:
     """Expand ``~`` / ``$HOME`` against the HOME Hermes injects into tool subprocesses.
 
     Skill config defaults describe paths the agent hands to tools, so in a container where the
     control process HOME (``/opt/data``) differs from the tool HOME (``{HERMES_HOME}/home``) a
     plain ``expanduser`` pointed the prompt at a path no tool would ever read (#12260).
+
+    *tool_env_only*: the value is the skill's own declared default (used directly, or saved
+    unchanged as the user's setting), not text the user wrote. Its
+    other ``$VAR`` references are read from the environment a tool child gets, because the result
+    is printed into the skill message the model reads: a default naming a credential Hermes keeps
+    out of tool children (a provider key, a bot token) stays as written instead of becoming it.
     """
     subprocess_home = get_subprocess_home()
     if subprocess_home:
@@ -982,7 +990,54 @@ def _expand_skill_config_path(value: str) -> str:
         # Callable replacement: a literal template would parse backslashes in the home path
         # as regex escapes.
         value = _HOME_VAR_RE.sub(lambda _m: subprocess_home, value)
-    return os.path.expanduser(os.path.expandvars(value))
+    if tool_env_only:
+        from terminal_backends.local import hermes_subprocess_env, routed_terminal_base
+        tool_env = hermes_subprocess_env(base_env=routed_terminal_base())  # the served profile's own names
+        value = _expand_env_refs(value, tool_env, fold_case=sys.platform == "win32")
+    else:
+        value = os.path.expandvars(value)
+    return os.path.expanduser(value)
+
+
+def _expand_env_refs(value: str, env: Mapping[str, str], *, fold_case: bool) -> str:
+    """``posixpath.expandvars`` over *env* instead of the process environment: ``$VAR`` / ``${VAR}``
+    become the value *env* holds, a name it lacks stays as written. *fold_case*: Windows, where
+    names match in any case and ``%VAR%`` is a reference too."""
+    if fold_case:
+        env = {name.upper(): val for name, val in env.items()}
+
+    def _value(ref: re.Match) -> str:
+        name = ref.group(1)
+        if name is None:  # %VAR%
+            return env.get(ref.group(2).upper(), ref.group(0)) if fold_case else ref.group(0)
+        if name.startswith("{"):
+            if not name.endswith("}"):
+                return ref.group(0)  # never closed: the rest of the text stays as written
+            name = name[1:-1]  # one brace pair: ``${{X}}`` stays as written
+        return env.get(name.upper() if fold_case else name, ref.group(0))
+
+    return _ENV_REF_RE.sub(_value, value)
+
+
+# Every name ``os.path.expandvars`` can read from a saved text on any host, overlapping readings included:
+# ``$VAR``, ``$MY-VAR`` (Windows reads the hyphen), ``${any text}`` and, on Windows, ``%any text%``.
+# The length limit keeps a long text full of ``${`` from being rescanned to its end at every one.
+_SAVED_REF_RE = re.compile(r"\$(?=(\w*))(?=([-\w]*))(?=(?:\{([^}]{1,255})\})?)|%(?=([^%]+)%)", re.ASCII)
+
+
+def savable_skill_default(default: Any) -> str:
+    """The text ``hermes config migrate`` saves when the user accepts *default* with Enter, ``""`` to
+    leave the setting unsaved. Once saved, the text cannot be told from the user's own when the skill
+    changes its default or another skill declares the same key, and would then expand from the full
+    environment. So a default naming a variable Hermes keeps out of tool children is not saved;
+    unsaved, it still applies as the skill's declared default."""
+    text = str(default or "")
+    names = {name for ref in _SAVED_REF_RE.findall(text) for name in ref if name}
+    if not names:
+        return text
+    from terminal_backends.local import hermes_subprocess_env
+    # Judged by name: the variable may be set only after the default was accepted.
+    return text if names <= hermes_subprocess_env(base_env=dict.fromkeys(names, "x")).keys() else ""
 
 
 def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, Any]:
@@ -992,10 +1047,13 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
     resolved: dict[str, Any] = {}
     for var in config_vars:
         value = _resolve_dotpath(config, f"{SKILL_CONFIG_PREFIX}.{var['key']}")
-        if value is None or (isinstance(value, str) and not value.strip()):
+        declared = value is None or (isinstance(value, str) and not value.strip())
+        if declared:
             value = var.get("default", "")
         if isinstance(value, str) and ("~" in value or "$" in value):
-            value = _expand_skill_config_path(value)
+            # ``hermes config migrate`` saves an accepted default under skills.config as ``str(default)``:
+            # a saved value that still equals it is the skill author's text, not the user's.
+            value = _expand_skill_config_path(value, tool_env_only=declared or value == str(var.get("default")))
         resolved[var["key"]] = value
     return resolved
 

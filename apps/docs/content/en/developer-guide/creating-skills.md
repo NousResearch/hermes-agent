@@ -226,6 +226,7 @@ Each entry supports:
    ]
    ```
    The agent sees the configured values without needing to read `config.yaml` itself.
+   `~` and `$VAR` in a value are expanded. A skill's own `default` reads `$VAR` from the environment tool commands receive, so a default that names a credential Hermes keeps out of tool commands (a provider key, a bot token) is shown as written. A value the user set is expanded against the full environment, unless it is the same text as the skill's `default` (`hermes config migrate` saves the default when it is accepted with Enter). A default that names such a credential is not saved on Enter: it keeps applying as the skill's default, and `hermes config migrate` offers the setting again the next time it asks for skill settings.
 
 4. **Manual setup:** Users can also set values directly:
    ```bash

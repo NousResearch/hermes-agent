@@ -31,6 +31,7 @@ from hermes_cli.dashboard_auth.cookies import (
     read_session_provider, read_sso_attempt_cookie, set_session_cookies,
     set_session_provider_cookie, set_sso_attempt_cookie)
 from hermes_cli.dashboard_auth.prefix import prefix_from_request
+from hermes_cli.dashboard_auth.proxy_auth import proxy_auth_session
 from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
 from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coalesced
 from hermes_cli.dashboard_auth.registry import list_interactive_entries
@@ -285,7 +286,7 @@ def peek_session(request: Request):
     gateway = webapp_sign_in.cookie_gateway(request)
     access_token, _rt = read_session_cookies(request, gateway)
     if not access_token and not _rt:
-        return _session_token_header_session(request)
+        return _session_token_header_session(request) or proxy_auth_session(request)
     if not access_token or (webapp_sign_in.applies(request) and not webapp_sign_in.check(request)):
         return None
     provider_hint = read_session_provider(request, gateway)
@@ -410,6 +411,16 @@ async def gated_auth_middleware(
         header_session = _session_token_header_session(request)
         if header_session is not None:
             request.state.session = header_session
+            return await call_next(request)
+        proxy_session = proxy_auth_session(request)
+        if proxy_session is not None:
+            # Proxy-injected identity headers are ambient credentials like cookies:
+            # enforce the same origin / Fetch-Metadata guard on writes.
+            proxy_refusal = _cookie_write_refusal(
+                request, own_origin=own_origin, other_page=other_page, has_cookies=True)
+            if proxy_refusal is not None:
+                return proxy_refusal
+            request.state.session = proxy_session
             return await call_next(request)
         # No session at all: try the silent portal bounce before /login.
         auto = _auto_sso_response(request)

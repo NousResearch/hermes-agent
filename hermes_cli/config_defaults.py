@@ -941,7 +941,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "unicode_cols": 0,  # Hard override for terminal column width; 0 = derive from scale.
         },
     },
-    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": "", "isolate_listener": False},
+    "webapp": {
+        "enabled": False,
+        "host": "127.0.0.1",
+        "port": 9120,
+        "public_url": "",
+        "isolate_listener": False,
+        # Opt-in trusted reverse-proxy identity header auth (e.g. Tailscale Serve).
+        # Requires a non-empty allowed_users list; only accepted from loopback or dashboard.trusted_proxies.
+        "proxy_auth": {
+            "enabled": False,
+            "header": "Tailscale-User-Login",
+            "allowed_users": [],
+        },
+    },
     "dashboard": {
         # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
         "theme": "default",

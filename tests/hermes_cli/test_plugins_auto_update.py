@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -94,24 +96,60 @@ def test_rpc_switch_and_update_all_round_trip(home, monkeypatch):
     assert calls == [("fresh", {"unattended": True}), ("widened", {"unattended": True})]  # no accept_capabilities / force
 
 
-def test_hermes_update_names_catalog_pins_it_moved_and_rearms_the_check(home, monkeypatch, capsys):
+def _stub_catalogs(monkeypatch, *, shipped, live, checkout_time=0.0):
+    """Shipped and published catalogs as ``{name: sha}`` (*live* ``None``: offline). Returns a spy on the live read."""
     from hermes_cli import plugin_catalog
+
+    def rows(pins):
+        return [{"name": name, "repo": "https://example.invalid/r", "sha": sha} for name, sha in pins.items()]
+
+    entries = [plugin_catalog.entry_from_mapping(row, "shipped") for row in rows(shipped)]
+    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: entries)
+    monkeypatch.setattr(plugin_catalog, "in_tree_catalog_time", lambda: checkout_time)
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
+    download = Mock(side_effect=OSError("offline")) if live is None else Mock(
+        return_value=json.dumps({"entries": rows(live)}).encode())
+    monkeypatch.setattr(plugin_catalog, "_download_live_catalog", download)
+    live_read = Mock(wraps=plugin_catalog.load_catalog_live)
+    monkeypatch.setattr(plugin_catalog, "load_catalog_live", live_read)
+    return live_read
+
+
+_OLD, _INSTALLED, _NEW = "a" * 40, "b" * 40, "c" * 40
+
+
+@pytest.mark.parametrize("shipped, live, checkout_newer, named, live_reads", [
+    pytest.param(_OLD, {"cat-plug": _INSTALLED}, False, False, 1, id="installed-from-newer-live-catalog"),
+    pytest.param(_OLD, {"cat-plug": _NEW}, False, True, 1, id="live-pin-newer-than-install"),
+    pytest.param(_OLD, {"other": _NEW}, False, False, 1, id="not-in-live-catalog"),
+    pytest.param(_OLD, None, False, False, 1, id="offline-install-newer-than-checkout"),
+    pytest.param(_NEW, None, True, True, 1, id="offline-checkout-newer-than-install"),
+    pytest.param(_INSTALLED, {"cat-plug": _NEW}, False, False, 0, id="at-shipped-pin-needs-no-live-read"),
+])
+def test_hermes_update_notice_names_only_plugins_the_next_check_would_move(
+        home, tmp_path, monkeypatch, capsys, shipped, live, checkout_newer, named, live_reads):
+    """The notice and the re-armed check agree with ``plugins update``: the newer catalog's pin decides,
+    and every profile shares one read of the live catalog."""
     from hermes_cli.plugins_auto_update import report_catalog_updates_after_hermes_update
 
-    new_pin = "c" * 40
-    entry = plugin_catalog.PluginCatalogEntry(name="cat-plug", repo="https://example.invalid/r", sha=new_pin,
-                                              description="d", maintainer="m")
-    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: [entry])
-    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
-        "cat-plug": {"catalog": {"name": "cat-plug", "sha": "a" * 40, "pin": "a" * 40}},
-        "current": {"catalog": {"name": "cat-plug", "sha": new_pin, "pin": new_pin}}}), encoding="utf-8")
-    marker = home / "plugin-update-checks" / "last-run"
-    marker.parent.mkdir()
-    marker.write_text("1", encoding="utf-8")
+    live_read = _stub_catalogs(monkeypatch, shipped={"cat-plug": shipped}, live=live,
+                               checkout_time=time.time() + 3600 if checkout_newer else 0.0)
+    markers = []
+    for profile_home in (home, tmp_path / "work"):
+        (profile_home / "plugins" / "cat-plug").mkdir(parents=True)
+        (profile_home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+            "cat-plug": {"catalog": {"name": "cat-plug", "sha": _INSTALLED, "pin": _INSTALLED}}}), encoding="utf-8")
+        markers.append(profile_home / "plugin-update-checks" / "last-run")
+        markers[-1].parent.mkdir()
+        markers[-1].write_text("1", encoding="utf-8")
 
-    report_catalog_updates_after_hermes_update(home, [])
-    assert "1 plugin update(s) from the new catalog in this profile: cat-plug" in capsys.readouterr().out
-    assert not marker.exists()
+    report_catalog_updates_after_hermes_update(home, [("work", tmp_path / "work")])
+
+    out = capsys.readouterr().out
+    assert [f"1 plugin update(s) from the new catalog in {label}: cat-plug" in out
+            for label in ("this profile", "work")] == [named, named]
+    assert [marker.exists() for marker in markers] == [not named, not named]
+    assert live_read.call_count == live_reads
 
 
 def _held_install_metadata(home):
@@ -141,8 +179,8 @@ def test_auto_apply_leaves_a_catalog_install_held_with_ref_alone(home, caplog):
 
 
 def test_update_all_and_hermes_update_notice_skip_a_held_catalog_install(home, monkeypatch, capsys):
-    from hermes_cli import plugin_catalog, plugins_cmd_update, plugins_updates
-    from hermes_cli.plugins_auto_update import catalog_pins_behind, update_all_unattended
+    from hermes_cli import plugins_cmd_update, plugins_updates
+    from hermes_cli.plugins_auto_update import report_catalog_updates_after_hermes_update, update_all_unattended
 
     _held_install_metadata(home)
     monkeypatch.setattr(plugins_updates, "run_checks", lambda _dir: [_Row("held", "catalog"), _Row("behind", "catalog")])
@@ -153,10 +191,10 @@ def test_update_all_and_hermes_update_notice_skip_a_held_catalog_install(home, m
     assert calls == ["behind"]
     assert [s["name"] for s in out["skipped"]] == ["held"] and "--ref" in out["skipped"][0]["reason"]
 
-    entries = [plugin_catalog.PluginCatalogEntry(name=n, repo="https://example.invalid/r", sha="c" * 40,
-                                                 description="d", maintainer="m") for n in ("held", "behind")]
-    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: entries)
-    assert catalog_pins_behind(home) == ["behind"]
+    pins = {"held": "c" * 40, "behind": "c" * 40}
+    _stub_catalogs(monkeypatch, shipped=pins, live=pins)
+    report_catalog_updates_after_hermes_update(home, [])
+    assert "in this profile: behind\n" in capsys.readouterr().out
 
 
 def test_widened_pin_is_one_review_line_not_a_traceback(home, caplog):

@@ -56,6 +56,8 @@ def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdateP
             plan.skipped.append((row, f"update available after updating Hermes ({held})"))
         elif row.update_available is True and held_with_ref(installs.get(row.name)):
             plan.skipped.append((row, HELD_WITH_REF.format(name=row.name)))
+        elif row.update_available is True and row.klass in _UPDATE_KIND and row.reason:
+            plan.skipped.append((row, f"{row.reason}; `hermes plugins update {row.name}` moves it"))
         elif row.update_available is True and row.klass in _UPDATE_KIND:
             plan.movable.append(row)
         elif row.update_available is True:
@@ -77,15 +79,18 @@ def _short(reason: str) -> str:
 
 def _update_one(row, console, *, interactive: bool) -> tuple[str, str]:
     """Run the single-plugin update for one plan row; return ``(status, detail)``, status being
-    updated/current/failed. A refusal is printed like ``update <name>`` prints it, then recorded."""
+    updated/current/skipped/failed. A refusal is printed like ``update <name>`` prints it, then recorded."""
     from rich.markup import escape
+    from hermes_cli.plugins_auto_update import HeldWithRef
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     from hermes_cli.plugins_cmd_update import update_one
     target = _pc()._user_installed_plugin_dir(row.name)
     if target is None:
         return "failed", "no longer installed"
     try:
-        moved = update_one(row.name, target, console, interactive=interactive)
+        moved = update_one(row.name, target, console, interactive=interactive, named=False)
+    except (HeldWithRef, _pc().InstalledCopyKept) as exc:
+        return "skipped", _short(str(exc))
     except RepinConsentRequired as exc:
         console.print(f"[yellow]Update of {escape(row.name)} not applied:[/yellow] {escape(str(exc))}")
         return "failed", _short(f"not applied: {exc}")
@@ -163,7 +168,7 @@ def cmd_update_all(*, yes: bool = False) -> None:
 
     console.print("\n[bold]Summary[/bold]")
     marks = {"updated": "[green]✓ updated[/green]", "current": "[dim]= already current[/dim]",
-             "failed": "[red]✗ failed[/red]"}
+             "skipped": "[dim]- skipped[/dim]", "failed": "[red]✗ failed[/red]"}
     for name, status, detail in outcomes:
         console.print(f"  {marks[status]}  {escape(name)}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""),
                       highlight=False)

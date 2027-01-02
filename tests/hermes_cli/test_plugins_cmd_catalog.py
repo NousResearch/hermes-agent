@@ -189,6 +189,57 @@ def test_a_late_site_build_of_an_older_catalog_never_moves_a_plugin_back(world, 
         assert ([r["status"] for r in results], _head(target)) == (["updated"], world["sha1"])
 
 
+@pytest.mark.parametrize("state", ["untouched", "commit", "parked", "detached", "tagged", "stash", "moved", "older"])
+def test_only_naming_a_plugin_undoes_what_the_user_has(world, state):
+    """The tick and Update all move an untouched install, and leave an older pin or the user's own git work
+    alone; naming the plugin updates it, says so, and keeps the replaced git history."""
+    from hermes_cli.plugins_auto_update import _apply_one, apply_unattended
+
+    pin = world["sha2"]
+    if state == "older":
+        (world["repo"] / "plugin.yaml").write_text("name: cat-plugin\nversion: 1.1.0\ndescription: d\n")
+        world["state"]["pin"] = _commit(world["repo"], "v1.1")
+    target, _, name = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+
+    def git(*args):
+        return sp.run(["git", *args], cwd=target, check=True, env=_GIT_ENV, capture_output=True, text=True,
+                      encoding="utf-8").stdout.strip()
+
+    if state in ("commit", "parked"):
+        git("checkout", "-qb", "local-carry")
+    if state in ("commit", "parked", "detached", "tagged", "stash"):
+        (target / "__init__.py").write_text("def register(ctx):\n    pass  # mine\n", encoding="utf-8")
+        git(*(("stash",) if state == "stash" else ("commit", "-qam", "mine")))
+    if state == "tagged":
+        git("tag", "my-patch")
+    mine = git("rev-parse", "HEAD")
+    if state in ("parked", "detached", "tagged"):
+        git("checkout", "-q", "--detach", world["sha1"])
+    if state == "moved":
+        git("fetch", "-q", "--unshallow", "origin")
+        git("checkout", "-q", "--detach", world["sha2"])
+        (world["repo"] / "new.md").write_text("v3")
+        pin = _commit(world["repo"], "v3")
+    before, refs, record = _head(target), git("for-each-ref"), pc._read_install_metadata()
+    world["state"]["pin"] = pin
+
+    if state == "untouched":
+        assert apply_unattended(name) is True and _head(target) == pin
+        return
+    with pytest.raises(pc.PluginOperationError):
+        apply_unattended(name)
+    assert _apply_one(name)["status"] == "needs_review"
+    assert (_head(target), git("for-each-ref"), pc._read_install_metadata()) == (before, refs, record)
+
+    named = pc.dashboard_update_user_plugin(name)
+    assert named["ok"] and _head(target) == pin and named["warnings"]
+    kept = list((world["plugins_dir"].parent / "plugins-backup").glob("*-git-*"))
+    assert [sp.check_output(["git", "for-each-ref"], cwd=k, encoding="utf-8").strip() for k in kept] == (
+        [] if state == "older" else [refs])
+    for k in kept:  # reachable by a ref or not, the user's commit is in the kept history
+        sp.run(["git", "cat-file", "-e", mine], cwd=k, check=True, env=_GIT_ENV)
+
+
 def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):
     entry = pc_cat.get_live_catalog_entry("cat-plugin")
     assert entry is not None

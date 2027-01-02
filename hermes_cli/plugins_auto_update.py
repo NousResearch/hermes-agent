@@ -8,14 +8,16 @@ Sibling of :mod:`hermes_cli.plugins_cmd` (the facade is imported late, never at 
 from __future__ import annotations
 
 import logging
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
+from functools import cache
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
-from hermes_cli.plugin_catalog import refresh_catalog_once
+from hermes_cli.plugin_catalog import PluginCatalogEntry, refresh_catalog_once
 
 logger = logging.getLogger(__name__)
 
@@ -84,19 +86,81 @@ def held_with_ref(record: Any) -> bool:
     return link is not None and not link["pin"]
 
 
-def unattended_gate(name: str, target: Path):
-    """The unattended-update policy, checked under the plugin's update lock: raise :class:`HeldWithRef`
-    when the CURRENT install record is held (an ``install --ref`` that finished during the check), else
-    return the ``surface_gate(manifest, tree)`` a Git update runs on its candidate before publication.
-    The gate raises ``RepinConsentRequired`` when the candidate adds tools, hooks, capabilities or
-    other surface the installed plugin lacks, the same review a widened catalog pin gets."""
-    from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, plugin_surface, surface_delta
+def local_git_work(target: Path, installed_sha: str) -> str:
+    """What the user did with git in the catalog install at *target*, or "" for an untouched one. A re-pin
+    replaces the whole tree, ``.git`` included, so a branch, commit or stash made there goes with it."""
+    if not (target / ".git").exists():  # a subdirectory install carries no repository
+        return ""
+    pc = _pc()
+    git = pc._resolve_git_executable()
+    try:
+        if not git:
+            raise pc.PluginOperationError("git is not installed or not in PATH.")
+        head = pc._git_head_revision(target, git)
+        if head != installed_sha.lower():
+            return f"its git checkout was moved to commit {head[:8]}"
+        # The pin itself is excluded by name: a shallow clone fetches it apart from origin's branches.
+        # The glob (not ``refs/stash``) matches nothing, instead of failing, when there is no stash.
+        # The reflog holds a commit made on the detached pin that no branch kept once the pin was checked out again.
+        local = pc._git_or_raise(git, target, "rev-list", "--max-count=1", "--branches", "--reflog",
+                                 "--glob=refs/stas[h]", "--not", head, "--remotes=origin", "--",
+                                 failure_prefix="", timeout=30)
+    except (pc.PluginOperationError, OSError, subprocess.TimeoutExpired):
+        logger.debug("cannot read the git checkout of plugin %s", target.name, exc_info=True)
+        return "its git checkout could not be read, so it may hold local commits"
+    return "its git checkout has local commits or a stash" if local.stdout.strip() else ""
+
+
+def older_version(installed: Any, offered: Any) -> str:
+    """"" unless both version labels compare and *offered* is the older one."""
+    from hermes_cli.plugins_updates import _version_is_newer
+    if not (isinstance(installed, str) and isinstance(offered, str) and _version_is_newer(installed, offered)):
+        return ""
+    return f"version {offered} is older than the installed {installed}"
+
+
+def kept_reason(target: Path, record: dict, offered_version: str) -> str:
+    """Why only naming the catalog install at *target* may move it to *offered_version*, or ""."""
+    block = record.get("catalog")
+    sha = str((block.get("sha") if isinstance(block, dict) else "") or record.get("revision") or "")
+    return local_git_work(target, sha) or older_version(_pc()._read_manifest(target).get("version"), offered_version)
+
+
+def batch_gate(name: str, target: Path):
+    """What every update that does not name the plugin respects (the tick, Update all), checked under the
+    plugin's update lock: raise :class:`HeldWithRef` when the CURRENT install record is held (an
+    ``install --ref`` that finished during the check) or ``InstalledCopyKept`` over the user's own git
+    work, else return the ``gate(manifest, tree)`` that refuses an older candidate before publication."""
+    from hermes_cli.plugins_cmd_catalog import catalog_install_record
     pc = _pc()
     if held_with_ref(pc._read_install_metadata().get(target.name)):
         raise HeldWithRef(HELD_WITH_REF.format(name=name))
-    installed = plugin_surface(pc._read_manifest(target), target)
+    sidecar = catalog_install_record(target, linked=True)  # a tracked Git install pulls and keeps its .git
+    work = local_git_work(target, str(sidecar.get("sha") or "")) if sidecar else ""
+    if work:
+        raise pc.InstalledCopyKept(work)
+    installed = pc._read_manifest(target).get("version")
+
+    def gate(manifest: dict, _tree: Path) -> None:
+        older = older_version(installed, manifest.get("version"))
+        if older:
+            raise pc.InstalledCopyKept(older)
+    return gate
+
+
+def unattended_gate(name: str, target: Path):
+    """:func:`batch_gate` with nobody to ask: for a Git update the gate also raises
+    ``RepinConsentRequired`` when the candidate adds tools, hooks, capabilities or other surface the
+    installed plugin lacks (a catalog re-pin does that review itself)."""
+    from hermes_cli.plugins_cmd_catalog import (
+        RepinConsentRequired, catalog_install_record, plugin_surface, surface_delta)
+    keep = batch_gate(name, target)
+    if catalog_install_record(target, linked=True):
+        return keep
+    installed = plugin_surface(_pc()._read_manifest(target), target)
 
     def gate(manifest: dict, tree: Path) -> None:
+        keep(manifest, tree)
         delta = surface_delta(installed, plugin_surface(manifest, tree))
         if delta:
             raise RepinConsentRequired(name, "", delta)
@@ -172,7 +236,7 @@ def _apply_one(name: str) -> dict[str, str]:
         return {"name": name, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"}
     if res.get("held"):
         return {"name": name, "status": "held", "detail": str(res.get("error") or "")}
-    if res.get("consent_required") or res.get("scan_blocked"):
+    if res.get("consent_required") or res.get("scan_blocked") or res.get("kept"):
         return {"name": name, "status": "needs_review", "detail": str(res.get("error") or "")}
     if not res.get("ok"):
         return {"name": name, "status": "failed", "detail": str(res.get("error") or "")}
@@ -258,12 +322,13 @@ def plugins_slash_action(parts: list[str]) -> list[str]:
 
 # ── after `hermes update` ─────────────────────────────────────────────────────────────────────
 
-def catalog_pins_behind(home: Path) -> list[str]:
-    """Catalog installs under *home* whose installed pin is not the in-tree catalog's pin. Offline:
-    reads the install records and the catalog shipped with this checkout. An install held with
-    ``--ref`` is not behind: the user chose that commit."""
+def catalog_pins_behind(home: Path, newest: Callable[[], dict[str, PluginCatalogEntry]]) -> list[str]:
+    """Catalog installs under *home* that the next plugin check would move. An install off the shipped
+    pin may come from the newer live catalog, so *newest* (entries by name, live or shipped) decides;
+    it is only called for such an install. An install held with ``--ref``, or kept for
+    :func:`kept_reason`, is not behind: only naming it moves it."""
     from hermes_cli.plugin_catalog import get_catalog_entry
-    from hermes_cli.plugins_cmd_catalog import at_catalog_pin
+    from hermes_cli.plugins_cmd_catalog import at_catalog_pin, stale_catalog_pin
     from hermes_cli.plugins_provenance import read_sidecar_rows
 
     behind = []
@@ -272,7 +337,12 @@ def catalog_pins_behind(home: Path) -> list[str]:
         if not isinstance(block, dict) or not block.get("name") or held_with_ref(row):
             continue
         entry = get_catalog_entry(str(block["name"]))
-        if entry is not None and not at_catalog_pin(block, entry.sha):
+        if entry is None or at_catalog_pin(block, entry.sha):
+            continue
+        entry = newest().get(entry.name)
+        if entry is not None and not at_catalog_pin(block, entry.sha) \
+                and not stale_catalog_pin(home / "plugins" / str(name), entry) \
+                and not kept_reason(home / "plugins" / str(name), row, entry.version):
             behind.append(str(name))
     return sorted(behind)
 
@@ -281,8 +351,11 @@ def report_catalog_updates_after_hermes_update(home: Path, sibling_homes: list[t
     """An update can move catalog pins; installed plugins stay on their old pin until updated. Name
     them per profile, and clear that profile's check marker so its gateway re-checks on the next tick
     (which applies them unless that profile turned ``plugins.auto_apply`` off)."""
+    from hermes_cli.plugin_catalog import load_catalog_live
+
+    newest = cache(lambda: {entry.name: entry for entry in load_catalog_live()})  # one read for all profiles
     for label, profile_home in [("this profile", home), *sibling_homes]:
-        behind = catalog_pins_behind(profile_home)
+        behind = catalog_pins_behind(profile_home, newest)
         if not behind:
             continue
         _clear_check_marker(profile_home)

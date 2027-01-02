@@ -532,8 +532,16 @@ catalog pin: that stays on the commit you chose until you name it
 (`hermes plugins update <name>`); every Update all, `hermes plugins update`
 with no name included, skips it. A `--ref` equal to the catalog pin is recorded
 as an ordinary catalog install, so auto-update moves it with the catalog.
-Auto-update never moves a catalog plugin to an older commit: when the live
-catalog cannot be downloaded (offline, or slower than its 60-second download
+Auto-update and every Update all also leave a plugin alone when the update's
+version is older than the installed one, and a catalog plugin whose git checkout
+you moved to another commit, or that holds local commits or a stash (a catalog
+update replaces the whole checkout). The update then waits for your review, and
+`hermes plugins update <name>` applies it: it says that it goes back to an older
+version, and copies the replaced git history to `plugins-backup/` in your Hermes
+home first. A catalog that withdraws a bad release by going back to the previous
+version therefore reaches you as that review, once; a plugin removed from the
+catalog for safety is blocked right away, whatever its version.
+When the live catalog cannot be downloaded (offline, or slower than its 60-second download
 budget) and the catalog shipped with your Hermes is older than the install, the
 update is reported as unknown and nothing changes. New Python dependencies on
 inactive `tier: official`, `verified`, `community`, or Git updates are never
@@ -579,7 +587,7 @@ updates of the same plugin never run at once: the second one is refused and
 changes nothing.
 
 `hermes update` can move catalog pins. Installed catalog plugins stay on their
-old pin until updated, so the update names them for every agent and asks
+old pin until updated, so the update names the ones that would move for every agent and asks
 that agent's gateway to check again on its next tick (which applies them
 unless auto-update is off).
 

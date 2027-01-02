@@ -122,14 +122,16 @@ def _clear_update_notice(name: str) -> None:
 
 
 def update_one(name: str, target: Path, console, *, interactive: bool = True, force: bool = False,
-               unattended: bool = False) -> bool:
+               unattended: bool = False, named: bool = True) -> bool:
     """:func:`_update_one_locked` under the plugin's one-updater lock (a terminal update, the gateway's
     auto-apply and a Desktop click never pull the same plugin at once; the loser changes nothing).
     *unattended* (the auto-apply tick) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate`
-    inside the lock: a hold recorded during the check, or a Git update that widens the plugin, refuses."""
-    from hermes_cli.plugins_auto_update import plugin_update_lock, unattended_gate
+    inside the lock: a hold recorded during the check, an older version, the user's own git work, or a Git
+    update that widens the plugin, refuses. *named* False (an update-all a user started) applies all of
+    that but the last, which a terminal can ask about."""
+    from hermes_cli.plugins_auto_update import batch_gate, plugin_update_lock, unattended_gate
     with plugin_update_lock(target):
-        gate = unattended_gate(name, target) if unattended else None
+        gate = unattended_gate(name, target) if unattended else None if named else batch_gate(name, target)
         moved = _update_one_locked(name, target, console, interactive=interactive, force=force, surface_gate=gate)
     _clear_update_notice(target.name)
     return moved
@@ -150,9 +152,15 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     from hermes_cli.plugins_cmd_install import interactive_scan_decision
     sidecar = catalog.catalog_install_record(target, linked=True)
     if sidecar:  # catalog installs re-pin to the reviewed SHA — never `git pull`
-        return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive)
+        return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive,
+                                          surface_gate=surface_gate)
     added: list[str] = []
-    surface_gate = surface_gate or _disclosing_gate(target, added)
+    keep, disclose = surface_gate, _disclosing_gate(target, added)
+
+    def gate(manifest: dict, tree: Path) -> None:
+        if keep is not None:
+            keep(manifest, tree)
+        disclose(manifest, tree)
     output = _pull_plugin_update(
         target,
         lambda rec: (
@@ -164,7 +172,7 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
         interactive=interactive,
         force=force,
         scan_decision_cb=interactive_scan_decision(console, "Update") if interactive else None,
-        surface_gate=surface_gate)
+        surface_gate=gate)
     _post_pull_housekeeping(target, console)
 
     # Update-time re-consent (#64228): if the new version declares
@@ -367,7 +375,8 @@ def cmd_check_updates(args: Any | None = None) -> None:
         elif r.update_available is True and (held := held_for_newer_hermes(r)):
             status = f"[yellow]update available after updating Hermes[/yellow]\n[dim]{held}[/dim]"
         elif r.update_available is True:
-            status = "[green]update available[/green]"
+            status = "[green]update available[/green]" + (
+                f"\n[dim]{escape(r.reason)}; only `hermes plugins update {escape(r.name)}` moves it[/dim]" if r.reason else "")
         elif r.update_available is False:
             status = "[dim]up to date[/dim]"
         else:
@@ -392,8 +401,8 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
     ``{"ok": False, "scan_blocked": True, "scan_verdict", "scan_findings"}`` (retry a caution verdict
     with *force* after the user saw the findings; a dangerous verdict never updates). *unattended*
     (Update all) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate` inside the lock: a hold
-    recorded after the check returns ``{"ok": False, "held": True}``, a widening Git update
-    ``consent_required``."""
+    recorded after the check returns ``{"ok": False, "held": True}``, an older version or the user's own git
+    work ``kept``, a widening Git update ``consent_required``."""
     from hermes_cli.plugins_auto_update import HeldWithRef, plugin_update_lock, unattended_gate
     target = _pc()._user_installed_plugin_dir(name)
     if target is None:
@@ -406,6 +415,8 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
                 return {"ok": False, "held": True, "error": str(exc), "name": name}
             result = _dashboard_update_locked(name, target, accept_capabilities=accept_capabilities, force=force,
                                               surface_gate=gate)
+    except _pc().InstalledCopyKept as exc:
+        return {"ok": False, "kept": True, "error": str(exc), "name": name}
     except _pc().PluginOperationError as exc:  # the lock is busy: another updater owns this plugin
         return {"ok": False, "error": str(exc)}
     if result.get("ok"):
@@ -422,7 +433,8 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
     try:
         if sidecar:
             result = catalog.repin_catalog_plugin(
-                target, sidecar, consent_cb=(lambda _delta: True) if accept_capabilities else None)
+                target, sidecar, consent_cb=(lambda _delta: True) if accept_capabilities else None,
+                surface_gate=surface_gate)
             warnings = list(result.warnings)
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
@@ -444,6 +456,8 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
                 "delta": exc.delta, "delta_lines": catalog.surface_delta_lines(exc.delta)}
     except _pc().PluginScanBlocked as exc:
         return {**scan_blocked_result(exc), "name": name}
+    except _pc().InstalledCopyKept:
+        raise
     except _pc().PluginOperationError as exc:
         return {"ok": False, "error": str(exc)}
     _post_pull_housekeeping(target, _pc()._console())

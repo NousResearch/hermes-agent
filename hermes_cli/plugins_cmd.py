@@ -113,6 +113,11 @@ class PluginOperationError(Exception):
         return str(self).replace("[", r"\[[none][/]")
 
 
+class InstalledCopyKept(PluginOperationError):
+    """An update nobody asked for by name would undo what the user has: an older version, or a git checkout
+    they moved or committed to. Nothing was changed; ``hermes plugins update <name>`` applies it."""
+
+
 class PluginSourceMoved(PluginOperationError):
     """The source is no longer at the commit the install dialog reviewed. Clients answer it by reading
     the source again (``plugins.manage`` error ``data.reason == "source_moved"``), never by resending."""

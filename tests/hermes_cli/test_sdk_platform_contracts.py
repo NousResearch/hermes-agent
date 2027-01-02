@@ -732,6 +732,189 @@ def test_an_unconfigured_platform_reads_as_such_everywhere(load):
     assert "is not configured" in json.loads(send_message_tool({"target": "beacon", "message": "hi"}))["error"]
 
 
+_ALERT = '''
+import json
+from hermes_sdk import Plugin
+from hermes_sdk.platform import ChatInfo, Platform, PlatformSettings, Receipt
+
+plugin = Plugin()
+
+
+class Alert:
+    def __init__(self, services, settings: PlatformSettings):
+        self.services, self.settings = services, settings
+
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def get_chat_info(self, chat_id):
+        return ChatInfo("Alert", "dm")
+
+    async def send(self, message):
+        return Receipt(True, message_id="sent")
+
+
+def configured(services, settings: PlatformSettings) -> bool:
+    if services.secrets.get("ALERT_URL") and services.secrets.get("ALERT_KEY"):
+        return True
+    pairing = services.data_dir / "pairing.json"
+    if not pairing.is_file():
+        return False
+    saved = json.loads(pairing.read_text(encoding="utf-8"))
+    return bool(saved.get("relay_url") and saved.get("install_key"))
+
+
+plugin.platform(Platform(
+    name="alert", label="Alert", available=lambda: True, create=Alert,
+    configured=configured, required_env=("ALERT_URL", "ALERT_KEY"),
+))
+'''
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_scoped_platform_enablement_honors_plugin_stored_pairing_without_leaking_default_profile(
+    tmp_path, monkeypatch, isolation,
+):
+    """Regression for #179455: profile-scoped messaging status consults a plugin platform's
+    is_connected under the target profile's scope when required_env is absent from .env, preserves
+    explicit enabled: false, and never leaks default-profile credentials into an unpaired profile."""
+    import hermes_constants
+    from agent import secret_scope
+    from gateway import status
+    from hermes_cli import profiles as profiles_mod
+    from hermes_cli.web_routers import messaging
+    from hermes_cli.web_server_messaging import _messaging_platform_catalog
+    from hermes_cli.web_server_profiles import _config_profile_scope, _hermes_home_scope
+    from tui_gateway import launch_profile_policy as lpp
+
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
+    monkeypatch.setattr(secret_scope, "_AUTO_PINNED_HOME", None)
+    monkeypatch.setattr(hermes_constants, "_PINNED_PROCESS_HERMES_HOME", None)
+    monkeypatch.setattr(lpp, "_snapshot", None)
+
+    default_home = tmp_path / ".hermes"
+    profiles_root = default_home / "profiles"
+    paired_home = profiles_root / "paired"
+    unpaired_home = profiles_root / "unpaired"
+    empty_bundled = tmp_path / "bundled"
+    empty_bundled.mkdir()
+
+    manifest_yaml = yaml.safe_dump({
+        "name": "alert",
+        "version": "1.0",
+        "kind": "platform",
+        "optional_env": ["ALERT_URL", "ALERT_KEY"],
+    })
+    base_cfg = {"plugins": {"enabled": ["alert"], "isolation": isolation}}
+    for home in (default_home, paired_home, unpaired_home):
+        plugin_dir = home / "plugins" / "alert"
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        (plugin_dir / "plugin.yaml").write_text(manifest_yaml, encoding="utf-8")
+        (plugin_dir / "__init__.py").write_text(_ALERT, encoding="utf-8")
+        (home / "config.yaml").write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
+        (home / ".env").write_text("", encoding="utf-8")
+
+    # Default profile is paired in plugin-data AND exports ALERT_URL/ALERT_KEY in os.environ + .env.
+    for home, key in ((default_home, "default-key"), (paired_home, "paired-key")):
+        data_dir = home / "plugin-data" / "alert"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "pairing.json").write_text(
+            json.dumps({"relay_url": "https://relay.example", "install_key": key}),
+            encoding="utf-8",
+        )
+    (default_home / ".env").write_text(
+        "ALERT_URL=https://relay.example\nALERT_KEY=default-env-key\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("ALERT_URL", "https://relay.example")
+    monkeypatch.setenv("ALERT_KEY", "default-env-key")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(default_home))
+    monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
+    monkeypatch.setattr(profiles_mod, "_get_default_hermes_home", lambda: default_home)
+    monkeypatch.setattr(profiles_mod, "_get_profiles_root", lambda: profiles_root)
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: empty_bundled)
+
+    # Live multiplexer state reporting both default and paired secondary connected.
+    (default_home / "config.yaml").write_text(
+        yaml.safe_dump({**base_cfg, "gateway": {"multiplex_profiles": True}}), encoding="utf-8"
+    )
+    (default_home / "gateway.pid").write_text(
+        json.dumps({"pid": os.getpid(), "hermes_home": str(default_home)}), encoding="utf-8"
+    )
+    (default_home / "gateway_state.json").write_text(
+        json.dumps({
+            "pid": os.getpid(),
+            "hermes_home": str(default_home),
+            "gateway_state": "running",
+            "served_profiles": ["default", "paired", "unpaired"],
+            "platforms": {
+                "alert": {"state": "connected"},
+                "paired:alert": {"state": "connected"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(status, "_read_process_cmdline", lambda pid: "hermes gateway run")
+
+    def card_for(profile_name: str | None) -> dict:
+        with _config_profile_scope(profile_name) as scoped_dir:
+            rows = messaging._platform_payloads(scoped_dir, _messaging_platform_catalog())
+            return next(row for row in rows if row["id"] == "alert")
+
+    card_entry = {"required_env": ("ALERT_URL", "ALERT_KEY")}
+    Platform._value2member_map_.pop("alert", None)
+    Platform._member_map_.pop("ALERT", None)
+    plugins._reset_plugin_managers_for_tests()
+    try:
+        # 1. Paired secondary profile (credentials in plugin-data/alert/pairing.json, empty .env).
+        with _hermes_home_scope(paired_home):
+            assert _platform_enablement("alert", card_entry, {}, True)[:2] == (True, True)
+        paired_card = card_for("paired")
+        assert (paired_card["enabled"], paired_card["configured"], paired_card["state"]) == (
+            True, True, "connected"
+        )
+        # Profile-scoped plugin probe must not leak a process-wide Platform pseudo-member.
+        assert "alert" not in Platform._value2member_map_
+
+        # 2. Explicit enabled: false in secondary profile config.yaml still disables while configured.
+        (paired_home / "config.yaml").write_text(
+            yaml.safe_dump({**base_cfg, "platforms": {"alert": {"enabled": False}}}),
+            encoding="utf-8",
+        )
+        with _hermes_home_scope(paired_home):
+            assert _platform_enablement("alert", card_entry, {}, True)[:2] == (False, True)
+        disabled_card = card_for("paired")
+        assert (disabled_card["enabled"], disabled_card["configured"], disabled_card["state"]) == (
+            False, True, "disabled"
+        )
+
+        # 3. Unpaired secondary profile never inherits default profile's os.environ or plugin-data.
+        with _hermes_home_scope(unpaired_home):
+            assert _platform_enablement("alert", card_entry, {}, True)[:2] == (False, False)
+        unpaired_card = card_for("unpaired")
+        assert (unpaired_card["enabled"], unpaired_card["configured"], unpaired_card["state"]) == (
+            False, False, "disabled"
+        )
+
+        # 4. Default profile unscoped read remains connected.
+        default_card = card_for(None)
+        assert (default_card["enabled"], default_card["configured"], default_card["state"]) == (
+            True, True, "connected"
+        )
+    finally:
+        for mgr in list(plugins._plugin_managers_by_home.values()):
+            mgr.unload()
+            if host := mgr._running_plugin_host():
+                host.shutdown()
+        plugins._reset_plugin_managers_for_tests()
+        Platform._value2member_map_.pop("alert", None)
+        Platform._member_map_.pop("ALERT", None)
+
+
 def test_platforms_that_read_each_other_resolve_once(load):
     load(_PAIR_OWN, pair=_PAIR)
     # Each read runs the asked platform's seed, and inside it the sibling's, but never the first one again.

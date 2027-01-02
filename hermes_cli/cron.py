@@ -298,6 +298,18 @@ def _delivery_fix_hint(job: dict[str, Any]) -> str:
             f"`hermes cron edit {job.get('id', '<id>')} --deliver <target>`.")
 
 
+def _delivery_error_is_current(job: dict[str, Any]) -> bool:
+    """Whether ``last_delivery_error`` still describes the job's latest run.
+
+    The field is intentionally sticky across silent ticks (continuity and ``cron list`` read it),
+    so doctor must consult the latest run's status instead of flagging on the field alone: a
+    completed ``ok`` run (a delivered result or a silent tick after the refusal) has superseded
+    the stored error, while ``delivery_failed`` / ``delivery_queued`` / a failed run keep it
+    current.  A record with no run status is reported conservatively (#168142).
+    """
+    return str(job.get("last_status") or "").strip().lower() != "ok"
+
+
 def _missed_fire_issue(job: dict[str, Any], fire_err: dict[str, Any]) -> str:
     return (f"missed scheduled fire at {fire_err.get('at', '?')}: {_short_reason(fire_err['detail'])}. "
             "The messaging gateway was unreachable. Run `hermes gateway restart`, then "
@@ -785,7 +797,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     # "delivery_failed" = the agent run succeeded; the delivery issue below reports it.
     if last_status and last_status not in {"ok", "delivery_failed", "delivery_queued"}:
         issues.append(_last_failure_issue(job, last_status))
-    if delivery_err := str(job.get("last_delivery_error") or "").strip():
+    if (delivery_err := str(job.get("last_delivery_error") or "").strip()) and _delivery_error_is_current(job):
         issues.append(f"last run finished but the result was not delivered ({_short_reason(delivery_err)}). "
                       f"{_delivery_fix_hint(job)}")
     if unverified := job.get("last_delivery_unverified"):

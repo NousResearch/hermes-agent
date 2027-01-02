@@ -17,6 +17,7 @@ from typing import Optional
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
+from terminal_backends.shell_noise import clean_shell_noise
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -78,7 +79,7 @@ def recorded_exit_code(log) -> Optional[int]:
 
 
 class ProcessOutputLogMixin:
-    """The subclass supplies ``_ingest_output``, ``_clean_shell_noise``, ``_finish_reader``,
+    """The subclass supplies ``_ingest_output``, ``_finish_reader``,
     ``_finish_exited`` and ``_detached_host_fate``. See ProcessRegistry."""
 
     def _log_reader_loop(self, session) -> None:
@@ -90,11 +91,12 @@ class ProcessOutputLogMixin:
         session._reader_selectable = True
 
         head_noise = True
+        head_state: dict = {}  # translated pgrp/companion pairing across chunks (#179355)
 
         def ingest(text: str) -> None:
             nonlocal head_noise
             if head_noise:  # ``bash -lic`` startup warnings, as the pipe reader strips them
-                text = self._clean_shell_noise(text)
+                text = clean_shell_noise(text, head_state)
                 head_noise = not text.strip()
             self._ingest_output(session, text)
 

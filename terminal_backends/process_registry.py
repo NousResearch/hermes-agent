@@ -50,6 +50,7 @@ from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.shell_noise import clean_shell_noise
 from terminal_backends.process_stdin.command_check import checked
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
@@ -268,10 +269,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
 
-    _SHELL_NOISE_SUBSTRINGS = (
-        "no job control in this shell", "cannot set terminal process group",
-        "tcsetattr: Inappropriate ioctl for device")
-
     # Class default so registries built via __new__ (tests) still restore on first drain.
     _completions_restored = False
 
@@ -372,14 +369,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         }
         _redact_process_result(notification)
         self.completion_queue.put(notification)
-
-    @staticmethod
-    def _clean_shell_noise(text: str) -> str:
-        """Strip shell startup warnings from the beginning of output."""
-        lines = text.split("\n")
-        while lines and any(noise in lines[0] for noise in ProcessRegistry._SHELL_NOISE_SUBSTRINGS):
-            lines.pop(0)
-        return "\n".join(lines)
 
     def _emit_output(self, session: ProcessSession, chunk: str) -> None:
         """Forward a chunk to the live-output sink; called from reader threads, never raises."""
@@ -903,8 +892,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """
         # ``bash -lic`` without a tty writes its startup warnings one write() per line, so the
         # reader can wake between them; strip leading noise from every chunk until the
-        # process has produced real output, not just from the first read.
+        # process has produced real output, not just from the first read. ``head_state``
+        # carries the translated pgrp/companion pairing across those chunks (#179355).
         head_noise = True
+        head_state: dict = {}
         # A split multibyte UTF-8 char would become U+FFFD with stateless decoding; the
         # incremental decoder holds the partial sequence until the rest arrives.
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")  # (openclaw/openclaw#112325)
@@ -912,7 +903,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         def _append_chunk(chunk: str):
             nonlocal head_noise
             if head_noise:
-                chunk = self._clean_shell_noise(chunk)
+                chunk = clean_shell_noise(chunk, head_state)
                 head_noise = not chunk.strip()
             self._ingest_output(session, chunk)
         _waiter = None

@@ -1,0 +1,38 @@
+name: hermes-reelsmaker
+title: Reel Studio
+repo: https://github.com/itpartypattaya/hermes-reelsmaker
+sha: 32de0498cfa63ab72c62b41cad10363886e8a4fd
+version: "0.2.0"
+description: "Edit Reels, Shorts and TikTok videos in a conversation: send several clips, photos, music and an instruction, get a captioned 1080x1920 reel back and correct it in plain words. Cuts repeated takes and pauses, adds captions with the spoken word marked, a hook, a final card, a cover, photos over the speech, a camera that follows the face, colour correction on request and the person's brand. Reports point by point what of the instruction is done. A Studio beside the chat shows the edit; there the person moves clips by hand, rewrites captions, closes points of the instruction and writes to the agent. Everything works without it, from Telegram too. No API key. Disclosure — after the person's yes it installs its media libraries from pypi.org into an environment of its own (about 450 MB) and downloads two models from raw.githubusercontent.com and media.githubusercontent.com, checked by their sums: TinyASR (40 MB, WebAssembly, run in wasmtime without files or network) and YuNet; each after another yes, a Whisper model from huggingface.co (0.5 to 1.6 GB) for other languages or on request, and a Noto Sans font from raw.githubusercontent.com (up to 18 MB, checked by its sum) for writing the bundled font lacks. It downloads files by links the person sends (https, public addresses, policy.check_fetch asked about each address). It runs ffmpeg and a headless Chromium in a background worker, and one waiting command through the terminal tool for the notice. It reads the files the agent names (policy.check_read); projects with copies of the footage, brands and the environment lie in its own data folder, Whisper and packages in the usual caches of Hugging Face and uv or pip. The transcript, the frames the agent looks at, file paths and the links sent reach the user's model provider; whoever is signed in to Hermes sees all reels, and brands are shared by all users of an agent; Hermes may attach a video sent in a chat to the model before the plugin is called. What the person writes in the Studio, and the buttons Finish there, are sent as their message to a chat of Hermes, which the Studio opens when it is not on the screen. No telemetry."
+maintainer: itpartypattaya
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/itpartypattaya/hermes-reelsmaker/blob/32de0498cfa63ab72c62b41cad10363886e8a4fd/README.md
+image: https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/chat.png
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/studio-auto.png
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/studio-instruction.png
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/studio-by-hand.png
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/result.jpg
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-reelsmaker/32de0498cfa63ab72c62b41cad10363886e8a4fd/docs/img/how-it-works.en.png
+readme: true
+platforms: []
+known_issues:
+  - "Windows x64, Linux x64 and macOS on Apple Silicon only."
+  - "About one word in ten is heard wrong and most of the mistakes are not marked: read the captions before the final."
+  - "A Telegram bot is given files up to 20 MB; larger originals, up to 4 GB and six hours, come by a link of a cloud disk, through the Studio or a folder on the machine."
+  - "Chinese, Japanese and Thai speech was tried on written text only, and their letters need a font that is downloaded after a yes."
+  - "Restart Hermes after an update: a gateway that keeps running reads new reels with the old code."
+capabilities:
+  provides_tools:
+    - reelsmaker_brand
+    - reelsmaker_edit
+    - reelsmaker_look
+    - reelsmaker_make
+    - reelsmaker_open
+    - reelsmaker_read
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

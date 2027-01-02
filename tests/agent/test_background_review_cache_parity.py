@@ -347,6 +347,56 @@ def test_review_fork_inherits_prefill_and_provider_routing():
     assert init_kwargs.get("provider_sort") == agent.provider_sort
 
 
+def test_same_model_review_preserves_named_custom_provider_image_prefix():
+    """Regression for #177524: native image history must stay native in a review fork."""
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent.provider = "custom"
+    agent.requested_provider = "gpu-ai"
+    agent.api_mode = "chat_completions"
+    agent.base_url = "http://127.0.0.1:12345/v1"
+    agent.api_key = "test-key"
+    cfg = {
+        "providers": {
+            "gpu-ai": {"models": {agent.model: {"supports_vision": True}}},
+        },
+    }
+    messages = [
+        {"role": "system", "content": agent._cached_system_prompt},
+        {"role": "user", "content": [
+            {"type": "text", "text": "Describe this image."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ]},
+    ]
+
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg),
+        patch("agent.image_routing._runtime_main", return_value=""),
+        patch("agent.image_routing._VISION_PROBES", ()),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+        patch("agent.model_metadata.get_model_context_length", return_value=256_000),
+        patch("agent.context_compressor.get_model_context_length", return_value=256_000),
+        patch.object(run_agent.AIAgent, "_describe_image_for_anthropic_fallback",
+                     return_value="[image description]") as describe,
+    ):
+        assert agent._model_supports_vision()
+        parent_messages = agent._prepare_messages_for_non_vision_model(messages)
+        assert parent_messages == messages
+        fork, _rt, routed = build_cache_parity_fork(agent, {}, max_iterations=5)
+        try:
+            assert not routed
+            assert fork._prepare_messages_for_non_vision_model(messages) == parent_messages
+            describe.assert_not_called()
+            assert fork.requested_provider == "gpu-ai"
+            assert fork._cached_system_prompt == agent._cached_system_prompt
+        finally:
+            fork.close()
+
+
 def test_review_fork_pins_session_start_and_session_id():
     """Defensive complement to cached-system-prompt inheritance.
 
@@ -402,6 +452,8 @@ def test_routed_review_fork_does_not_inherit_reasoning_config():
     import agent.background_review as bg_review
 
     agent_stub = _make_agent_stub(run_agent.AIAgent)
+    agent_stub.provider = "custom"
+    agent_stub.requested_provider = "gpu-ai"
 
     captured = {}
     _Recorder = _make_recorder_class(captured)
@@ -442,6 +494,7 @@ def test_routed_review_fork_does_not_inherit_reasoning_config():
     # gate — a future refactor hoisting any of them out of the gate must
     # fail here, not silently ship parent-only context to a foreign model.
     for _gated in (
+        "requested_provider",
         "ephemeral_system_prompt",
         "prefill_messages",
         "providers_allowed",

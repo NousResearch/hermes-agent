@@ -996,6 +996,10 @@ def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iteratio
         kwargs.update(acp_command=rt["command"], acp_args=rt.get("args") or [])
     if not routed:
         kwargs.update(_same_model_parity_kwargs(agent, voice))
+        # Named custom providers are canonicalized to "custom"; keep the original
+        # identity for capability lookups (e.g. native images) on the same route.
+        if getattr(agent, "requested_provider", None):
+            kwargs["requested_provider"] = agent.requested_provider
     elif (routed_cfg := _routed_reasoning_config(task_cfg)) is not None:
         kwargs["reasoning_config"] = routed_cfg
     return kwargs

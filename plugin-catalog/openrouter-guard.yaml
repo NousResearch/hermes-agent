@@ -1,0 +1,21 @@
+name: openrouter-guard
+repo: https://github.com/henhen724/hermes-openrouter-guard
+sha: 05aef61aadcf35c76a5084f4ac861e6d3fcb31e2
+title: OpenRouter Guard
+description: "Spend guard for the OpenRouter lane of a profile: optionally pins every OpenRouter request to one model (force_model), refuses OpenRouter requests once the API key's billed spend over a rolling window (default $5 per 5 hours) reaches budget_usd, and switches a chat left on OpenRouter after a fallback back to the profile's model.provider once that provider's usage windows have room again. Covers auxiliary calls (compression, background review, titles, vision) as well as main turns. Disclosure — reads OpenRouter's free GET /api/v1/key usage counter at most once per sample_interval_seconds (60 s by default), with OPENROUTER_API_KEY via get_secret, or through Hermes's own account-usage reader when that variable is unset; reads the primary provider's usage windows through Hermes's account-usage reader at most once per 5 minutes, and only while a chat is on OpenRouter; wraps httpx.Client.send and httpx.AsyncClient.send in-process (restored on unload) to rewrite or refuse POSTs to openrouter.ai completion endpoints, answering a refused request locally with an explanatory HTTP 402 so it is never sent or billed; a pre_llm_call hook vetoes an over-budget OpenRouter turn with a message, and finds the live agent by session_id on the heap to call its switch_model (internal APIs: AIAgent class name, switch_model, hermes_cli.runtime_provider). Fails open (never blocks) when spend cannot be read. Stores samples and alert state in the plugin's ctx.state.data_dir (under $HERMES_HOME/plugin-data/). Runs no commands unless alert_command is set. Needs plugins.isolation: in_process (the default); under host isolation only the main-turn model rewrite works."
+maintainer: henhen724
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/henhen724/hermes-openrouter-guard#readme
+version: "0.1.0"
+known_issues:
+  - "The budget is per OpenRouter key: spend by other apps or profiles that share the key counts toward it, but only this profile's Hermes processes are refused."
+  - "Switch-back changes the live agent, not a chat's persisted route; a chat reloaded onto OpenRouter is switched again at its next turn."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware:
+    - llm_request
+  requires_env: []

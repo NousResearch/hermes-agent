@@ -76,6 +76,10 @@ def test_submit_ack_binds_the_written_row_even_if_worker_consumes_staging(monkey
                 "session_id": sid, "text": "same prompt"}})["result"])
         rows = conversation(db, key, ConversationRequest(include_row_ids=True))
         assert [reply.get("user_row_id") for reply in replies] == [row["_row_id"] for row in rows]
+        # The uid names the same turn after compaction re-materialises its row under a new id.
+        assert [reply.get("user_message_uid") for reply in replies] == [row["message_uid"] for row in rows]
+        shown = [m for m in server._history_to_messages(rows) if m["role"] == "user"]
+        assert [m.get("message_uid") for m in shown] == [row["message_uid"] for row in rows]
         assert replies[0]["user_row_id"] != replies[1]["user_row_id"]
     finally:
         server._sessions.pop(sid, None)

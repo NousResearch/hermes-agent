@@ -9,7 +9,7 @@ import { downloadBlob } from '@/lib/download'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
-import { stopVoicePlayback } from '@/lib/voice-playback'
+import { haltVoicePlayback } from '@/lib/voice-playback'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
@@ -392,7 +392,7 @@ export function useVoiceRecorder({
     // In this same press: a reply read aloud, or waiting for the browser's tap, must not talk over
     // the dictation (the mic would write it down).
     if ($voicePlayback.get().source === 'read-aloud') {
-      stopVoicePlayback()
+      haltVoicePlayback()
     }
 
     try {

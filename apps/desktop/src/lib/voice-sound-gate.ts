@@ -107,6 +107,9 @@ function onGesture(act: (event: Event) => void): () => void {
 
 const gated = () => hostHas('gestureGatedSound') && typeof AudioContext !== 'undefined'
 
+/** Whether sound needs no gesture any more, without asking the browser. */
+export const soundUnlocked = (): boolean => !gated() || isUnlocked()
+
 /** Unlock sound from the user's next gesture, so a later reply starts by itself. Safari allows
  *  only what was started inside a gesture; Chromium needs just the gesture. Returns the disarm. */
 export function unlockSoundOnGesture(): () => void {

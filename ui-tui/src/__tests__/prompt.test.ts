@@ -16,4 +16,9 @@ describe('composerPromptText', () => {
     expect(composerPromptText('❯', 'custom')).toBe('❯')
     expect(composerPromptText('❯')).toBe('❯')
   })
+
+  it('never prefixes the profile when display.prompt_symbol overrides the prompt', () => {
+    expect(composerPromptText('@box ❯', 'coder', false, false, undefined, true)).toBe('@box ❯')
+    expect(composerPromptText('@box ❯', 'coder', false, true, 120, true)).toBe('>')
+  })
 })

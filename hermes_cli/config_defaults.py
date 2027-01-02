@@ -844,7 +844,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # /verbose focus off restores. Never affects what the model sees (focus_view.py).
         "focus_view": False,
         "focus_saved_tool_progress": "all",
-        "skin": "default",
+        "skin": "default", "prompt_symbol": "",  # override skin branding.prompt_symbol; supports {user}/{host}/{profile}
         # UI language for static messages (approval prompts, some gateway slash replies); not agent
         # responses/logs/tool outputs. en, zh, ja, de, es, fr, tr, uk; unknown → en.
         "language": "en",

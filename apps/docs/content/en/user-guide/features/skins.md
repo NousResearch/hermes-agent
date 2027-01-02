@@ -117,6 +117,19 @@ Text strings used throughout the CLI interface.
 | `banner_hero` | string | Rich-markup hero art (replaces the default caduceus art) | `""` |
 | `customCSS` | string | Raw CSS injected into the desktop app and web dashboard while the skin is active (GUI surfaces only; ignored by the CLI/TUI). Capped at 32 KiB. | `""` |
 
+## Override the prompt with `display.prompt_symbol`
+
+For a per-profile or per-host prompt (the CLI/TUI equivalent of bash `$PS1`) you can skip the skin file and set one config key:
+
+```bash
+hermes config set display.prompt_symbol "{user}@{host} ❯"
+```
+
+- It replaces the active skin's `branding.prompt_symbol` on every interactive surface: classic CLI, Ink TUI and the gateway CLI view.
+- Placeholders: `{user}`, `{host}` (short hostname) and `{profile}`. Unknown placeholders stay literal. Example: `"@host ❯"` or `"{profile} ❯"`.
+- When set, it also suppresses the automatic `<profile> ` prefix that non-default profiles otherwise get in the CLI and TUI prompt.
+- Empty (default) restores the skin's own `prompt_symbol`. Clear it with `hermes config set display.prompt_symbol ""`.
+
 ## Custom skins
 
 Create YAML files under `~/.hermes/skins/`. User skins inherit missing values from the built-in `default` skin, so you only need to specify the keys you want to change.

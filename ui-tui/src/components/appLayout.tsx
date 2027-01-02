@@ -412,7 +412,8 @@ const ComposerPane = memo(function ComposerPane({
     ui.info?.profile_name,
     sh,
     TERMUX_TUI_MODE,
-    composer.cols
+    composer.cols,
+    ui.theme.brand.promptOverride
   )
 
   const promptWidth = composerPromptWidth(promptText)

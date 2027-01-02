@@ -199,21 +199,26 @@ class CLITuiMixin:
         """Return ``(normal_prompt, state_suffix)`` for the active skin.
 
         ``state_suffix`` is what special states (sudo/secret/approval/agent) render after their
-        leading icon. A non-default profile name is prepended (``coder ❯``).
+        leading icon. A non-default profile name is prepended (``coder ❯``) unless an explicit
+        ``display.prompt_symbol`` overrides the whole prompt.
         """
         try:
-            from hermes_cli.skin_engine import get_active_prompt_symbol
+            from hermes_cli.skin_engine import configured_prompt_symbol, get_active_prompt_symbol
+            from hermes_cli.config import load_config_readonly
+            explicit_prompt = bool(configured_prompt_symbol(load_config_readonly()))
             symbol = get_active_prompt_symbol("❯ ")
         except Exception:
+            explicit_prompt = False
             symbol = "❯ "
         symbol = (symbol or "❯ ").rstrip() + " "
-        try:
-            from hermes_cli.profiles import get_active_profile_name
-            profile = get_active_profile_name()
-            if profile not in {"default", "custom"}:
-                symbol = f"{profile} {symbol}"
-        except Exception:
-            pass
+        if not explicit_prompt:
+            try:
+                from hermes_cli.profiles import get_active_profile_name
+                profile = get_active_profile_name()
+                if profile not in {"default", "custom"}:
+                    symbol = f"{profile} {symbol}"
+            except Exception:
+                pass
         stripped = symbol.rstrip()
         if not stripped:
             return "❯ ", "❯ "

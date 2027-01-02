@@ -164,7 +164,7 @@ const themeForSkin = (s: GatewaySkin) => {
     s.banner_logo ?? '',
     s.banner_hero ?? '',
     s.tool_prefix ?? '',
-    s.help_header ?? ''
+    s.help_header ?? '', Boolean(s.prompt_override)
   )
 }
 
@@ -220,6 +220,7 @@ const themesEqual = (a: Theme, b: Theme) => {
   return (
     a.brand.name === b.brand.name &&
     a.brand.prompt === b.brand.prompt &&
+    a.brand.promptOverride === b.brand.promptOverride &&
     a.bannerLogo === b.bannerLogo &&
     a.bannerHero === b.bannerHero
   )

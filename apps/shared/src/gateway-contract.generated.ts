@@ -5764,6 +5764,7 @@ export interface SkinPayload {
   tool_prefix?: string
   help_header?: string
   profile?: string | null
+  prompt_override?: boolean
   [key: string]: unknown
 }
 export interface ClarifyRespondParams {

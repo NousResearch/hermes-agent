@@ -30,11 +30,9 @@ logger = logging.getLogger(__name__)
 # Synthetic code: the OpenAI SDK rejected a provider's SSE ``data:`` field before any completion chunk.
 PROVIDER_STREAM_NON_JSON_ERROR_CODE = "provider_stream_non_json_data"
 
-# Same rejection with an EMPTY payload: the frame carried no ``data`` at all (``data:`` /
-# ``event: ping`` / ``id:`` with no content). Per the SSE spec those are legal keepalives /
-# no-ops, not malformed payloads — a degraded gateway answers every streaming request with
-# them, so the session switches to non-streaming instead of re-streaming into the same
-# window. See ``chat_completion_helpers._maybe_disable_streaming``.
+# Same rejection with an EMPTY payload (``data:`` / ``event: ping`` / ``id:`` with no content): legal SSE keepalives,
+# but a degraded gateway answers every streaming request with them, so the session switches to non-streaming
+# (``chat_completion_helpers._maybe_disable_streaming``).
 PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE = "provider_stream_empty_frame"
 
 
@@ -339,7 +337,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # is too large for the model's configured input limit." BytePlus Ark: "Input exceeds the context limit (N tokens)".
     "input too long: model context limit", "configured input limit", "input exceeds the context limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
-    "must be less than max_seq_len", MESSAGE_COUNT_LIMIT,
+    # Strata: "prompt (131808 tokens) leaves no room to answer in the context (131072)".
+    "must be less than max_seq_len", "no room to answer", MESSAGE_COUNT_LIMIT,
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic
@@ -382,18 +381,16 @@ _ROUTE_MODEL_REJECTION_PATTERNS = (
 # table (→ format_error) and the llama.cpp grammar guard so they cannot drift.
 _NO_USER_QUERY_SIGNAL = "no user query found"
 
-# Deterministic rejections of the *transcript* (e.g. a content-less assistant
-# stub after a dead stream). NOT overflow — input may be tiny and compression
-# cannot invent a missing turn — so fail fast as format_error.
+# Deterministic rejections of the *transcript* (e.g. a content-less assistant stub after a dead stream). NOT
+# overflow (input may be tiny; compression cannot invent a missing turn), so fail fast as format_error.
 _INVALID_MESSAGE_BODY_PATTERNS = (
     "must have non-empty content", "messages must have non-empty", "invalid_request_body",
     "text content blocks must be non-empty", "content field is required",
     "messages: at least one message is required", _NO_USER_QUERY_SIGNAL,
 )
 
-# Strict-alternation chat templates (llama.cpp / vLLM Jinja templates, Mistral, some
-# OpenRouter routes) 400 when two adjacent messages share a role. Deterministic for the
-# request shape, and the only bad thing is the adjacency, so the caller that produced it
+# Strict-alternation chat templates (llama.cpp / vLLM Jinja, Mistral, some OpenRouter routes) 400 when two adjacent
+# messages share a role. The only bad thing is the adjacency, so the caller that produced it
 # (the MoA aggregator appends ``user(guidance)`` after ``user(task)`` on iteration 1 —
 # #112358) merges the pair for THAT destination and retries once. Checked before the
 # request-validation table: the body usually also carries ``invalid_request_error``.
@@ -1634,11 +1631,14 @@ def _tail_400(c: _Ctx, size_text: str) -> Verdict:
     # the 402/429 split: wording plus a reset/retry signal is a periodic quota (#181661); reset-less stays format_error.
     if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
         return _V_RATE_LIMIT
-    # Proxy shapes are read so a descriptive rejection is not a "bare" one.
+    # Proxy shapes are read so a descriptive rejection is not a "bare" one. StepFun's longer "The input you provided
+    # is invalid [code=30003]" names no reason either: an overflow on a large session, a bad request on a small one.
     bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
-    generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
+    unnamed = len(bare) < 30 or "the input you provided is invalid" in bare
+    generic = unnamed and c.large_session(0.4, 80000, 80) and (
         size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))
-    return _V_CONTEXT_OVERFLOW if generic else _V_FORMAT_ERROR
+    full = c.approx_tokens >= c.context_length > 0  # overflows whatever the wording: only compression recovers it
+    return _V_CONTEXT_OVERFLOW if generic or full else _V_FORMAT_ERROR
 
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:

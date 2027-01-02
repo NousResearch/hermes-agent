@@ -19,6 +19,7 @@ from agent.reasoning_effort import (
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
 )
+from agent.action_stall import is_action_stall_retry
 from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
@@ -1010,7 +1011,9 @@ class ResponsesApiTransport(ProviderTransport):
         # ``tools`` MUST be omitted when empty: the openai SDK iterates it without a None guard.
         if response_tools:
             kwargs["tools"] = response_tools
-            kwargs["tool_choice"] = "auto"
+            # Grok on xAI can announce an action without calling a tool. Force one for the single request that
+            # answers the loop's nudge; the next request returns to auto so the model can finish.
+            kwargs["tool_choice"] = "required" if is_xai_responses and is_action_stall_retry(payload_messages) else "auto"
             kwargs["parallel_tool_calls"] = True
         if native_compaction_active:
             kwargs["context_management"] = context_management

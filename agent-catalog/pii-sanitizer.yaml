@@ -1,0 +1,11 @@
+name: pii-sanitizer
+title: PII Sanitizer BE
+description: "Detect, redact or reversibly pseudonymize personal data in Belgian/French documents - national number, enterprise number, IBAN, phones, names. 100% local, nothing leaves the machine."
+maintainer: David-IABB
+tier: community
+category: work
+toolsets: [skills, file]
+repo: https://github.com/David-IABB/pii-sanitizer-be
+sha: "fdad679a6b98b6d1289808904923f05577885346"
+subdir: agents/pii-sanitizer
+version: "1.0.0"

@@ -20,6 +20,7 @@ from gateway.run import (
 # gateway.run — Telegram plus one sibling is sufficient; per-platform
 # copies were near-duplicate parametrizations.
 CHAT_PLATFORMS = ["telegram", "slack"]
+WATCHDOG_PLATFORMS = [*CHAT_PLATFORMS, "feishu", "wecom"]
 
 NOISY_STATUS_MESSAGES = [
     "🗜️ Preflight compression check before sending...",
@@ -57,6 +58,41 @@ NOISY_STATUS_MESSAGES = [
     # Automatic anti-growth refusal: a no-op diagnostic (nothing dropped), pinned from the emit-site constant.
     COMPRESSION_REFUSED_WOULD_GROW_WARNING,
 ]
+
+# _buffer_diagnostic_status replays these through status_callback on exhaustion.
+PROVIDER_WATCHDOG_KILL_NOTICES = [
+    # _report_stale_nonstream_kill and StreamingWaitMonitor._kill_stale_stream.
+    "⚠️ No response from provider for 150s (non-streaming, model: gpt-5.5). Aborting call.",
+    (
+        "⚠️ No response from provider for 300s (model: gpt-5.5, "
+        "context: ~98,781 tokens). Reconnecting..."
+    ),
+    # _NonStreamRequest._ttfb_kill now measures the first parsed event.
+    "⚠️ No first byte from provider in 120s (codex stream, model: gpt-5.5). Reconnecting.",
+    "⚠️ No first stream event from provider in 120s (codex stream, model: gpt-5.5). Reconnecting.",
+    (
+        "⚠️ No first stream event from provider in 120s (codex stream, model: gpt-5.5). "
+        "Reconnecting. Provider accepted the connection but sent no events."
+    ),
+    # _NonStreamRequest._idle_kill can arm at either point.
+    "⚠️ Codex stream sent no events for 90s after first byte (model: gpt-5.5). Reconnecting.",
+    (
+        "⚠️ Codex stream sent no events for 90s after the first parsed event "
+        "(model: gpt-5.5). Reconnecting."
+    ),
+    "⚠️ Codex stream sent no events for 90s after model progress began (model: gpt-5.5). Reconnecting.",
+    # _BedrockStream._on_stale.
+    (
+        "⚠️ No events from Bedrock for 300s "
+        "(model: anthropic.claude-sonnet-4-5-20250929-v1:0). Aborting..."
+    ),
+]
+
+# The fallback reason can quote the provider's own timeout diagnosis.
+FALLBACK_NOTICE = (
+    "⚠️ Model fallback: gpt-5.5 via openai could not respond (request timeout: "
+    "No response from provider for 150s); using claude-opus-4-6 via anthropic."
+)
 
 # Messages that must NEVER be swallowed by the compression-noise filter:
 # deliberate carve-outs from routine-compression silence — manual /compress
@@ -117,14 +153,19 @@ def test_telegram_status_suppresses_auxiliary_and_retry_noise():
         assert _prepare_gateway_status_message(Platform.TELEGRAM, "warn", message) is None
 
 
-def test_programmatic_surfaces_keep_raw_status():
+@pytest.mark.parametrize(
+    "message",
+    ["⏳ Retrying in 4.2s (attempt 1/3)..."] + PROVIDER_WATCHDOG_KILL_NOTICES,
+    ids=lambda m: m.strip()[:48],
+)
+def test_programmatic_surfaces_keep_raw_status(message):
     """Programmatic surfaces (local/api/webhook) must keep raw diagnostics.
 
     Negative case for the invariant: the chat-noise filter must not touch
-    CLI/TUI diagnostics, API JSON, or webhook payloads.
+    CLI/TUI diagnostics, API JSON, or webhook payloads. Parametrized over the
+    watchdog notices too, so widening the chat filter can never quietly strip
+    a timeout diagnostic from an API/webhook consumer.
     """
-    message = "⏳ Retrying in 4.2s (attempt 1/3)..."
-
     for platform in ("local", "api_server", "webhook", "msgraph_webhook"):
         assert (
             _prepare_gateway_status_message(platform, "lifecycle", message) == message
@@ -146,6 +187,30 @@ def test_telegram_status_keeps_legitimate_heartbeat_messages(message):
 def test_all_chat_gateways_suppress_noise(platform, message):
     """Operational lifecycle/retry noise must be suppressed on every chat surface."""
     assert _prepare_gateway_status_message(platform, "warn", message) is None
+
+
+@pytest.mark.parametrize("platform", WATCHDOG_PLATFORMS)
+@pytest.mark.parametrize(
+    "message", PROVIDER_WATCHDOG_KILL_NOTICES, ids=lambda m: m.strip()[:48]
+)
+def test_chat_gateways_suppress_provider_watchdog_kill_notices(platform, message):
+    """Replayed watchdog diagnostics stay off chat surfaces."""
+    assert _prepare_gateway_status_message(platform, "lifecycle", message) is None
+
+
+@pytest.mark.parametrize("platform", WATCHDOG_PLATFORMS)
+@pytest.mark.parametrize(
+    "message", [
+        "❌ Connection to provider failed after 4 attempts. The provider may be "
+        "experiencing issues — try again in a moment.",
+        FALLBACK_NOTICE,
+        "⏳ Working — 3 min",
+        "⚠️ No response from provider for this request. Check the endpoint.",
+    ],
+)
+def test_watchdog_filter_keeps_terminal_and_durable_notices(platform, message):
+    """A timeout quote or a similar prefix must not hide an actionable status."""
+    assert _prepare_gateway_status_message(platform, "lifecycle", message) == message
 
 
 @pytest.mark.parametrize("platform", CHAT_PLATFORMS)

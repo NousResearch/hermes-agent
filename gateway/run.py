@@ -109,6 +109,13 @@ _TELEGRAM_NOISY_STATUS_RE = re.compile(
     r"|max\s+retries\s+\(\d+\).*(?:trying\s+fallback|exhausted|invalid\s+responses)"
     r"|stream\s+(?:drop|drop\s+mid\s+tool-call).+retry\s+\d"
     r"|stale\s+connections\s+from\s+a\s+previous\s+provider\s+issue"
+    # Only standalone watchdog diagnostics. A fallback notice can quote the timeout as its reason.
+    r"|^(?:⚠\ufe0f?\s*)?(?:"
+    r"no\s+response\s+from\s+provider\s+for"
+    r"|no\s+first\s+(?:byte|stream\s+event)\s+from\s+provider\s+in"
+    r"|codex\s+stream\s+sent\s+no\s+events\s+for"
+    r"|no\s+events\s+from\s+bedrock\s+for"
+    r")\s+\d+s\b"
     rf"|{re.escape(COMPACTION_DONE_STATUS)}|{re.escape(COMPRESSION_REFUSED_WOULD_GROW_WARNING)}"
     r")",
     re.IGNORECASE | re.DOTALL)

@@ -151,6 +151,33 @@ def test_a_proxy_connect_error_is_unsent_and_retries():
     assert (send_errors.rich_failure_result(read_err, "read reset").raw_response or {}).get("never_sent") is None
 
 
+def test_an_earlier_request_whose_fallback_is_running_is_not_this_errors_cause():
+    """A request sent from an ``except`` block carries the handled error as implicit ``__context__`` (#175460): that makes
+    neither a lost answer a request that never left (it would be sent again) nor Telegram's own 5xx a lost answer."""
+    import httpx
+    from plugins.platforms.telegram import telegram_send_errors as send_errors
+
+    def while_handling(first, second):
+        try:
+            try:
+                raise first
+            except Exception:
+                raise second
+        except Exception as exc:
+            return exc
+
+    for never_left in (_chained(NetworkError("httpx.ProxyError: 503 Service Unavailable"), httpx.ProxyError("503 Service Unavailable")),
+                       _chained(NetworkError("httpx.ConnectError: refused"), httpx.ConnectError("refused")),
+                       _chained(TimedOut("Timed out"), httpx.ConnectTimeout("connect timed out")),
+                       TimedOut("Pool timeout: All connections in the connection pool are occupied.")):
+        lost = while_handling(never_left, _chained(NetworkError("httpx.ReadError: reset"), httpx.ReadError("reset")))
+        assert send_errors.send_error_kind(lost) == send_errors.LOST
+        assert (send_errors.rich_failure_result(lost, "reset").raw_response or {}).get("never_sent") is None
+        assert senders._telegram_retry_delay(lost, 0) is None
+        refused = while_handling(never_left, NetworkError("Bad Gateway"))
+        assert send_errors.send_error_kind(refused) == send_errors.SERVER_ERROR
+
+
 def test_a_timeout_is_never_retried():
     """A timeout may already have reached Telegram, so a retry would duplicate the message."""
     assert senders._telegram_retry_delay(TimedOut("Timed out"), 0) is None

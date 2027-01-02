@@ -33,16 +33,18 @@ def same_request_backoff(attempt: int) -> float:
 def send_error_kind(error: Exception) -> str:
     """One of the module constants for a failed send; ``LOST`` when the adapter is unavailable."""
     try:
-        from plugins.platforms.telegram.adapter import TelegramAdapter as tg, _iter_exception_graph
+        from plugins.platforms.telegram.adapter import TelegramAdapter as tg
     except ImportError:
         return LOST
     if getattr(error, "retry_after", None) is not None:
         return FLOOD
     if tg._is_bad_request_error(error) or tg._looks_like_auth_error(error):
         return REFUSED
-    if (tg._looks_like_connect_timeout(error) or tg._looks_like_pool_timeout(error)
-            or tg._exception_graph_matches(error, "connecterror")
-            or tg._exception_graph_matches(error, "proxyerror", "httpx.proxyerror")):
+    # Only what this error was raised ``from``: an implicit ``__context__`` is an earlier request whose
+    # fallback or retry is running inside its ``except`` block (#175460).
+    if (tg._looks_like_connect_timeout(error, implicit=False) or tg._looks_like_pool_timeout(error, implicit=False)
+            or tg._exception_graph_matches(error, "connecterror", implicit=False)
+            or tg._exception_graph_matches(error, "proxyerror", "httpx.proxyerror", implicit=False)):
         return UNSENT
     # A timeout (PTB TimedOut, the send deadline, a 504 Gateway Timeout) or a raw socket error that
     # may have failed mid-write.
@@ -51,7 +53,7 @@ def send_error_kind(error: Exception) -> str:
     if not tg._looks_like_network_error(error):
         return LOCAL
     # Chained: a transport error after the write, or a 5xx body that was not Telegram's JSON.
-    return LOST if any(cause is not error for cause in _iter_exception_graph(error)) else SERVER_ERROR
+    return LOST if error.__cause__ is not None else SERVER_ERROR
 
 
 def may_have_delivered(error: Exception) -> bool:

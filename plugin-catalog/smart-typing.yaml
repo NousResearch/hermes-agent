@@ -1,0 +1,25 @@
+name: smart-typing
+repo: https://github.com/mosnightblue/hermes-smart-typing
+sha: "e114855ce1db72a644181d8b4413cdc83afe5af6"
+title: Hermes Smart Typing
+description: "Offline English spell checking, word completions and next-word suggestions in Hermes Desktop. Optional on-device learning is off by default. No network calls or telemetry."
+maintainer: mosnightblue
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+version: "1.0.0"
+readme: true
+known_issues:
+  - "Tested on Windows only. macOS and Linux are expected to work."
+  - "Finds the message box, send button and hints through Desktop's own markup, so a Desktop layout change can affect underlines, learning or the bar."
+platforms: [windows, macos, linux]
+image: https://raw.githubusercontent.com/mosnightblue/hermes-smart-typing/e114855ce1db72a644181d8b4413cdc83afe5af6/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/mosnightblue/hermes-smart-typing/e114855ce1db72a644181d8b4413cdc83afe5af6/docs/correction.png
+  - https://raw.githubusercontent.com/mosnightblue/hermes-smart-typing/e114855ce1db72a644181d8b4413cdc83afe5af6/docs/completion.png
+  - https://raw.githubusercontent.com/mosnightblue/hermes-smart-typing/e114855ce1db72a644181d8b4413cdc83afe5af6/docs/shortcuts.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

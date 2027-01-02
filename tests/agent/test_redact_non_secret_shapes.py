@@ -6,7 +6,7 @@ positive controls pin that the narrowed rules still mask real credentials.
 
 import pytest
 
-from agent.redact import redact_derived_text, redact_sensitive_text
+from agent.redact import redact_derived_text, redact_for_egress, redact_sensitive_text
 
 
 @pytest.mark.parametrize("text", [
@@ -55,6 +55,28 @@ def test_bare_authorization_scheme_word_is_kept(text):
     assert redact_sensitive_text(text, force=True) == text
 
 
+_VALUE = "AbCd1234EfGh5678Zz"
+
+
+@pytest.mark.parametrize("text", [f"Loaded API_KEY= {_VALUE}", f"API_KEY=\n  {_VALUE}", f"API_KEY= \n{_VALUE}"])
+def test_a_value_after_the_equals_sign_is_masked_in_plain_text(text):
+    # Only the shell command reading ends the value at a space (#179755); logs and chat text do not.
+    assert _VALUE not in redact_sensitive_text(text, force=True)
+    assert _VALUE not in redact_for_egress(text)
+
+
+@pytest.mark.parametrize("text", ['API_KEY=""', "API_KEY=''", 'DB_PASSWORD=""', 'DB_PASSWORD= ""'])
+def test_an_empty_quoted_value_is_kept(text):
+    assert redact_sensitive_text(text, force=True) == text
+    assert redact_for_egress(text) == text
+
+
+@pytest.mark.parametrize("text", ["API_KEY = s3cr3tvalue", "API_KEY=s3cr3tvalue", "api_key=s3cr3tvalue"])
+def test_value_after_the_equals_sign_is_still_masked(text):
+    for shown in (redact_sensitive_text(text, force=True), redact_for_egress(text)):
+        assert "s3cr3tvalue" not in shown
+
+
 @pytest.mark.parametrize("header", ["Authorization: Bearer ", "Authorization: Bot ", "Authorization: ", "Authorization: token:"])
 def test_authorization_credential_still_masked(header):
     credential = "opaque" + "Cred3ntialValue0123456789"
@@ -70,6 +92,9 @@ def test_authorization_credential_still_masked(header):
     "auth = {'Authorization': 'Basic ' + base64.b64encode(b).decode()}",
     'headers={"authorization": "Bearer " + tok}',
     "headers={'Authorization': 'Digest ' + digest_response}",
+    "headers={'Authorization': 'Bearer {token}'.format(token=tok)}",
+    "headers={'Authorization': 'Bearer {0}'.format(tok)}",
+    "headers={'Authorization': 'Bearer %(token)s' % data}",
 ])
 def test_scheme_only_authorization_literal_composition_is_kept(text):
     # Regression for #180445: the literal holds no secret bytes, and masking it corrupts code re-entering prompts.
@@ -83,6 +108,8 @@ def test_scheme_only_authorization_literal_composition_is_kept(text):
     ("headers={'Authorization': 'Basic dGVzdDpzZWNyZXQ='}", "headers={'Authorization': '***'}"),
     ("headers={'Authorization': 'token abc123def456ghi789' + suffix}", "headers={'Authorization': '***' + suffix}"),
     ("headers={'API_KEY': 'token ' + tok}", "headers={'API_KEY': '***' + tok}"),
+    ("headers={'Authorization': 'token '}", "headers={'Authorization': '***'}"),
+    ("headers={'Authorization': 'Bearer '}", "headers={'Authorization': '***'}"),
 ])
 def test_scheme_prefix_with_credential_or_non_auth_key_still_masked(text, expected):
     assert redact_sensitive_text(text, force=True) == expected

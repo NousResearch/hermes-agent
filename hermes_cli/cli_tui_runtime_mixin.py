@@ -182,10 +182,20 @@ class CLITuiRuntimeMixin:
                     return
                 if _looks_like_slash_command(user_input):
                     from hermes_cli.cli_loops_mixin import queued_text
-                    user_input = self._tui_run_slash_input(queued_text(user_input, original))
-                    automatic = AutomaticPrompt(user_input or "")  # generated command seed
-                    if user_input is None:
+                    # A turn-queuing command (/goal, /plan, a skill) takes the composer images via
+                    # queue_slash_turn; a returned seed carries what is left; otherwise they go back
+                    # on the composer instead of vanishing with the command.
+                    self._slash_submit_images, seed = list(submit_images), None
+                    try:
+                        seed = self._tui_run_slash_input(queued_text(user_input, original))
+                    finally:  # a command that raises gives them back too
+                        submit_images, self._slash_submit_images = list(self._slash_submit_images or ()), None
+                        if seed is None and submit_images:
+                            self._attached_images[:0] = submit_images  # ty: ignore[missing-attribute]
+                            self._app.invalidate()  # ty: ignore[missing-attribute]
+                    if seed is None:
                         return
+                    user_input, automatic = seed, AutomaticPrompt(seed)  # generated command seed
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)
@@ -277,6 +287,9 @@ class CLITuiRuntimeMixin:
 
         # Continuous voice: restart recording off-thread (beep + recorder start would block process_loop).
         if self._voice_mode and self._voice_continuous and not self._voice_recording:
+            # /voice off also wakes the wait below: it must not reopen the microphone.
+            call = self._voice_call()  # ty: ignore[missing-attribute]
+
             def _restart_recording():
                 try:
                     if self._voice_tts:
@@ -285,7 +298,9 @@ class CLITuiRuntimeMixin:
                     # A barge-in capture already owns the mic and submits the interruption itself.
                     if self._voice_barge_capture.is_set():
                         return
-                    self._voice_start_recording()
+                    if not self._voice_continuous:  # ty: ignore[missing-attribute]
+                        return
+                    self._voice_start_recording(call)
                     self._app.invalidate()
                 except Exception as e:
                     _cprint(f"{_DIM}{t('cli.voice.autorestart_failed', error=e)}{_RST}")

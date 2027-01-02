@@ -65,6 +65,25 @@ function pinnedBounds(section: HTMLElement): PinnedBounds {
 
 const clampTo = ({ max, min }: PinnedBounds, height: number) => Math.round(Math.min(max, Math.max(min, height)))
 
+/** Puts the section under the resized rules at the height it has now. The stock split can hold
+ *  Pinned below its cap to keep Agents' floor; without this the edge would jump down at the press.
+ *  Group chats is held too, or it would take the room Agents gives up before Pinned can.
+ *  Returns what ends it; Pinned's own height is the caller's to set. */
+function holdHeights(section: HTMLElement): () => void {
+  const groups = section.parentElement?.querySelector<HTMLElement>("[data-slot='group-chats-section']")
+  const height = section.offsetHeight
+  const groupsHeight = groups?.offsetHeight
+
+  section.setAttribute('data-resizing', '')
+  section.style.maxHeight = `${height}px`
+  groups?.style.setProperty('max-height', `${groupsHeight}px`)
+
+  return () => {
+    section.removeAttribute('data-resizing')
+    groups?.style.removeProperty('max-height')
+  }
+}
+
 /** Bounds as they are once Pinned has been sized by hand: Agents' resized floor applies, so the
  *  first End from the stock split reaches the same stop a drag does. */
 function resizedBounds(section: HTMLElement): PinnedBounds {
@@ -72,12 +91,14 @@ function resizedBounds(section: HTMLElement): PinnedBounds {
     return pinnedBounds(section)
   }
 
-  section.setAttribute('data-resizing', '')
+  const cap = section.style.maxHeight
+  const release = holdHeights(section)
 
   try {
     return pinnedBounds(section)
   } finally {
-    section.removeAttribute('data-resizing')
+    release()
+    section.style.maxHeight = cap
   }
 }
 
@@ -103,6 +124,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
   const [dragging, setDragging] = useState(false)
   const endDragRef = useRef<(() => void) | null>(null)
   const settleFrameRef = useRef(0)
+  const releaseRef = useRef<(() => void) | null>(null)
 
   const measure = useCallback(() => {
     const section = sectionRef.current
@@ -141,8 +163,10 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
 
     return () => {
       observer?.disconnect()
-      cancelAnimationFrame(settleFrameRef.current)
       endDragRef.current?.()
+      // No frame may come after this one: let go now.
+      cancelAnimationFrame(settleFrameRef.current)
+      releaseRef.current?.()
     }
   }, [measure, sectionRef])
 
@@ -164,7 +188,8 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
       const startY = event.clientY
       const startCap = section.style.maxHeight
       // Agents' resized floor applies from the press, so the stop is measured against it.
-      section.setAttribute('data-resizing', '')
+      const release = holdHeights(section)
+      releaseRef.current = release
       const range = pinnedBounds(section)
       // Pointer travel is in screen pixels; under the Webapp's UI scale the CSS height is not.
       const scale = browserUiScale(section) || 1
@@ -208,7 +233,8 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
           handle.releasePointerCapture(pointerId)
         }
 
-        if (commit && latest !== null) {
+        // A press that ends where it began, a shaky click included, sizes nothing.
+        if (commit && latest !== null && latest !== range.now) {
           $portalPinnedSectionHeight.set(latest)
         } else {
           section.style.maxHeight = startCap
@@ -217,7 +243,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
         // Agents' resized floor hands over from the gesture to the saved height after React has
         // marked the section, and the strip's values are read from that settled layout.
         settleFrameRef.current = requestAnimationFrame(() => {
-          section.removeAttribute('data-resizing')
+          release()
           measure()
         })
       }
@@ -386,6 +412,7 @@ export function SimplifiedPinnedSessions({ turnActivity, ...props }: PinnedSessi
       aria-label={t.sidebar.pinned}
       className="portal-section"
       data-details-hidden={showDetails ? undefined : ''}
+      data-many={pinsOpen && sessions.length > 2 ? '' : undefined}
       data-open={pinsOpen}
       data-resized={resized ? '' : undefined}
       data-session-pin-drop=""

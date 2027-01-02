@@ -21,6 +21,34 @@ function mergeTurns(fragments: LiveTranscriptFragment[]): Turn[] {
   return turns
 }
 
+/** Silence in the user's own speech that ends what they were asking. Earlier words stay in the
+ *  context note, but never join a later request, command or answer. */
+const SPEECH_GAP_MS = 5 * 60_000
+
+const longSilence = (earlier: LiveTranscriptFragment, later: LiveTranscriptFragment) =>
+  later.startMs - earlier.endMs > SPEECH_GAP_MS
+
+/** The fragments after the user's last long silence. Measured between their own successive words (a
+ *  long dictation has no such gap), and from their last word to the newest fragment: a hand-off the
+ *  voice opens much later takes none of them. */
+function sinceLongSilence(fragments: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
+  let later = fragments.at(-1)
+
+  for (let i = fragments.length - 1; i >= 0; i--) {
+    const fragment = fragments[i]
+
+    if (fragment.speaker === 'user' && fragment.text.trim()) {
+      if (later && longSilence(fragment, later)) {
+        return fragments.slice(i + 1)
+      }
+
+      later = fragment
+    }
+  }
+
+  return fragments
+}
+
 const clean = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 const words = (text: string) =>
@@ -108,7 +136,7 @@ export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTr
   let start = at
   let end = at + 1
 
-  while (start > 0 && context[start - 1].speaker === 'user') {
+  while (start > 0 && context[start - 1].speaker === 'user' && !longSilence(context[start - 1], context[start])) {
     start--
   }
 
@@ -138,8 +166,8 @@ export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTr
  *  status question the voice answered); `through` is the one this turn takes.
  *
  *  The request is the user's words after `delegatedThrough` that nobody
- *  handled. A realtime socket answers each pause in the user's speech with a
- *  full response, so a voice line alone never ends a request: "Go on." mid-
+ *  handled, back to their last long silence (`sinceLongSilence`). A realtime
+ *  socket answers each pause in the user's speech with a full response, so a voice line alone never ends a request: "Go on." mid-
  *  request and "Nine PM." arrive as the same events. Only a question the user
  *  asked and the voice answered in a full sentence ("What's 17 times 23?" /
  *  "17 times 23 is 391.", with or without the question mark) was the voice's to
@@ -152,7 +180,8 @@ export function delegationPrompt(
   delegatedThrough: LiveTranscriptFragment | null = null
 ): { context: string; prompt: string; said: string; through: LiveTranscriptFragment | null } {
   const turns = mergeTurns(context)
-  const fresh = delegatedThrough ? mergeTurns(context.slice(context.lastIndexOf(delegatedThrough) + 1)) : turns
+  const unhandled = delegatedThrough ? context.slice(context.lastIndexOf(delegatedThrough) + 1) : context
+  const fresh = mergeTurns(sinceLongSilence(unhandled))
 
   const requestParts: string[] = []
 

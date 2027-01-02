@@ -51,7 +51,8 @@ def _connector_entry(name: str, connector: str, schema: dict[str, Any]) -> Catal
     description = str(schema.get("description") or "")
     from tools.connectors.gateway.files import model_parameters
 
-    parameters = model_parameters(name, schema.get("input_schema"), schema.get("file_downloadable"))
+    parameters = model_parameters(name, schema.get("input_schema"), schema.get("file_downloadable"),
+                                  requires_context=schema.get("requires_context"))
     tool_def = {"type": "function", "function": {
         "name": name, "description": description, "parameters": parameters}}
     return CatalogEntry(name=name, description=description, schema=tool_def,

@@ -31,8 +31,10 @@ import {
   formatFreshThreadRoomContext,
   GROUP_PROMPT_HEADER_PREFIX
 } from './group-round-prompt'
+import { slugifyProfileName } from './labels'
 import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
+import { ID } from './shared'
 import type {
   Attachment,
   GroupApprovalJob,
@@ -770,6 +772,8 @@ export function syncGroupClarify(
               : ['once', 'deny']
         }
   })
+  // Absent on an older desktop.
+  host.paneNeedsUser?.(`plugin-workspace:${ID}:group:${slugifyProfileName(group)}`)
 
   return true
 }

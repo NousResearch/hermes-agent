@@ -235,6 +235,18 @@ const isOpenIn = (storedSessionId: string, paneId: string) =>
     ? $selectedStoredSessionId.get() === storedSessionId
     : $sessionTiles.get().some(tile => tile.storedSessionId === storedSessionId)
 
+/** The machine and agent of the chat a tab shows; undefined when nothing names them. */
+export const shownCopy = (chat: OpenTabChat): SessionCopy | undefined =>
+  copyOf(chat.ownerRoute ?? chat.profile) ?? chat.row
+
+/** Whether `owner` may be the shown chat's. A route names its agent as the window or as its backend does. */
+export function ownsTabChat(owner: SessionOwnerScope, chat: OpenTabChat): boolean {
+  const shown = shownCopy(chat)
+  const names = isSessionOwnerRoute(owner) ? [owner, { ...owner, targetProfile: undefined }] : [owner]
+
+  return names.map(copyOf).some(copy => !shown || !copy || !isOtherCopy(shown, copy))
+}
+
 /** Whether the pane has this id open and shows a different machine's copy than `row`: acting on `row`
  *  leaves that tab alone. */
 export function tabShowsOtherCopy(storedSessionId: string, paneId: string, row: SessionCopy | undefined): boolean {
@@ -243,7 +255,7 @@ export function tabShowsOtherCopy(storedSessionId: string, paneId: string, row: 
   }
 
   const chat = openTabChat(storedSessionId, paneId)
-  const shown = copyOf(chat.ownerRoute ?? chat.profile) ?? chat.row
+  const shown = shownCopy(chat)
 
   return Boolean(row && shown && isOtherCopy(row, shown))
 }

@@ -62,6 +62,7 @@ import {
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
+import { watchQuietLiveTurns } from '@/store/session-catch-up'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { matchesLiveSnapshot, ownsParkedReconnect, parkedReconnectOwners } from '@/store/session-live-source'
 import {
@@ -1580,6 +1581,8 @@ export function useBackgroundSync({
       }),
     [requestGateway, updateSessionState]
   )
+
+  useEffect(watchQuietLiveTurns, [])
 
   // Wake/return backstop (#125532): a socket that zombie-survives laptop sleep
   // never transitions gatewayState, so the reconnect backstop above cannot

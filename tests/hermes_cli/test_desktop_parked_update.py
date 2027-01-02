@@ -47,15 +47,26 @@ def _installed(desktop_dir):
     return json.loads(stamp.read_text(encoding="utf-8-sig"))["commit"]
 
 
-def _open_app(desktop_dir):
-    app = subprocess.Popen([str(desktop_dir / "release" / "linux-unpacked" / "hermes"), "120"])
-    wait_until(lambda: os.readlink(f"/proc/{app.pid}/exe").endswith("/hermes"), timeout=10)
+def _open_app(desktop_dir, program="hermes"):
+    app = subprocess.Popen([str(desktop_dir / "release" / "linux-unpacked" / program), "120"])
+    wait_until(lambda: os.readlink(f"/proc/{app.pid}/exe").endswith(f"/{program}"), timeout=10)
     return app
 
 
 def _quit(app):
     app.terminate()
     app.wait()
+
+
+@pytest.fixture
+def crash_reporter(desktop_dir):
+    """Electron's crash reporter, which can outlive the app that started it."""
+    shutil.copy2("/bin/sleep", desktop_dir / "release" / "linux-unpacked" / "chrome_crashpad_handler")
+    reporter = _open_app(desktop_dir, "chrome_crashpad_handler")
+    try:
+        yield reporter
+    finally:
+        _quit(reporter)
 
 
 @pytest.fixture
@@ -82,6 +93,44 @@ def test_running_desktop_is_left_alone_and_updated_after_it_quits(desktop_dir, p
     assert desktop_parked_update._install_after_quit(desktop_dir) == 0
     assert _installed(desktop_dir) == "NEW"
     assert not desktop_parked_update.parked_dir(desktop_dir).exists()
+
+
+def test_crash_reporter_of_a_quit_desktop_does_not_hold_the_update(desktop_dir, crash_reporter):
+    """The app quits before an in-app update, then reopens: it must be the new one."""
+    staging = main_desktop._desktop_staging_dir(desktop_dir)
+    _pack(desktop_dir.parents[1], staging, "NEW")
+    assert main_desktop._promote_staged_desktop_app(desktop_dir, staging) is not None
+    assert _installed(desktop_dir) == "NEW"
+
+
+def test_waiting_build_installs_while_the_crash_reporter_still_runs(
+        desktop_dir, crash_reporter, parked_under_running_desktop):
+    assert desktop_parked_update._install_after_quit(desktop_dir) == desktop_parked_update._RETRY
+    _quit(parked_under_running_desktop)
+    assert crash_reporter.poll() is None
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 0
+    assert _installed(desktop_dir) == "NEW"
+
+
+def _running_seen_from_inside_the_app(desktop_dir):
+    """What an update sees when the Desktop itself started it."""
+    app = desktop_dir / "release" / "linux-unpacked" / "hermes"
+    shutil.copy2("/bin/sh", app)
+    code = ("import sys; from pathlib import Path; from hermes_cli.desktop_parked_update import _running; "
+            "print(len(_running(Path(sys.argv[1]))))")
+    seen = subprocess.run([str(app), "-c", '"$@"; exit $?', "sh", sys.executable, "-c", code, str(desktop_dir)],
+                          cwd=Path(__file__).parents[2], capture_output=True, text=True, timeout=60, check=False)
+    assert seen.returncode == 0, seen.stderr
+    return int(seen.stdout)
+
+
+def test_update_from_the_desktops_own_terminal_leaves_it_open(desktop_dir, crash_reporter):
+    assert _running_seen_from_inside_the_app(desktop_dir) == 1
+
+
+def test_old_release_that_updates_as_its_own_child_still_gets_the_swap(desktop_dir):
+    """It starts no crash reporter, and reopens whatever is in ``release/`` when the update ends."""
+    assert _running_seen_from_inside_the_app(desktop_dir) == 0
 
 
 def test_parked_build_is_not_installed_when_the_checkout_moved_on(desktop_dir, parked_under_running_desktop):

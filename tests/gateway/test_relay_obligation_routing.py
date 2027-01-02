@@ -376,12 +376,12 @@ async def test_handshakes_during_a_running_replay_share_it_and_get_one_more_pass
 async def test_a_relay_fronted_plugin_platform_is_replayed_at_boot_and_on_replacement():
     from gateway.relay.obligation_replay import replay_on_relay_replacement
 
-    plugin = Platform("irc")
+    plugin = Platform("ntfy")
     assert plugin not in list(Platform)  # a plugin platform is not an enum iteration member
-    _record(platform="irc", routing_metadata=ROUTING)
+    _record(platform="ntfy", routing_metadata=ROUTING)
     _orphan("ob-1")
     adapter, connector = relay()
-    connector._identities = [("irc", "")]
+    connector._identities = [("ntfy", "")]
     runner = replay_runner(adapter)
 
     assert await runner._redeliver_pending_obligations() == 1

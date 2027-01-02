@@ -4,7 +4,7 @@ import path from 'node:path'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 import { LOCAL_CONNECTION_ID } from './connection-registry'
-import { isLightVariant } from './install-stamp'
+import { ignoresLocalChoice, isRemoteOnly } from './install-stamp'
 import { profileNameFromDeleteRequest } from './profile-delete-routing'
 import { profileRenameFromRequest, type ProfileRenameRequest } from './profile-rename-routing'
 import type { WindowConnectionRoute } from './window-connection-route'
@@ -137,6 +137,7 @@ export function createDesktopProfilePreferences(
   options: {
     onDefaultChanged?: (route: DesktopProfileRoute | null, change: DesktopDefaultProfileChange) => void
     validateRoute?: (route: DesktopProfileRoute) => void
+    onLocalDefaultChosen?: () => void
   } = {}
 ) {
   function read(strict = false): Record<string, unknown> {
@@ -165,7 +166,9 @@ export function createDesktopProfilePreferences(
       const route = requireDesktopProfileRoute(read().defaultRoute)
 
       // Ignore, but don't rewrite, a local preference saved by a full build.
-      return isLightVariant() && route.connectionId === LOCAL_CONNECTION_ID ? null : route
+      const remoteFirst = isRemoteOnly() || ignoresLocalChoice('default')
+
+      return remoteFirst && route.connectionId === LOCAL_CONNECTION_ID ? null : route
     } catch {
       return null
     }
@@ -194,6 +197,11 @@ export function createDesktopProfilePreferences(
     const route = requireDesktopProfileRoute(value)
     options.validateRoute?.(route)
     write({ ...read(true), defaultRoute: route })
+
+    if (change === 'chosen' && route.connectionId === LOCAL_CONNECTION_ID) {
+      options.onLocalDefaultChosen?.()
+    }
+
     options.onDefaultChanged?.(route, change)
 
     return route

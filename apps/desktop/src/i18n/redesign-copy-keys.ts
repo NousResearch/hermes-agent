@@ -15,6 +15,8 @@ import { overviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { agentOverviewCopy } from '@/app/agent-settings/overview-copy'
 import { agentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { agentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
+import { appPackCopy } from '@/app/capabilities/agents/app-pack-copy'
+import { agentMarketCopy } from '@/app/capabilities/agents/market-copy'
 import { connectionsCopyResolver } from '@/app/capabilities/connectors/redesign/connections-copy'
 import { capabilitiesPageDescription } from '@/app/capabilities/page-copy'
 import { agentCapabilityCopy } from '@/app/capabilities/ui/agent-capability-copy'
@@ -25,6 +27,7 @@ import { pinnedEmptyCopy } from '@/app/chat/sidebar/portal/portal-pinned-empty'
 import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
 import { newSessionCopy } from '@/app/chat/sidebar/simplified-new-session-copy'
 import { askAboutErrorCopy } from '@/app/contrib/ask-about-error-copy'
+import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
@@ -38,6 +41,7 @@ import { libraryTextCopy } from '@/app/library/library-text-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
+import { routineAskCopy } from '@/app/routines/routine-ask-copy'
 import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { readingWidthLabels } from '@/app/settings/appearance-advanced-copy'
@@ -51,6 +55,7 @@ import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
 import { settingDirectiveCopy } from '@/components/assistant-ui/setting-directive-copy'
+import { localAgentCopy } from '@/components/local-agent/local-agent-copy'
 import { lightSetupCopy } from '@/components/remote-setup/light-setup-copy'
 
 import type { RedesignCopy } from './redesign-copy'
@@ -58,6 +63,8 @@ import type { RedesignCopy } from './redesign-copy'
 export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   agentCapabilityCopy,
   agentDirectoryCopy,
+  agentMarketCopy,
+  appPackCopy,
   agentOverviewCopy,
   agentSettingsCopy,
   agentSettingsEditorCopy,
@@ -68,6 +75,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   askAboutErrorCopy,
   capabilitiesPageDescription,
   chatItemsCopy,
+  closedErrorCopy,
   cloudMachinesCopy,
   connectionsCopyResolver,
   designSystemCopy,
@@ -84,6 +92,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   lightRipgrepCopy,
   lightSetupCopy,
   lightToolsCopy,
+  localAgentCopy,
   machineVersionCopy,
   newSessionCopy,
   overviewActionsCopy,
@@ -95,6 +104,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   rareFieldsCopy,
   readingWidthLabels,
   redesignNavigationCopy,
+  routineAskCopy,
   routinesCopy,
   settingDirectiveCopy,
   settingsHomeCopy,

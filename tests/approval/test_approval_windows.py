@@ -117,6 +117,44 @@ class TestWindowsPathVariant:
         assert not _is_dangerous(cmd), f"should NOT be flagged: {cmd}"
 
 
+class TestSensitiveWindowsDeleteTargets:
+    """Bare deletes of system paths and administrative UNC shares need approval."""
+
+    @pytest.mark.parametrize("cmd", [
+        r"Remove-Item C:\Windows\Temp\synthetic.txt",
+        r"del D:\Windows\system.ini",
+        r"rd C:\Windows",
+        r'ri -LiteralPath "C:\Windows\Temp\example file.txt"',
+        r'erase -Path:"C:\Windows\Temp\synthetic.txt"',
+        "rm C:/WINDOWS/Temp/synthetic.txt",
+        r"del \\example-host\C$\Temp\synthetic.txt",
+        r'ri "\\example-host\ADMIN$\Temp\example file.txt"',
+        "Remove-Item //example-host/D$/Temp/synthetic.txt",
+        r"Get-Date; Remove-Item C:\Windows\Temp\synthetic.txt",
+        r'ri C:\data\file.txt,"C:\Windows\Temp\example file.txt"',
+    ])
+    def test_sensitive_target_requires_approval(self, cmd):
+        assert _is_dangerous(cmd), cmd
+        assert not _is_hardline(cmd), "a targeted delete should prompt, not be unconditionally blocked"
+
+    @pytest.mark.parametrize("cmd", [
+        r"Remove-Item C:\data\synthetic.txt",
+        r"Remove-Item C:\WindowsBackup\synthetic.txt",
+        r"Remove-Item C:\Windows.old\synthetic.txt",
+        r"del \\example-host\team\synthetic.txt",
+        r"del \\example-host\C$-backup\synthetic.txt",
+        r"dir \\example-host\ADMIN$\Temp",
+        r"Get-ChildItem C:\Windows\Temp",
+        r'echo "Remove-Item C:\Windows\Temp\synthetic.txt"',
+        r'git commit -m "docs; del C:\Windows\Temp\synthetic.txt"',
+        r"Remove-Item file.txt # C:\Windows\Temp\synthetic.txt",
+        r'ri "notes about C:\Windows\Temp\synthetic.txt"',
+        "rm tmp/file",
+    ])
+    def test_ordinary_files_and_prose_do_not_prompt(self, cmd):
+        assert not _is_dangerous(cmd), cmd
+
+
 class TestPowerShellPositionalScriptAndAbbreviatedSwitches:
     r"""Windows PowerShell runs a positional argument as the command, and PowerShell binds any
     unambiguous parameter prefix, so `powershell -NoProfile "gci C:\data | ri -r -fo"` deleted a

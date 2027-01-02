@@ -526,6 +526,13 @@ class SQLiteSessionMaintenance(SessionPortability):
                         # now; retire_prunable then skips any row whose ledger holds work (one busy row
                         # cannot abort the sweep) and fences reset/compression conversations whole.
                         ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+                        # Deliberately NO filter_quiet here (unlike prune_sessions, the ghost sweep and
+                        # prune_stale_closed_empty_sessions): an OPEN untitled empty root is a dead fire's
+                        # residue, and a surviving continuation child is detached, not spared — sparing it
+                        # would keep the empty root a permanent candidate this sweep can never reap
+                        # (test_stale_open_empty_prune_detaches_a_child pins the detach). The closed-empty
+                        # sweep below needs filter_quiet because there the row is END: a surviving
+                        # continuation can only mean the conversation is still in use.
                         retired = retire_prunable(conn, ids, media_root=media_root)
                         if not retired:
                             return []
@@ -546,6 +553,76 @@ class SQLiteSessionMaintenance(SessionPortability):
                     if not is_sqlite_lock_error(exc):
                         raise
                     logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
+        return tuple(SessionId(sid) for sid in removed_ids)
+
+    def prune_stale_closed_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        srcs = STALE_OPEN_EMPTY_SOURCES
+        removed_ids: list[str] = []
+        with _prune_progress(removed_ids), translated():
+            holder = self._store.holder()
+            stale_predicate = (
+                f"s.ended_at IS NOT NULL AND COALESCE(s.archived, 0) = 0 AND {_not_pinned_sql('s')} "
+                f"AND s.source IN ({_placeholders(srcs)}) AND s.started_at < ? "
+                f"AND {_sql_session_last_active('s')} < ? "
+                "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = s.id)"
+            )
+            stale_params = (*srcs, cutoff, cutoff)
+            # An ended empty row a subagent created is the finished work of the chat that links it: while
+            # that chat stays (at any depth), the row is kept — the same retained-chat exclusion the
+            # automatic prune applies (c5c1423785e). The compression-continuation filter alone never
+            # protects these children. Applied in the candidate scan and again in each write-time recheck.
+            stale_where = f"{stale_predicate} AND s.id NOT IN ({_kept_chats_subagents_sql(stale_predicate)})"
+            stale_where_params = (*stale_params, *stale_params)
+            with holder._read_ctx() as rconn:
+                candidate_ids = [r[0] for r in rconn.execute(
+                    f"SELECT s.id FROM sessions s WHERE {stale_where}", stale_where_params
+                ).fetchall()]
+                parents = _continuation_parents(rconn, candidate_ids)
+                conversations = _local_conversations(rconn)[0] if candidate_ids else {}
+            try:
+                for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
+                    def _do_batch(conn, _batch=batch):
+                        still_stale = _select_matching_ids(
+                            conn, _batch,
+                            f"SELECT s.id FROM sessions s WHERE s.id IN ({{ph}}) AND ({stale_where})",
+                            stale_where_params,
+                        )
+                        if not still_stale:
+                            return []
+                        # Same guard family as the open-empty prune: a live turn lease or compression lock
+                        # means a process is acting in the row right now, and retire_prunable skips any
+                        # row whose ledger holds work (one busy row cannot abort the sweep) and fences
+                        # reset/compression conversations whole. A compression lineage whose surviving
+                        # continuation outran this sweep is never severed (filter_quiet).
+                        # An ended row may have ended BY compression, which the transcript write guard
+                        # rejects outright; like prune_sessions, the prune asks the guard with the closed
+                        # compression parent allowed, so only a live lease or lock spares a row.
+                        guarded = _guarded_ids(holder, conn, still_stale)
+                        ids = [sid for sid in still_stale if sid not in guarded]
+                        retired = retire_prunable(
+                            conn, ids, media_root=media_root,
+                            filter_quiet=_drop_parents_with_surviving_continuations,
+                        )
+                        if not retired:
+                            return []
+                        for chunk in _id_chunks(retired):
+                            cph = _placeholders(chunk)
+                            conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
+                            conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
+                        return retired
+                    removed_ids.extend(holder._execute_write(_do_batch))
+            except sqlite3.OperationalError as exc:
+                if not removed_ids or not is_sqlite_lock_error(exc):
+                    raise
+                logger.warning("prune_stale_closed_empty_sessions stopped early after %d committed deletes", len(removed_ids))
+            if removed_ids:
+                try:
+                    holder._execute_write(_delete_unreferenced_system_prompts)
+                except sqlite3.OperationalError as exc:
+                    if not is_sqlite_lock_error(exc):
+                        raise
+                    logger.warning("prune_stale_closed_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def sweep_orphaned_sessions(

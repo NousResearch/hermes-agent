@@ -198,7 +198,7 @@ def test_auto_prune_retries_after_contention(backend, scope_a, tmp_path, monkeyp
     assert run()["skipped"]
 
 
-@pytest.mark.parametrize("phase", ["batch", "cleanup", "media", "stale"])
+@pytest.mark.parametrize("phase", ["batch", "cleanup", "media", "stale", "closed_empty"])
 def test_auto_prune_finishes_committed_deletes_on_error(backend, scope_a, tmp_path, monkeypatch, phase):
     store = backend.open(scope_a)
     rows = [_old_session("a", started_at=1, ended_at=2)]
@@ -206,6 +206,11 @@ def test_auto_prune_finishes_committed_deletes_on_error(backend, scope_a, tmp_pa
         rows.append(_old_session("b", started_at=1, ended_at=2))
     if phase == "stale":
         rows[0].update(messages=[], ended_at=None, end_reason=None)
+    if phase == "closed_empty":
+        # Ended and message-less, past the 24h empty-row floor but well inside the retention
+        # window: only the closed-empty prune can take it, never the regular prune.
+        now = time.time()
+        rows[0].update(messages=[], started_at=now - 3 * 86400, ended_at=now - 3 * 86400 + 60)
     assert store.maintenance.import_sessions(rows).imported == len(rows)
     for sid in ("a", "b"):
         (tmp_path / f"{sid}.jsonl").touch()
@@ -217,7 +222,7 @@ def test_auto_prune_finishes_committed_deletes_on_error(backend, scope_a, tmp_pa
 
     if phase == "media":
         monkeypatch.setattr("session_retention.collect_retired_media", fail)
-    elif phase == "stale":
+    elif phase in ("stale", "closed_empty"):
         def fail_after_reap(conn):
             if not conn.execute("SELECT 1 FROM sessions WHERE id='a'").fetchone():
                 fail()
@@ -235,11 +240,18 @@ def test_auto_prune_finishes_committed_deletes_on_error(backend, scope_a, tmp_pa
     assert hooks == ["a"]
     if phase == "stale":
         assert result["reaped_open_empty"] == 1
+    elif phase == "closed_empty":
+        # The prune itself completed (only its prompt cleanup failed after the commit), so the pass
+        # reports no error and still stamps the throttle.
+        assert result["pruned_closed_empty"] == 1 and result["pruned"] == 0
+        assert "error" not in result
+        assert store.state_meta.get("last_auto_prune") is not None
     else:
         assert result["pruned"] == 1 and "full" in result["error"]
 
 
-@pytest.mark.parametrize("sweep", ["prune_sessions", "prune_empty_ghost_sessions", "prune_stale_open_empty_sessions"])
+@pytest.mark.parametrize("sweep", ["prune_sessions", "prune_empty_ghost_sessions", "prune_stale_open_empty_sessions",
+                                   "prune_stale_closed_empty_sessions"])
 def test_translated_failure_keeps_committed_ids(backend, scope_a, tmp_path, monkeypatch, sweep):
     store = backend.open(scope_a)
     rows = [dict(_old_session(sid, started_at=1, ended_at=2), messages=[]) for sid in ("a", "b")]

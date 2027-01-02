@@ -1,8 +1,12 @@
 """Recovery stubs retain the details needed to decide whether to open the original."""
 
+import hashlib
 import json
 
-from agent.compaction.context_compressor import _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result
+from agent.compaction.context_compressor import (
+    ContextCompressor, _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result,
+)
+from agent.tool_dispatch_helpers import _maybe_append_elision_notice, _maybe_wrap_untrusted
 
 
 def _summary(name, args, body):
@@ -140,10 +144,88 @@ def test_delegate_batch_names_count_and_first_goal():
     assert _is_summary_stub(stub)
 
 
+def _payload_hash(text):
+    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+
+
 def test_generic_mcp_stub_keeps_issue_number():
     stub = _summary("mcp_github_get_issue", {"owner": "org", "repo": "project", "issue_number": 123}, "done")
-    assert stub == "[mcp_github_get_issue] owner=org repo=project issue_number=123 (4 chars result)"
+    assert stub == (
+        "[mcp_github_get_issue] owner=org repo=project issue_number=123 "
+        f"hash={_payload_hash('done')} lines=1 (4 chars result)"
+    )
     assert _is_summary_stub(stub)
+
+
+def test_mcp_result_keeps_a_document_hash_through_the_wrapper():
+    """The same document hashes the same with or without the untrusted wrapper (#88042)."""
+    document = "HEADTOKEN\n" + ("x" * 20_000) + "\nTAILTOKEN"
+    raw = json.dumps({"result": document})
+    wrapped = _maybe_wrap_untrusted("mcp__vault__read", raw)
+    assert wrapped.startswith("<untrusted_tool_result")
+    stub = _summary("mcp__vault__read", {"path": "notes/a.md"}, wrapped)
+    bare = _summary("mcp__vault__read", {"path": "notes/a.md"}, raw)
+    other = _summary("mcp__vault__read", {"path": "notes/a.md"}, json.dumps({"result": document + "!"}))
+    assert f"hash={_payload_hash(document)}" in stub
+    assert f"hash={_payload_hash(document)}" in bare
+    assert f"hash={_payload_hash(document + '!')}" in other
+    assert "TAILTOKEN" not in stub and "HEADTOKEN" not in stub
+    assert "untrusted_tool_result" not in stub
+    assert len(stub) < 400 and "\n" not in stub
+    assert _is_summary_stub(stub)
+
+    messages = [{"role": "tool", "tool_call_id": "c1", "content": wrapped}]
+    calls = {0: ("mcp__vault__read", json.dumps({"path": "notes/a.md"}))}
+    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is True
+    assert messages[0]["content"] == stub
+    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is False
+
+
+def test_wrapped_mcp_failure_keeps_the_verdict_without_the_reason():
+    """A wrapped MCP error stays FAILED, and the external reason stays out of the stub."""
+    reason = "vault unavailable: timeout"
+    wrapped = _maybe_wrap_untrusted("mcp__vault__read", json.dumps({"error": reason}))
+    assert wrapped.startswith("<untrusted_tool_result")
+    stub = _summary("mcp__vault__read", {"path": "notes/missing.md"}, wrapped)
+    assert stub.endswith(" FAILED")
+    assert reason not in stub
+    assert "FAILED:" not in stub
+    assert _is_summary_stub(stub)
+
+
+def test_mcp_fingerprint_includes_distinct_structured_content():
+    """Same text with different structuredContent is a different stored result."""
+    text = "row summary"
+    left = json.dumps({"result": text, "structuredContent": {"rows": [1, 2]}})
+    right = json.dumps({"result": text, "structuredContent": {"rows": [9]}})
+    same = json.dumps({"result": text, "structuredContent": {"rows": [1, 2]}, "_meta": {"page": 2}})
+    left_stub = _summary("mcp__vault__read", {}, left)
+    right_stub = _summary("mcp__vault__read", {}, right)
+    same_stub = _summary("mcp__vault__read", {}, same)
+    assert left_stub != right_stub
+    assert left_stub.split(" hash=", 1)[1].split(" ", 1)[0] == same_stub.split(" hash=", 1)[1].split(" ", 1)[0]
+    assert text not in left_stub
+
+
+def test_mcp_hash_and_verdict_ignore_notes_appended_after_the_payload():
+    """The elision notice and subdirectory hints are host text, not part of the document."""
+    document = "row\n" * 400
+    paged = json.dumps({"result": document, "_meta": {"has_more": True}})
+    noted = _maybe_append_elision_notice(paged)
+    assert noted != paged and "hermes note" in noted
+    plain = json.dumps({"result": document})
+    hinted = plain + "\n\n[Subdirectory context discovered: notes/AGENTS.md]\nnotes"
+    for raw in (noted, hinted):
+        stub = _summary("mcp__vault__read", {}, _maybe_wrap_untrusted("mcp__vault__read", raw))
+        assert f"hash={_payload_hash(document)} lines=401 " in stub
+
+    failed = json.dumps({"error": "boom"}) + "\n\n[Subdirectory context discovered: notes/AGENTS.md]\nnotes"
+    wrapped = _maybe_wrap_untrusted("mcp__vault__read", failed)
+    assert wrapped.startswith("<untrusted_tool_result")
+    stub = _summary("mcp__vault__read", {}, wrapped)
+    assert stub.endswith(" FAILED")
+    assert "boom" not in stub
+    assert "FAILED:" not in stub
 
 
 def test_generic_argument_preview_has_a_total_budget():

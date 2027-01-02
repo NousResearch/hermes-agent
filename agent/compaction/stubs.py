@@ -29,6 +29,7 @@ from agent.compaction.host_views import prompt_cache_event
 from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
 from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from agent.compaction.mcp_result_stub import MCP_RESULT_PREFIX, _clipped, _rows_tokens, mcp_tool_result_stub
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.tool_outcomes import is_unfinished_tool_result
 
@@ -259,14 +260,6 @@ def _cc():
     ``agent.compaction.context_compressor.X`` effective (attributes are read at call time)."""
     from agent.compaction import context_compressor
     return context_compressor
-
-
-def _rows_tokens(rows: Iterable[Message]) -> int:
-    return sum(map(_cc()._estimate_msg_budget_tokens, rows))
-
-
-def _clipped(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
 def shortened_result(row: Message, content: str, tool_name: str = "") -> Message:
@@ -1379,6 +1372,8 @@ def _summarize_tool_result_unguarded(
     line_count = output_text.count("\n") + 1 if output_text.strip() else 0
     if (summarizer := _TOOL_RESULT_SUMMARIZERS.get(tool_name)) is not None:
         return summarizer(tool_name, args, content, content_len, line_count)
+    if tool_name.startswith(MCP_RESULT_PREFIX):
+        return mcp_tool_result_stub(tool_name, args, content, content_len)
     return f"[{tool_name}]{stub_arguments(args)} ({content_len:,} chars result)" + _result_failure_suffix(content)
 
 

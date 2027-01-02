@@ -49,6 +49,7 @@ from agent.inline_tool_executors import (
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
+from agent.peer_messages import append_pending as append_pending_peer_messages
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
@@ -1273,7 +1274,7 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
     sync_rewritten_tool_rows(agent, batch, contents_before)
     record_tool_batch(agent, batch, contents_before)
     release_replaced_skill_views(effective_task_id, batch, contents_before)
-    agent._apply_pending_steer_to_tool_results(messages, num_tools)
+    agent._apply_pending_steer_to_tool_results(messages, num_tools + append_pending_peer_messages(agent, messages))
 
 
 def _tool_progress_enabled(agent) -> bool:

@@ -196,6 +196,7 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
     screen, retitle the window or restyle the panel. Pure-reasoning assistant rows with no
     visible output are skipped, as are tool-call-only rows when ``resume_skip_tool_only``.
     """
+    from session_rules.display_kinds import is_agent_message
     from utils.text import sanitize_display_text as _sanitize_display_text
     max_user_len = int(disp.get("resume_max_user_chars", 300))
     max_asst_len = int(disp.get("resume_max_assistant_chars", 200))
@@ -215,6 +216,9 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
             metadata = msg.get("display_metadata") or {}
             label = metadata.get("display_text") if display_kind in ("async_delegation_complete", "process_complete") else None
             entries.append(("event", _sanitize_display_text(label or t(_RESUME_EVENT_KEYS[display_kind]))))
+            continue
+        if is_agent_message(msg):
+            entries.append(("event", _sanitize_display_text(msg["display_metadata"]["display_text"])))
             continue
         if role == "user":
             if (shown := _user_row_text(msg)) is None:

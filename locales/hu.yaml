@@ -2667,6 +2667,7 @@ cli:
     event_model_changed: "modell megváltozott"
     event_delegation_completed: "háttérdelegálás befejeződött"
     event_process_finished: "háttérfolyamat befejeződött"
+    event_agent_message: "Üzenet tőle: {sender}"
     event_resumed_interrupted: "megszakított kör folytatva"
     session_id_hint: "Használj egy korábbi CLI-futás munkamenet-azonosítóját (hermes sessions list)."
     session_not_found: "A munkamenet nem található: {session_id}"

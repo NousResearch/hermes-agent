@@ -22,6 +22,9 @@ MACHINERY_DISPLAY_KINDS = frozenset({INTERNAL_NOTIFICATION_DISPLAY_KIND, *PRODUC
 PRESENTATION_KEY = "presentation"
 NOTICE_PRESENTATION = "notice"
 USER_PRESENTATION = "user"
+# ``display_metadata`` key of a row another agent's message became mid-turn (``agent.peer_messages``):
+# ``{"id", "sender"}``. The turn goes on around it, so it is neither the turn's prompt nor its notice.
+AGENT_MESSAGE_KEY = "agent_message"
 
 # The producers of a delivered background result (a process exit, watch match or liveness tick, a
 # subagent result, a hook wake, a Kanban wake, a cron run, the session heartbeat), by the first element
@@ -46,6 +49,12 @@ def identity_producer(identity: object) -> str | None:
 def notice_presentation(metadata: dict | None = None) -> dict:
     """*metadata* declaring a producer-delivered notice."""
     return {**(metadata or {}), PRESENTATION_KEY: NOTICE_PRESENTATION}
+
+
+def is_agent_message(message: object) -> bool:
+    """Whether a stored row is another agent's mid-turn message."""
+    metadata = message.get("display_metadata") if isinstance(message, dict) else None
+    return isinstance(metadata, dict) and AGENT_MESSAGE_KEY in metadata
 
 
 def declare_user_presentation(display_kind: object, metadata: object) -> object:

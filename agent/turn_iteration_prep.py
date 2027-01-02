@@ -23,6 +23,7 @@ from agent.interrupt_control import (
     interrupted_during_api_call_reason,
 )
 from agent.iteration_budget import take_back_iteration
+from agent.peer_messages import append_pending as append_pending_peer_messages
 from agent.route_verdicts import route_visit
 from agent.compaction.turn.preflight_flow import _reanchor
 from agent.turn_truncation import boosted_output_cap
@@ -334,6 +335,7 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     from session_rules.recovery import trailing_tool_run_has_receipt
     if not trailing_tool_run_has_receipt(messages):
         return False
+    append_pending_peer_messages(agent, messages)
     steer_text = agent._drain_pending_steer()
     if not steer_text:
         return False

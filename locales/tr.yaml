@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "model değişti"
     event_delegation_completed: "arka plan delegasyonu tamamlandı"
     event_process_finished: "arka plan süreci bitti"
+    event_agent_message: "{sender} gönderdi"
     event_resumed_interrupted: "kesilen tur sürdürüldü"
     session_id_hint: "Önceki bir CLI çalıştırmasından bir oturum kimliği kullanın (hermes sessions list)."
     session_not_found: "Oturum bulunamadı: {session_id}"

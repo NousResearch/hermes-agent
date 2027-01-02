@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "athraíodh an tsamhail"
     event_delegation_completed: "tarmligean cúlra críochnaithe"
     event_process_finished: "próiseas cúlra críochnaithe"
+    event_agent_message: "Teachtaireacht ó {sender}"
     event_resumed_interrupted: "seal briste atosaithe"
     session_id_hint: "Úsáid ID seisiúin ó rith CLI roimhe seo (hermes sessions list)."
     session_not_found: "Seisiún gan a aimsiú: {session_id}"

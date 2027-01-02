@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "تغيّر النموذج"
     event_delegation_completed: "اكتمل التفويض في الخلفية"
     event_process_finished: "انتهت العملية في الخلفية"
+    event_agent_message: "رسالة من {sender}"
     event_resumed_interrupted: "استُؤنف الدور المقطوع"
     session_id_hint: "استخدم معرّف جلسة من تشغيل سابق لواجهة سطر الأوامر (hermes sessions list)."
     session_not_found: "الجلسة غير موجودة: {session_id}"

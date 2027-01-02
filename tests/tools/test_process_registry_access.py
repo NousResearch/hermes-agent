@@ -490,6 +490,13 @@ def _reread(monkeypatch, session_id):
         return _call(monkeypatch, "poll", "main", "main", session_id=session_id)["status"], listed
 
 
+def _reader_done(sess):
+    """The reader saves the result and rewrites the profile's checkpoint after the exit shows, and after a kill
+    has set ``_completion_event`` too: only its end means no more writes to the home."""
+    sess._reader_thread.join(30)
+    assert not sess._reader_thread.is_alive()
+
+
 @pytest.mark.parametrize("ended_by", ["shutdown_sweep", "routed_subagent"])
 def test_saved_result_stays_with_the_profile_that_started_the_process(reg, monkeypatch, two_profiles, ended_by):
     """The result is saved by whoever ends the process: a sweep over all profiles, or the reader of a job
@@ -506,9 +513,11 @@ def test_saved_result_stays_with_the_profile_that_started_the_process(reg, monke
             with delegated_profile_scope(bob):
                 sess = reg.spawn_local("true", task_id="main", session_key="main")
                 reg.wait(sess.id, timeout=30)
+                _reader_done(sess)
                 assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])  # the subagent itself
     with two_profiles("bob"):
         reg.kill_all(source="gateway_shutdown")
+        _reader_done(sess)
         assert _reread(monkeypatch, sess.id) == ("not_found", [])
     with two_profiles("alice") as alice:
         assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])
@@ -544,6 +553,7 @@ def test_saving_a_result_from_another_profile_prunes_where_it_wrote(reg, monkeyp
         jobs = [reg.spawn_local("true", task_id="main", session_key="main") for _ in range(2)]
         for sess in jobs:
             reg.wait(sess.id, timeout=30)
+            _reader_done(sess)
     assert len(list(alice.glob("logs/process-results/*"))) == 2
     monkeypatch.setattr(results, "MAX_RETAINED_RESULTS", 1)
     with two_profiles("bob"):

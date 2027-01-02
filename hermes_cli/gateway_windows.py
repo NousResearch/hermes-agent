@@ -46,10 +46,12 @@ logger = logging.getLogger(__name__)
 # Short timeouts: schtasks occasionally wedges and we don't want to hang forever.
 _SCHTASKS_TIMEOUT_S = 15
 # Patterns in schtasks stderr that mean "fall back to the Startup folder".
-# schtasks' localized "access is denied" (en/es/cs/zh-Hans/zh-Hant/ja/ko): one vocabulary for both
-# the elevated-install offer and the Startup-folder fallback.
+# schtasks' localized "access is denied" (en/de/fr/it/pt/nl/pl/ru/tr/es/cs/zh-Hans/zh-Hant/ja/ko):
+# one vocabulary for both the elevated-install offer and the Startup-folder fallback.
 _ACCESS_DENIED_WORDS = (
-    r"access is denied|acceso denegado|přístup byl odepřen|拒绝访问|拒絕存取|アクセスが拒否されました|"
+    r"access is denied|zugriff verweigert|accès refusé|accesso negato|acesso negado|"
+    r"toegang geweigerd|odmowa dostępu|отказано в доступе|erişim engellendi|"
+    r"acceso denegado|přístup byl odepřen|拒绝访问|拒絕存取|アクセスが拒否されました|"
     r"액세스가 거부되었습니다"
 )
 _FALLBACK_PATTERNS = re.compile(
@@ -1562,6 +1564,21 @@ def scheduled_task_drift(task_name: str) -> list[str]:
     return compare_scheduled_task_drift(registered, template)
 
 
+def is_scheduled_task_disabled(task_name: str, *, registered_xml: str | None = None) -> bool:
+    """True when the registered task's XML explicitly disables it (``Task/Settings/Enabled`` != ``true``).
+
+    Matches ``verify_windows_task`` (which raises ``service_disabled`` on ``false`` or empty ``<Enabled/>``)
+    while remaining locale-independent and failing open when the XML cannot be queried or parsed.
+    """
+    xml = registered_xml if registered_xml is not None else _query_scheduled_task_xml(task_name)
+    if not xml:
+        return False
+    leaves = _task_xml_leaf_values(xml)
+    if leaves is None or "Task/Settings/Enabled" not in leaves:
+        return False
+    return leaves["Task/Settings/Enabled"].strip().lower() != "true"
+
+
 def _print_scheduled_task_drift(task_name: str) -> None:
     """Warn when the registered task predates the current template (status is read-only; the
     repair runs from ``start()`` / ``hermes update`` via ``reconcile_scheduled_task``)."""
@@ -1750,7 +1767,8 @@ def status(deep: bool = False) -> None:
     startup_installed = is_startup_entry_installed()
     pids = _gateway_pids()
     problem = autostart_problem() if task_installed or startup_installed else None
-    mark = "⚠" if problem else "✓"
+    task_disabled = is_scheduled_task_disabled(task_name) if task_installed else False
+    mark = "⚠" if (problem or task_disabled) else "✓"
 
     if task_installed:
         print(f"{mark} Scheduled Task registered: {task_name}")
@@ -1758,6 +1776,10 @@ def status(deep: bool = False) -> None:
         for key in ("status", "last run time", "last run result"):
             if key in info:
                 print(f"  {key.title()}: {info[key]}")
+        if task_disabled:
+            print(f'⚠ Scheduled Task "{task_name}" is disabled — Hermes Desktop cannot auto-start the gateway.')
+            print(f'  Re-enable in Task Scheduler or an elevated prompt: schtasks /Change /TN "{task_name}" /ENABLE')
+            print("  Or re-register: hermes gateway install")
         _print_scheduled_task_drift(task_name)
     elif startup_installed:
         entry = get_startup_entry_path()

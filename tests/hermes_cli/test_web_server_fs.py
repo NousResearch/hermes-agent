@@ -538,7 +538,7 @@ def test_fs_media_shell_paths_deliver_files_and_preserve_access_checks(client, t
         native = path.as_posix()
         return f"{prefix}{native[0].lower()}{native[2:]}"
 
-    for path in (shell_path(target), str(target), target.as_uri()):
+    for path in (shell_path(target), str(target), target.as_uri(), f"/{target.as_posix()}"):
         response = client.get(endpoint, params={"path": path})
         assert response.status_code == 200, response.text
         data = (base64.b64decode(response.json()["dataUrl"].split(",", 1)[1])
@@ -564,7 +564,9 @@ def test_fs_media_shell_paths_deliver_files_and_preserve_access_checks(client, t
 def test_fs_media_posix_paths_are_not_interpreted_as_windows_drives():
     from hermes_cli.web_server_files import _fs_path
 
-    for path in ("/c/Users/example/checklist.txt", "/cygdrive/c/checklist.txt", "/mnt/c/checklist.txt"):
+    for path in (
+        "/c/Users/example/checklist.txt", "/cygdrive/c/checklist.txt", "/mnt/c/checklist.txt", "/C:/checklist.txt",
+    ):
         assert _fs_path(path) == Path(path).resolve()
 
 

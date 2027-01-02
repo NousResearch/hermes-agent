@@ -667,7 +667,10 @@ export function mediaImagePathFromMarkdownHref(href?: string): string | null {
 // decode, or encodes a separator, keeps its text undecoded.
 export function filePathFromMediaPath(path: string): string {
   if (!/^file:/i.test(path)) {
-    return path
+    // Older clients may have already extracted pathname from the file URL.
+    const drive = /^\/([a-z]:)(\/.*)?$/i.exec(path)
+
+    return drive ? `${drive[1]}${drive[2] || '/'}` : path
   }
 
   return fileUrlToNativePath(path) ?? path.replace(/^file:\/\//i, '')

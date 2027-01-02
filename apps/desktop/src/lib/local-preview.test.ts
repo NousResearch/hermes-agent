@@ -426,6 +426,13 @@ describe('remote HTML previews', () => {
     expect(localPreviewTarget('//srv/share/report #1?.html')?.url).toBe('file:////srv/share/report%20%231%3F.html')
   })
 
+  it('decodes a compact Windows drive file URL without joining it onto cwd', () => {
+    expect(localPreviewTarget('file:C:/work%20tree/image.png', '/repo')).toMatchObject({
+      path: 'C:\\work tree\\image.png',
+      previewKind: 'image'
+    })
+  })
+
   it('opens ordinary targets without staging them', async () => {
     const openPreviewInBrowser = vi.fn(async () => undefined)
     const saveImageBuffer = vi.fn()

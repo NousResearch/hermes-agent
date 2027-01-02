@@ -92,7 +92,9 @@ def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = T
             # MEDIA links can reuse Git Bash paths; native Path would read /c/ as C:\c\.
             from terminal_backends.local import _msys_to_windows_path
 
-            raw = _msys_to_windows_path(raw)
+            # Some clients send only the URL pathname (e.g. /C:/Users/…).
+            drive = re.fullmatch(r"/([A-Za-z]:)(/.*)?", raw)
+            raw = f"{drive[1]}{drive[2] or '/'}" if drive else _msys_to_windows_path(raw)
         candidate = _resolve_fs_candidate(raw, cwd=cwd)
         # A remote client hop may percent-encode a path on top of HTTP's own
         # decoding, so a non-ASCII name can arrive as a literal "%E5%8D%8A..."

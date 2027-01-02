@@ -233,6 +233,20 @@ describe('resolveMediaDisplaySrc', () => {
     })
   })
 
+  it.each([
+    ['file:///C:/Users/me/a%20b.png', 'C:\\Users\\me\\a b.png'],
+    ['/C:/Users/me/a b.png', 'C:/Users/me/a b.png']
+  ])('sends %s to the remote fs bridge as %s', async (input, path) => {
+    vi.stubGlobal('window', { hermesDesktop: { api } })
+    $connection.set({ mode: 'remote', profile: 'remote-work' } as never)
+
+    await expect(resolveMediaDisplaySrc(input)).resolves.toBe('data:image/png;base64,ZHVtbXk=')
+    expect(api).toHaveBeenCalledWith({
+      path: `/api/fs/read-data-url?path=${encodeURIComponent(path)}`,
+      profile: 'remote-work'
+    })
+  })
+
   it('reads local desktop file paths from the local desktop shell', async () => {
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,bG9jYWw=')
 

@@ -47,7 +47,7 @@ def test_finite_chat_joins_parallel_children_before_final_response(tmp_path, mod
                     return
                 users = [str(m.get("content", "")) for m in messages if m["role"] == "user"]
                 worker = next((w for w in workers if w in users[-1]), None)
-                results = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+                results = [json.loads(m["content"].partition("\n")[2]) for m in messages if m["role"] == "tool"]
                 message: dict[str, Any]
                 if worker:
                     with lock:

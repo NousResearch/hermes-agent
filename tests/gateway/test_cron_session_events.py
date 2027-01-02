@@ -155,8 +155,8 @@ def test_watching_a_run_never_changes_what_it_sends(provider, tmp_path, monkeypa
             assert result['final_response'] == 'Report.', result
             stream = live.event_stream
             events = stream.since(stream.epoch, 0)['events'] if stream.sequence else []
-            # The stand-in numbers its tool calls across runs; everything else has to match.
-            sent = [re.sub(r'"(id|tool_call_id)": "[^"]*"', r'"\1": ""', json.dumps(record['body'], sort_keys=True))
+            # The stand-in numbers its tool calls across runs and each run times its own; everything else has to match.
+            sent = [re.sub(r'"(id|tool_call_id)": "[^"]*"|Wall time: [\d.]+', r'"\1": ""', json.dumps(record['body'], sort_keys=True))
                     for record in model.requests[before:]]
             return sorted(sent), events
 

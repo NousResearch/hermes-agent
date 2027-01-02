@@ -114,7 +114,7 @@ def _scenario(root, victim) -> object:
         tui.key("Enter")
         tui.wait_replies(1)
         results = _tool_results(llm)
-        answer = json.loads(results[0])["responses"][0]["user_response"] if results else None
+        answer = json.loads(results[0].partition("\n")[2])["responses"][0]["user_response"] if results else None
         cells.add("clarify_answer_reaches_tool", "" if answer == "blue" else f"tool result {results[:1]}")
         tui.wait_quiet(1.0)
         n = tui.text().count(f'Clarify("{QUESTION}")')

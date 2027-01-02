@@ -44,7 +44,10 @@ PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     {"timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id",
      MERGED_TURN_PREFIX, MERGED_TURN_SPANS, TURN_TOKEN, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
      # The alternation repair's row counts: an in-place compaction reads them off the live dict.
-     MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS}
+     MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS,
+     # A tool row's measured time: the request builder and the estimator render it as the ``Wall time``
+     # header (agent/tool_result_wall_time.py); the number itself never ships.
+     "duration_ms"}
 ) | REPAIR_BOOKKEEPING_FIELDS
 
 

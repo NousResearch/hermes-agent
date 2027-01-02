@@ -83,7 +83,7 @@ def _prompt_effect_receipts(kind, target, model, receipts):
         receipts['owned_effect_after_native_consent'] = not target.exists()
         assert not target.exists()
     if kind == 'clarify':
-        tool_replies = [json.loads(message['content']) for messages in model.requests
+        tool_replies = [json.loads(message['content'].split('\n', 1)[-1]) for messages in model.requests
                         for message in messages if message['role'] == 'tool']
         receipts['native_answer_on_model_wire'] = any(
             response.get('user_response') == 'green'

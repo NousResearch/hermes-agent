@@ -97,7 +97,7 @@ def _pwd_after_restart(tmp_path, *, remove_sub_before_restart=False, new_before_
             p.read_text(encoding='utf-8')[-4000:] for p in (home / 'logs').glob('*.log'))
 
     def pwd(index):
-        return json.loads(model.tool_outputs[index])['output'].strip()
+        return json.loads(model.tool_outputs[index].partition('\n')[2])['output'].strip()
 
     try:
         with daemon(root, home, env, barrier=False) as (proc, _desc):

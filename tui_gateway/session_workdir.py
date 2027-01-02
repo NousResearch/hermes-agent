@@ -697,7 +697,7 @@ _WORKDIR_SEED_FIELDS = (
 
 # Message-dict keys a transcript write reads under the record field of the same name.
 _WORKDIR_MESSAGE_FIELDS = (
-    "content", "timestamp", "tool_name", "tool_call_id", "display_kind", "api_content", "effect_disposition",
+    "content", "timestamp", "tool_name", "tool_call_id", "display_kind", "api_content", "effect_disposition", "duration_ms",
     "finish_reason", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
     "codex_message_items", "token_count", "message_uid", "display_metadata")
 

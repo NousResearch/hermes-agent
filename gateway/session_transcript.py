@@ -77,6 +77,7 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
         "tool_name": message.get("tool_name"),
         "tool_calls": message.get("tool_calls"),
         "tool_call_id": message.get("tool_call_id"),
+        "duration_ms": message.get("duration_ms"),  # renders into the sent bytes, like ``api_content`` below
         **{k: message.get(k) if is_assistant else None for k in _ASSISTANT_ONLY_KEYS},
         "platform_message_id": message.get("platform_message_id") or message.get("message_id"),
         "observed": bool(message.get("observed")),

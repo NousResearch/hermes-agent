@@ -19,6 +19,7 @@ from agent.error_surface import auth_kind
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
+from agent.tool_result_wall_time import WALL_TIME_KEY, prepend_wall_time
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
 from agent.process_bootstrap import _install_safe_stdio
@@ -1339,6 +1340,8 @@ def _apply_context_engine_selection(
         # carry persistence-only fields; the request copy was stripped BEFORE this hook, so strip the
         # selection too or those fields reach the provider. Dicts without them pass through as-is.
         stripped = [without_persistence_fields(m) for m in selected]
+        for row, source in zip(stripped, selected):  # a stored tool row still owes its ``Wall time`` line
+            prepend_wall_time(row, source.get(WALL_TIME_KEY))
         return selected if all(a is b for a, b in zip(stripped, selected)) else stripped
     logger.warning(
         "Context engine select_context returned an invalid value "

@@ -82,6 +82,82 @@ class TestFetchOpenRouterModels:
         # Image-only model advertised supported_parameters WITHOUT tools → must be dropped.
         assert "google/gemini-3-pro-image-preview" not in ids
 
+    def test_appends_live_free_models_outside_curated_snapshot(self, monkeypatch):
+        class _Resp:
+            def __enter__(self): return self
+            def __exit__(self, exc_type, exc, tb): return False
+            def read(self):
+                return (b'{"data":['
+                        b'{"id":"curated/model","pricing":{"prompt":"0.1","completion":"0.1"},"supported_parameters":["tools"]},'
+                        b'{"id":"live/free","pricing":{"prompt":"0","completion":"0"},"supported_parameters":["tools"]}'
+                        b']}')
+
+        monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", [("curated/model", "")])
+        with (
+            patch("hermes_cli.models._read_openrouter_catalog_disk", return_value=None),
+            patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=[]),
+            patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
+        ):
+            models = fetch_openrouter_models(force_refresh=True)
+
+        assert models == [("curated/model", "recommended"), ("live/free", "free")]
+
+    def test_falls_back_when_all_curated_models_are_missing_but_live_free_models_exist(self, monkeypatch):
+        class _Resp:
+            def __enter__(self): return self
+            def __exit__(self, exc_type, exc, tb): return False
+            def read(self):
+                return (b'{"data":['
+                        b'{"id":"live/free","pricing":{"prompt":"0","completion":"0"},"supported_parameters":["tools"]}'
+                        b']}')
+
+        # Every curated id is retired on the live catalog: the previous disk snapshot is
+        # served as-is and must not be overwritten with a free-only list.
+        cached = [("cached/model", "cached")]
+        monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", [("retired/model", "")])
+        monkeypatch.setattr(_models_mod, "_read_openrouter_catalog_disk",
+                            lambda: _models_mod._OpenRouterSnapshot(list(cached), False, False))
+        with (
+            patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=[]),
+            patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
+            patch("hermes_cli.models._write_openrouter_catalog_disk") as write_disk,
+        ):
+            models = fetch_openrouter_models(force_refresh=True)
+
+        assert models == cached
+        write_disk.assert_not_called()
+
+    def test_live_only_append_admits_only_explicitly_free_tool_rows(self, monkeypatch):
+        class _Resp:
+            def __enter__(self): return self
+            def __exit__(self, exc_type, exc, tb): return False
+            def read(self):
+                return (b'{"data":['
+                        # curated, paid, tools -> kept, keeps its curated position
+                        b'{"id":"curated/model","pricing":{"prompt":"0.1","completion":"0.1"},"supported_parameters":["tools"]},'
+                        # live-only, explicit zeros, tools -> appended
+                        b'{"id":"live/free-ok","pricing":{"prompt":"0","completion":"0"},"supported_parameters":["tools"]},'
+                        # live-only negatives: no such benefit of the doubt for uncurated rows
+                        b'{"id":"live/empty-pricing","pricing":{},"supported_parameters":["tools"]},'
+                        b'{"id":"live/prompt-only","pricing":{"prompt":"0"},"supported_parameters":["tools"]},'
+                        b'{"id":"live/paid-completion","pricing":{"prompt":"0","completion":"0.1"},"supported_parameters":["tools"]},'
+                        b'{"id":"live/unparseable-price","pricing":{"prompt":"n/a","completion":"0"},"supported_parameters":["tools"]},'
+                        b'{"id":"live/no-tools-field","pricing":{"prompt":"0","completion":"0"}},'
+                        b'{"id":"live/tools-omitted","pricing":{"prompt":"0","completion":"0"},"supported_parameters":["temperature"]},'
+                        # curated free row: already in the list, must not be appended twice
+                        b'{"id":"dup/free","pricing":{"prompt":"0","completion":"0"},"supported_parameters":["tools"]}'
+                        b']}')
+
+        monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", [("curated/model", ""), ("dup/free", "free")])
+        with (
+            patch("hermes_cli.models._read_openrouter_catalog_disk", return_value=None),
+            patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=[]),
+            patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
+        ):
+            models = fetch_openrouter_models(force_refresh=True)
+
+        assert models == [("curated/model", "recommended"), ("dup/free", "free"), ("live/free-ok", "free")]
+
 
 class TestOpenRouterToolSupportHelper:
     """Unit tests for _openrouter_model_supports_tools (Kilo port #9068)."""
@@ -93,6 +169,45 @@ class TestOpenRouterToolSupportHelper:
         assert _openrouter_model_supports_tools(
             {"id": "x", "supported_parameters": []}
         ) is False
+
+
+class TestOpenRouterLiveFreeToolsHelper:
+    """Strict admission for live-only rows (ids the curated list does not name)."""
+
+    @staticmethod
+    def _free(**overrides):
+        item = {"id": "live/free", "pricing": {"prompt": "0", "completion": "0"},
+                "supported_parameters": ["tools"]}
+        item.update(overrides)
+        return item
+
+    def test_explicit_zero_prices_and_advertised_tools_is_admitted(self):
+        from hermes_cli.models import _openrouter_live_free_tools
+        assert _openrouter_live_free_tools(self._free()) is True
+
+    @pytest.mark.parametrize("item", [
+        {"id": "live/x", "supported_parameters": ["tools"]},  # no pricing at all
+        {"id": "live/x", "pricing": {}, "supported_parameters": ["tools"]},
+        {"id": "live/x", "pricing": {"prompt": "0"}, "supported_parameters": ["tools"]},
+        {"id": "live/x", "pricing": {"completion": "0"}, "supported_parameters": ["tools"]},
+        {"id": "live/x", "pricing": {"prompt": "0", "completion": "0.000001"}, "supported_parameters": ["tools"]},
+        {"id": "live/x", "pricing": {"prompt": "0", "completion": "n/a"}, "supported_parameters": ["tools"]},
+        {"id": "live/x", "pricing": {"prompt": "0", "completion": "0"}},  # tools not declared
+        {"id": "live/x", "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["temperature"]},
+        {"id": "live/x", "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": "tools"},
+        {"id": "live/x", "pricing": "0/0", "supported_parameters": ["tools"]},
+        "not a row",
+    ])
+    def test_missing_or_nonzero_evidence_is_rejected(self, item):
+        from hermes_cli.models import _openrouter_live_free_tools
+        assert _openrouter_live_free_tools(item) is False
+
+    def test_curated_row_helper_stays_permissive_and_reexported(self):
+        # Curated ids keep the lenient defaults; models_pricing looks the helper up on the facade.
+        from hermes_cli import models_openrouter_live
+        assert _models_mod._openrouter_model_supports_tools is models_openrouter_live._openrouter_model_supports_tools
+        assert _models_mod._openrouter_model_supports_tools({"id": "x"}) is True
+        assert _models_mod._openrouter_model_is_free({}) is True
 
 
 class TestDetectProviderForModel:

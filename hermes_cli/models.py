@@ -52,6 +52,7 @@ from hermes_cli.models_catalog_static import (
     _SILENT_DEFAULT_PROVIDERS,
     _xai_finalize_catalog,
     static_catalog_providers)
+from hermes_cli.models_openrouter_live import _openrouter_live_free_tools, _openrouter_model_supports_tools
 from hermes_cli.models_reasoning_caps import (
     _OPENROUTER_CATALOG_URL,
     _seed_reasoning_caps)
@@ -592,17 +593,6 @@ def _openrouter_model_is_free(pricing: Any) -> bool:
     return _zero_priced(pricing, ("prompt", "completion"), "0")
 
 
-def _openrouter_model_supports_tools(item: Any) -> bool:
-    """True when ``supported_parameters`` advertises ``tools`` (hermes-agent is tool-calling-first).
-    Permissive when the field is absent/malformed: some OpenRouter-compatible gateways (Nous Portal,
-    private mirrors) don't populate it, and the picker must not silently empty for them.
-
-    Ported from Kilo-Org/kilocode#9068.
-    """
-    params = item.get("supported_parameters") if isinstance(item, dict) else None
-    return "tools" in params if isinstance(params, list) else True
-
-
 # Catalog cache slots are owned by models_reasoning_caps; tests reset them on this facade.
 # ``*_cache``: model id → parsed caps for the process lifetime; ``*_failed_at``: monotonic time
 # of the last failed fetch (60s re-fetch suppression); the flags are once-per-process guards.
@@ -696,6 +686,16 @@ def fetch_openrouter_models(
 
     if not curated:
         return previous or fallback
+
+    # Free models must not be hidden by the curated snapshot: curated order first, then live-only rows
+    # under strict admission (explicit zero prices, advertised tools; these rows were never curated).
+    seen = {model_id for model_id, _ in curated}
+    curated.extend(
+        (model_id, "free")
+        for model_id, item in live_by_id.items()
+        if model_id not in seen and _openrouter_live_free_tools(item)
+    )
+
     if not curated[0][1]:
         curated[0] = (curated[0][0], "recommended")
     _write_openrouter_catalog_disk(curated, manifest_at)

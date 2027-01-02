@@ -89,6 +89,10 @@ model_catalog:
 
 覆盖清单只需填充其关心的 provider 块，其他 provider 继续从主 URL 解析。
 
+### OpenRouter 实时免费模型
+
+清单按精选顺序列出 OpenRouter 模型 id；选择器随后会对照 OpenRouter 实时的 `/v1/models` 目录过滤该列表（工具支持、免费定价）。不在精选列表中的实时模型，若明确免费（`prompt` 与 `completion` 价格均存在且为零）并在 `supported_parameters` 中声明了 `tools`，会以 `free` 徽标追加在精选列表之后。缺少价格字段或未声明 `tools` 的条目不会被追加：这些默认值只对有人精选过的 id 生效。该行为同样适用于自定义的 OpenRouter 精选 URL：自定义列表保持其顺序，实时免费模型排在其后。若精选 id 全部未通过实时过滤，则原样返回上次保存的列表。
+
 ## 更新清单
 
 维护者操作：

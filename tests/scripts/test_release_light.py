@@ -352,6 +352,24 @@ def test_a_stable_light_without_its_linux_smoke_still_ships_on_macos_and_windows
     assert not light.gates("linux", "stable") and light.gates("windows", "stable") and light.gates("macos", "stable")
 
 
+@pytest.mark.parametrize("linux_passed", [True, False])
+def test_light_offers_only_agents_whose_full_desktop_passed(tmp_path, r2_server, https_origin, monkeypatch, linux_passed):
+    offered = []
+    monkeypatch.setattr(light.local_agent, "publish", lambda *claim: offered.append(set(claim[3])) or [])
+    https_origin.store = r2_server.store  # the public bucket URL
+    _stage_stable(tmp_path, "v1.1.2")
+    if linux_passed:
+        receipt = r2_server.store[linux.evidence_key("rc.1-v1.1.2", light=True)]
+        r2_server.store[linux.evidence_key("rc.1-v1.1.2")] = receipt  # the same receipt for full Desktop's AppImages
+    light.publish_stable(_stable_record("v1.1.2"), https_origin.base)
+    gated = {"darwin-arm64", "win32-x64", "win32-arm64"}
+    assert offered == [gated | ({"linux-x64", "linux-arm64"} if linux_passed else set())]
+    # A canary whose Linux build is red still offers the others.
+    _serve_canary_page(r2_server)
+    light.main(["--tag", TAG, "--commit", COMMIT, "--public-base", BASE, "publish", "--ready"])
+    assert offered[1:] == [gated]
+
+
 def test_a_canary_page_for_another_build_is_left_alone(tmp_path, r2_server):
     _stage_all(tmp_path)
     _serve_canary_page(r2_server, OLDER)

@@ -913,7 +913,8 @@ def main(argv: list[str] | None = None) -> int:
         tag = os.environ.get("RELEASE_TAG", "").strip()
         if result["published"] and is_canary_tag(tag):
             result["agents"] = local_agent.publish(
-                tag, os.environ.get("RELEASE_ARCHIVE_TAG", "").strip() or tag, os.environ["RELEASE_COMMIT"].strip())
+                tag, os.environ.get("RELEASE_ARCHIVE_TAG", "").strip() or tag, os.environ["RELEASE_COMMIT"].strip(),
+                local_agent.LINUX_TARGETS)
         print(json.dumps(result, sort_keys=True))
         return 0
     if args.command == "record-evidence":

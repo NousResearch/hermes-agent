@@ -291,6 +291,16 @@ def gates(platform: str, channel: str) -> bool:
     return channel == "canary" or platform != "linux"
 
 
+def _stable_agents(claim: Claim) -> tuple[str, ...]:
+    """The agents whose full Desktop passed its smoke: a red Linux one never holds the release back."""
+    try:
+        linux_passed = linux.read_evidence(claim.tag, claim.commit, archive=claim.archive) is not None
+    except (OSError, ValueError, r2.R2RequestError) as error:
+        print(f"::warning::no Linux agent for {claim.tag}: {error}", file=sys.stderr)
+        linux_passed = False
+    return local_agent.TARGETS if linux_passed else local_agent.GATED_TARGETS
+
+
 def publish_stable(record: Mapping, public_base: str) -> dict:
     """Publish a stable release's Light and the agents it downloads, once the release is public.
 
@@ -300,7 +310,7 @@ def publish_stable(record: Mapping, public_base: str) -> dict:
         return {"published": [], "failed": [], "held": sorted(PUBLISHERS), "page": None, "agents": []}
     claim = Claim(tag=record["tag"], archive=record["claim_tag"], commit=record["commit"],
                   public_base=public_base.rstrip("/"), epoch=record["claim_epoch"])
-    agents = local_agent.publish(claim.tag, claim.archive, claim.commit)
+    agents = local_agent.publish(claim.tag, claim.archive, claim.commit, _stable_agents(claim))
     return {**publish(claim, dict.fromkeys(PUBLISHERS, True)), "agents": agents}
 
 
@@ -333,7 +343,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not is_canary_tag(claim.tag):
         parser.error("only a canary publishes here; the sequencer publishes stable Light once its release is public")
-    result = publish(claim, dict.fromkeys(args.ready, True))
+    # publish-canary ran first, so full Desktop passed on these. Linux agents follow its own feeds (linux.py).
+    agents = local_agent.publish(claim.tag, claim.archive, claim.commit, local_agent.GATED_TARGETS)
+    result = {**publish(claim, dict.fromkeys(args.ready, True)), "agents": agents}
     print(json.dumps(result, sort_keys=True))
     return 1 if result["failed"] else 0
 

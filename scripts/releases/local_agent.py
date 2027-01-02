@@ -8,7 +8,7 @@ agent from a build whose smoke failed.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import hashlib
 import http.client
@@ -27,7 +27,10 @@ from hermes_cli.update_channel import artifact_version, is_commit_tag, release_v
 from scripts.releases import handoff, r2
 from scripts.releases.versioning import parse_attempt_ref
 
-TARGETS = ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64")
+LINUX_TARGETS = ("linux-x64", "linux-arm64")
+# Their full Desktop gates the release, so a published release's are good; Linux has its own smoke evidence.
+GATED_TARGETS = ("darwin-arm64", "win32-x64", "win32-arm64")
+TARGETS = (*LINUX_TARGETS, *GATED_TARGETS)
 PAYLOAD = "agent-payload"
 # Level 9 packs a 2.3 GB payload to about 0.64 GB in well under a minute on a build runner.
 _ZSTD_LEVEL = 9
@@ -226,14 +229,15 @@ def _staged_manifest(tag: str, archive: str, commit: str, target: str) -> str | 
     return body
 
 
-def publish(tag: str, archive: str, commit: str) -> list[str]:
-    """Offer each staged agent to Light. Call only after this release was admitted; calling again is safe.
+def publish(tag: str, archive: str, commit: str, targets: Iterable[str] = TARGETS) -> list[str]:
+    """Offer each staged agent of *targets* to Light. Call only after full Desktop for them was admitted; calling
+    again is safe.
 
     *archive* is where the builds staged their files: the canary tag, or a stable release's attempt ref.
     A failure here costs Light this release's agent and never the feeds already published.
     """
     published = []
-    for target in TARGETS:
+    for target in targets:
         try:
             body = _staged_manifest(tag, _release_dir(tag, archive), commit, target)
             if body is None:

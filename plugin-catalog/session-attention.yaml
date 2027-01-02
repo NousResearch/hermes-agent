@@ -1,14 +1,14 @@
 name: session-attention
 repo: https://github.com/rafalborecki/hermes-session-attention
-sha: 149a3affe445679d153924ea4ccd795bed848d00
+sha: 4cb641cd67a86b3e7e881c7855decf20e3a44d51
 subdir: ''
-description: Native attention views, concise summaries and compact controls by itDesk
-  - AI dla biznesu (wdrazamyai.com).
+description: Native attention views with subagent/background Running, summaries and
+  compact controls by itDesk - AI dla biznesu (wdrazamyai.com).
 maintainer: rafalborecki
 tier: community
 category: desktop
 title: Session Attention
-version: 0.3.1
+version: 0.3.2
 requires_hermes: '>=1.1.3'
 readme: true
 platforms:
@@ -16,7 +16,7 @@ platforms:
 onboarding: false
 default: false
 screenshots:
-- https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/149a3affe445679d153924ea4ccd795bed848d00/docs/preview.png
+- https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/4cb641cd67a86b3e7e881c7855decf20e3a44d51/docs/preview.png
 known_issues:
 - Linux/WSL backend and Windows Desktop UI tested; native Windows Python backend and
   macOS not claimed.
@@ -27,8 +27,10 @@ known_issues:
   charges may apply.
 - Generic releases contain no write enrollment; explicitly approve full owner routes
   locally.
-- '0.3.1 native-click recheck stopped before interaction: existing Desktop window
-  unavailable; icon controls covered by React/browser tests.'
+- Native-click recheck was unavailable before interaction; current controls covered
+  by React/browser tests.
+- Running work roster needs the public subagent.roster RPC; unavailable/unsupported
+  reads qualify counts and retain stale evidence.
 capabilities:
   provides_tools: []
   provides_hooks:

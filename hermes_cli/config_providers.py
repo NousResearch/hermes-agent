@@ -634,6 +634,47 @@ def get_custom_provider_model_capability(
     return None
 
 
+def get_custom_provider_thinking_field(
+    model: str,
+    base_url: str,
+    custom_providers: Optional[list[dict[str, Any]]] = None,
+    config: Optional[dict[str, Any]] = None) -> Optional[dict[str, str]]:
+    """Per-model ``thinking_field`` / ``thinking_subkey`` override from a route-matching entry.
+
+    Some models behind custom endpoints expect a different field name to disable thinking
+    (e.g. ``chat_template_kwargs.enable_thinking`` instead of Ollama's ``think``).
+    Returns ``{"field": ...}`` (plus ``"subkey"`` when configured), or ``None`` when no valid
+    override exists on the normalized route + exact model id.
+    """
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    if not model or not base_url:
+        return None
+    if custom_providers is None:
+        try:
+            custom_providers = get_compatible_custom_providers(
+                load_config_readonly() if config is None else config
+            )
+        except Exception:
+            logger.debug("custom provider thinking field lookup failed", exc_info=True)
+            if config is None:
+                return None
+            raw = config.get("custom_providers")
+            custom_providers = raw if isinstance(raw, list) else []
+    if not isinstance(custom_providers, list):
+        return None
+
+    for model_cfg in _route_model_cfgs(model, base_url, custom_providers, config):
+        thinking_field = model_cfg.get("thinking_field")
+        if not isinstance(thinking_field, str) or not thinking_field.strip():
+            continue
+        result: dict[str, str] = {"field": thinking_field.strip()}
+        thinking_subkey = model_cfg.get("thinking_subkey")
+        if isinstance(thinking_subkey, str) and thinking_subkey.strip():
+            result["subkey"] = thinking_subkey.strip()
+        return result
+    return None
+
+
 def is_provider_enabled(provider_cfg: Optional[dict[str, Any]]) -> bool:
     """Whether a ``providers.<name>`` block is enabled: default True; only an explicit
     ``enabled: false`` hides it from the picker, ``/models``, runtime resolver and doctor."""

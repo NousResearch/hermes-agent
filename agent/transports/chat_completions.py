@@ -14,6 +14,7 @@ from agent.reasoning_effort import (
     KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
     kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
+from agent.auxiliary_profile_gates import merge_extra_body_mapping
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
 from session_rules.replay_blocks import without_closed_summary_reasoning
@@ -760,10 +761,10 @@ class ChatCompletionsTransport(ProviderTransport):
         )
         for part in (profile_body, extra_body_from_profile, params.get("extra_body_additions")):
             if part:
-                extra_body.update(part)
+                merge_extra_body_mapping(extra_body, part)
         for k, v in (params.get("request_overrides") or {}).items():
             if k == "extra_body" and isinstance(v, dict):
-                extra_body.update(v)
+                merge_extra_body_mapping(extra_body, v)
             else:
                 api_kwargs[k] = v
 

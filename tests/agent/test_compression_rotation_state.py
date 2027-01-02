@@ -2080,7 +2080,9 @@ class TestPreCompressionHook:
         agent = _build_agent_with_db(db, parent, platform="telegram")
 
         msgs = _msgs()
-        with patch("hermes_cli.plugins.invoke_hook") as mock_invoke:
+        with patch("hermes_cli.plugins.has_hook", return_value=True), patch(
+            "hermes_cli.plugins.invoke_hook"
+        ) as mock_invoke:
             agent._compress_context(msgs, "sys", approx_tokens=120_000)
 
         pre_calls = [
@@ -2125,10 +2127,30 @@ class TestPreCompressionHook:
                 kwargs["messages"].clear()
                 kwargs["messages"].append({"role": "user", "content": "corrupted"})
 
-        with patch("hermes_cli.plugins.invoke_hook", side_effect=mutating_hook):
+        with patch("hermes_cli.plugins.has_hook", return_value=True), patch(
+            "hermes_cli.plugins.invoke_hook", side_effect=mutating_hook
+        ):
             agent._compress_context(msgs, "sys", approx_tokens=120_000)
 
         agent.context_compressor.compress.assert_called_once()
         passed_msgs = agent.context_compressor.compress.call_args[0][0]
         assert len(passed_msgs) == orig_len
         assert [m.get("content") for m in passed_msgs] == [m["content"] for m in msgs]
+
+    def test_pre_compression_skips_invoke_when_no_listener(self, tmp_path: Path):
+        """Skip deepcopy and invoke_hook when no plugin registers pre_compression."""
+        db = SessionDB(db_path=tmp_path / "state.db")
+        parent = "PARENT_PRE_COMPRESS_NO_HOOK"
+        db.create_session(parent, source="telegram")
+        agent = _build_agent_with_db(db, parent, platform="telegram")
+
+        msgs = _msgs()
+        with patch("hermes_cli.plugins.has_hook", return_value=False), patch(
+            "hermes_cli.plugins.invoke_hook"
+        ) as mock_invoke:
+            agent._compress_context(msgs, "sys", approx_tokens=120_000)
+
+        assert not any(
+            c.args and c.args[0] == "pre_compression"
+            for c in mock_invoke.call_args_list
+        )

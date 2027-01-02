@@ -28,6 +28,7 @@ from hermes_constants import (
 from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
+from agent.cursor_rules import startup_sections
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
@@ -1947,11 +1948,10 @@ def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str
 
 
 def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated."""
-    cursorrules_content = "".join(
-        f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
-        for label, _path, content in _cursorrules_candidates(cwd_path) if content
-    )
+    """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated; scoped rules as an index (``cursor_rules``)."""
+    found = [(label, _scan_context_content(content, label))
+             for label, _path, content in _cursorrules_candidates(cwd_path) if content]
+    cursorrules_content = "".join(f"## {label}\n\n{text}\n\n" for label, text in startup_sections(found, cwd_path))
     if not cursorrules_content:
         return ""
     return _truncate_content(cursorrules_content, ".cursorrules", context_length=context_length,

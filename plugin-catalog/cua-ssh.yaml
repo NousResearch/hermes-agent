@@ -1,0 +1,40 @@
+name: cua-ssh
+repo: https://github.com/angel-arzion/hermes-computer-use-ssh
+sha: f99a66debdc9a9e03d25f9eb67ab155de77f4f77
+version: "0.1.4"
+title: cua-ssh (remote cua-driver over SSH)
+description: >-
+  computer_use backend provider that drives cua-driver on a remote machine over SSH: the built-in
+  computer_use tool (capture som/vision/ax, click, drag, scroll, type, key, set_value, list
+  apps/windows, focus_app) runs against the screen of another host (a Mac Mini, a workstation) while
+  Hermes keeps running on a headless gateway. No extra tools; Hermes' own tool schema, approvals and
+  capture handling stay. Disclosure — runs the system `ssh` client to the configured host (ssh_host
+  setting, default `mini`) and executes `<driver_path> call <tool> <json>` there for each call;
+  `start()` and `doctor()` also run `<driver_path> manifest` remotely; screenshots and accessibility
+  trees travel from the remote host to the gateway — screenshots land in Hermes' normal image cache,
+  accessibility rows become tool output kept in the conversation; mouse/keyboard input (including
+  typed text) travels to the remote host, and the JSON payload (including typed text) is visible in
+  the gateway's process list for the duration of the call — typed text can itself contain secrets; no
+  third-party services, no telemetry, no stored credentials; `ssh_options` is trusted administrator
+  configuration; one short-lived ssh child process per call, no daemon. Needs cua-driver on the
+  remote machine (tested 0.76.3 on macOS) with Accessibility + Screen Recording granted, and
+  `plugins.isolation: in_process` on Hermes. Gateway OS tested: Linux and macOS. Single actions only
+  for now: notebook program/run_steps are still gated to the built-in cua backend upstream (PR
+  NousResearch/hermes-agent#178468 proposes a capability flag).
+maintainer: angel-arzion
+tier: community
+category: tools
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/angel-arzion/hermes-computer-use-ssh#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "One ssh child process per action/capture (no daemon); each call adds an SSH round trip (~0.2-0.5 s on a LAN)."
+  - "Element indices are per capture and canonical; use the exact indices the capture returned and capture again after the screen changes. Foreground element input and element drags re-read the window, refuse changed elements, and a failed revalidation drops the capture (target and indices) until the next capture."
+  - "Remote machine must be awake and unlocked; lock screens show empty trees. cua-driver tested with 0.76.3 on macOS."
+  - "Set plugins.isolation: in_process; computer-use drivers always load in process."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

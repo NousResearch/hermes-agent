@@ -210,20 +210,20 @@ def is_seen(config: Mapping[str, Any], flag: str) -> bool:
 def mark_seen(config_path: Path, flag: str) -> bool:
     """Persist ``onboarding.seen.<flag> = True`` atomically; False on any error (best-effort)."""
     try:
-        from hermes_cli.config import atomic_config_write, read_user_config_raw
+        from hermes_cli.config import atomic_config_write, user_config_edit
     except Exception as e:  # pragma: no cover — dependency issue
         logger.debug("onboarding: failed to import config helpers: %s", e)
         return False
     try:
-        cfg: dict = read_user_config_raw(config_path)
-        if not isinstance(cfg.get("onboarding"), dict):
-            cfg["onboarding"] = {}
-        seen = cfg["onboarding"].get("seen")
-        if not isinstance(seen, dict):
-            seen = cfg["onboarding"]["seen"] = {}
-        if seen.get(flag) is not True:
-            seen[flag] = True
-            atomic_config_write(config_path, cfg)
+        with user_config_edit(config_path) as cfg:
+            if not isinstance(cfg.get("onboarding"), dict):
+                cfg["onboarding"] = {}
+            seen = cfg["onboarding"].get("seen")
+            if not isinstance(seen, dict):
+                seen = cfg["onboarding"]["seen"] = {}
+            if seen.get(flag) is not True:
+                seen[flag] = True
+                atomic_config_write(config_path, cfg)
         return True
     except Exception as e:
         logger.debug("onboarding: failed to mark flag %s: %s", flag, e)

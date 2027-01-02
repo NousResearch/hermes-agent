@@ -61,13 +61,16 @@ def _(rid, params: dict) -> dict:
     the setup-completed metric. Answers the stored ``{enabled, send, decided, reask}``."""
     enabled = params.get("enabled") is True
     send = enabled and params.get("send") is True
+    from hermes_cli.config import user_config_edit
     from hermes_cli.config_backend import ConfigWriteError, supports_file_tooling
     from hermes_cli.observability.shared_metrics_consent import OFFER_VERSION, set_answer
     try:
         if supports_file_tooling():
-            cfg = _load_cfg_raw()
-            set_answer(cfg, enabled, send)
-            _save_cfg(cfg)
+            # Another process may be saving a different key.
+            with user_config_edit(_active_config_path()):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                cfg = _load_cfg_raw()
+                set_answer(cfg, enabled, send)
+                _save_cfg(cfg)
         else:
             # Explicit keys: refused as a whole when locked, never saved-minus-the-locked-part
             # while the consent bookkeeping below records the proposed answer.

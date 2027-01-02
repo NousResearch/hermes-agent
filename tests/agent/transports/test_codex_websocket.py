@@ -25,6 +25,8 @@ USER = {"type": "message", "role": "user", "content": "read a.txt"}
 CALL = {"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{}"}
 RESULT = {"type": "function_call_output", "call_id": "call_1", "output": "END"}
 REASONING = {"type": "reasoning", "encrypted_content": "sealed", "summary": []}
+TRACE_1 = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+TRACE_2 = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b8-01"
 
 
 def message(text):
@@ -51,6 +53,7 @@ class CodexServer(socketserver.ThreadingTCPServer):
         super().__init__(("127.0.0.1", 0), None)
         self.replies = list(replies)  # one per WebSocket request; DROP / HANG as the last element
         self.connections, self.frames, self.posts = [], [], []  # handshake headers, (connection, frame), bodies
+        self.post_headers = []
         self.hung_up = threading.Event()
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -81,6 +84,7 @@ class CodexServer(socketserver.ThreadingTCPServer):
 
 class _Post(BaseHTTPRequestHandler):
     def do_POST(self):
+        self.server.post_headers.append(self.headers)
         self.server.posts.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
         body = "".join(f"data: {json.dumps(e)}\n\n" for e in answer("resp_http", message("over http"))).encode()
         self.send_response(200)
@@ -138,6 +142,17 @@ def test_only_a_provable_extension_is_sent_as_new_items(serve):
     assert len(server.connections) == 1 and not server.posts
 
 
+def test_a_new_traceparent_keeps_the_socket_but_a_new_account_does_not(serve):
+    server, _, ask = serve(answer("r1", CALL), answer("r2", CALL), answer("r3", message("done")))
+    ask(USER, extra_headers={"traceparent": TRACE_1, "chatgpt-account-id": "a"})
+    ask(USER, CALL, RESULT, extra_headers={"Traceparent": TRACE_2, "chatgpt-account-id": "a"})
+    ask(USER, CALL, RESULT, CALL, RESULT, extra_headers={"traceparent": TRACE_2, "chatgpt-account-id": "b"})
+    assert [number for number, _ in server.frames] == [1, 1, 2]
+    assert [headers["traceparent"] for headers in server.connections] == [TRACE_1, TRACE_2]
+    assert server.frames[1][1]["previous_response_id"] == "r1" and server.frames[1][1]["input"] == [RESULT]
+    assert "previous_response_id" not in server.frames[2][1] and len(server.frames[2][1]["input"]) == 5
+
+
 def test_a_changed_field_resends_everything_and_a_changed_credential_reconnects(serve):
     server, agent, ask = serve(answer("r1", CALL), answer("r2", CALL), answer("r3", message("ok")))
     ask(USER)
@@ -155,9 +170,10 @@ def test_a_drop_before_any_output_is_answered_over_http_once_and_the_second_ends
     # A refused field comes without ``code``/``param`` on the socket; error recovery needs HTTP's wording.
     vague = {"type": "error", "status": 400, "error": {"type": "invalid_request_error", "code": None, "message": "bad"}}
     server, _, ask = serve(answer("r1", CALL), [*created, DROP], [vague])
-    ask(USER)
+    ask(USER, extra_headers={"traceparent": TRACE_1})
     history = (USER, CALL, RESULT)
-    assert ask(*history).output[0].content[0].text == "over http"
+    assert ask(*history, extra_headers={"traceparent": TRACE_2}).output[0].content[0].text == "over http"
+    assert server.post_headers[0]["traceparent"] == TRACE_2
     assert [frame.get("previous_response_id") for _, frame in server.frames] == [None, "r1"]
     assert [post["input"] for post in server.posts] == [list(history)]  # whole request, not the new items
     ask(*history)

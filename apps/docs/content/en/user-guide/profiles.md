@@ -301,7 +301,7 @@ nano ~/.hermes/profiles/assistant/.env
 
 ### Safety: token locks
 
-If two agents accidentally use the same bot token, the second gateway will be blocked with a clear error naming the conflicting agent. Supported for Telegram, Discord, Slack, WhatsApp, and Signal.
+If two agents accidentally use the same bot token, the second gateway will be blocked with a clear error naming the conflicting agent. Supported for Telegram, Discord, Slack, WhatsApp, Signal, and Matrix.
 
 ### Persistent services
 

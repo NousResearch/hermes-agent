@@ -56,6 +56,17 @@ bedrock:
   region: us-east-2
 ```
 
+### AWS 配置文件
+
+要使用 `~/.aws/config` 中的命名配置文件（SSO、`aws login`、`credential_process` 或要代入的角色）为 Bedrock 调用签名，请设置 `bedrock.profile`：
+
+```yaml
+bedrock:
+  profile: my-sso-profile
+```
+
+之后，Hermes 创建的所有 Bedrock 客户端（Converse、Claude 和 Mantle）都会使用该配置文件。留空则使用默认的 AWS 凭证链（包括 `AWS_PROFILE`）。在多智能体网关中，如果某个智能体的 `.env` 没有设置完整的 AWS 凭证，它会读取自己的 `bedrock.profile`；该 `.env` 中的 `AWS_PROFILE`、密钥对或 `AWS_BEARER_TOKEN_BEDROCK` 仍然优先。
+
 ### 区域
 
 通过以下任意方式设置 AWS 区域（优先级从高到低）：
@@ -63,7 +74,8 @@ bedrock:
 1. `config.yaml` 中的 `bedrock.region`
 2. `AWS_REGION` 环境变量
 3. `AWS_DEFAULT_REGION` 环境变量
-4. 默认值：`us-east-1`
+4. 当前使用的 AWS 配置文件中的 `region`：`bedrock.profile`，否则为 `AWS_PROFILE` 或 `default`
+5. 默认值：`us-east-1`
 
 ### Guardrails
 

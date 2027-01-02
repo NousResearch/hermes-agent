@@ -20,6 +20,7 @@ from typing import Any
 
 from agent.subagents.redaction import redact_child_text
 from agent.verification_evidence import _split_shell_segments, _strip_command_prefix
+from tools.terminal_tool_background import effective_background
 
 _EDIT_TOOLS = {"patch", "write_file"}
 _OPAQUE_TOOLS = {"execute_code", "delegate_task"}  # can write files through calls this transcript never shows
@@ -243,7 +244,7 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
             changed, paths = _edited(record)
             last_edit = record["at"] if changed else last_edit
             files += [path for path in paths if path not in files]
-        elif name == "terminal" and result is not _UNANSWERED and not args.get("background"):
+        elif name == "terminal" and result is not _UNANSWERED and not effective_background(args):
             raw = str(args.get("command") or "")
             if row := _run(raw, args, result):
                 key = f"{args.get('workdir') or ''}\0{' '.join(raw.split())}"

@@ -20,6 +20,7 @@ from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
+from tools.terminal_tool_background import effective_background
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names, is_agent_device
 from tools.user_device.binding import (
@@ -52,7 +53,7 @@ def _clip(text: str, limit: int) -> str:
 def _terminal_call(args: dict) -> tuple[str, str]:
     command = str(args.get("command") or "")
     where = f" in {args['workdir']}" if args.get("workdir") else ""
-    verb = "Start a background command" if args.get("background") else "Run a command"
+    verb = "Start a background command" if effective_background(args) else "Run a command"
     first = command.strip().splitlines()[0] if command.strip() else ""
     return f"{verb}{where}: {first}", command
 

@@ -74,7 +74,7 @@ class _TerminalSlot:
                 try:
                     # Key on what will actually run: a foreground `cmd &` executes as `cmd`.
                     command = ref.args["command"]
-                    if not ref.args.get("background"):
+                    if not tt.effective_background(ref.args):
                         command = tt.trailing_amp_background_command(command) or command
                     self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
                     # Consent is prepared before device_dispatch checks the route, so check it here:

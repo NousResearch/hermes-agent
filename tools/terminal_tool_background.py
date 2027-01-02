@@ -15,6 +15,14 @@ from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
 
+def effective_background(args: dict[str, Any]) -> Any:
+    """``background`` as the terminal call will run it. A PTY is only useful as a tracked session, so
+    ``pty=true`` with ``background`` omitted means background; an explicit foreground request stays."""
+    if args.get("pty") is True and "background" not in args:
+        return True
+    return args.get("background", False)
+
+
 # A silent background process (no notify_on_complete / watch_patterns) is right
 # only for servers/watchers; for bounded tasks the agent almost always wanted a
 # notification and forgot the flag, so nudge it (cheap false positive).

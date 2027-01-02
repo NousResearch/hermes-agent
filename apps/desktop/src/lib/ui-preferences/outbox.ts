@@ -160,7 +160,7 @@ function takeOutbox(key: string): null | OutboxDoc {
  * this origin's cache still holds its value: anything since (an edit here, a
  * newer store value a live tab adopted) superseded it.
  */
-export function adoptOrphanedOutboxes(): Outbox {
+export function adoptOrphanedOutboxes(carried: null | OutboxDoc = null): Outbox {
   const now = Date.now()
   const own = outboxKey
 
@@ -171,6 +171,12 @@ export function adoptOrphanedOutboxes(): Outbox {
     .sort((left, right) => (left.doc?.beat ?? 0) - (right.doc?.beat ?? 0))
 
   const adopted: Outbox = { bases: new Map(), fillFields: new Map(), values: new Map() }
+
+  // The previous load of this tab merges first and the cache-matching orphans last, so the
+  // orphans arrive as the newer change — the order a live hand-off uses.
+  for (const name of Object.keys(carried?.values ?? {})) {
+    mergeEntry(adopted, carried as OutboxDoc, name)
+  }
 
   for (const { key } of orphans) {
     const doc = takeOutbox(key)
@@ -244,11 +250,14 @@ function mergedListBase(held: PendingChange, incoming: PendingChange): null | st
     return baseKeys.has(key) || !valueKeys.has(key)
   })
 
+  const seen = new Set(merged.map(keyOf))
+
   for (const item of base) {
     const key = keyOf(item)
 
-    if (!valueKeys.has(key) && !merged.some(entry => keyOf(entry) === key)) {
+    if (!valueKeys.has(key) && !seen.has(key)) {
       merged.push(item)
+      seen.add(key)
     }
   }
 
@@ -313,13 +322,6 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
     base: doc.bases[name] ?? null,
     fillFields: doc.fillFields?.[name] ?? [],
     value: doc.values[name] ?? null
-  }
-
-  // The adopted entry matched the shared cache, so it is what this origin last showed. The previous
-  // load is merged last, not necessarily written last, and a reset and a choice have no fields to
-  // combine: keep the entry the cache agrees with.
-  if (into.values.has(name) && (into.values.get(name) === null || incoming.value === null)) {
-    return
   }
 
   const merged = into.values.has(name)
@@ -392,11 +394,7 @@ export function claimOutboxKey(): string {
 
   outboxKey = `${OUTBOX_PREFIX}${id}`
   const carried = previous ? takeOutbox(`${OUTBOX_PREFIX}${previous}`) : null
-  const outbox = adoptOrphanedOutboxes()
-
-  for (const name of Object.keys(carried?.values ?? {})) {
-    mergeEntry(outbox, carried as OutboxDoc, name)
-  }
+  const outbox = adoptOrphanedOutboxes(carried)
 
   saveOutbox(outbox.values, { bases: outbox.bases, fillFields: outbox.fillFields })
 

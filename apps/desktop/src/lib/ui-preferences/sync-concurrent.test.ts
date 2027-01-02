@@ -125,6 +125,43 @@ it.each([true, false])('a reload keeps the last visible edit when a reset and a 
   expect(stored(file, MODE)).toBe(adopted)
 }, 15_000)
 
+it('keeps an unstar when the tab that starred the model reloads first', async () => {
+  const file = storeFile()
+  // The list itself is absent from the store, so hydration leaves the origin cache alone.
+  await writeUiPreferences(file, { values: { 'hermes.desktop.hapticsMuted': 'true' } })
+
+  vi.resetModules()
+
+  // This tab's previous load starred W and never stored it.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}mine`,
+    JSON.stringify({
+      bases: { [FAVORITES]: JSON.stringify(['a', 'b']) },
+      beat: Date.now(),
+      values: { [FAVORITES]: JSON.stringify(['a', 'b', 'w']) }
+    })
+  )
+
+  // A tab that has closed since unstared A: the shared cache shows its list.
+  window.localStorage.setItem(FAVORITES, JSON.stringify(['b']))
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}gone`,
+    JSON.stringify({
+      bases: { [FAVORITES]: JSON.stringify(['a', 'b']) },
+      beat: Date.now() - 60_000,
+      closed: true,
+      values: { [FAVORITES]: JSON.stringify(['b']) }
+    })
+  )
+
+  await pageLoad(file, { favoritesStore: false })
+  await tick()
+
+  // Both edits survive the reload that carried the star.
+  expect(favorites(file).sort()).toEqual(['b', 'w'])
+})
+
 it('a favorite another client removed stays removed when a tab that still lists it stars another', async () => {
   const file = storeFile()
   await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['p::X', 'p::Y']) } })

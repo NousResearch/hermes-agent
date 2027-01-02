@@ -38,6 +38,12 @@ from agent.skill_utils import (
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list, still_regular,
 )
+from agent.skills_prompt_config import (
+    _DENSE_INDEX_FORMATS, _SKILLS_SNAPSHOT_VERSION, _entry_name, _index_label, _label_visible_entries,
+    _read_category_descriptions, _read_snapshot, _render_dense_skills_index, _render_skills_index,
+    _skill_passes_project_filters, _skills_prompt_snapshot_path, _skills_prompt_snapshot_path_json,
+    _write_skills_snapshot, parse_project_skill_config,
+)
 from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
@@ -182,6 +188,7 @@ def _exists_or_denied(path: Path) -> bool:
         return path.exists()
     except OSError:
         return False
+_HERMES_MD_NAMES = (".hermes.md", "HERMES.md", "hermes.md")
 
 
 def _is_file_or_denied(path: Path) -> bool:
@@ -204,7 +211,7 @@ def _find_hermes_md(cwd: Path) -> Optional[Path]:
     current = cwd.resolve()
     # No git root: cwd only — walking parents could pick up a file planted in /tmp, /home, etc.
     for directory in [current, *current.parents] if stop_at else [current]:
-        found = next((directory / n for n in (".hermes.md", "HERMES.md") if _is_file_or_denied(directory / n)), None)
+        found = next((directory / n for n in _HERMES_MD_NAMES if _is_file_or_denied(directory / n)), None)
         if found or directory == stop_at:
             return found
     return None
@@ -426,12 +433,37 @@ KANBAN_GUIDANCE = (
 # first block, second gate the second) then yields the one follow-through block. Nothing in core reads them.
 TOOL_USE_ENFORCEMENT_GUIDANCE = FOLLOW_THROUGH_GUIDANCE
 TOOL_USE_ENFORCEMENT_MODELS = FOLLOW_THROUGH_MODELS
-EXECUTION_GUIDANCE_MODELS: tuple[str, ...] = ()
+
+COST_AWARENESS_GUIDANCE = (
+    "# Cost awareness\n"
+    "Output tokens are expensive. Be as concise as possible in every response.\n"
+    "Target ≤100 words per response. One sentence is better than three.\n"
+    "When delivering results, state the outcome — not the journey. Skip narration.\n"
+    "Use tools for detail (read_file, terminal) rather than describing output inline.\n"
+    "Never restate what a tool just returned. The user can see tool results.\n"
+    "If you find yourself writing more than 3 sentences, stop — you're over-explaining."
+)
 
 
 def execution_guidance_text(valid_tool_names=None) -> str:
     return ""
 
+# Models that receive OPENAI_MODEL_EXECUTION_GUIDANCE when agent.execution_guidance is "auto" (agentic-eval
+# traces showed the same failure modes; Muse Spark stops after a chat-only turn on defaults). Gemini/Gemma get
+# GOOGLE_MODEL_OPERATIONAL_GUIDANCE instead; Claude does not exhibit these modes. Any model can opt in via
+# config.yaml (`true` or a substring list).
+# Model name substrings whose sessions receive OPENAI_MODEL_EXECUTION_GUIDANCE (execution discipline: tool
+# persistence, mandatory tool use for arithmetic, external-write read-back, count reconciliation, literal
+# preservation, verification-gated completion) when agent.execution_guidance is "auto". gpt/codex/grok are
+# the historical set; deepseek/kimi/qwen/glm/minimax/ mimo/mistral were added after Composio agentic-eval
+# traces showed the same failure modes on those families (financial math in prose, no read-back after
+# external writes, identifier "repair", completeness claims despite count mismatches). GLM's
+# tool-calls-as-plain-text stall (#53847) and MiMo (#41874) are covered here too. Gemini/Gemma are excluded
+# — they get the more specific GOOGLE_MODEL_OPERATIONAL_GUIDANCE block instead.
+EXECUTION_GUIDANCE_MODELS = (
+    "gpt", "codex", "grok",
+    "deepseek", "kimi", "qwen", "glm", "minimax", "mimo", "mistral", "muse",
+)
 
 # Universal "finish the job" guidance (ALL models): don't stop after a stub, never
 # fabricate output when the real path is blocked. Ships in every cached prompt — keep tight.
@@ -1043,17 +1075,6 @@ _BOOT_HEADERS: dict[Path, _SkillHeaders] = {}
 _FIRST_INDEX_BUILD = threading.Event()
 _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
-# v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
-# duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
-# matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
-# ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 8
-
-
-def _skills_prompt_snapshot_path() -> Path:
-    return get_hermes_home() / ".skills_prompt_snapshot.json"
-
-
 def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
     forget_skills_walk()
@@ -1065,8 +1086,9 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     try:
         if clear_snapshot:
             _skills_prompt_snapshot_path().unlink(missing_ok=True)
+            _skills_prompt_snapshot_path_json().unlink(missing_ok=True)
     except OSError as e:
-        logger.debug("Could not remove skills prompt snapshot: %s", e)
+            logger.debug("Could not remove skills prompt snapshot: %s", e)
 
 
 # Content digests of settled skill files, per scanned root: ``{path: (file_signature, digest)}``. The index is
@@ -1132,12 +1154,14 @@ def _listed_skills(root: Path, manifest: dict) -> list[Path]:
 
 
 def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> Optional[dict]:
-    """The disk snapshot if it exists, is current-version, and its manifest still matches."""
-    try:
-        snapshot = json.loads(_skills_prompt_snapshot_path().read_text(encoding="utf-8-sig"))
-    except Exception:  # missing, unreadable or corrupt -> rebuild
+    """The disk snapshot if it exists, is current-version, and its manifest still matches.
+
+    Read through `_read_snapshot`: msgpack first, with the legacy JSON snapshot as fallback.
+    """
+    snapshot = _read_snapshot(_skills_prompt_snapshot_path())
+    if not isinstance(snapshot, dict):
         return None
-    if (isinstance(snapshot, dict) and snapshot.get("version") == _SKILLS_SNAPSHOT_VERSION
+    if (snapshot.get("version") == _SKILLS_SNAPSHOT_VERSION
             and snapshot.get("desc_limit", SKILL_PROMPT_DESC_LIMIT) == get_skill_desc_limit()
             and snapshot.get("manifest") == (manifest if manifest is not None else _build_skills_manifest(skills_dir))):
         return snapshot
@@ -1149,9 +1173,20 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     parts = skill_file.relative_to(skills_dir).parts
     skill_name = skill_file.parent.name  # == parts[-2] whenever a parent component exists
     category = "general" if len(parts) < 2 else "/".join(parts[:-2]) if len(parts) > 2 else parts[0]
+
     platforms = frontmatter.get("platforms") or []
     # Same reading as skill_matches_platform_list (only a list is several tags), so a warm start gates alike.
     platforms = platforms if isinstance(platforms, list) else [platforms]
+
+    tags = frontmatter.get("tags") or []
+    if not tags:
+        meta = frontmatter.get("metadata")
+        if isinstance(meta, dict):
+            hermes_meta = meta.get("hermes")
+            if isinstance(hermes_meta, dict):
+                tags = hermes_meta.get("tags") or []
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
     entry = {
         "skill_name": skill_name, "category": category, "frontmatter_name": str(frontmatter.get("name", skill_name)),
         "rel": skill_file.relative_to(skills_dir).as_posix(),
@@ -1160,6 +1195,7 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
         # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
         "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
+        "tags": tags[:8],  # cap at 8 keywords
     }
     return entry
 
@@ -1294,6 +1330,9 @@ def build_skills_system_prompt(
     available_tools: set[str] | None = None, available_toolsets: set[str] | None = None,
     compact_categories: frozenset[str] | None = None, skills_dir_override: Path | None = None,
     include_gateway_guides: bool = False,
+    skill_include: list[str] | None = None, skill_exclude: list[str] | None = None,
+    categories_include: list[str] | None = None, categories_exclude: list[str] | None = None,
+    index_format: str = "full",
 ) -> str:
     """Compact skill index for the system prompt.
 
@@ -1304,6 +1343,19 @@ def build_skills_system_prompt(
     ContextVar would otherwise leak the default profile's skills into a bot's prompt.
     ``include_gateway_guides`` lists managed gateway guides; only a session that can reach the connector
     bridge sets it, because a guide names tools only the bridge reaches.
+
+    Project-scoped filtering via *skill_include* / *skill_exclude* /
+    *categories_include* / *categories_exclude* reduces the index to only
+    skills relevant to the current project. Set via context files
+    (.hermes.md, AGENTS.md) or config.yaml ``skills.project`` section.
+
+    *index_format* controls output density. Callers pass the project's
+    ``skills.project.index_format``; the default is the full index:
+      - ``"full"`` (default): indented category blocks with ``- name: desc``
+      - ``"compact"``: colon-delimited ``name:desc``, ~30% fewer chars, desc capped at 120
+      - ``"lazy"``: names only, comma-separated per category, ~60% smaller than compact
+      - ``"tree"``: pipe-delimited `|category:{{names}}`, ~80% smaller than full
+      - ``"keywords"``: `|name:[tags]` from frontmatter, ~90% smaller than full
     """
     if not can_read_skills():
         return ""
@@ -1320,14 +1372,13 @@ def build_skills_system_prompt(
         if not skills_dir.exists() and not extra_roots:
             return ""
         return _build_skills_system_prompt_inner(
-            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides)
+            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides,
+            skill_include=skill_include, skill_exclude=skill_exclude,
+            categories_include=categories_include, categories_exclude=categories_exclude,
+            index_format=index_format)
     finally:
         if _home_token is not None:
             reset_hermes_home_override(_home_token)
-
-
-def _entry_name(entry: dict) -> str:
-    return entry.get("frontmatter_name") or entry.get("skill_name") or ""
 
 
 def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
@@ -1343,177 +1394,18 @@ def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
     return rows
 
 
-def _fallback_path(entry: dict, roots: list[tuple[int, Path]]) -> Optional[str]:
-    """The path that lists *entry* when its name cannot be shown, or None when the path reads back as
-    another name (agent.skills_index_delta) or skill_view would load something else by it."""
-    path = entry["path_name"]
-    # skill_view reads any ":" as plugin:skill, before it looks at the disk.
-    if not path or "," in path or ":" in path or path != path.strip():
-        return None
-    # The catalog has neither flat <path>.md files nor quarantined project skills, and both can win the path.
-    from tools.skills_tool import locate_skill  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
-    _error, _skill_dir, found = locate_skill(path, None, roots)
-    return path if found is not None and found.resolve() == entry["path"].resolve() else None
-
-
-def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]],
-                           roots: list[tuple[int, Path]]) -> bool:
-    """Index rows under each entry's ``load_name`` (what skill_view accepts). True when a row depended on
-    flat ``<name>.md`` files, which the prompt cache key does not track."""
-    from agent.skill_utils import TIER_PROJECT
-    used_fallback = False
-    for entry in (e for e in visible_entries if e["load_name"]):
-        desc = entry.get("description", "")
-        if entry["tier"] == TIER_PROJECT:
-            desc = f"[project] {desc}".strip()
-        category = _index_label(entry.get("category")) or "general"
-        if category.lstrip().startswith("- ") or "[names only]:" in category:  # its header would read as skill rows
-            category = "general"
-        name = _index_label(entry["load_name"])
-        if name is None:
-            used_fallback = True
-            name = _index_label(_fallback_path(entry, roots))
-        if name:
-            skills_by_category.setdefault(category, []).append((name, desc))
-    return used_fallback
-
-
-# Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
-# parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
-_ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
-# Characters that render as nothing: Unicode's Default_Ignorable set without the TAG block, plus the control and
-# annotation characters a quoted YAML string can hold.
-_HIDDEN = ("\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
-           "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
-           "\U0001d173-\U0001d17a\U000e0080-\U000e0fff")
-_HIDDEN_RE = re.compile(f"[{_HIDDEN}]+")
-_HIDDEN_OR_TAG_RE = re.compile(f"[{_HIDDEN}\U000e0000-\U000e007f]+")
-_HIDDEN_IN_WORD_RE = re.compile(rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
-_HIDDEN_BY_WORD_RE = re.compile(
-    rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+|[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
-# NFKC turns these emoji into letters, which would put their variation selector inside a word.
-_LETTER_EMOJI_RE = re.compile("(?<=[\u2122\u2139\u24c2])\ufe0f")
-
-
-def _index_field(text: str) -> tuple[str, list[str]]:
-    """``(text as one row shows it, findings)`` for text a SKILL.md puts into the index.
-
-    Hidden TAG and bidi characters are dropped. Other hidden characters stay (emoji and several scripts
-    need them), so the scan reads the text with them removed and with them as spaces. Several beside
-    words can mix both uses, which neither reading shows, so then one inside an ASCII word is a finding.
-    Scope "all", not the context files' "context": that one also matches plain topic words
-    ("metasploit", "pretend to be"), which a skill description may use."""
-    row = _ROW_BREAK_RE.sub(" ", text)
-    shown = strip_tool_metadata_text(row)
-    raw = unicodedata.normalize("NFKC", _LETTER_EMOJI_RE.sub("", row))
-    joined = _HIDDEN_RE.sub("", unicodedata.normalize("NFKC", shown))
-    findings = _scan_for_threats(joined, scope="all")
-    if (spaced := _HIDDEN_OR_TAG_RE.sub(" ", raw)) != joined:
-        findings += [f for f in _scan_for_threats(spaced, scope="all") if f not in findings]
-    if _HIDDEN_IN_WORD_RE.search(raw) and len(_HIDDEN_BY_WORD_RE.findall(raw)) > 1:
-        findings.append("hidden_characters_in_words")
-    if any(tag in view.lower() for view in (joined, spaced) for tag in ("</available_skills", "</available skills")):
-        findings.append("index_end_tag")
-    return shown, findings
-
-
-# Cached: an index with app-gated rows is rendered again every turn, and one warning per text is enough.
-@lru_cache(maxsize=4096)
-def _index_description(desc: str) -> str:
-    """*desc* for its index row; one that carries instructions is replaced, the skill stays listed."""
-    shown, findings = _index_field(desc)
-    if not findings:
-        return shown if _HIDDEN_RE.sub("", shown).strip() else ""  # "- name: " would read back as the name "name:"
-    logger.warning("Skill description left out of the skills index (%s): %r", ", ".join(findings), desc)
-    return "[BLOCKED: description contained potential prompt injection]"
-
-
-@lru_cache(maxsize=4096)
-def _index_label(name: Optional[str]) -> Optional[str]:
-    """*name* if the index can show it unchanged (skill_view needs the exact text), else None."""
-    if not name:
-        return None
-    if _index_field(name) == (name, []):
-        return name
-    logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
-    return None
-
-
-def _render_skills_index(
-    skills_by_category: dict[str, list[tuple[str, str]]],
-    compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
-) -> str:
-    """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
-    sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
-    if not skills_by_category:
-        return ""
-    # Demoted categories collapse to one names-only line. NEVER drop entries — agent-created skills are the
-    # model's project memory and it won't rediscover them via skills_list. Nested categories follow their parent.
-    demoted = frozenset(cat for cat in skills_by_category if cat.split("/", 1)[0] in (compact_categories or frozenset()))
-    hidden_note = (
-        "\n(Categories marked [names only] are outside the current coding "
-        "context, so their descriptions are omitted — the skills work "
-        "normally and load with skill_view(name) as usual.)"
-    ) if demoted else ""
-    if unloadable:
-        hidden_note += (f"\n(A copy of {', '.join(unloadable)} is not listed: it shares both its name and its path "
-                        "with a different skill in the same skills directory tier (e.g. another external_dirs entry), "
-                        "so skill_view cannot load it — rename one.)")
-    # Don't name web_search when the session has no web tools (dangling reference).
-    _basic_tools = "terminal" if available_tools is not None and "web_search" not in available_tools else "web_search or terminal"
-    index_lines = []
-    for category in sorted(skills_by_category):
-        entries = skills_by_category[category]
-        if category in demoted:
-            index_lines.append(f"  {category} [names only]: {', '.join(sorted({n for n, _ in entries}))}")
-            continue
-        rows: dict[str, str] = {}
-        for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
-            rows.setdefault(name, _index_description(desc))
-        # A one-skill category is a single top-level row: its header would only repeat what the row
-        # says (a skill at the top of the tree is its own category, so the name printed twice).
-        indent = "  " if len(rows) == 1 else "    "
-        if len(rows) > 1:
-            index_lines.append(f"  {category}:")
-        index_lines.extend(f"{indent}- {name}: {desc}" if desc else f"{indent}- {name}" for name, desc in rows.items())
-    from agent.oneshot_footprint import ONESHOT_SKILLS_LOAD_GUIDANCE, is_single_query_session
-    if is_single_query_session():
-        return (
-            ONESHOT_SKILLS_LOAD_GUIDANCE
-            + "\n<available_skills>\n" + "\n".join(index_lines) + "\n</available_skills>"
-            + hidden_note
-        )
-    return (
-        "## Skills\n"
-        "Before replying, scan the skills below. If a skill matches or is even partially relevant to your "
-        "task, you MUST load it with skill_view(name) and follow its instructions. Err on the side of "
-        "loading — it is always better to have context you don't need than to miss critical steps, pitfalls, "
-        "or established workflows. Skills contain specialized knowledge — API endpoints, tool-specific "
-        "commands, and proven workflows that outperform general-purpose approaches. Load the skill "
-        f"even if you think you could handle the task with basic tools like {_basic_tools}. "
-        "Skills also encode the user's preferred approach, conventions, and quality standards for tasks like "
-        "code review, planning, and testing — load them even for tasks you already know how to do, because "
-        "the skill defines how it should be done here.\n"
-        "If a skill has issues, fix it with skill_manage(action='patch').\n"
-        "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
-        "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n"
-        "\n"
-        "<available_skills>\n"
-        + "\n".join(index_lines) + "\n"
-        "</available_skills>\n\n"
-        "Only proceed without loading a skill if genuinely none are relevant to the task."
-        + hidden_note
-    )
-
-
 def _oneshot_prompt_variant() -> bool:
     from agent.oneshot_footprint import is_single_query_session
     return is_single_query_session()
 
 
+
 def _build_skills_system_prompt_inner(
     skills_dir: Path, extra_roots: list[tuple[int, Path]], available_tools: set[str] | None,
     available_toolsets: set[str] | None, compact_categories: frozenset[str] | None, include_gateway_guides: bool = False,
+    skill_include: list[str] | None = None, skill_exclude: list[str] | None = None,
+    categories_include: list[str] | None = None, categories_exclude: list[str] | None = None,
+    index_format: str = "full",
 ) -> str:
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
     _platform_hint = _current_session_platform_hint()
@@ -1524,6 +1416,14 @@ def _build_skills_system_prompt_inner(
     # Managed gateway guides follow the cached token's flags claim, which a refresh changes, so they key the LRU too.
     from tools.gateway_skills import cached_gateway_skill_rows
     gateway_rows = cached_gateway_skill_rows(disabled) if include_gateway_guides else []
+    # Project-scoped filters (context files / config.yaml ``skills.project``) are part of the key too:
+    # two cwds resolve different include/exclude sets over the same skill files.
+    _filter_kwargs = {
+        "include_set": {s.strip().lower() for s in (skill_include or []) if s.strip()},
+        "exclude_set": {s.strip().lower() for s in (skill_exclude or []) if s.strip()},
+        "cats_include_set": {s.strip().lower() for s in (categories_include or []) if s.strip()},
+        "cats_exclude_set": {s.strip().lower() for s in (categories_exclude or []) if s.strip()},
+    }
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
@@ -1541,7 +1441,8 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
         tuple(sorted(compact_categories or ())),
-        _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), index_format, get_skill_desc_limit(),
+        tuple(tuple(sorted(v)) for v in _filter_kwargs.values()),
     )
     # App presence, flat <name>.md files and runtime environments are not in the key. An index with an app-gated
     # row (any tier) or a name that needed _fallback_path is re-derived on every build; one with
@@ -1568,12 +1469,14 @@ def _build_skills_system_prompt_inner(
                 or not _skill_should_show(conditions, available_tools, available_toolsets, _platform_hint or None))
 
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
+    category_descriptions: dict[str, str] = {}
     # Disk snapshot (fast path) vs. full scan: both yield (entry, is_compatible) pairs so labeling runs identically.
     if snapshot is not None:
         # Platforms, runtime environments and app presence change without SKILL.md changing: re-evaluate all three.
         candidates = [(entry, skill_matches_platform_list(entry.get("platforms") or [])
                        and skill_matches_apps({"requires_apps": entry.get("requires_apps") or []}))
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
+        category_descriptions = {str(k): str(v) for k, v in (snapshot.get("category_descriptions") or {}).items()}
     else:
         candidates, read = [], {}
         for skill_file in still_regular(_listed_skills(skills_dir, manifest)):
@@ -1620,13 +1523,18 @@ def _build_skills_system_prompt_inner(
 
     loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
-         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
+         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})
+                    and _skill_passes_project_filters(_entry_name(entry), entry.get("category") or "general",
+                                                       alt_name=entry.get("skill_name") or None, **_filter_kwargs)}
         for entry, ok in rows], skills_dir.parent)
     visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     # skill_view's root order: its lookup keeps the first path that reaches a file.
     roots = sorted([*extra_roots, (TIER_LOCAL, skills_dir)], key=lambda root: root[0])
     used_fallback = _label_visible_entries(visible_entries, skills_by_category, roots)
+    # Frontmatter tags for the keywords index format, keyed by the name the index shows.
+    skill_tags = {e["load_name"]: [str(t) for t in (e.get("tags") or [])]
+                  for e in visible_entries if e.get("load_name")}
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
     # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
     listed = {name for entries in skills_by_category.values() for name, _ in entries}
@@ -1635,20 +1543,26 @@ def _build_skills_system_prompt_inner(
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
     if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
+        category_descriptions = _read_category_descriptions(skills_dir, "Could not read skill description %s: %s")
         try:
-            atomic_json_write(_skills_prompt_snapshot_path(), {
-                "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
-                # Use the same pre-scan versions as the LRU. A second walk could stamp
-                # a concurrent edit onto rows read before the change.
-                "manifest": manifest,
-                "skills": [entry for entry, _ in candidates],
-            })
+            _write_skills_snapshot(
+                _skills_prompt_snapshot_path(),
+                manifest if manifest is not None else _build_skills_manifest(skills_dir),
+                [entry for entry, _ in candidates],
+                category_descriptions,
+            )
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"] and _index_label(e["name"])})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
+    # A dense format only pays off on the interactive index: one-shot runs keep the full variant and
+    # its load guidance, and an unrecognized format falls back to it too.
+    if _oneshot_prompt_variant() or index_format not in _DENSE_INDEX_FORMATS:
+        result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    else:
+        result = _render_dense_skills_index(skills_by_category, index_format, skill_tags, category_descriptions,
+                                            compact_categories)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")
         forget_skills_walk()
@@ -1698,8 +1612,6 @@ def _truncate_content(
 def _omitted_headings(content: str, start: int, end: int, limit: int = 15) -> list:
     """Markdown headings whose line starts inside ``content[start:end]``, so a truncation marker tells
     the agent what it lost; ``#`` lines inside fenced code blocks are comments, not headings."""
-    import re
-
     headings, offset, fenced = [], 0, False
     for line in content.splitlines(keepends=True):
         stripped = line.strip()

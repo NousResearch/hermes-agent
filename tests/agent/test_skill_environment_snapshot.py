@@ -170,12 +170,14 @@ def test_snapshot_build_matches_cold_scan_for_environment_gated_skill(tmp_path, 
         assert pb._build_skills_system_prompt_inner(skills, [], None, None, None) == cold
 
         # A snapshot written before entries carried ``environments`` (version 5) is rebuilt, not read as ungated.
+        from agent.skills_prompt_config import _read_snapshot, _write_snapshot
+
         path = pb._skills_prompt_snapshot_path()
-        legacy = json.loads(path.read_text(encoding="utf-8"))
+        legacy = _read_snapshot(path)
         legacy["version"] = 5
         for entry in legacy["skills"]:
             entry.pop("environments", None)
-        path.write_text(json.dumps(legacy), encoding="utf-8")
+        _write_snapshot(path, legacy)
         pb.clear_skills_system_prompt_cache()
         assert pb._build_skills_system_prompt_inner(skills, [], None, None, None) == cold
     finally:

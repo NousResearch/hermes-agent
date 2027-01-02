@@ -1,5 +1,7 @@
 """Helpers for scripts/run_tests.sh that run as their own scripts, before any test env.
 
+- ``evidence``: the bounded output tail kept when a run collects nothing
+  (imported by ``scripts/run_tests_parallel.py`` and ``scripts/run_tests_pooled.py``).
 - ``node_ids``: translates positional pytest selectors before file discovery.
 - ``precompile``: builds the bytecode cache for the sources a test child reads
   as plain ``.pyc`` (run as ``scripts/run_tests/precompile.py``).

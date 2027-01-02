@@ -453,14 +453,41 @@ def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
 
 
 def test_zero_collected_across_run_fails_and_says_so(tmp_path: Path) -> None:
-    """A -k that matches nothing must FAIL, not report a green summary."""
+    """A -k that matches nothing must FAIL, not report a green summary.
+
+    The guard tells the developer to "check the per-file output above for the
+    real error", so the evidence must actually be there: an all-deselected file
+    exits rc=5, which the runner converts to a per-file pass, so it never
+    reaches ``failures`` on its own.
+    """
     probe_dir = _make_probe_dir(tmp_path)
     proc = _run_runner(probe_dir, "-k", "zzz_matches_nothing")
     assert proc.returncode == 1, proc.stdout
     assert "NO TESTS RAN" in proc.stdout
     assert "NOT a pass" in proc.stdout
+    # The per-file pytest output (with the deselected count) is present.
+    assert "test_flagprobe.py (pytest tail)" in proc.stdout, proc.stdout
+    assert "2 deselected" in proc.stdout, proc.stdout
 
 
+def test_zero_collected_pooled_keeps_one_bounded_batch_tail(tmp_path: Path) -> None:
+    """A pooled batch whose files were all deselected keeps one bounded tail.
+
+    Pooled rows carry no output on success, so a fully deselected batch used to
+    fire the same guard with nothing to show. One batch, one diagnostic — not
+    one copy per file.
+    """
+    probe_dir = _make_probe_dir(tmp_path)
+    (probe_dir / "test_flagprobe_two.py").write_text(
+        "def test_gamma():\n    assert True\n\n"
+        "def test_delta():\n    assert True\n"
+    )
+    proc = _run_runner(probe_dir, "--pooled", "-k", "zzz_matches_nothing")
+    assert proc.returncode == 1, proc.stdout
+    assert "Pooled mode: 1 batches" in proc.stdout, proc.stdout
+    assert proc.stdout.count("(pytest tail)") == 1, proc.stdout
+    assert "(pooled batch of 2 files)" in proc.stdout, proc.stdout
+    assert "4 deselected" in proc.stdout, proc.stdout
 
 
 def test_fail_on_skip_fails_a_run_with_any_skip_even_beside_an_xfail(tmp_path: Path) -> None:

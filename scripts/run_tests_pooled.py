@@ -27,11 +27,12 @@ import sys
 import tempfile
 import time
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
 from scripts.run_tests import slots
+from scripts.run_tests.evidence import TAIL_LINES, collected_nothing, tail
 
 # Strictly ratcheted quarantine: tests that send process-group signals, spawn
 # interactive TTY loops, or intentionally wedge the interpreter in a pooled run.
@@ -389,6 +390,23 @@ def _split_batch_outcomes(
     return [], list(batch)
 
 
+def _fully_deselected_batch(passed: list[FileOutcome], failed: list[Path], rc: int) -> bool:
+    """True when a clean batch exited 0 yet not one file in it collected a test."""
+    return (
+        rc == 0 and not failed and bool(passed)
+        and all(collected_nothing(row.summary) for row in passed)
+    )
+
+
+def _batch_evidence(batch: list[Path], output: str) -> str:
+    """One bounded diagnostic for a whole deselected batch.
+
+    The header costs one line, so the tail keeps ``TAIL_LINES - 1``: the main
+    runner tails this string again and must not drop the header.
+    """
+    return f"(pooled batch of {len(batch)} files)\n{tail(output, TAIL_LINES - 1)}"
+
+
 def _handle_failed_batch_files(
     runner_mod: Any,
     failed_files: list[Path],
@@ -517,6 +535,8 @@ def execute_pooled_work(
                 )
                 batch_xml = ""
             passed_rows, failed_files = _split_batch_outcomes(runner_mod, batch, rc, out, report, wall, repo_root)
+            if _fully_deselected_batch(passed_rows, failed_files, rc):
+                passed_rows[0] = replace(passed_rows[0], output=_batch_evidence(batch, out))
             if junit_collector is not None and batch_xml:
                 if not failed_files:
                     junit_collector.add_xml(batch_xml)

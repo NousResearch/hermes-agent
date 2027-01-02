@@ -70,6 +70,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
 from scripts.run_tests import slots
+from scripts.run_tests.evidence import collected_nothing, tail
 from scripts.run_tests.node_ids import translate_node_id_selectors
 from scripts.run_tests.quarantine import (
     add_quarantine_and_junit_arguments,
@@ -983,12 +984,9 @@ def _print_inline_failure(
 
     # Grab just the failure lines (last ~30 lines of pytest output —
     # typically the FAILED summary + short test info).
-    lines = output.rstrip().splitlines()
-    tail = "\n".join(lines[-30:])
-
     print(flush=True)
     print(f"  ╔╍ Failed: {rel} ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍", flush=True)
-    for line in tail.splitlines():
+    for line in tail(output).splitlines():
         print(f"  ║ {line}", flush=True)
     print("  ║", flush=True)
     print(f"  ║  Repro: {repro}", flush=True)
@@ -1452,7 +1450,9 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
 
 
-def _empty_selection_failed(file_count: int, quarantine_emptied: bool) -> bool:
+def _empty_selection_failed(
+    file_count: int, quarantine_emptied: bool, no_evidence: list[tuple[str, str]],
+) -> bool:
     # A manifest alone doesn't prove that the user's selectors matched anything.
     if quarantine_emptied:
         print("All selected tests were excluded by quarantine.")
@@ -1467,8 +1467,26 @@ def _empty_selection_failed(file_count: int, quarantine_emptied: bool) -> bool:
         "  Common causes: the selected venv has no pytest; a -k/-m filter "
         "matched nothing; or collection errored in every file."
     )
+    for rel, output_tail in no_evidence:
+        print(f"  --- {rel} (pytest tail) ---")
+        for line in output_tail.splitlines():
+            print(f"  {line}")
     print("  Check the per-file output above for the real error.")
     return True
+
+
+def _zero_collected_guard(
+    files: list[Path], repo_root: Path, no_evidence: dict[Path, str],
+    tests_collected: int, files_crashed: int, quarantine_emptied: bool,
+    failures: list[tuple[Path, str, dict[str, int]]],
+) -> bool:
+    """Print the nothing-ran guard, with the bounded tails it points the reader at."""
+    if not (bool(files) and tests_collected == 0 and not files_crashed):
+        return False
+    return _empty_selection_failed(
+        len(files), quarantine_emptied and not failures,
+        [(_format_file(f, repo_root), no_evidence[f]) for f in files if f in no_evidence],
+    )
 
 
 def _print_time_distribution(
@@ -1843,6 +1861,8 @@ def main() -> int:
     tests_collected = 0
     quarantine_emptied = False
     files_crashed = 0
+    # Bounded tails for rc=0 files that collected nothing (see scripts/run_tests/evidence.py).
+    no_evidence: dict[Path, str] = {}
     lock = threading.Lock()
 
     def _record_result(
@@ -1873,6 +1893,8 @@ def main() -> int:
             file_times.append((fpath, subproc_wall))
             if rc == 0:
                 pass_count += 1
+                if output and collected_nothing(summary):
+                    no_evidence[fpath] = tail(output)
             else:
                 fail_count += 1
                 failures.append((fpath, output, summary))
@@ -1928,10 +1950,8 @@ def main() -> int:
                 f"SKIPPED on this host ({sys.platform}); they run on {lanes}."
             )
 
-    empty_selection_failed = (
-        bool(files) and tests_collected == 0 and not files_crashed
-        and _empty_selection_failed(len(files), quarantine_emptied and not failures)
-    )
+    empty_selection_failed = _zero_collected_guard(
+        files, repo_root, no_evidence, tests_collected, files_crashed, quarantine_emptied, failures)
 
     # Flaky files: failed once, passed on the automatic retry. Green, but
     # loudly reported so they get fixed instead of silently re-flaking.

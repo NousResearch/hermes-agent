@@ -53,7 +53,8 @@ def test_unscoped_selection_stays_conservative(monkeypatch):
     assert aux._select_pool_entry('openai-codex') == (True, None)
 
 
-def test_codex_cache_tracks_model_selected_account_rotation(monkeypatch):
+@pytest.mark.parametrize('provider', ['openai-codex', 'auto'])
+def test_codex_cache_tracks_model_selected_account_rotation(monkeypatch, provider):
     state = {'token': 'synthetic-a1', 'sibling': 'synthetic-b1'}
 
     def load_fresh_pool(provider, note=''):
@@ -75,13 +76,20 @@ def test_codex_cache_tracks_model_selected_account_rotation(monkeypatch):
     monkeypatch.setattr(aux, '_codex_base_url_override', lambda: '')
     factory = MagicMock(side_effect=lambda **kwargs: MagicMock(api_key=kwargs['api_key']))
     monkeypatch.setattr(aux, '_create_openai_client', factory)
+
+    def cached():
+        if provider == 'auto':
+            runtime = {'provider': 'openai-codex', 'model': 'gpt-6-luna-900k'}
+            return aux._get_cached_client('auto', main_runtime=runtime)
+        return aux._get_cached_client(provider, 'gpt-6-luna-900k')
+
     aux.shutdown_cached_clients()
     try:
-        first, _ = aux._get_cached_client('openai-codex', 'gpt-6-luna-900k')
+        first, _ = cached()
         state['token'] = 'synthetic-a2'
-        second, _ = aux._get_cached_client('openai-codex', 'gpt-6-luna-900k')
+        second, _ = cached()
         state['sibling'] = 'synthetic-b2'  # rotating the unselected account must not rebuild a client
-        third, _ = aux._get_cached_client('openai-codex', 'gpt-6-luna-900k')
+        third, _ = cached()
         assert first is not second
         assert third is second
         assert [call.kwargs['api_key'] for call in factory.call_args_list] == [

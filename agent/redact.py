@@ -26,6 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.client_passwords import redact_client_passwords
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -1558,6 +1559,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
     text = _redact_cli_secrets(text, folded, _mask_token_nonreusable if file_read else None)
+    text = redact_client_passwords(text, _mask_token_nonreusable if file_read else _mask_token)
     # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
     if folded.contains(text, ("field",)):
         text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,

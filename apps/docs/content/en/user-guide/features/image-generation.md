@@ -19,6 +19,7 @@ Hermes Agent generates images from text prompts via FAL.ai. The models below are
 | `fal-ai/nano-banana-pro` | ~8s | Gemini 3 Pro, reasoning depth, text rendering | $0.15/image (1K) |
 | `google/nano-banana-3` | ~20s | Gemini's newest image model, precise multi-image edits | ~$0.05/image (1K) |
 | `openai/gpt-image-2` | ~20s | SOTA text rendering + CJK, world-aware photorealism | $0.04–0.06/image |
+| `google/nano-banana-2.1` | ~4s | Gemini Flash image update: design, text/infographics, up to 14 references | ~$0.04/image (1K, token-billed) |
 | `fal-ai/ideogram/v3` | ~5s | Best typography | $0.03–0.09/image |
 | `fal-ai/recraft/v4/pro/text-to-image` | ~8s | Design, brand systems, production-ready | $0.25/image |
 | `fal-ai/qwen-image` | ~12s | LLM-based, complex text | $0.02/MP |

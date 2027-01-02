@@ -279,9 +279,12 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         expires_at = time.time() + ttl_seconds
         try:
             with translated():
-                return self._store.holder()._write_rowcount(
+                store = self._store.holder()
+                return store._write_rowcount(
                     "UPDATE compression_locks SET expires_at = ? WHERE session_id = ? AND holder = ?",
-                    (expires_at, session_id, holder)) > 0
+                    (expires_at, session_id, holder),
+                    patience_s=store._ACTIVITY_WRITE_PATIENCE_S,
+                ) > 0
         except StoreReplaced:
             raise
         except _LOCK_FAILURES as exc:

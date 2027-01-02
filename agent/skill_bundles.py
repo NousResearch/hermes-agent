@@ -18,7 +18,8 @@ import hermes_yaml as yaml
 
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text
-from agent.skill_commands import command_snapshot, diff_command_snapshots, resolve_slash_key, slugify_skill_name as _slugify
+from agent.skill_commands import (
+    command_snapshot, core_command_slug, diff_command_snapshots, resolve_slash_key, slugify_skill_name as _slugify)
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +180,8 @@ def bundle_path_for(name: str) -> Path:
 
 def save_bundle(name: str, skills: list[str], description: str = "", instruction: str = "", overwrite: bool = False) -> Path:
     """Write a bundle to disk and refresh the cache. Raises ``FileExistsError``
-    if the target exists and not ``overwrite``; ``ValueError`` for unusable inputs."""
+    if the target exists and not ``overwrite``; ``ValueError`` for unusable inputs,
+    including a new bundle whose slug a built-in command owns (an installed one can still be overwritten)."""
     name = (name or "").strip()
     if not name:
         raise ValueError("Bundle name is required")
@@ -187,6 +189,13 @@ def save_bundle(name: str, skills: list[str], description: str = "", instruction
     if not cleaned_skills:
         raise ValueError("Bundle must reference at least one skill")
     path = bundle_path_for(name)
+    if (taken := core_command_slug(name)) is not None:
+        existing = get_skill_bundles().get(f"/{taken}")
+        if existing is None:
+            raise ValueError(f"/{taken} is reserved by a built-in command. Pick another name.")
+        if not overwrite:
+            raise FileExistsError(f"Bundle already exists at {existing['path']}")
+        path = Path(existing["path"])
     if path.exists() and not overwrite:
         raise FileExistsError(f"Bundle already exists at {path}")
     path.parent.mkdir(parents=True, exist_ok=True)

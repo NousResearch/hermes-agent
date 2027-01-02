@@ -14,6 +14,8 @@ from hermes_cli.cli_output import line_input
 from agent.skill_bundles import (
     _bundles_dir, delete_bundle, get_bundle, list_bundles, reload_bundles, save_bundle, scan_bundles
 )
+from agent.skill_commands import core_command_slug
+from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS, resolve_command
 
 
 def _console() -> Console:
@@ -23,6 +25,23 @@ def _console() -> Console:
 def _fail(c: Console, message: str) -> NoReturn:
     c.print(message)
     sys.exit(1)
+
+
+def _builtin_note(name: str) -> tuple[str, bool] | None:
+    """``(note, shadowed on every surface)`` when a built-in command takes *name*'s slash command
+    first, else None. TUI/Desktop give every registry command precedence; the classic CLI skips
+    gateway-only ones and the gateway skips those outside ``GATEWAY_KNOWN_COMMANDS``."""
+    taken = core_command_slug(name)
+    if taken is None:
+        return None
+    command = resolve_command(taken)
+    if command is None:
+        return f"shadowed by retired command /{taken}", True
+    if taken not in GATEWAY_KNOWN_COMMANDS:
+        return f"shadowed by built-in /{taken} except on messaging platforms", False
+    if command.gateway_only:
+        return f"shadowed by built-in /{taken} except in the classic CLI", False
+    return f"shadowed by built-in /{taken}", True
 
 
 def _cmd_list(args) -> None:
@@ -42,8 +61,11 @@ def _cmd_list(args) -> None:
     table.add_column("Description")
 
     for info in bundles:
+        command = f"/{info['slug']}"
+        if shadow := _builtin_note(info["name"]):
+            command += f"\n[yellow]{shadow[0]}[/]"
         table.add_row(
-            f"/{info['slug']}",
+            command,
             info["name"],
             str(len(info.get("skills", []))),
             info.get("description") or "")
@@ -99,9 +121,13 @@ def _cmd_create(args) -> None:
     c.print(f"[bold green]Created bundle:[/] {path}")
     info = get_bundle(name)
     if info:
-        c.print(
-            f"  Invoke with: [bold cyan]/{info['slug']}[/]  "
-            f"(loads {len(info['skills'])} skills)")
+        shadow = _builtin_note(info["name"])
+        if not (shadow and shadow[1]):
+            c.print(
+                f"  Invoke with: [bold cyan]/{info['slug']}[/]  "
+                f"(loads {len(info['skills'])} skills)")
+        if shadow:
+            c.print(f"  [yellow]{shadow[0]}[/]")
 
 
 def _cmd_delete(args) -> None:

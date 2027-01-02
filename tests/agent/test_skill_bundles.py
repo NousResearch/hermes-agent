@@ -100,6 +100,13 @@ class TestScanBundles:
         assert "/good" in result
         assert "/broken" not in result
 
+    @pytest.mark.parametrize("name", ["review", "browser", "start"])
+    def test_existing_bundle_named_after_a_builtin_still_loads(self, bundles_env, name):
+        bundles_dir, _ = bundles_env
+        _make_bundle_yaml(bundles_dir, name, ["skill-a"])
+        assert resolve_bundle_command_key(name) == f"/{name}"
+        assert get_bundle(name)["skills"] == ["skill-a"]
+
 
 class TestResolveBundleCommandKey:
     def test_exact_match(self, bundles_env):

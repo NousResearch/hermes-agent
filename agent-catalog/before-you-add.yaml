@@ -6,12 +6,12 @@ tier: community
 category: operations
 toolsets: [skills, file, web, terminal, memory, clarify, cronjob]
 repo: https://github.com/D0xedDevi0/hermes-agents
-sha: "2f370a1e781ce006166692ee422d9fd957afbd74"
+sha: "c5ade1531648c6e1f233aec0c949cb2a7d28e2cc"
 subdir: agents/before-you-add
-version: "1.0.0"
+version: "1.1.0"
 requires_hermes: ">=1.1.3"
 tags: [marketplace, due-diligence, catalog, plugins, agents, review]
-image: "https://raw.githubusercontent.com/D0xedDevi0/hermes-agents/2f370a1e781ce006166692ee422d9fd957afbd74/agents/before-you-add/avatar.webp"
+image: "https://raw.githubusercontent.com/D0xedDevi0/hermes-agents/c5ade1531648c6e1f233aec0c949cb2a7d28e2cc/agents/before-you-add/avatar.webp"
 docs_url: "https://github.com/D0xedDevi0/hermes-agents"
 
 # Copied from the package at the pinned commit; CI compares these.

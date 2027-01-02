@@ -9,11 +9,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
+if TYPE_CHECKING:  # rich is imported where it is used: this module loads on every parser build
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
 
 from hermes_constants import is_launch_only_env_key
 from hermes_cli._secrets_common import (
@@ -46,7 +47,7 @@ def _load_bw():
 
 
 def __getattr__(name: str):
-    """PEP 562 lazy ``bw`` attribute (tests monkeypatch ``secrets_cli.bw``); an eager binding
+    """PEP 562 lazy ``bw`` and ``Console`` attributes (tests monkeypatch ``secrets_cli.bw``); an eager binding
     would re-import ``cryptography`` at import time.
 
     Existing callers (and upstream tests) monkeypatch attributes on ``hermes_cli.secrets_cli.bw`` directly.
@@ -56,6 +57,9 @@ def __getattr__(name: str):
     """
     if name == "bw":
         return _load_bw()
+    if name == "Console":  # rich is lazy too; callers still reach it through this module
+        from rich.console import Console
+        return Console
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -157,6 +161,9 @@ def _setup_project(binary: Path, token: str, console: Console, server_url: str) 
 
 def cmd_setup(args: argparse.Namespace) -> int:
     bw = _load_bw()
+    from rich.console import Console
+    from rich.panel import Panel
+
     console = Console()
     console.print(Panel.fit(
         "[bold]Bitwarden Secrets Manager setup[/bold]\n\n"
@@ -247,6 +254,7 @@ def _fetch_status(key: str, token_env: str, override: bool) -> str:
 
 def cmd_status(args: argparse.Namespace) -> int:
     bw = _load_bw()
+    from rich.console import Console
     console = Console()
     bw_cfg = _bw_cfg(load_config())
     enabled = bool(bw_cfg.get("enabled"))
@@ -287,6 +295,7 @@ def cmd_token(args: argparse.Namespace) -> int:
     with the new token (unless ``--no-verify``) and only then persist it, so a bad paste never
     bricks the working token."""
     bw = _load_bw()
+    from rich.console import Console
     console = Console()
     bw_cfg = _bw_cfg(load_config())
     token_env = bw_cfg.get("access_token_env", _DEFAULT_TOKEN_ENV)
@@ -338,6 +347,7 @@ def cmd_token(args: argparse.Namespace) -> int:
 def cmd_sync(args: argparse.Namespace) -> int:
     from agent.secret_sources.registry import overrides_existing, preserve_existing_names
     bw = _load_bw()
+    from rich.console import Console
     console = Console()
     cfg = load_config()
     bw_cfg = _bw_cfg(cfg)
@@ -402,6 +412,7 @@ def cmd_disable(args: argparse.Namespace) -> int:
 
 def cmd_install(args: argparse.Namespace) -> int:
     bw = _load_bw()
+    from rich.console import Console
     console = Console()
     try:
         path = bw.install_bws(force=bool(args.force))
@@ -425,6 +436,7 @@ def _token_validation_status(
     messages: list[str] = []
     if not token.startswith("0."):
         messages.append(_NOT_BSM_TOKEN_WARNING_CONTINUING)
+    from rich.console import Console
     probe_console = Console(file=io.StringIO(), record=True, width=200)
     projects = _list_projects(binary, token, probe_console, server_url=server_url)
     # The probe stays quiet unless something is wrong, so surface whatever it printed either
@@ -530,6 +542,7 @@ def _resolve_server_url(
         else:
             console.print(f"  Existing config: [cyan]{existing}[/cyan]. "
                           "Press Enter to keep, or pick a different option below.")
+    from rich.table import Table
     table = Table(show_header=True, header_style="bold", box=None, padding=(0, 2))
     table.add_column("#", style="cyan", width=4)
     table.add_column("Region / endpoint")

@@ -146,14 +146,11 @@ describe('delegate tasks', () => {
   })
 
   it('shows a parked background dispatch as Dispatched, never Checking', () => {
-    const { getByRole, getByText, queryByText } = renderCard(
+    const { getByText, queryByText } = renderCard(
       { tasks: [{ goal: 'Check files' }] },
       { status: 'dispatched', tasks: [{ goal: 'Check files' }] }
     )
 
-    // Nothing live is known about it (an old chat): one line until the reader opens it.
-    expect(queryByText('Dispatched')).toBeNull()
-    fireEvent.click(getByRole('button', { name: /1 subagent/i }))
     expect(getByText('Dispatched')).toBeTruthy()
     expect(queryByText('Checking')).toBeNull()
   })

@@ -152,9 +152,7 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   const own = useMemo(() => rows.filter(row => !row.helper), [rows])
   const { t } = useI18n()
   const disclosureId = `delegate-card:${toolCallId ?? ''}`
-  const chosen = useStore($toolDisclosureOpen(disclosureId))
-  // An old chat knows only that it once handed these out: one line, unless the reader opens it.
-  const open = chosen ?? rows.some(row => row.status !== 'dispatched')
+  const open = useStore($toolDisclosureOpen(disclosureId)) ?? true
   const toggle = useCallback(() => setToolDisclosureOpen(disclosureId, !open), [disclosureId, open])
 
   if (tasks.length === 0) {

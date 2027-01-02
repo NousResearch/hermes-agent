@@ -46,6 +46,11 @@ export interface AdmissionRoute {
  *  (null: accepted by a gateway whose ack names none) and, when known, the route it lives on. */
 export type LiveAdmission = false | { admissionId: null | string; route?: AdmissionRoute }
 
+/** A live request that failed and is held in its chat: no connection, turned down, or possibly received. */
+export interface LiveUndelivered {
+  undelivered: 'offline' | 'refused' | 'unconfirmed'
+}
+
 /** Where `admission`'s turn stands among the session's observed `starts`. */
 export function admissionTurn(
   starts: readonly TurnStart[],

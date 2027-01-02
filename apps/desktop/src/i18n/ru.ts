@@ -3216,6 +3216,7 @@ export const ruOverrides = {
     queuedOffline: count => `${count} в очереди — ждёт подключения`,
     queueUnconfirmedNote: 'Возможно, уже выполнено. Проверьте чат, прежде чем отправлять снова.',
     queueNotSentNote: 'Не удалось отправить. Отправьте снова.',
+    queueNotDelivered: 'Не доставлено',
     queuedAutomatic: count => `автоматических: ${count}`,
     queueAutomaticNote: 'Автоматически, не от вас',
     attachmentOnly: 'Ход только с вложениями',

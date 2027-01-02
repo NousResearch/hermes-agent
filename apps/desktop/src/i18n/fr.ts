@@ -4410,6 +4410,7 @@ export const frOverrides = {
     queuedOffline: count => `${count} en file d'attente — en attente de reconnexion`,
     queueUnconfirmedNote: "A peut-être déjà été exécuté. Vérifiez la discussion avant de l'envoyer à nouveau.",
     queueNotSentNote: "N'a pas pu être envoyé. Envoyez-le à nouveau.",
+    queueNotDelivered: 'Non remis',
     queuedAutomatic: count => `${count} automatique${count === 1 ? '' : 's'}`,
     queueAutomaticNote: 'Automatique, ne vient pas de vous',
     attachmentOnly: 'Tour avec seulement des pièces jointes',

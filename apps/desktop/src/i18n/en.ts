@@ -3858,6 +3858,7 @@ export const en: Translations = {
     queuedOffline: count => `${count} Queued — waiting to reconnect`,
     queueUnconfirmedNote: 'May already have run. Check the chat before you send it again.',
     queueNotSentNote: 'Could not be sent. Send it again.',
+    queueNotDelivered: 'Not delivered',
     queuedAutomatic: count => `${count} automatic`,
     queueAutomaticNote: 'Automatic, not from you',
     attachmentOnly: 'Attachment-only turn',

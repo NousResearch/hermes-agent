@@ -78,6 +78,8 @@ vi.mock('@/store/composer-input-history', () => ({
   resetBrowseState: mocks.resetBrowseState
 }))
 
+vi.mock('@/store/queued-chat-route', () => ({ queuedChatOffline: () => false }))
+
 vi.mock('@/store/gateway', () => ({
   $gateway: { get: () => null }
 }))

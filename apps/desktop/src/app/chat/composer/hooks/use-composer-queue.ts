@@ -22,6 +22,7 @@ import {
   isSteerableEntry,
   MAX_AUTO_DRAIN_ATTEMPTS,
   migrateQueuedPrompts,
+  noteUndeliveredUnconfirmed,
   pinQueuedDrainBatch,
   promoteQueuedPrompt,
   type QueuedPromptEntry,
@@ -686,6 +687,10 @@ export function useComposerQueue({
               fromQueue: true,
               onResendUnsafe: () => holdUnconfirmedQueuedPrompts(drainQueueSessionKey, sent.entries),
               submission_id: sent.submissionId,
+              ...(entry.undelivered && {
+                keepsWords: true,
+                onDeliveryUnknown: () => noteUndeliveredUnconfirmed(drainQueueSessionKey, entry.id)
+              }),
               ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
             })
           )
@@ -767,6 +772,24 @@ export function useComposerQueue({
             return false
           }
         )
+      }
+
+      // A spoken request that failed goes now or stays held: nothing sends it later by itself, and a running
+      // turn (which may be this very request) is never stopped for it, the gateway queues it behind.
+      if (getQueuedPrompts(activeQueueSessionKey).some(e => e.id === id && e.undelivered)) {
+        return runDrain(entries => entries.find(e => e.id === id)).then(sent => {
+          const held = getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id)
+
+          if (!sent && held) {
+            notify({
+              id: 'composer-queue-stuck',
+              kind: 'warning',
+              message: held.undelivered === 'unconfirmed' ? t.composer.queueUnconfirmedNote : t.composer.queueNotSentNote
+            })
+          }
+
+          return sent
+        })
       }
 
       // A manual send clears the auto-drain backoff so a stuck entry the user

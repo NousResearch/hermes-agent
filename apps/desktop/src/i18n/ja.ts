@@ -2990,6 +2990,7 @@ export const jaOverrides = {
     queuedOffline: count => `${count} 件キュー済み — 再接続待ち`,
     queueUnconfirmedNote: 'すでに実行された可能性があります。再送信する前にチャットを確認してください。',
     queueNotSentNote: '送信できませんでした。もう一度送信してください。',
+    queueNotDelivered: '未送信',
     queuedAutomatic: count => `自動 ${count} 件`,
     queueAutomaticNote: '自動追加（あなたの送信ではありません）',
     attachmentOnly: '添付のみのターン',

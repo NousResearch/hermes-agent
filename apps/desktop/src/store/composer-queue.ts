@@ -6,11 +6,13 @@ import { translateNow } from '@/i18n'
 import {
   type ComposerAttachment,
   draftHasTerminalChips,
+  freshDraftScope,
   isFreshDraftScope,
   revokeAttachmentPreviewUrls,
   revokeDiscardedAttachmentPreviews
 } from './composer'
 import { connectionWire } from './connection-wire'
+import { draftedSession } from './drafted-sessions'
 import { dismissNotification, notify } from './notifications'
 import type { ReplyTarget } from './reply-target'
 import { $connection } from './session'
@@ -73,6 +75,9 @@ export interface QueuedPromptEntry {
   drainFailures?: number
   /** Its last send may have arrived on a machine too old to recognise a repeat: only the user sends it again. */
   deliveryUnknown?: boolean
+  /** A spoken request that failed (always with `deliveryUnknown`): only the user's Send sends it, and a Send that
+   *  fails leaves it here. `unconfirmed`: Hermes may already have it. */
+  undelivered?: 'not_sent' | 'unconfirmed'
   /** The submission id a local entry drains under once its words or attachments were edited (else
    *  `id`). The first drain may already be admitted with its ack lost: under that id the edit would
    *  read as the original's retry and settle as delivered without ever running. */
@@ -201,12 +206,13 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
  *  (attachments can't ride a redirect; slash commands execute, not steer).
  *  A quote reply can't either: the steer wire has no reply target. */
 export const isSteerableEntry = (
-  entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
+  entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus' | 'undelivered'>
 ): boolean => {
   const text = entry.text.trim()
 
   return (
     !entry.serverStatus &&
+    !entry.undelivered &&
     Boolean(text) &&
     entry.attachments.length === 0 &&
     !entry.replyTo &&
@@ -778,6 +784,49 @@ export const holdUnconfirmedQueuedPrompts = (key: string | null | undefined, ent
   }
 }
 
+/** Keep a spoken request that failed in the chat it was said in until the user sends or deletes it. Kept under the
+ *  submission id it went out with, by which the gateway recognises a repeat. Never touches what else is queued. */
+export const holdUndeliveredPrompt = (
+  key: string | null | undefined,
+  { id, text, unconfirmed }: { id: string; text: string; unconfirmed: boolean }
+): void => {
+  const said = sidOf(key) ?? freshDraftScope()
+  // A new chat's words go to the chat it became, else to the new chat on screen now.
+  const sid = isFreshDraftScope(said) ? (draftedSession(said) ?? freshDraftScope()) : said
+  const undelivered = unconfirmed ? 'unconfirmed' : 'not_sent'
+
+  mutateSession(sid, queue =>
+    // The voice can hand the same words over twice: one card, unless either may have arrived.
+    !unconfirmed && queue.some(entry => entry.undelivered === 'not_sent' && entry.text === text)
+      ? null
+      : [...queue, { attachments: [], deliveryUnknown: true, id, queuedAt: Date.now(), text, undelivered }]
+  )
+}
+
+/** The user's own Send of a held request was lost too, so Hermes may have it now. */
+export const noteUndeliveredUnconfirmed = (drainedFrom: string, id: string): void => {
+  for (const sid of queuesAfterSend(drainedFrom)) {
+    mutateSession(sid, queue =>
+      queue.some(entry => entry.id === id && entry.undelivered === 'not_sent')
+        ? queue.map(entry => (entry.id === id ? { ...entry, undelivered: 'unconfirmed' } : entry))
+        : null
+    )
+  }
+}
+
+/** A new chat replaced the blank one on screen: words still held there have no chat to be found in, so they follow. */
+export const carryUndeliveredPrompts = (fromDraft: string): void => {
+  const held = queueFor(fromDraft).filter(entry => entry.undelivered)
+  const sid = draftedSession(fromDraft) ?? freshDraftScope()
+
+  if (!held.length || sid === fromDraft) {
+    return
+  }
+
+  mutateSession(sid, queue => [...queue, ...held])
+  mutateSession(fromDraft, queue => queue.filter(entry => !entry.undelivered))
+}
+
 /** Record a batch on its head before its first send (`QueuedPromptEntry.drainBatch`). */
 export const pinQueuedDrainBatch = (key: string | null | undefined, batch: QueuedDrainBatch): void => {
   const sid = sidOf(key)
@@ -1051,7 +1100,11 @@ export const parkQueuedPrompts = (key: string | null | undefined): boolean => {
   const sid = sidOf(key)
   const queue = sid ? queueFor(sid) : []
 
-  if (!sid || queue.length === 0 || (!ownerHoldsQueue.has(sid) && queue.every(entry => entry.serverStatus))) {
+  if (
+    !sid ||
+    queue.every(entry => entry.undelivered) ||
+    (!ownerHoldsQueue.has(sid) && queue.every(entry => entry.serverStatus))
+  ) {
     return false
   }
 

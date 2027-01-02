@@ -92,6 +92,8 @@ vi.mock('@/store/voice-prefs', async () => {
     setAutoSpeakReplies: vi.fn(async () => undefined)
   }
 })
+vi.mock('@/store/queued-chat-route', () => ({ queuedChatOffline: () => false }))
+
 vi.mock('@/store/gateway', async () => {
   const { atom } = await import('nanostores')
 

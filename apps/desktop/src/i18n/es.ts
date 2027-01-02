@@ -4395,6 +4395,7 @@ export const esOverrides = {
     queuedOffline: count => `${count} en cola — esperando la reconexión`,
     queueUnconfirmedNote: 'Puede que ya se haya ejecutado. Revisa el chat antes de volver a enviarlo.',
     queueNotSentNote: 'No se pudo enviar. Vuelve a enviarlo.',
+    queueNotDelivered: 'No entregado',
     queuedAutomatic: count => `${count} ${count === 1 ? 'automático' : 'automáticos'}`,
     queueAutomaticNote: 'Automático, no es tuyo',
     attachmentOnly: 'Turno solo con adjunto',

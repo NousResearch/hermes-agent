@@ -1422,7 +1422,7 @@ export const ChatBar = memo(function ChatBar({
       // fast / via IME while busy still reaches submitDraft() and gets queued
       // instead of being mistaken for an empty Enter.
       if (busy && !hasLivePayload) {
-        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
+        const head = queuedPrompts.find(entry => !entry.undelivered && entry.id !== queueEdit?.entryId)
 
         if (head) {
           void deliverQueuedNow(head.id)

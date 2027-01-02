@@ -3852,6 +3852,7 @@ export const zhOverrides = {
     queuedOffline: count => `${count} 条排队 — 等待重新连接`,
     queueUnconfirmedNote: '可能已经运行。再次发送前请先查看对话。',
     queueNotSentNote: '未能发送，请重新发送。',
+    queueNotDelivered: '未送达',
     queuedAutomatic: count => `${count} 条自动`,
     queueAutomaticNote: '自动添加，并非由你发送',
     attachmentOnly: '仅附件回合',

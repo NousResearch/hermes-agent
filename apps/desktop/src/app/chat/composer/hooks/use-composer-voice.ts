@@ -1,3 +1,4 @@
+import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -26,10 +27,12 @@ import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indic
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
-import { serverOwnsComposerQueue } from '@/store/composer-queue'
+import { holdUndeliveredPrompt, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { queuedChatOffline } from '@/store/queued-chat-route'
 import { requestRoute } from '@/store/recovery-requests'
+import { $gatewayState } from '@/store/session'
 import { $todosBySession } from '@/store/todos'
 import {
   autoFallbackMode,
@@ -65,7 +68,7 @@ import { landDictation, useShownLanding, useTakeChat } from '../land-dictation'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
-import { type LiveAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
+import { type LiveAdmission, type LiveUndelivered, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -117,6 +120,7 @@ interface UseComposerVoiceArgs {
  * consumes the draft/submit primitives passed in but nothing depends back on it,
  * so it lifts cleanly out of ChatBar.
  */
+const DROPPED_STEER: Promise<boolean> = Promise.resolve(false)
 const DROPPED_ASIDE: Promise<boolean> = Promise.resolve(false) // an aside its call's agent never got
 const DROPPED_SUBMIT: Promise<LiveAdmission> = Promise.resolve(false) // a request its call's agent never got: refused
 
@@ -302,16 +306,50 @@ export function useComposerVoice({
   } = useLiveVoiceAdmissions(sessionId, requestGateway, voiceConversationActive)
 
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
-   *  what the user said; the transcript window rides the model input only. */
-  const submitLiveDelegation = async (text: string, voiceContext: string): Promise<LiveAdmission> => {
+   *  what the user said; the transcript window rides the model input only. One that fails, however it
+   *  fails, stays in the chat it was said in with a Send button (holdUndeliveredPrompt). */
+  const submitLiveDelegation = async (
+    text: string,
+    voiceContext: string
+  ): Promise<LiveAdmission | LiveUndelivered> => {
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraftForVoice()
 
-    return sendAdmitted(submissionId =>
-      submitFromVoice(() => onSubmit(text, { submission_id: submissionId, surface: 'voice-live', voiceContext }))
-    )
+    let id = ''
+    let unconfirmed = false
+
+    const admitted = await sendAdmitted(submissionId => {
+      id = submissionId
+
+      return submitFromVoice(() =>
+        onSubmit(text, {
+          keepsWords: true,
+          onDeliveryUnknown: () => void (unconfirmed = true),
+          submission_id: submissionId,
+          surface: 'voice-live',
+          voiceContext
+        })
+      )
+    }).catch((error: unknown): false => {
+      console.warn('[voice-live-submit]', error)
+
+      return false
+    })
+
+    if (admitted !== false) {
+      return admitted
+    }
+
+    // `sessionKey` is this render's: the chat the words were said in, whatever is on screen now.
+    holdUndeliveredPrompt(sessionKey, { id, text, unconfirmed })
+
+    return { undelivered: unconfirmed ? 'unconfirmed' : chatOffline() ? 'offline' : 'refused' }
   }
+
+  /** Whether this chat's machine has no connection (a new chat's is the window's own). */
+  const chatOffline = () =>
+    sessionKey && !isFreshDraftScope(sessionKey) ? queuedChatOffline(sessionKey) : $gatewayState.get() !== 'open'
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())
@@ -659,6 +697,7 @@ export function useComposerVoice({
     onFatalError: () => setVoiceConversationActive(false),
     onReconnect: callAgain,
     callOwner: () => callOwnerRef.current?.resolved ?? null,
+    chatOffline,
     onInterrupt: onInterrupt && onCall(onInterrupt, undefined),
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
@@ -668,7 +707,15 @@ export function useComposerVoice({
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).
     onSteer: onSteer
-      ? onCall((text: string, steerMode: 'interrupt' | 'steer' = 'interrupt') => onSteer(text, steerMode, spokenAside('live')), false)
+      ? onCall(async (text: string, steerMode: 'interrupt' | 'steer' = 'interrupt') => {
+          try {
+            return await onSteer(text, steerMode, spokenAside('live'))
+          } catch (error) {
+            holdUndeliveredPrompt(sessionKey, { id: randomUuid(), text, unconfirmed: true })
+
+            throw error
+          }
+        }, DROPPED_STEER)
       : undefined,
     beginSpokenLine,
     // Dispatched only while the composer still resolves to the call's agent: a dropped submit was

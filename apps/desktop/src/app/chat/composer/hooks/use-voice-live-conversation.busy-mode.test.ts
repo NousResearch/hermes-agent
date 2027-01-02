@@ -135,6 +135,24 @@ describe('Live voice: busy_input_mode keeps a running turn for a newer request',
 describe('Live voice: each queued request is its own owner admission', () => {
   useAdmissionChatSetup()
 
+  // #180982: with no connection the new request fails; the work it followed is not stopped and is still read out.
+  it('a request said while disconnected is owned up to and leaves the running turn alone', async () => {
+    const chat = await admissionChat({ busyInputMode: 'interrupt' })
+    await chat.say('del-1', 'Build it')
+    chat.start('adm-build', 'u1', 'Build it')
+    chat.link.offline = true
+    await chat.say('del-2', 'Lint it')
+
+    expect(chat.said('del-2')).toMatch(/lost the connection to Hermes.*did not pass that on/)
+    expect(chat.onInterrupt).not.toHaveBeenCalled()
+
+    chat.link.offline = false
+    chat.push('a1', 'assistant', 'The build passed.')
+    chat.idle()
+    chat.wait(10_000)
+    expect(chat.said('del-1')).toContain('The build passed.')
+  })
+
   /** Voice A (`Run the slow build`) handed off and running. */
   async function runningA(options?: Parameters<typeof admissionChat>[0]) {
     const chat = await admissionChat(options)

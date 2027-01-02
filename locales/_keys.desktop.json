@@ -1426,6 +1426,7 @@
     "composer.queueLostDiscardTip",
     "composer.queueLostNote",
     "composer.queueMessage",
+    "composer.queueNotDelivered",
     "composer.queueNotSentNote",
     "composer.queueResume",
     "composer.queueResumeTip",

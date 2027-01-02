@@ -4403,6 +4403,7 @@ export const deOverrides = {
     queuedOffline: count => `${count} eingereiht — wartet auf Verbindung`,
     queueUnconfirmedNote: 'Wurde möglicherweise schon ausgeführt. Prüfen Sie den Chat, bevor Sie sie erneut senden.',
     queueNotSentNote: 'Konnte nicht gesendet werden. Senden Sie sie erneut.',
+    queueNotDelivered: 'Nicht zugestellt',
     queuedAutomatic: count => `${count} automatisch`,
     queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',

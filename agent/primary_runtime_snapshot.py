@@ -1,4 +1,4 @@
-"""The ``_primary_runtime`` snapshot: the route a fallback turn restores on the next turn.
+"""Primary runtime snapshots and transactional model-switch rollback.
 
 Both builders (agent construction, and a deliberate model switch) record the custom entry that owns
 the route's credential, resolved against the config the route runs on. Restoring scopes the
@@ -8,9 +8,11 @@ removed mid-session can't hand the session another account's key.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner
+from agent.route_verdicts import ROUTE_VERDICT_FIELDS
 
 
 def explicit_credential_route(agent) -> bool:
@@ -117,3 +119,31 @@ def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
             "is_anthropic_oauth": agent._is_anthropic_oauth,
         })
     return rt
+
+
+# Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
+_SWITCH_SNAPSHOT_FIELDS = (
+    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
+    "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
+    "_config_context_length", "_reasoning_echo_flag", "credential_source", "runtime_capabilities",
+    "_credential_pool", "_credential_pool_entry_id", "acp_command", "acp_args", *ROUTE_VERDICT_FIELDS,
+)
+_MISSING = object()
+
+
+def snapshot_switch_state(agent) -> dict[str, Any]:
+    """Snapshot every field the swap+rebuild mutates so a failed rebuild rolls back atomically
+    (else a new model name + OLD client 400s next turn). The sentinel distinguishes unset from
+    None: tests build bare agents via ``__new__`` without all fields."""
+    snapshot = {name: getattr(agent, name, _MISSING) for name in _SWITCH_SNAPSHOT_FIELDS}
+    # Shallow-copy the dict so mutating the live one doesn't poison the rollback target.
+    snapshot["_client_kwargs"] = dict(getattr(agent, "_client_kwargs", {}) or {})
+    return snapshot
+
+
+def restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
+    for name, value in snapshot.items():
+        if value is _MISSING:
+            continue  # attribute did not exist before the swap; don't fabricate it
+        with contextlib.suppress(Exception):
+            setattr(agent, name, value)

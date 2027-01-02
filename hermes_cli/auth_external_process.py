@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,13 @@ def external_process_command(profile) -> str:
     ``process_command``. ``profile`` may be None."""
     overrides = (os.getenv(var, "").strip() for var in (getattr(profile, "process_command_env_vars", ()) or ()))
     return next((v for v in overrides if v), "") or str(getattr(profile, "process_command", "") or "")
+
+
+def external_process_args(profile) -> list[str]:
+    """The provider's launch argv, honoring its configured environment override."""
+    args_env_var = str(getattr(profile, "process_args_env_var", "") or "")
+    raw_args = os.getenv(args_env_var, "").strip() if args_env_var else ""
+    return shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
 
 
 def resolve_external_process_command(command: str) -> Optional[str]:

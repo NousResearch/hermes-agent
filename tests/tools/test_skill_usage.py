@@ -367,12 +367,485 @@ def test_archive_and_restore_key_on_skill_name_not_directory_name(skills_home):
     assert (skills_dir / ".archive" / "huggingface-accelerate" / "SKILL.md").exists()
     ok, msg = restore_skill("huggingface-accelerate")
     assert ok, msg
+    assert (skills_dir / "training" / "accelerate" / "SKILL.md").exists()
 
     # Legacy layout: archived under the directory name by an older build.
-    (skills_dir / "huggingface-accelerate").rename(skills_dir / ".archive" / "accelerate")
+    (skills_dir / "training" / "accelerate").rename(skills_dir / ".archive" / "accelerate")
     ok, msg = restore_skill("huggingface-accelerate")
     assert ok, msg
     assert (skills_dir / "huggingface-accelerate" / "SKILL.md").exists()
+
+
+def test_archive_restore_returns_skill_to_its_category(skills_home):
+    """Archive records where the skill lived; restore puts it back there (#173170), recreating the
+    category folder if it was removed while the skill was archived."""
+    import shutil
+
+    from tools.skill_usage import archive_skill, get_record, mark_agent_created, restore_skill
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "foo", category="productivity")
+    mark_agent_created("foo")
+
+    ok, msg = archive_skill("foo")
+    assert ok, msg
+    assert get_record("foo")["archived_from"] == "productivity/foo"
+    assert get_record("foo")["archived_generation"] == "foo"
+    assert get_record("foo")["archive_generations"]["foo"]["archived_from"] == "productivity/foo"
+    shutil.rmtree(skills_dir / "productivity")
+
+    ok, msg = restore_skill("foo")
+    assert ok, msg
+    assert (skills_dir / "productivity" / "foo" / "SKILL.md").exists()
+    assert not (skills_dir / "foo").exists()
+    assert get_record("foo")["archived_from"] is None
+    assert get_record("foo")["archived_generation"] is None
+    assert get_record("foo")["archive_generations"] == {}
+
+
+def test_restore_ignores_archived_from_outside_skills_tree(skills_home):
+    """A tampered/stale ``archived_from`` never restores outside ``skills/`` or into ``.archive/``;
+    the skill falls back to the flat layout."""
+    from tools.skill_usage import archive_skill, load_usage, mark_agent_created, restore_skill, save_usage
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "evil")
+    mark_agent_created("evil")
+    ok, msg = archive_skill("evil")
+    assert ok, msg
+    data = load_usage()
+    data["evil"]["archived_from"] = "../outside"
+    data["evil"]["archive_generations"]["evil"]["archived_from"] = "../outside"
+    save_usage(data)
+
+    ok, msg = restore_skill("evil")
+    assert ok, msg
+    assert (skills_dir / "evil" / "SKILL.md").exists()
+    assert not (skills_home / "outside").exists()
+
+
+def test_archive_refuses_half_move_when_folder_in_use(skills_home, monkeypatch):
+    """A rename that fails for a reason other than cross-device (folder in use) must not fall back to
+    copy-then-delete: that leaves the live folder empty and the only copy in the archive (#173170)."""
+    from tools.skill_usage import archive_skill, mark_agent_created
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "bar")
+    mark_agent_created("bar")
+    real_rename = Path.rename
+
+    def in_use(self, target):
+        if self.name == "bar":
+            raise PermissionError(13, "folder in use")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", in_use)
+    ok, msg = archive_skill("bar")
+    assert not ok
+    assert (skills_dir / "bar" / "SKILL.md").exists()
+    assert not (skills_dir / ".archive" / "bar").exists()
+
+
+def test_archive_cross_device_rename_still_falls_back_to_copy(skills_home, monkeypatch):
+    """EXDEV is the one rename failure the copy fallback exists for; it must keep working."""
+    import errno
+
+    from tools.skill_usage import archive_skill, mark_agent_created, restore_skill
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "baz")
+    mark_agent_created("baz")
+    real_rename = Path.rename
+
+    def cross_device(self, target):
+        if self.name == "baz":
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", cross_device)
+    ok, msg = archive_skill("baz")
+    assert ok, msg
+    assert (skills_dir / ".archive" / "baz" / "SKILL.md").exists()
+    assert not (skills_dir / "baz").exists()
+    monkeypatch.setattr(Path, "rename", real_rename)
+    ok, msg = restore_skill("baz")
+    assert ok, msg
+    assert (skills_dir / "baz" / "SKILL.md").exists()
+
+
+def test_restore_refuses_when_live_skill_with_same_name_exists(skills_home):
+    """Restoring must not leave two live skills with one name, in either layout: a category
+    archive with a new flat skill, or a legacy flat archive with a new category skill."""
+    from tools.skill_usage import archive_skill, load_usage, mark_agent_created, restore_skill, save_usage
+    skills_dir = skills_home / "skills"
+
+    _write_skill(skills_dir, "foo", category="productivity")
+    mark_agent_created("foo")
+    ok, msg = archive_skill("foo")
+    assert ok, msg
+    _write_skill(skills_dir, "foo")  # new flat skill took the name
+    ok, msg = restore_skill("foo")
+    assert not ok
+    assert (skills_dir / ".archive" / "foo" / "SKILL.md").exists()
+    assert not (skills_dir / "productivity" / "foo").exists()
+
+    _write_skill(skills_dir, "qux")
+    mark_agent_created("qux")
+    ok, msg = archive_skill("qux")
+    assert ok, msg
+    data = load_usage()
+    data["qux"].update(archived_from=None, archived_generation=None, archive_generations={})  # legacy
+    save_usage(data)
+    _write_skill(skills_dir, "qux", category="productivity")
+    ok, msg = restore_skill("qux")
+    assert not ok
+    assert (skills_dir / ".archive" / "qux" / "SKILL.md").exists()
+    assert not (skills_dir / "qux").exists()
+
+
+def test_archive_cross_device_partial_delete_rolls_back_and_retries(skills_home, monkeypatch):
+    """F2: deleting the source fails after removing a support file. The live package
+    is restored exact from the complete copy (verified), the copy is dropped, state
+    stays active with no archive ledger entry, and the retry archives clean."""
+    import errno
+    import shutil
+
+    from types import SimpleNamespace
+
+    import hermes_cli.curator as curator_cli
+    from tools import skill_ledger
+    from tools.skill_usage import archive_skill, get_record, mark_agent_created, restore_skill
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "baz")
+    (skills_dir / "baz" / "references").mkdir()
+    (skills_dir / "baz" / "references" / "notes.md").write_text("x", encoding="utf-8")
+    mark_agent_created("baz")
+    real_rename = Path.rename
+    real_rmtree = shutil.rmtree
+
+    def cross_device(self, target):
+        if self.name == "baz":
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(self, target)
+
+    def partial_delete(path, *args, **kwargs):
+        if Path(path) == skills_dir / "baz":
+            (skills_dir / "baz" / "references" / "notes.md").unlink()
+            raise PermissionError(13, "file in use")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rename", cross_device)
+    monkeypatch.setattr(shutil, "rmtree", partial_delete)
+    assert curator_cli._cmd_archive(SimpleNamespace(skill="baz")) == 1
+    assert (skills_dir / "baz" / "references" / "notes.md").read_text(encoding="utf-8") == "x"
+    assert not (skills_dir / ".archive" / "baz").exists()
+    record = get_record("baz")
+    assert record["state"] == "active"
+    assert record["interrupted_relocation"] is None
+    assert [r for r in skill_ledger.list_entries(skill="baz") if r["action"] == "archive"] == []
+
+    monkeypatch.setattr(Path, "rename", real_rename)
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+    assert curator_cli._cmd_archive(SimpleNamespace(skill="baz")) == 0
+    assert (skills_dir / ".archive" / "baz" / "references" / "notes.md").exists()
+    ok, msg = restore_skill("baz")
+    assert ok, msg
+    assert (skills_dir / "baz" / "references" / "notes.md").exists()
+
+
+def test_restore_after_ledger_rollback_and_rearchive_resolves_live_skill(skills_home):
+    """F1: archive -> ledger rollback (leaves an empty archive dir) -> edit -> archive
+    -> restore must land the updated package live, not move the empty directory."""
+    from types import SimpleNamespace
+
+    import hermes_cli.curator as curator_cli
+    from tools import skill_ledger
+    from tools.skill_usage import _find_skill_dir, get_record, mark_agent_created
+
+    skills_dir = skills_home / "skills"
+    skill = _write_skill(skills_dir, "witness", category="alpha")
+    (skill / "support.txt").write_text("first", encoding="utf-8")
+    mark_agent_created("witness")
+
+    assert curator_cli._cmd_archive(SimpleNamespace(skill="witness")) == 0
+    entry = skill_ledger.list_entries(skill="witness")[0]
+    ok, msg = skill_ledger.rollback_entry(entry["id"])
+    assert ok, msg
+    (skill / "support.txt").write_text("updated", encoding="utf-8")
+
+    assert curator_cli._cmd_archive(SimpleNamespace(skill="witness")) == 0
+    assert curator_cli._cmd_restore(SimpleNamespace(skill="witness")) == 0
+    assert _find_skill_dir("witness") == skill
+    assert (skill / "support.txt").read_text(encoding="utf-8") == "updated"
+    assert get_record("witness")["interrupted_relocation"] is None
+
+
+def test_restore_binds_bytes_to_their_own_generation_and_category(skills_home):
+    """F1: two same-name generations from different categories — the bound (latest)
+    generation restores its own bytes to its own category, and the older generation
+    remains restorable to its category afterwards."""
+    import shutil
+
+    from tools.skill_usage import archive_skill, get_record, mark_agent_created, restore_skill
+
+    skills_dir = skills_home / "skills"
+    alpha = _write_skill(skills_dir, "witness", category="alpha")
+    (alpha / "support.txt").write_text("first", encoding="utf-8")
+    mark_agent_created("witness")
+    ok, msg = archive_skill("witness")
+    assert ok, msg
+
+    beta = _write_skill(skills_dir, "witness", category="beta")
+    (beta / "support.txt").write_text("second", encoding="utf-8")
+    ok, msg = archive_skill("witness")
+    assert ok, msg
+    record = get_record("witness")
+    assert record["archived_from"] == "beta/witness"
+    assert record["archive_generations"][record["archived_generation"]]["archived_from"] == "beta/witness"
+    assert record["archive_generations"]["witness"]["archived_from"] == "alpha/witness"
+
+    ok, msg = restore_skill("witness")
+    assert ok, msg
+    assert (beta / "support.txt").read_text(encoding="utf-8") == "second"
+    assert not alpha.exists()
+    assert (skills_dir / ".archive" / "witness" / "support.txt").read_text(encoding="utf-8") == "first"
+
+    shutil.rmtree(beta)
+    ok, msg = restore_skill("witness")
+    assert ok, msg
+    assert (alpha / "support.txt").read_text(encoding="utf-8") == "first"
+    assert get_record("witness")["archive_generations"] == {}
+
+
+def test_restore_skips_empty_candidate_for_valid_timestamped_generation(skills_home):
+    """F1: an empty exact-name directory never wins over a valid generation."""
+    from tools.skill_usage import load_usage, mark_agent_created, restore_skill, save_usage
+
+    skills_dir = skills_home / "skills"
+    (skills_dir / ".archive" / "witness").mkdir(parents=True)
+    generation = skills_dir / ".archive" / "witness-20260101000000"
+    generation.mkdir(parents=True)
+    (generation / "SKILL.md").write_text(
+        "---\nname: witness\ndescription: x\n---\n", encoding="utf-8")
+    (generation / "support.txt").write_text("updated", encoding="utf-8")
+    mark_agent_created("witness")
+    data = load_usage()
+    data["witness"].update(state="archived", archived_from="alpha/witness")
+    assert save_usage(data)
+
+    ok, msg = restore_skill("witness")
+    assert ok, msg
+    assert (skills_dir / "alpha" / "witness" / "support.txt").read_text(encoding="utf-8") == "updated"
+
+
+def test_restore_refuses_ambiguous_unbound_generations(skills_home):
+    """F1: several valid generations with no binding — refuse, naming them, rather
+    than pairing one generation's bytes with another's origin."""
+    from tools.skill_usage import load_usage, mark_agent_created, restore_skill, save_usage
+
+    skills_dir = skills_home / "skills"
+    for dirname, body in (("witness", "first"), ("witness-20260101000000", "second")):
+        generation = skills_dir / ".archive" / dirname
+        generation.mkdir(parents=True)
+        (generation / "SKILL.md").write_text(
+            "---\nname: witness\ndescription: x\n---\n", encoding="utf-8")
+        (generation / "support.txt").write_text(body, encoding="utf-8")
+    mark_agent_created("witness")
+    data = load_usage()
+    data["witness"].update(state="archived", archived_from="beta/witness",
+                           archived_generation=None, archive_generations={})
+    assert save_usage(data)
+
+    ok, msg = restore_skill("witness")
+    assert not ok
+    assert "multiple archived generations" in msg
+    assert not (skills_dir / "beta" / "witness").exists()
+    assert (skills_dir / ".archive" / "witness" / "support.txt").exists()
+    assert (skills_dir / ".archive" / "witness-20260101000000" / "support.txt").exists()
+
+
+def test_archive_origin_commit_failure_never_reports_success(skills_home, monkeypatch):
+    """F3: failing the save that carries the origin (receipt or terminal commit)
+    must not produce a successful archive that later restores flat."""
+    from tools import skill_usage
+
+    skills_dir = skills_home / "skills"
+    skill = _write_skill(skills_dir, "witness", category="alpha")
+    skill_usage.mark_agent_created("witness")
+    real_save = skill_usage.save_usage
+    failed = []
+
+    def fail_origin_save(data):
+        record = data.get("witness", {})
+        if record.get("archived_from") and not failed:
+            failed.append(True)
+            return False
+        return real_save(data)
+
+    monkeypatch.setattr(skill_usage, "save_usage", fail_origin_save)
+    ok, _msg = skill_usage.archive_skill("witness")
+    assert not ok
+    assert (skill / "SKILL.md").exists()
+    assert skill_usage.get_record("witness")["state"] == "active"
+    assert not (skills_dir / ".archive" / "witness").exists()
+
+    monkeypatch.setattr(skill_usage, "save_usage", real_save)
+    ok, msg = skill_usage.archive_skill("witness")
+    assert ok, msg
+    ok, msg = skill_usage.restore_skill("witness")
+    assert ok, msg
+    assert (skill / "SKILL.md").exists()
+    assert not (skills_dir / "witness").exists()
+
+
+def test_archive_terminal_commit_failure_compensates_the_move(skills_home, monkeypatch):
+    """F3: if the terminal state+generation+origin commit fails after the move, the
+    package is returned live and a retry archives/restores to the category."""
+    from tools import skill_usage
+
+    skills_dir = skills_home / "skills"
+    skill = _write_skill(skills_dir, "witness", category="alpha")
+    skill_usage.mark_agent_created("witness")
+    real_save = skill_usage.save_usage
+    failed = []
+
+    def fail_terminal_save(data):
+        record = data.get("witness", {})
+        if record.get("state") == "archived" and record.get("interrupted_relocation") is None and not failed:
+            failed.append(True)
+            return False
+        return real_save(data)
+
+    monkeypatch.setattr(skill_usage, "save_usage", fail_terminal_save)
+    ok, msg = skill_usage.archive_skill("witness")
+    assert not ok
+    assert "could not commit" in msg
+    assert (skill / "SKILL.md").exists()
+    assert not (skills_dir / ".archive" / "witness").exists()
+    record = skill_usage.get_record("witness")
+    assert record["state"] == "active"
+    assert record["interrupted_relocation"] is None
+
+    monkeypatch.setattr(skill_usage, "save_usage", real_save)
+    import importlib
+    importlib.reload(skill_usage)  # restart: recovery state comes from disk, not memory
+    ok, msg = skill_usage.archive_skill("witness")
+    assert ok, msg
+    ok, msg = skill_usage.restore_skill("witness")
+    assert ok, msg
+    assert (skill / "SKILL.md").exists()
+    assert not (skills_dir / "witness").exists()
+
+
+def test_restore_terminal_commit_failure_compensates_the_move(skills_home, monkeypatch):
+    """F3, restore side: a failed clear/state commit returns the package to its
+    archive generation; the retry restores it to its category."""
+    from tools import skill_usage
+
+    skills_dir = skills_home / "skills"
+    skill = _write_skill(skills_dir, "witness", category="alpha")
+    skill_usage.mark_agent_created("witness")
+    ok, msg = skill_usage.archive_skill("witness")
+    assert ok, msg
+    real_save = skill_usage.save_usage
+    failed = []
+
+    def fail_terminal_save(data):
+        record = data.get("witness", {})
+        if record.get("state") == "active" and record.get("interrupted_relocation") is None and not failed:
+            failed.append(True)
+            return False
+        return real_save(data)
+
+    monkeypatch.setattr(skill_usage, "save_usage", fail_terminal_save)
+    ok, msg = skill_usage.restore_skill("witness")
+    assert not ok
+    assert "could not commit" in msg
+    assert not skill.exists()
+    assert (skills_dir / ".archive" / "witness" / "SKILL.md").exists()
+    record = skill_usage.get_record("witness")
+    assert record["state"] == "archived"
+    assert record["archived_generation"] == "witness"
+    assert record["interrupted_relocation"] is None
+
+    monkeypatch.setattr(skill_usage, "save_usage", real_save)
+    ok, msg = skill_usage.restore_skill("witness")
+    assert ok, msg
+    assert (skill / "SKILL.md").exists()
+
+
+def test_restore_cross_device_partial_delete_rolls_back_and_retries(skills_home, monkeypatch):
+    """F2, restore side: a partial delete of the archive source after the copy
+    restores the archive package exact, drops the live copy, and retries clean."""
+    import errno
+    import shutil
+
+    from tools.skill_usage import archive_skill, get_record, mark_agent_created, restore_skill
+
+    skills_dir = skills_home / "skills"
+    skill = _write_skill(skills_dir, "baz")
+    (skill / "support.txt").write_text("x", encoding="utf-8")
+    mark_agent_created("baz")
+    ok, msg = archive_skill("baz")
+    assert ok, msg
+    archived = skills_dir / ".archive" / "baz"
+    real_rename, real_rmtree = Path.rename, shutil.rmtree
+
+    def cross_device(self, target):
+        if self == archived:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(self, target)
+
+    def partial_delete(path, *args, **kwargs):
+        if Path(path) == archived:
+            (archived / "support.txt").unlink()
+            raise PermissionError(13, "file in use")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rename", cross_device)
+    monkeypatch.setattr(shutil, "rmtree", partial_delete)
+    ok, _msg = restore_skill("baz")
+    assert not ok
+    assert (archived / "support.txt").read_text(encoding="utf-8") == "x"
+    assert not skill.exists()
+    assert get_record("baz")["state"] == "archived"
+
+    monkeypatch.setattr(Path, "rename", real_rename)
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+    ok, msg = restore_skill("baz")
+    assert ok, msg
+    assert (skill / "support.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_interrupted_archive_receipt_reconciles_partial_live_copy(skills_home):
+    """F2: a durable receipt identifies the complete archive and the partial live
+    remainder; restore recovers the live package exact instead of refusing it as a
+    duplicate, and archive finishes the move instead."""
+    from tools.skill_usage import (
+        archive_skill, get_record, load_usage, mark_agent_created, restore_skill, save_usage)
+
+    skills_dir = skills_home / "skills"
+    skill = _write_skill(skills_dir, "witness", category="alpha")
+    (skill / "support.txt").write_text("complete", encoding="utf-8")
+    mark_agent_created("witness")
+    ok, msg = archive_skill("witness")
+    assert ok, msg
+    # Simulate the interrupted state: complete archive, partial live remainder, receipt.
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: witness\ndescription: test skill\n---\n\n# body\n", encoding="utf-8")
+    data = load_usage()
+    data["witness"].update(state="active", interrupted_relocation={
+        "version": 1, "action": "archive", "source": "alpha/witness",
+        "destination": ".archive/witness", "generation": "witness",
+        "archived_from": "alpha/witness", "archived_at": data["witness"]["archived_at"],
+        "previous_state": "active", "previous_archived_generation": None,
+        "previous_archived_from": None, "previous_generation_entry": None})
+    assert save_usage(data)
+
+    ok, msg = restore_skill("witness")
+    assert ok, msg
+    assert (skill / "support.txt").read_text(encoding="utf-8") == "complete"
+    assert not (skills_dir / ".archive" / "witness").exists()
+    record = get_record("witness")
+    assert record["state"] == "active"
+    assert record["interrupted_relocation"] is None
 
 
 def test_forget_removes_record(skills_home):

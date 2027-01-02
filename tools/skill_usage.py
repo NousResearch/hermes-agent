@@ -9,15 +9,18 @@ from __future__ import annotations
 
 from hermes_cli.skill_catalog import provenance as catalog_provenance
 
+import errno
+import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
@@ -250,23 +253,39 @@ def list_agent_created_skill_names() -> list[str]:
 
 
 def list_archived_skill_names() -> list[str]:
-    """Skills in ``.archive/`` — flat layout (``archive_skill`` flattens), so dir name == skill name."""
+    """Recoverable skills in ``.archive/``: canonical names of validated packages only.
+
+    An empty directory left by a ledger rollback is not a recoverable skill, and a
+    timestamped generation's directory name is not the skill name."""
     root = _archive_dir()
-    return sorted({p.name for p in root.iterdir() if p.is_dir()}) if root.exists() else []
+    if not root.exists():
+        return []
+    names = set()
+    for candidate in root.iterdir():
+        if candidate.is_dir() and (candidate / "SKILL.md").is_file():
+            name = read_skill_name(candidate / "SKILL.md", fallback=candidate.name)
+            if _is_skill_package(candidate, name):
+                names.add(name)
+    return sorted(names)
+
+
+def _explicit_skill_name(skill_md: Path) -> Optional[str]:
+    """The frontmatter ``name:`` field of a SKILL.md (first 4000 chars), else None."""
+    try:
+        lines = [line.strip() for line in read_regular_text(skill_md, errors="replace")[:4000].split("\n")]
+    except OSError:
+        return None
+    if "---" not in lines:
+        return None
+    block = lines[lines.index("---") + 1:]  # frontmatter runs to the closing --- or (truncated) end of text
+    block = block[:block.index("---")] if "---" in block else block
+    values = (line.split(":", 1)[1].strip().strip("\"'") for line in block if line.startswith("name:"))
+    return next((v for v in values if v), None)
 
 
 def read_skill_name(skill_md: Path, fallback: str) -> str:
     """The frontmatter ``name:`` field of a SKILL.md (first 4000 chars), else *fallback*."""
-    try:
-        lines = [line.strip() for line in read_regular_text(skill_md, errors="replace")[:4000].split("\n")]
-    except OSError:
-        return fallback
-    if "---" not in lines:
-        return fallback
-    block = lines[lines.index("---") + 1:]  # frontmatter runs to the closing --- or (truncated) end of text
-    block = block[:block.index("---")] if "---" in block else block
-    values = (line.split(":", 1)[1].strip().strip("\"'") for line in block if line.startswith("name:"))
-    return next((v for v in values if v), fallback)
+    return _explicit_skill_name(skill_md) or fallback
 
 
 def is_agent_created(skill_name: str) -> bool:
@@ -398,6 +417,16 @@ def _empty_record() -> dict[str, Any]:
     return {"created_by": None, "use_count": 0, "view_count": 0, "last_used_at": None, "last_viewed_at": None,
             "patch_count": 0, "patch_generation": 0, "last_reused_patch_generation": 0, "last_patched_at": None,
             "created_at": _now_iso(), "state": STATE_ACTIVE, "pinned": False, "archived_at": None,
+            # Where the skill lived (relative to skills/) when archived, so restore can put it back
+            # in its category instead of flattening it to the top level (#173170); None = unknown/legacy.
+            "archived_from": None,
+            # The archive generation (path under .archive/) that archived_from belongs to, plus the
+            # origin of every generation still on disk. Origin is generation-scoped, never name-scoped:
+            # two same-name archives from different categories must not cross-restore (#173187 review).
+            "archived_generation": None, "archive_generations": {},
+            # Durable receipt for an archive/restore relocation that has not settled yet. Written
+            # before the move; cleared only by the acknowledged terminal commit (or a verified abort).
+            "interrupted_relocation": None,
             # When the curator first anchored this skill's inactivity clock (seed or re-anchor); None = never seen.
             "first_seen_at": None}
 
@@ -591,8 +620,11 @@ def record_created(skill_name: str, *, agent_created: bool, task_id: Optional[st
     so /journey can show user-taught skills without handing them to autonomous curation.
     """
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
+        # Archived generations still on disk keep their origin binding across a re-create;
+        # dropping it would make a later restore guess between generations.
+        preserved = {k: rec.get(k) for k in ("archive_generations", "interrupted_relocation") if rec.get(k)}
         rec.clear()
-        rec.update(_empty_record(), created_by="agent" if agent_created else "learn")
+        rec.update(_empty_record(), created_by="agent" if agent_created else "learn", **preserved)
         return {"created_by": rec["created_by"]}
     _mutate_and_emit(skill_name, "created", _apply, task_id=task_id, session_id=session_id)
 
@@ -669,48 +701,555 @@ def forget(skill_name: str) -> None:
 
 
 # --- Archive / restore ---
-def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwargs: Any) -> tuple[bool, str]:
-    """Move *src* to *dest* for *action* ("archive" | "restore") inside a best-effort audit-ledger entry, then apply
-    suppression + state side effects; rename falls back to shutil.move across devices."""
+# A relocation is settled only when the filesystem move AND the usage-record commit
+# (state + generation-scoped origin) both land. A durable receipt is written before
+# the move, so a crash, a partial cross-device delete, or a failed terminal commit
+# leaves a recoverable operation instead of two ambiguous copies (#173187 review).
+
+
+def _is_skill_package(root: Path, skill_name: str, bound_origin: Any = None) -> bool:
+    """True when *root* is a usable package for *skill_name*: a SKILL.md whose canonical
+    frontmatter name matches. A nameless SKILL.md counts only when the directory (or the
+    bound origin it was archived from) carries the name — an empty rollback directory
+    or another skill's package never does."""
     try:
-        from tools import skill_ledger as _ledger
-        _ledger_before = _ledger.capture_before(src, **capture_kwargs)
-    except Exception:
-        _ledger = _ledger_before = None  # type: ignore[assignment]
+        if not root.is_dir() or not (root / "SKILL.md").is_file():
+            return False
+    except OSError:
+        return False
+    explicit = _explicit_skill_name(root / "SKILL.md")
+    if explicit is not None:
+        return explicit == skill_name
+    origin_name = PurePosixPath(bound_origin).name if isinstance(bound_origin, str) else None
+    return root.name == skill_name or origin_name == skill_name
+
+
+def _package_manifest(root: Path) -> dict[str, tuple]:
+    """``{relative posix path: (kind, payload)}`` for every entry under *root*.
+
+    Files hash by content, symlinks by target; used to prove a cross-device copy is
+    exact before the source is deleted, and to tell a partial remainder (a subset of
+    the complete copy) from a genuinely different copy during recovery."""
+    manifest: dict[str, tuple] = {}
+    for current, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        dirs.sort()
+        kept = []
+        for name in dirs:
+            path = current_path / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                manifest[rel] = ("symlink", os.readlink(path))
+            else:
+                manifest[rel] = ("dir",)
+                kept.append(name)
+        dirs[:] = kept
+        for name in sorted(files):
+            path = current_path / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                manifest[rel] = ("symlink", os.readlink(path))
+            elif path.is_file():
+                manifest[rel] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+            else:
+                manifest[rel] = ("other",)
+    return manifest
+
+
+def _is_subset(partial: dict[str, tuple], complete: dict[str, tuple]) -> bool:
+    return all(complete.get(rel) == entry for rel, entry in partial.items())
+
+
+def _sync_package(source: Path, dest: Path) -> None:
+    """Copy every entry *dest* is missing (or holds differently) from *source*, then
+    verify the two packages are identical. Raises on any failure."""
+    source_manifest = _package_manifest(source)
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel, entry in sorted(source_manifest.items()):
+        parts = PurePosixPath(rel).parts
+        origin, target = source.joinpath(*parts), dest.joinpath(*parts)
+        if entry[0] == "dir":
+            target.mkdir(parents=True, exist_ok=True)
+        elif entry[0] == "symlink":
+            if target.is_symlink() and os.readlink(target) == entry[1]:
+                continue
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            elif target.exists() or target.is_symlink():
+                target.unlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(entry[1])
+        elif entry[0] == "file":
+            if (target.is_file() and not target.is_symlink()
+                    and hashlib.sha256(target.read_bytes()).hexdigest() == entry[1]):
+                continue
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            elif target.is_symlink():
+                target.unlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, target)
+        else:
+            raise OSError(f"unsupported package entry: {origin}")
+    if _package_manifest(dest) != source_manifest:
+        raise OSError(f"package at {dest} does not match {source} after sync")
+
+
+def _is_empty_dir(path: Path) -> bool:
+    """A directory holding no files or symlinks (empty subdirectories only) — the shape
+    a ledger rollback leaves behind. Never a skill package, safe to reuse the slot."""
+    return (path.is_dir() and not path.is_symlink()
+            and not any(p.is_file() or p.is_symlink() for p in path.rglob("*")))
+
+
+def _remove_tree(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+
+
+def _move_package(src: Path, dest: Path, action: str) -> tuple[bool, str, bool]:
+    """Move *src* to *dest*; ``(ok, message, interrupted)``.
+
+    Only a cross-device (EXDEV) rename failure falls back to copy-then-delete; any
+    other failure stops with the source untouched. The copy is verified exact before
+    the source is deleted. If deleting the source fails part-way, the source is
+    restored from the complete copy and verified before the copy is dropped — the
+    destination is never deleted while it might hold the only complete package.
+    ``interrupted`` means both copies remain and the caller's receipt must be kept
+    for reconciliation."""
     try:
-        with skill_file_lock(catalog_provenance.lock_path()):
-            catalog_provenance.refuse(src, dest)
-            if dest.exists():
-                return False, f"destination already exists: {dest}"
-            try:
-                src.rename(dest)
-            except OSError:
-                import shutil
-                try:
-                    shutil.move(str(src), str(dest))
-                except Exception as e:
-                    return False, f"failed to {action}: {e}"
-    except catalog_provenance.CatalogError as exc:
-        return False, str(exc)
-    archiving = action == "archive"
-    if archiving:
-        # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an
-        # idle skill archived today would already look older than any TTL.
-        with suppress(OSError):
-            os.utime(dest)
-    if not archiving or is_bundled(skill_name):  # pruning a built-in only sticks if the re-seeder skips it
-        _toggle_suppressed_name(skill_name, add=archiving)
-    set_state(skill_name, STATE_ARCHIVED if archiving else STATE_ACTIVE)
+        src.rename(dest)
+        return True, "", False
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            return False, f"failed to {action}: {e}", False
+    try:
+        shutil.copytree(src, dest, symlinks=True)
+    except Exception as copy_e:
+        try:
+            if dest.exists() or dest.is_symlink():
+                _remove_tree(dest)
+        except Exception as cleanup_e:
+            return False, (f"failed to {action}: {copy_e}; partial copy at {dest} "
+                           f"could not be removed: {cleanup_e}"), True
+        return False, f"failed to {action}: {copy_e}", False
+    try:
+        if _package_manifest(src) != _package_manifest(dest):
+            raise OSError("cross-device copy does not match the source")
+    except Exception as verify_e:
+        try:
+            _remove_tree(dest)
+        except Exception as cleanup_e:
+            return False, (f"failed to {action}: {verify_e}; unverified copy at {dest} "
+                           f"could not be removed: {cleanup_e}"), True
+        return False, f"failed to {action}: {verify_e}; source kept intact", False
+    try:
+        _remove_tree(src)
+    except Exception as delete_e:
+        try:
+            if not _is_subset(_package_manifest(src), _package_manifest(dest)):
+                raise OSError("the remaining source no longer matches the complete copy")
+            _sync_package(dest, src)
+            _remove_tree(dest)
+        except Exception as rollback_e:
+            return False, (f"failed to {action}: copied to {dest} but could not remove {src}: "
+                           f"{delete_e}; rollback incomplete ({rollback_e}); both copies kept"), True
+        return False, (f"failed to {action}: copied to {dest} but could not remove {src}: "
+                       f"{delete_e}; source restored intact, retry when it is no longer in use"), False
+    return True, "", False
+
+
+def _commit_record(skill_name: str, apply: Callable[[dict[str, Any]], None]) -> bool:
+    """Apply *apply* to the usage record in one acknowledged save; True only when it landed."""
+    return _locked_update(
+        skill_name,
+        lambda data: (apply(data.setdefault(skill_name, _empty_record())) or True, True),
+        "skill_usage relocation commit failed for %s: %s") is True
+
+
+def _generations(record: dict[str, Any]) -> dict[str, Any]:
+    raw = record.get("archive_generations")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _generation_origin(record: dict[str, Any], generation: str) -> Any:
+    entry = _generations(record).get(generation)
+    return entry.get("archived_from") if isinstance(entry, dict) else None
+
+
+def _validated_relative_path(raw: Any, *, archive: bool = False) -> Optional[Path]:
+    """A stored relative path under ``skills/`` (or under ``.archive/`` when *archive*),
+    else None — a tampered value must never relocate a skill outside the tree."""
+    if not isinstance(raw, str) or not raw or "\\" in raw or "\0" in raw:
+        return None
+    parts = PurePosixPath(raw).parts
+    if PurePosixPath(raw).is_absolute() or not parts or ".." in parts or "." in parts or ":" in parts[0]:
+        return None
+    if archive:
+        if parts[0] != ".archive" or len(parts) < 2:
+            return None
+    elif ".archive" in parts:
+        return None
+    return _skills_dir().joinpath(*parts)
+
+
+def _origin_dest(raw: Any) -> Optional[Path]:
+    return _validated_relative_path(raw)
+
+
+def _archived_from_dest(skill_name: str) -> Optional[Path]:
+    """Original location recorded for the bound archive generation; None for legacy
+    archives or a value that is not a plain relative path inside ``skills/``."""
+    return _origin_dest(get_record(skill_name).get("archived_from"))
+
+
+def _relative_to_skills(path: Path) -> Optional[str]:
+    try:
+        return path.relative_to(_skills_dir()).as_posix()
+    except ValueError:
+        return None
+
+
+def _validated_receipt(skill_name: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """The interrupted-relocation receipt, validated; ``(receipt, error)``."""
+    raw = get_record(skill_name).get("interrupted_relocation")
+    if raw is None:
+        return None, None
+    invalid = (None, f"the interrupted relocation record for '{skill_name}' is invalid; "
+                     "refusing to guess how to reconcile it")
+    if not isinstance(raw, dict):
+        return invalid
+    action, generation, origin = raw.get("action"), raw.get("generation"), raw.get("archived_from")
+    src = _validated_relative_path(raw.get("source"), archive=(action == "restore"))
+    dest = _validated_relative_path(raw.get("destination"), archive=(action == "archive"))
+    archive_path = src if action == "restore" else dest
+    if (action not in ("archive", "restore") or src is None or dest is None
+            or not isinstance(generation, str) or archive_path is None
+            or _relative_to_skills(archive_path) != f".archive/{generation}"
+            or (origin is not None and _origin_dest(origin) is None)):
+        return invalid
+    return {**raw, "source_path": src, "destination_path": dest}, None
+
+
+def _terminal_apply(action: str, generation: str, origin: Any, archived_at: Any):
+    """The acknowledged settlement: state, generation and origin in one save."""
+    def apply(rec: dict[str, Any]) -> None:
+        generations = _generations(rec)
+        if action == "archive":
+            generations[generation] = {"archived_from": origin, "archived_at": archived_at}
+            rec.update(state=STATE_ARCHIVED, archived_at=archived_at, archived_from=origin,
+                       archived_generation=generation, archive_generations=generations,
+                       interrupted_relocation=None)
+        else:
+            generations.pop(generation, None)
+            rec.update(state=STATE_ACTIVE, archived_at=None, archived_from=None,
+                       archived_generation=None, archive_generations=generations,
+                       interrupted_relocation=None)
+    return apply
+
+
+def _abort_apply(receipt: dict[str, Any]):
+    """Clear the receipt after a verified abort, restoring the previous generation binding."""
+    def apply(rec: dict[str, Any]) -> None:
+        if receipt["action"] == "archive":
+            generations = _generations(rec)
+            previous_entry = receipt.get("previous_generation_entry")
+            if isinstance(previous_entry, dict):
+                generations[receipt["generation"]] = previous_entry
+            else:
+                generations.pop(receipt["generation"], None)
+            rec.update(archived_from=receipt.get("previous_archived_from"),
+                       archived_generation=receipt.get("previous_archived_generation"),
+                       archive_generations=generations)
+        rec["interrupted_relocation"] = None
+    return apply
+
+
+def _suppression_toggled(skill_name: str, action: str) -> bool:
+    return action == "restore" or is_bundled(skill_name)
+
+
+def _set_suppression(skill_name: str, action: str) -> bool:
+    """Apply the suppression-list side effect and verify it landed."""
+    if not _suppression_toggled(skill_name, action):
+        return True
+    _toggle_suppressed_name(skill_name, add=(action == "archive"))
+    return (skill_name in read_suppressed_names()) == (action == "archive")
+
+
+def _record_relocation_ledger(ledger: Any, before: Any, action: str, skill_name: str,
+                              dest: Path, generation: str, origin: Any, *, recovered: bool = False) -> None:
+    if ledger is None:
+        return
+    evidence: dict[str, Any] = {"generation": generation, "archived_from": origin}
+    if recovered:
+        evidence["recovered_interrupted_relocation"] = True
     with suppress(Exception):
-        if _ledger is not None:
-            _ledger.record_mutation(action, skill_name, before=_ledger_before or [], after_root=dest)
+        ledger.record_mutation(action, skill_name, before=before or [], after_root=dest, evidence=evidence)
+
+
+def _ledger_module() -> Any:
+    try:
+        from tools import skill_ledger
+        return skill_ledger
+    except Exception:
+        return None
+
+
+def _emit_relocation(skill_name: str, action: str, previous_state: Any) -> None:
+    terminal = STATE_ARCHIVED if action == "archive" else STATE_ACTIVE
+    if previous_state != terminal:
+        _emit_skill_lifecycle(skill_name, "archived" if action == "archive" else "restored",
+                              record={"created_by": get_record(skill_name).get("created_by")})
+
+
+def _relocate(src: Path, dest: Path, skill_name: str, action: str, generation: str,
+              origin: Any, **capture_kwargs: Any) -> tuple[bool, str]:
+    """Move *src* to *dest* and settle it: receipt first, then the move, then one
+    acknowledged usage commit binding state + generation + origin. A failed commit
+    compensates the move back; a failed compensation keeps the receipt so the next
+    archive/restore reconciles the known copies instead of guessing."""
+    record = get_record(skill_name)
+    archived_at = _now_iso() if action == "archive" else record.get("archived_at")
+    receipt = {
+        "version": 1, "action": action,
+        "source": _relative_to_skills(src), "destination": _relative_to_skills(dest),
+        "generation": generation, "archived_from": origin, "archived_at": archived_at,
+        "previous_state": record.get("state"),
+        "previous_archived_generation": record.get("archived_generation"),
+        "previous_archived_from": record.get("archived_from"),
+        "previous_generation_entry": _generations(record).get(generation),
+    }
+    ledger = _ledger_module()
+    ledger_before = None
+    if ledger is not None:
+        with suppress(Exception):
+            ledger_before = ledger.capture_before(src, **capture_kwargs)
+    suppressed_before = skill_name in read_suppressed_names()
+
+    def compensate(reason: str) -> tuple[bool, str]:
+        if _suppression_toggled(skill_name, action):
+            _toggle_suppressed_name(skill_name, add=suppressed_before)
+        ok, msg, _interrupted = _move_package(dest, src, "rollback")
+        if ok and _is_skill_package(src, skill_name, origin):
+            note = "" if _commit_record(skill_name, _abort_apply(receipt)) else (
+                "; the recovery receipt could not be cleared, the next archive/restore will reconcile it")
+            return False, f"{reason}; the package was returned to {src}{note}"
+        return False, (f"{reason}; the package could not be returned from {dest} to {src} ({msg}); "
+                       "both locations are recorded, retry archive or restore to reconcile")
+
+    with skill_file_lock(catalog_provenance.lock_path()):
+        try:
+            catalog_provenance.refuse(src, dest)
+        except catalog_provenance.CatalogError as exc:
+            return False, str(exc)
+        if dest.exists() or dest.is_symlink():
+            return False, f"destination already exists: {dest}"
+        if not _is_skill_package(src, skill_name, origin):
+            return False, f"'{skill_name}' at {src} is not a valid skill package; refusing to {action} it"
+
+        def intent(rec: dict[str, Any]) -> None:
+            if action == "archive":
+                generations = _generations(rec)
+                generations[generation] = {"archived_from": origin, "archived_at": archived_at}
+                rec.update(archived_from=origin, archived_generation=generation,
+                           archive_generations=generations)
+            rec["interrupted_relocation"] = receipt
+
+        if not _commit_record(skill_name, intent):
+            return False, (f"failed to {action}: could not record the recovery receipt "
+                           "in the usage record; nothing was moved")
+        ok, msg, interrupted = _move_package(src, dest, action)
+        if not ok:
+            if interrupted:
+                return False, f"{msg}; retry archive or restore '{skill_name}' to reconcile the recorded copies"
+            note = "" if _commit_record(skill_name, _abort_apply(receipt)) else (
+                "; the recovery receipt could not be cleared, the next archive/restore will reconcile it")
+            return False, f"{msg}{note}"
+        if action == "archive":
+            with suppress(OSError):
+                os.utime(dest)  # purge ages archives by mtime; a move keeps the last-edit mtime
+        verified = _is_skill_package(dest, skill_name, origin) and not (src.exists() or src.is_symlink())
+        if verified and action == "restore":
+            verified = _find_skill_dir(skill_name) == dest
+        if not verified:
+            return compensate(f"failed to {action}: the moved package at {dest} does not resolve "
+                              f"as the live skill '{skill_name}'" if action == "restore" else
+                              f"failed to {action}: the moved package at {dest} is not a valid "
+                              f"archive of '{skill_name}'")
+        if not _set_suppression(skill_name, action):
+            return compensate(f"failed to {action}: could not update the curator suppression list")
+        if not _commit_record(skill_name, _terminal_apply(action, generation, origin, archived_at)):
+            return compensate(f"failed to {action}: could not commit the {action} state, "
+                              "generation and origin to the usage record")
+    _record_relocation_ledger(ledger, ledger_before, action, skill_name, dest, generation, origin)
+    _emit_relocation(skill_name, action, receipt["previous_state"])
     return True, f"{action}d to {dest}"
 
 
+def _settle_recovered(skill_name: str, receipt: dict[str, Any]) -> tuple[bool, str]:
+    """Settle a relocation whose move already landed (destination complete, source gone)."""
+    action, generation, origin = receipt["action"], receipt["generation"], receipt.get("archived_from")
+    src, dest = receipt["source_path"], receipt["destination_path"]
+    ledger = _ledger_module()
+    before: list[dict[str, str]] = []
+    if ledger is not None:
+        with suppress(Exception):
+            for item in ledger.snapshot_paths(dest):
+                try:
+                    rel = Path(str(item["path"])).relative_to(dest)
+                except (KeyError, ValueError):
+                    continue
+                before.append({"path": str(src / rel), "sha256": item["sha256"]})
+    suppressed_before = skill_name in read_suppressed_names()
+    if not _set_suppression(skill_name, action):
+        return False, (f"could not update the curator suppression list while settling the "
+                       f"interrupted {action} of '{skill_name}'; the recovery receipt is retained")
+    if not _commit_record(skill_name, _terminal_apply(action, generation, origin, receipt.get("archived_at"))):
+        if _suppression_toggled(skill_name, action):
+            _toggle_suppressed_name(skill_name, add=suppressed_before)
+        return False, (f"could not commit the interrupted {action} of '{skill_name}' to the usage "
+                       "record; the recovery receipt is retained, retry to reconcile")
+    _record_relocation_ledger(ledger, before, action, skill_name, dest, generation, origin, recovered=True)
+    _emit_relocation(skill_name, action, receipt.get("previous_state"))
+    return True, f"{action}d to {dest} (recovered interrupted {action})"
+
+
+def _reconcile_interrupted(skill_name: str, requested: str) -> Optional[tuple[bool, str]]:
+    """Reconcile a recorded interrupted relocation before a fresh archive/restore.
+
+    Returns None when there is nothing to reconcile or the recorded operation has
+    been settled/aborted and the requested operation should proceed normally;
+    otherwise the result to return to the caller. A partial remainder is only ever
+    deleted when it is a subset of the complete copy; differing copies are refused
+    with both paths named, never guessed between."""
+    receipt, error = _validated_receipt(skill_name)
+    if error:
+        return False, error
+    if receipt is None:
+        return None
+    action, origin = receipt["action"], receipt.get("archived_from")
+    src, dest = receipt["source_path"], receipt["destination_path"]
+    for empty, other in ((src, dest), (dest, src)):
+        if _is_empty_dir(empty) and _is_skill_package(other, skill_name, origin):
+            try:
+                _remove_tree(empty)
+            except OSError as e:
+                return False, f"could not remove the empty directory {empty} while reconciling '{skill_name}': {e}"
+    src_exists = src.exists() or src.is_symlink()
+    dest_exists = dest.exists() or dest.is_symlink()
+    src_valid = src_exists and _is_skill_package(src, skill_name, origin)
+    dest_valid = dest_exists and _is_skill_package(dest, skill_name, origin)
+
+    def abort(already: str) -> Optional[tuple[bool, str]]:
+        if not _commit_record(skill_name, _abort_apply(receipt)):
+            return False, (f"could not clear the interrupted {action} receipt for '{skill_name}'; "
+                           "retry archive or restore to reconcile")
+        return None if requested == action else (True, already)
+
+    def settle() -> Optional[tuple[bool, str]]:
+        ok, msg = _settle_recovered(skill_name, receipt)
+        if not ok:
+            return False, msg
+        return (True, msg) if requested == action else None
+
+    if dest_valid and not src_exists:
+        return settle()
+    if src_valid and not dest_exists:
+        return abort(f"'{skill_name}' is already {'archived' if action == 'restore' else 'live'} at {src}; "
+                     f"cleared the interrupted {action} receipt")
+    if src_exists and dest_exists:
+        try:
+            src_manifest, dest_manifest = _package_manifest(src), _package_manifest(dest)
+        except OSError as e:
+            return False, (f"could not inspect the recorded copies of '{skill_name}' at {src} and {dest}: {e}; "
+                           "the recovery receipt is retained")
+        if dest_valid and _is_subset(src_manifest, dest_manifest):
+            if requested == action:
+                try:
+                    _remove_tree(src)
+                except Exception as e:
+                    return False, (f"could not remove the partial source {src} while finishing the "
+                                   f"interrupted {action} of '{skill_name}': {e}; both copies kept")
+                return settle()
+            try:
+                _sync_package(dest, src)
+                _remove_tree(dest)
+            except Exception as e:
+                return False, (f"could not restore the partial copy at {src} from the complete copy "
+                               f"at {dest}: {e}; both copies kept")
+            return abort(f"'{skill_name}' recovered at {src}; cleared the interrupted {action} receipt")
+        if src_valid and _is_subset(dest_manifest, src_manifest):
+            try:
+                _remove_tree(dest)
+            except Exception as e:
+                return False, (f"could not remove the partial copy at {dest} while reconciling "
+                               f"'{skill_name}': {e}; both copies kept")
+            return abort(f"'{skill_name}' is already {'archived' if action == 'restore' else 'live'} at {src}; "
+                         f"removed the partial copy at {dest} and cleared the interrupted {action} receipt")
+        return False, (f"the recorded copies of '{skill_name}' at {src} and {dest} differ; "
+                       "refusing to guess which one to keep")
+    return False, (f"neither recorded copy of '{skill_name}' at {src} or {dest} is a valid skill package; "
+                   "the recovery receipt is retained")
+
+
+def _relocation_lock():
+    """Serialize archive/restore relocations across processes."""
+    return skill_file_lock(_skills_dir() / ".locks" / "relocation.lock")
+
+
+def _valid_skill_name_arg(skill_name: Any) -> bool:
+    return (isinstance(skill_name, str) and bool(skill_name) and not skill_name.startswith(".")
+            and "/" not in skill_name and "\\" not in skill_name and "\0" not in skill_name)
+
+
+def _allocate_archive_dest(skill_name: str) -> Path:
+    """The archive generation directory for a new archive: the exact name when free
+    (an empty rollback directory is reused), else a unique timestamped sibling."""
+    root = _archive_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    exact = root / skill_name
+    if not exact.exists() and not exact.is_symlink():
+        return exact
+    if _is_empty_dir(exact):
+        try:
+            shutil.rmtree(exact)
+            return exact
+        except OSError:
+            pass
+    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+    suffix = 1
+    while True:
+        candidate = root / f"{skill_name}-{stamp}" if suffix == 1 else root / f"{skill_name}-{stamp}-{suffix}"
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+        if _is_empty_dir(candidate):
+            try:
+                shutil.rmtree(candidate)
+                return candidate
+            except OSError:
+                pass
+        suffix += 1
+
+
 def archive_skill(skill_name: str) -> tuple[bool, str]:
-    """Move a curator-eligible skill dir to ``.archive/`` (flattened; timestamp suffix on collision). Never hub;
-    bundled built-ins only with ``curator.prune_builtins`` (and then suppressed from re-seeding)."""
-    skill_dir = _find_skill_dir(skill_name)
+    """Move a curator-eligible skill dir to ``.archive/`` as a named generation, binding
+    its original path to that generation so restore returns exactly this package to its
+    category. Never hub; bundled built-ins only with ``curator.prune_builtins``."""
+    if not _valid_skill_name_arg(skill_name):
+        return False, f"invalid skill name: {skill_name!r}"
+    with _relocation_lock():
+        return _archive_skill_locked(skill_name)
+
+
+def _archive_skill_locked(skill_name: str) -> tuple[bool, str]:
+    reconciled = _reconcile_interrupted(skill_name, "archive")
+    if reconciled is not None:
+        return reconciled
+    live_dirs = _find_skill_dirs(skill_name)
+    skill_dir = live_dirs[0] if live_dirs else None
     if skill_dir is None and _find_external_skill_dir(skill_name) is not None:
         return False, _external_read_only_message(skill_name)
     if not is_curation_eligible(skill_name, skill_dir):
@@ -723,60 +1262,131 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
         return False, f"skill '{skill_name}' not found"
     if is_external_skill_path(skill_dir):
         return False, _external_read_only_message(skill_name)
-    # Flatten under the skill NAME, not the directory name: `mlops/training/accelerate` is the skill
-    # `huggingface-accelerate`, and restore/list/purge all key on the name.
-    dest = _archive_dir() / skill_name
+    if len(live_dirs) > 1:
+        return False, (f"multiple live skills named '{skill_name}' exist at "
+                       f"{', '.join(str(p) for p in live_dirs)}; refusing to guess which one to archive")
+    origin = _relative_to_skills(skill_dir)
+    if origin is None or _origin_dest(origin) is None:
+        return False, f"skill '{skill_name}' at {skill_dir} is outside the skills tree; refusing to archive it"
+    if not _is_skill_package(skill_dir, skill_name, origin):
+        return False, f"'{skill_name}' at {skill_dir} is not a valid skill package; refusing to archive it"
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest = _allocate_archive_dest(skill_name)
     except OSError as e:
         return False, f"failed to create archive dir: {e}"
-    if dest.exists():
-        dest = dest.with_name(f"{skill_dir.name}-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}")
     # complete_package: consolidation may have re-homed support files first, so a disk-only capture can come
     # back hollow; the fill from the newest curator backup keeps rollback restorable.
-    return _relocate(skill_dir, dest, skill_name, "archive", complete_package=True, skill=skill_name)
+    return _relocate(skill_dir, dest, skill_name, "archive", dest.name, origin,
+                     complete_package=True, skill=skill_name)
+
+
+def _archive_candidates(skill_name: str, record: dict[str, Any]) -> list[Path]:
+    """Validated archive generations for *skill_name*, newest layout first: top-level
+    generation directories, else the shallowest legacy nested layout. Empty or
+    foreign packages are never candidates."""
+    root = _archive_dir()
+    if not root.exists():
+        return []
+
+    def valid(candidate: Path) -> bool:
+        generation = candidate.relative_to(root).as_posix()
+        origin = _generation_origin(record, generation)
+        if origin is None and generation == record.get("archived_generation"):
+            origin = record.get("archived_from")
+        return _is_skill_package(candidate, skill_name, origin)
+
+    top = sorted(p for p in root.iterdir() if p.is_dir() and valid(p))
+    if top:
+        return top
+    nested = [p for p in root.rglob("*") if p.is_dir() and valid(p)]
+    if not nested:
+        return []
+    shallowest = min(len(p.relative_to(root).parts) for p in nested)
+    return sorted(p for p in nested if len(p.relative_to(root).parts) == shallowest)
 
 
 def restore_skill(skill_name: str) -> tuple[bool, str]:
-    """Move an archived skill back to the flat layout (nesting NOT reconstructed). Refuses a name now colliding with
-    a hub skill, or a bundled built-in unless ``curator.prune_builtins`` is on (restoring lifts a prune)."""
+    """Move the bound archived generation back where it was archived from (its category);
+    legacy archives without a generation binding restore to the flat layout. Refuses when
+    several valid generations exist with no binding to choose between, when a live skill
+    already carries the name, or when the name now collides with a hub/bundled skill."""
+    if not _valid_skill_name_arg(skill_name):
+        return False, f"invalid skill name: {skill_name!r}"
+    with _relocation_lock():
+        return _restore_skill_locked(skill_name)
+
+
+def _restore_skill_locked(skill_name: str) -> tuple[bool, str]:
+    reconciled = _reconcile_interrupted(skill_name, "restore")
+    if reconciled is not None:
+        return reconciled
     if is_hub_installed(skill_name):
         return False, f"skill '{skill_name}' is now hub-installed; restore would shadow the upstream version"
     if is_bundled(skill_name) and not _prune_builtins_enabled():
         return False, f"skill '{skill_name}' is now bundled; restore would shadow the upstream version"
+    live_dirs = _find_skill_dirs(skill_name)
+    if live_dirs:
+        return False, (f"a live skill named '{skill_name}' already exists at {live_dirs[0]}; "
+                       "restore would duplicate it")
     archive_root = _archive_dir()
     if not archive_root.exists():
         return False, "no archive directory"
-    # Exact name first (recursive: older archives left nested layouts), then the timestamped duplicate. Only
-    # "<skill>-YYYYMMDDHHMMSS" counts — a bare startswith("<skill>-") would let restoring "git" steal "git-helpers".
-    dirs = [p for p in archive_root.rglob("*") if p.is_dir()]
-    prefix = f"{skill_name}-"
-    # Older archives were flattened under the DIRECTORY name (`accelerate` for `huggingface-accelerate`),
-    # so fall back to the frontmatter name before giving up.
-    candidates = [p for p in dirs if p.name == skill_name] or sorted(
-        (p for p in dirs if p.name.startswith(prefix) and len(p.name) - len(prefix) == 14
-         and p.name[len(prefix):].isdigit()), reverse=True) or [
-        p for p in dirs if (p / "SKILL.md").is_file() and read_skill_name(p / "SKILL.md", fallback=p.name) == skill_name]
+    record = get_record(skill_name)
+    candidates = _archive_candidates(skill_name, record)
     if not candidates:
-        return False, f"skill '{skill_name}' not found in archive"
-    if (dest := _skills_dir() / skill_name).exists():
-        return False, f"destination already exists: {dest}"
-    return _relocate(candidates[0], dest, skill_name, "restore")
+        return False, f"skill '{skill_name}' not found in archive (no valid archived package)"
+    by_generation = {p.relative_to(archive_root).as_posix(): p for p in candidates}
+    bound = record.get("archived_generation")
+    if bound in by_generation:
+        chosen = by_generation[bound]
+    elif len(candidates) == 1:
+        chosen = candidates[0]
+    else:
+        return False, (f"multiple archived generations of '{skill_name}' exist "
+                       f"({', '.join(sorted(by_generation))}) with no recorded binding; "
+                       "refusing to guess which one to restore")
+    generation = chosen.relative_to(archive_root).as_posix()
+    origin = _generation_origin(record, generation)
+    if origin is None and (generation == bound or bound is None):
+        origin = record.get("archived_from")
+    dest = _origin_dest(origin) or _skills_dir() / skill_name
+    if _origin_dest(origin) is None:
+        origin = None  # legacy/tampered origin: flat layout, and no invalid value in the receipt
+    if dest.exists() or dest.is_symlink():
+        if _is_empty_dir(dest):
+            try:
+                shutil.rmtree(dest)
+            except OSError as e:
+                return False, f"failed to create restore dir: {e}"
+        else:
+            return False, f"destination already exists: {dest}"
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)  # the category may have been removed since archiving
+    except OSError as e:
+        return False, f"failed to create restore dir: {e}"
+    return _relocate(chosen, dest, skill_name, "restore", generation, origin)
 
 
 def _match_skill_dir(skill_mds: Iterable[Path], skill_name: str) -> Optional[Path]:
     return next((p.parent for p in skill_mds if read_skill_name(p, fallback=p.parent.name) == skill_name), None)
 
 
-def _find_skill_dir(skill_name: str) -> Optional[Path]:
-    """Skill dir by frontmatter ``name`` (flat or nested)."""
+def _find_skill_dirs(skill_name: str) -> list[Path]:
+    """Every local skill dir carrying *skill_name* (flat or nested), sorted by path."""
     from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
     if not base.exists():
-        return None
+        return []
     roots = external_skill_roots()
-    return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md")
-                             if not is_external_skill_path(p, roots)), skill_name)
+    return sorted({p.parent for p in iter_skill_index_files(base, "SKILL.md")
+                   if not is_external_skill_path(p, roots)
+                   and read_skill_name(p, fallback=p.parent.name) == skill_name})
+
+
+def _find_skill_dir(skill_name: str) -> Optional[Path]:
+    """Skill dir by frontmatter ``name`` (flat or nested)."""
+    dirs = _find_skill_dirs(skill_name)
+    return dirs[0] if dirs else None
 
 
 def _find_external_skill_dir(skill_name: str) -> Optional[Path]:

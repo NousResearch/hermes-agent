@@ -4,7 +4,7 @@ import { $activeGatewayProfile, $gatewaySwapTarget, normalizeProfileKey } from '
 import { setResumeFailedSessionId } from '@/store/session'
 
 import { sessionCreatedThisRun } from './created-this-run'
-import { listedByGateway } from './listed-by-gateway'
+import { askGateways } from './listed-by-gateway'
 import { goneSessionVerdict } from './utils'
 
 interface GoneResumeRecovery {
@@ -19,7 +19,10 @@ export async function recoverGoneResume({ isCurrent, onDraft, sessionProfile, st
   // A 404 is only trustworthy from the backend that owns the session. A
   // cross-profile open races the gateway swap (#88540); re-resolve before
   // discarding a row that might still exist on another profile.
-  const stillListed = await listedByGateway(storedSessionId)
+  // The machine in front is not the only one that can hold it: every saved
+  // machine calls an agent `default`, so the others are asked before it is
+  // called gone, and one that does not answer leaves it unproven.
+  const { listed: stillListed, otherMachineUnanswered } = await askGateways(storedSessionId)
 
   if (!isCurrent()) {
     return
@@ -27,6 +30,7 @@ export async function recoverGoneResume({ isCurrent, onDraft, sessionProfile, st
 
   const verdict = goneSessionVerdict({
     createdThisRun: sessionCreatedThisRun(storedSessionId),
+    otherMachineUnanswered,
     stillListed,
     switchInFlight:
       $gatewaySwitching.get() ||

@@ -31,6 +31,18 @@ def profile_forwards_max_tokens(provider_norm: str) -> bool:
     return profile is not None and bool(profile.forwards_max_tokens)
 
 
+def merge_extra_body_mapping(target: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Merge *incoming* into *target*, recursively combining dict values without mutating inputs."""
+    for key, value in incoming.items():
+        existing = target.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged_nested = dict(existing)
+            merge_extra_body_mapping(merged_nested, value)
+            target[key] = merged_nested
+        else:
+            target[key] = value
+
+
 def resolve_aux_extra_body_reasoning(
     extra_body: dict[str, Any] | None,
     *,
@@ -61,7 +73,7 @@ def resolve_aux_extra_body_reasoning(
         k: v for k, v in merged.items()
         if str(k).strip().lower() in PROFILE_REASONING_KEYS and str(k).strip().lower() != "reasoning"
     }
-    merged.update(projection_body)
-    merged.update(projection_reasoning_extra)
-    merged.update(vendor_overrides)
+    merge_extra_body_mapping(merged, projection_body)
+    merge_extra_body_mapping(merged, projection_reasoning_extra)
+    merge_extra_body_mapping(merged, vendor_overrides)
     return merged

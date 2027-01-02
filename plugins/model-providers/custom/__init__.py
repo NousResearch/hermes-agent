@@ -1,6 +1,7 @@
 """Custom / Ollama (local) provider profile: any endpoint registered as
 provider="custom" (Ollama, vLLM, llama.cpp, GLM-5.2 on ARK, …)."""
 
+import logging
 from typing import Any
 
 from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
@@ -48,21 +49,21 @@ class CustomProfile(ProviderProfile):
         if ollama_num_ctx:
             extra_body["options"] = {"num_ctx": ollama_num_ctx}
         # disabled -> top-level reasoning_effort="none" (Ollama's /v1 ignores
-        # extra_body.think) plus think=False only on Ollama URLs; enabled+effort ->
-        # top-level reasoning_effort clamped to the OpenAI-compat wire (GLM/ARK,
-        # vLLM and SGLang all top out at "max"; "ultra" verbatim 400s); None ->
-        # omit so the server default applies (auxiliary calls without an effort, and
-        # the main loop after the route rejected the reasoning field — an unset main
-        # effort arrives here already filled by default_reasoning_config). Never emit
-        # think=True (Ollama-only flag).
+        # extra_body.think) plus a per-model thinking_field / thinking_subkey
+        # override when configured, or think=False only on Ollama URLs;
+        # enabled+effort -> top-level reasoning_effort clamped to the
+        # OpenAI-compat wire (GLM/ARK, vLLM and SGLang all top out at "max";
+        # "ultra" verbatim 400s); None -> omit so the server default applies
+        # (auxiliary calls without an effort, and the main loop after the route
+        # rejected the reasoning field — an unset main effort arrives here
+        # already filled by default_reasoning_config). Never emit think=True
+        # (Ollama-only flag).
         if reasoning_config and isinstance(reasoning_config, dict):
             effort = (reasoning_config.get("effort") or "").strip().lower()
             if effort == "none" or reasoning_config.get("enabled", True) is False:
                 # See #14820. MiniMax-M4 / M3.1-Flash always think and 400 on "none", so they get the lowest level.
                 top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
-                # ``think`` is Ollama-native; strict hosts (Mistral, Groq) 422 on it.
-                if is_ollama_endpoint(ctx.get("base_url")):
-                    extra_body["think"] = False
+                self._emit_thinking_disabled(extra_body, ctx.get("model"), ctx.get("base_url"))
             elif effort and base_url_host_matches(str(ctx.get("base_url") or ""), "api.groq.com"):
                 # Groq's OpenAI-compatible wire accepts top-level reasoning_effort only as
                 # "none" / "default"; any graded level ("medium", "high") 400s (#75089).
@@ -70,6 +71,43 @@ class CustomProfile(ProviderProfile):
             elif effort:
                 top_level["reasoning_effort"] = clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS)
         return extra_body, top_level
+
+    @staticmethod
+    def _emit_thinking_disabled(
+        extra_body: dict[str, Any],
+        model: str | None,
+        base_url: str | None,
+    ) -> None:
+        """Set the thinking-off field in *extra_body*.
+
+        Uses a per-model ``thinking_field`` / ``thinking_subkey`` override when
+        configured (e.g. ``chat_template_kwargs.enable_thinking`` for Qwen on
+        oMLX); otherwise emits ``think=False`` only on Ollama endpoints because
+        strict hosts (Mistral, Groq) 422 on it.
+        """
+        thinking_cfg = None
+        if model and base_url:
+            try:
+                from hermes_cli.config import get_custom_provider_thinking_field
+                thinking_cfg = get_custom_provider_thinking_field(model, base_url)
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "custom provider thinking field lookup failed for %s", model, exc_info=True
+                )
+
+        if thinking_cfg:
+            field = thinking_cfg["field"]
+            subkey = thinking_cfg.get("subkey")
+            if subkey:
+                nested = extra_body.get(field)
+                merged = dict(nested) if isinstance(nested, dict) else {}
+                merged[subkey] = False
+                extra_body[field] = merged
+            else:
+                extra_body[field] = False
+        elif is_ollama_endpoint(base_url):
+            # ``think`` is Ollama-native; strict hosts (Mistral, Groq) 422 on it.
+            extra_body["think"] = False
 
     def fetch_models(
         self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0

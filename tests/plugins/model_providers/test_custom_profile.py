@@ -182,6 +182,191 @@ class TestCustomReasoningWithNumCtx:
         assert tl == {}
 
 
+def _write_custom_provider_config(
+    base_url: str,
+    model: str,
+    model_cfg: dict,
+    *,
+    extra_body: dict | None = None,
+) -> None:
+    import hermes_yaml as yaml
+    from hermes_constants import get_hermes_home
+
+    entry: dict = {"api": base_url, "models": {model: model_cfg}}
+    if extra_body is not None:
+        entry["extra_body"] = extra_body
+    home = get_hermes_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(yaml.safe_dump({"providers": {"omlx": entry}}))
+
+
+class TestCustomThinkingFieldOverride:
+    """Per-model thinking_field/thinking_subkey config overrides."""
+
+    def test_thinking_field_with_subkey(self, custom_profile):
+        """Model with thinking_field + thinking_subkey emits nested structure."""
+        base_url = "http://127.0.0.1:8000/v1"
+        model = "Qwen3.6-35B-A3B-bf16"
+        _write_custom_provider_config(
+            base_url,
+            model,
+            {"thinking_field": "chat_template_kwargs", "thinking_subkey": "enable_thinking"},
+        )
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model=model,
+            base_url=base_url,
+        )
+        assert eb == {"chat_template_kwargs": {"enable_thinking": False}}
+        assert "think" not in eb
+        assert tl == {"reasoning_effort": "none"}
+
+    def test_thinking_field_without_subkey(self, custom_profile):
+        """Model with thinking_field but no subkey emits a flat boolean."""
+        base_url = "http://localhost:11434/v1"
+        model = "some-model"
+        _write_custom_provider_config(
+            base_url, model, {"thinking_field": "disable_reasoning"}
+        )
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"effort": "none"},
+            model=model,
+            base_url=base_url,
+        )
+        assert eb == {"disable_reasoning": False}
+        assert "think" not in eb
+        assert tl == {"reasoning_effort": "none"}
+
+    def test_no_override_falls_back_to_ollama_guard(self, custom_profile):
+        """Without an override, think=False is emitted only on Ollama URLs."""
+        ollama_url = "http://localhost:11434/v1"
+        _write_custom_provider_config(ollama_url, "other-model", {"thinking_field": "unused"})
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="qwen3",
+            base_url=ollama_url,
+        )
+        assert eb == {"think": False}
+        assert tl == {"reasoning_effort": "none"}
+
+        omlx_url = "http://127.0.0.1:8000/v1"
+        eb_non_ollama, tl_non_ollama = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="qwen3",
+            base_url=omlx_url,
+        )
+        assert "think" not in eb_non_ollama
+        assert tl_non_ollama == {"reasoning_effort": "none"}
+
+    def test_missing_base_url_omits_think(self, custom_profile):
+        """Without base_url, lookup is skipped and the non-Ollama contract holds."""
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+        )
+        assert "think" not in eb
+        assert tl == {"reasoning_effort": "none"}
+
+    def test_always_thinks_model_keeps_low_effort_with_override(self, custom_profile):
+        """MiniMax always-thinking models keep reasoning_effort='low' when disabled."""
+        base_url = "http://127.0.0.1:8000/v1"
+        model = "minimax/MiniMax-M4"
+        _write_custom_provider_config(
+            base_url,
+            model,
+            {"thinking_field": "chat_template_kwargs", "thinking_subkey": "enable_thinking"},
+        )
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model=model,
+            base_url=base_url,
+        )
+        assert eb == {"chat_template_kwargs": {"enable_thinking": False}}
+        assert tl == {"reasoning_effort": "low"}
+
+    def test_override_not_emitted_when_reasoning_enabled(self, custom_profile):
+        """The thinking-off override must not fire when reasoning is enabled."""
+        base_url = "http://127.0.0.1:8000/v1"
+        model = "Qwen3.6-35B-A3B-bf16"
+        _write_custom_provider_config(
+            base_url,
+            model,
+            {"thinking_field": "chat_template_kwargs", "thinking_subkey": "enable_thinking"},
+        )
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": "high"},
+            model=model,
+            base_url=base_url,
+        )
+        assert "chat_template_kwargs" not in eb
+        assert tl == {"reasoning_effort": "high"}
+
+    def test_main_and_aux_builders_merge_existing_template_mapping(self, custom_profile):
+        """Both request builders preserve unrelated keys in chat_template_kwargs."""
+        from agent.auxiliary_client import _build_call_kwargs
+        from agent.transports.chat_completions import ChatCompletionsTransport
+
+        base_url = "http://127.0.0.1:8000/v1"
+        model = "Qwen3.6-35B-A3B-bf16"
+        template_defaults = {"preserve_me": True}
+        _write_custom_provider_config(
+            base_url,
+            model,
+            {"thinking_field": "chat_template_kwargs", "thinking_subkey": "enable_thinking"},
+            extra_body={"chat_template_kwargs": dict(template_defaults)},
+        )
+
+        # Main transport with extra_body_additions and with request_overrides.
+        for extra_params in (
+            {"extra_body_additions": {"chat_template_kwargs": dict(template_defaults)}},
+            {"request_overrides": {"extra_body": {"chat_template_kwargs": dict(template_defaults)}}},
+        ):
+            kwargs = ChatCompletionsTransport().build_kwargs(
+                model=model,
+                messages=[{"role": "user", "content": "ping"}],
+                tools=None,
+                provider_profile=custom_profile,
+                reasoning_config={"enabled": False},
+                base_url=base_url,
+                provider_name="custom",
+                **extra_params,
+            )
+            assert kwargs["reasoning_effort"] == "none"
+            assert kwargs["extra_body"]["chat_template_kwargs"] == {
+                "enable_thinking": False,
+                "preserve_me": True,
+            }
+
+        # Auxiliary builder reads provider extra_body from isolated config.yaml.
+        aux_kwargs = _build_call_kwargs(
+            provider="custom",
+            model=model,
+            messages=[],
+            base_url=base_url,
+            reasoning_config={"enabled": False},
+        )
+        assert aux_kwargs["reasoning_effort"] == "none"
+        assert aux_kwargs["extra_body"]["chat_template_kwargs"] == {
+            "preserve_me": True,
+            "enable_thinking": False,
+        }
+
+        # Auxiliary builder also preserves caller keys and overrides stale enable_thinking=True.
+        aux_override_kwargs = _build_call_kwargs(
+            provider="custom",
+            model=model,
+            messages=[],
+            base_url=base_url,
+            reasoning_config={"enabled": False},
+            extra_body={"chat_template_kwargs": {"enable_thinking": True, "caller_keep": "yes"}},
+        )
+        assert aux_override_kwargs["reasoning_effort"] == "none"
+        assert aux_override_kwargs["extra_body"]["chat_template_kwargs"] == {
+            "preserve_me": True,
+            "caller_keep": "yes",
+            "enable_thinking": False,
+        }
+
+
 class TestCustomResponsesEffortVocabulary:
     """The Responses transport honours a custom endpoint's configured ``max`` (#114249).
 

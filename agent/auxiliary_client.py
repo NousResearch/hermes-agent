@@ -45,7 +45,8 @@ from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
-    PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
+    PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, merge_extra_body_mapping,
+    profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
 )
 from agent.auxiliary_structured_output import _route_key, _without_structured_output_format, remember_structured_output_rejection
 from agent.codex_headers import (
@@ -6082,7 +6083,10 @@ def _with_custom_endpoint_extra_body(
         return extra_body
     if not inherited:
         return extra_body
-    return {**inherited, **(extra_body or {})}
+    merged = dict(inherited)
+    if extra_body:
+        merge_extra_body_mapping(merged, extra_body)
+    return merged
 
 
 def _get_task_extra_body(task: str) -> dict[str, Any]:

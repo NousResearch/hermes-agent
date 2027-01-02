@@ -1460,6 +1460,20 @@ extra_body:
     enable_thinking: false
 ```
 
+Unlike static `extra_body` — which is sent on **every** request and prevents turning thinking back on normally — you can configure a **conditional** per-model override that Hermes emits **only when reasoning is disabled** (`/reasoning none` or thinking toggled off):
+
+```yaml
+providers:
+  omlx:
+    api: http://127.0.0.1:8000/v1
+    models:
+      Qwen3.6-35B-A3B-bf16:
+        thinking_field: chat_template_kwargs
+        thinking_subkey: enable_thinking
+```
+
+When `thinking_subkey` is set, Hermes emits `extra_body[thinking_field][thinking_subkey] = false`, recursively merging into any existing `extra_body[thinking_field]` dict so unrelated template settings are preserved. When only `thinking_field` is set, it emits `extra_body[thinking_field] = false`. Lookups use the normalized route URL and exact model id (matching both `providers:` and legacy `custom_providers:`). Without an override, `extra_body.think: false` is sent only to Ollama endpoints; strict non-Ollama hosts omit it while top-level `reasoning_effort: "none"` (or `"low"` for always-thinking MiniMax models) is still emitted. On the main Chat Completions transport, colliding leaf keys explicitly set in `extra_body` / `request_overrides` still win — avoid hardcoding the same leaf key in static `extra_body` if you want the toggle to control it.
+
 The configured `extra_body` follows the provider everywhere: it is merged at agent construction, **survives every gateway turn** (including turns where `/fast` layers `service_tier`/`speed` overrides on top — those merge over your `extra_body` rather than replacing it), and is **re-derived on `/model` switches** — switching to a named custom provider applies its `extra_body`, and switching away clears it so it never leaks to another provider.
 
 The `hermes model` → Custom Endpoint wizard now prompts for the API mode explicitly and persists your answer to `config.yaml` (as `transport` on the provider entry). URL-based auto-detection (e.g. `/anthropic` paths → `anthropic_messages`) still happens as a fallback when the field is left blank.

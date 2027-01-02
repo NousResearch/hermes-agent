@@ -18,6 +18,7 @@ from gateway.session import SessionSource
 from persistence.core.errors import AuthorityRefusal
 from tests.gateway import test_prompt_restore_across_restart as prompts
 from tests.gateway.test_unviewed_completion_notes import _restart
+from tests.waiting import async_wait_until
 
 owner = prompts.owner
 ACTOR = prompts.ACTOR
@@ -442,8 +443,7 @@ async def test_writing_an_answer_in_the_inbox_renews_the_wait_with_the_chat_clos
     live = authority.sessions[ref.session_id]
     entry = clarify_gateway.register('ask-1', live.route, 'Deploy where?', ['staging', 'prod'])
     worker = asyncio.create_task(asyncio.to_thread(clarify_gateway.wait_for_response, 'ask-1', 60))
-    while entry.wait_window is None:
-        await asyncio.sleep(0.01)
+    await async_wait_until(lambda: entry.wait_window is not None, timeout=10)
     live.controls.register_clarify(ref.session_id, generation, entry, timeout_s=60)
     try:
         [item] = listing.items(authority)

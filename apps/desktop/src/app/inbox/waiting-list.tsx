@@ -23,6 +23,32 @@ interface WaitingCardProps {
   row: WaitingRow
 }
 
+/** What the row asks. What can be allowed from here is never cut. */
+function WaitingText({ row }: { row: WaitingRow }) {
+  const { t } = useI18n()
+  const whole = row.kind === 'approval' && !row.see_chat
+
+  return (
+    <>
+        <p
+          className={cn(
+            'text-[0.8125rem] font-medium wrap-anywhere whitespace-pre-wrap text-foreground',
+            row.kind === 'approval' && 'font-mono text-xs',
+            !whole && 'line-clamp-6'
+          )}
+        >
+          {row.text}
+        </p>
+        {row.detail && (
+          <p className={cn('text-xs wrap-anywhere whitespace-pre-wrap text-(--ui-text-secondary)', !whole && 'line-clamp-3')}>
+            {row.detail}
+          </p>
+        )}
+        {row.see_chat && <p className="text-xs text-(--ui-text-secondary)">{t.inbox.waiting.seeChat}</p>}
+    </>
+  )
+}
+
 function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
   const { locale, t } = useI18n()
   const copy = t.inbox.waiting
@@ -31,8 +57,6 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
   const [picked, setPicked] = useState<readonly number[]>([])
   const [text, setText] = useState('')
   const typed = row.kind === 'question' || row.kind === 'card'
-  // What can be allowed from here is never cut.
-  const whole = row.kind === 'approval' && !row.see_chat
   // Only a kept question can be dropped: its turn is over, or went on without it.
   const droppable = row.kind === 'question' && (row.blocks === 'chat' || row.blocks === 'nothing')
 
@@ -115,21 +139,7 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
           {row.since > 0 && relativeTime(Math.min(row.since * 1000, now), now, locale)}
         </span>
       </div>
-      <p
-        className={cn(
-          'text-[0.8125rem] font-medium wrap-anywhere whitespace-pre-wrap text-foreground',
-          row.kind === 'approval' && 'font-mono text-xs',
-          !whole && 'line-clamp-6'
-        )}
-      >
-        {row.text}
-      </p>
-      {row.detail && (
-        <p className={cn('text-xs wrap-anywhere whitespace-pre-wrap text-(--ui-text-secondary)', !whole && 'line-clamp-3')}>
-          {row.detail}
-        </p>
-      )}
-      {row.see_chat && <p className="text-xs text-(--ui-text-secondary)">{copy.seeChat}</p>}
+      <WaitingText row={row} />
       <p className="text-xs text-(--ui-text-tertiary)">{copy.blocks[row.blocks](row.held)}</p>
       {row.choices.length > 0 && (
         <div className="flex flex-wrap gap-2">

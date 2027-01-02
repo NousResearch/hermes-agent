@@ -83,6 +83,151 @@ class TestFetchOpenRouterModels:
         assert "google/gemini-3-pro-image-preview" not in ids
 
 
+class TestOpenRouterAccountCatalog:
+    """An authenticated OpenRouter ``/api/v1/models`` call returns only the models the account can
+    route to (provider allowlist, ZDR policy), while an anonymous call lists the public catalog.
+    The picker must filter its curated manifest against the account's catalog, not the public one.
+    """
+
+    @staticmethod
+    def _catalog_response(ids):
+        payload = {
+            "data": [
+                {"id": mid, "pricing": {"prompt": "0.1", "completion": "0.2"},
+                 "supported_parameters": ["tools"]}
+                for mid in ids
+            ]
+        }
+        body = json.dumps(payload).encode()
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return body
+
+        return _Resp()
+
+    def _patch_manifest(self, monkeypatch, ids):
+        curated = [(mid, "") for mid in ids]
+        monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", curated)
+        monkeypatch.setattr("hermes_cli.model_catalog.get_curated_openrouter_models",
+                            lambda: curated)
+        monkeypatch.setattr("hermes_cli.model_catalog.manifest_written_at", lambda: 123.0)
+        monkeypatch.setattr(_models_mod, "_spawn_swr_refresh", lambda *a, **k: None)
+
+    def test_keyed_fetch_filters_curated_list_by_authenticated_catalog(self, monkeypatch):
+        seen_auth = []
+        seeded = []
+
+        def fake_open(req, timeout=0, **kwargs):
+            auth = req.get_header("Authorization")
+            seen_auth.append(auth)
+            ids = ["qwen/allowed"] if auth else ["qwen/allowed", "qwen/blocked"]
+            return self._catalog_response(ids)
+
+        self._patch_manifest(monkeypatch, ["qwen/allowed", "qwen/blocked"])
+        monkeypatch.setattr("hermes_cli.auth_openrouter.resolve_openrouter_api_key",
+                            lambda: "test-key")
+        monkeypatch.setattr(_models_mod, "_urlopen_model_catalog_request", fake_open)
+        monkeypatch.setattr(_models_mod, "_seed_reasoning_caps",
+                            lambda url, items: seeded.append((url, items)))
+
+        models = fetch_openrouter_models(force_refresh=True)
+
+        assert seen_auth == ["Bearer test-key"]
+        assert [mid for mid, _ in models] == ["qwen/allowed"]
+        assert seeded == []
+
+    def test_keyless_fetch_sends_no_auth_and_reuses_legacy_cache(self, monkeypatch):
+        def fail_open(req, timeout=0, **kwargs):
+            raise AssertionError("network should not run on a fresh legacy cache hit")
+
+        self._patch_manifest(monkeypatch, ["qwen/model-a"])
+        monkeypatch.setattr("hermes_cli.auth_openrouter.resolve_openrouter_api_key", lambda: "")
+        monkeypatch.setattr(_models_mod, "_urlopen_model_catalog_request", fail_open)
+        path = _models_mod._openrouter_catalog_disk_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "fetched_at": time.time(), "manifest_at": 123.0,
+            "curated": [["qwen/model-a", "free"]],
+        }), encoding="utf-8")
+
+        assert fetch_openrouter_models() == [("qwen/model-a", "free")]
+
+        path.unlink()
+        seen_auth = []
+
+        def public_open(req, timeout=0, **kwargs):
+            seen_auth.append(req.get_header("Authorization"))
+            return self._catalog_response(["qwen/model-a"])
+
+        monkeypatch.setattr(_models_mod, "_urlopen_model_catalog_request", public_open)
+        assert fetch_openrouter_models() == [("qwen/model-a", "recommended")]
+        assert seen_auth == [None]
+
+    def test_keyed_fetch_falls_back_to_public_catalog_when_auth_fetch_fails(self, monkeypatch):
+        def fake_open(req, timeout=0, **kwargs):
+            if req.get_header("Authorization"):
+                raise OSError("unauthorized")
+            return self._catalog_response(["qwen/allowed", "qwen/blocked"])
+
+        self._patch_manifest(monkeypatch, ["qwen/allowed", "qwen/blocked"])
+        monkeypatch.setattr("hermes_cli.auth_openrouter.resolve_openrouter_api_key",
+                            lambda: "test-key")
+        monkeypatch.setattr(_models_mod, "_urlopen_model_catalog_request", fake_open)
+
+        models = fetch_openrouter_models(force_refresh=True)
+
+        assert [mid for mid, _ in models] == ["qwen/allowed", "qwen/blocked"]
+
+    def test_legacy_disk_cache_is_not_served_to_keyed_profile(self, monkeypatch):
+        def fake_open(req, timeout=0, **kwargs):
+            ids = ["qwen/allowed"] if req.get_header("Authorization") else ["qwen/blocked"]
+            return self._catalog_response(ids)
+
+        self._patch_manifest(monkeypatch, ["qwen/allowed", "qwen/blocked"])
+        monkeypatch.setattr("hermes_cli.auth_openrouter.resolve_openrouter_api_key",
+                            lambda: "test-key")
+        monkeypatch.setattr(_models_mod, "_urlopen_model_catalog_request", fake_open)
+        path = _models_mod._openrouter_catalog_disk_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Pre-fix cache entry: no auth fingerprint recorded.
+        path.write_text(json.dumps({
+            "fetched_at": time.time(), "manifest_at": 123.0,
+            "curated": [["qwen/blocked", ""]],
+        }), encoding="utf-8")
+
+        models = fetch_openrouter_models()
+
+        assert [mid for mid, _ in models] == ["qwen/allowed"]
+
+    def test_disk_cache_is_not_reused_when_api_key_changes(self, monkeypatch):
+        current_key = {"value": "key-a"}
+
+        def fake_open(req, timeout=0, **kwargs):
+            auth = req.get_header("Authorization")
+            if auth == "Bearer key-a":
+                return self._catalog_response(["qwen/model-a"])
+            return self._catalog_response(["qwen/model-b"])
+
+        self._patch_manifest(monkeypatch, ["qwen/model-a", "qwen/model-b"])
+        monkeypatch.setattr("hermes_cli.auth_openrouter.resolve_openrouter_api_key",
+                            lambda: current_key["value"])
+        monkeypatch.setattr(_models_mod, "_urlopen_model_catalog_request", fake_open)
+
+        first = fetch_openrouter_models()
+        current_key["value"] = "key-b"
+        second = fetch_openrouter_models()
+
+        assert [mid for mid, _ in first] == ["qwen/model-a"]
+        assert [mid for mid, _ in second] == ["qwen/model-b"]
+
+
 class TestOpenRouterToolSupportHelper:
     """Unit tests for _openrouter_model_supports_tools (Kilo port #9068)."""
 
@@ -1434,7 +1579,7 @@ class TestOpenRouterCatalogDiskCache:
         payload = {"data": [{"id": "a/one", "supported_parameters": ["tools"],
                              "pricing": {"prompt": "0", "completion": "0"}}]}
 
-        def fake_index(url, timeout, opener):
+        def fake_index(url, timeout, opener, **_kwargs):
             calls.append(url)
             return payload["data"], {m["id"]: m for m in payload["data"]}
 

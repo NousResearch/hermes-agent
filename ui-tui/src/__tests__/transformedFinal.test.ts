@@ -32,14 +32,14 @@ const buildCtx = (appended: Msg[]) =>
     voice: { setProcessing: vi.fn(), setRecording: vi.fn(), setVoiceEnabled: vi.fn() }
   }) as any
 
-const streamThenComplete = (complete: Record<string, unknown>) => {
+const streamThenComplete = (complete: Record<string, unknown>, deltas = RAW.split(' ').map(word => `${word} `)) => {
   const appended: Msg[] = []
   const onEvent = createGatewayEventHandler(buildCtx(appended))
 
   onEvent({ payload: {}, type: 'message.start' } as any)
 
-  for (const word of RAW.split(' ')) {
-    onEvent({ payload: { text: `${word} ` }, type: 'message.delta' } as any)
+  for (const text of deltas) {
+    onEvent({ payload: { text }, type: 'message.delta' } as any)
   }
 
   onEvent({ payload: complete, type: 'message.complete' } as any)
@@ -65,5 +65,27 @@ describe('transformed final settlement', () => {
       `${RAW} `,
       'A different closing line.'
     ])
+  })
+
+  it.each([
+    ['opens with the same words', ['The config file is updated. All tests pass.'], 'The config file is updated. All tests pass.'],
+    ['is only its beginning', [], 'The config file is updated.']
+  ])('keeps an earlier streamed answer when the final %s', (_label, later, text) => {
+    const earlier = 'The config file is updated. Two tests still fail.'
+
+    expect(streamThenComplete({ status: 'complete', text }, [earlier, ...later]).join()).toContain(earlier)
+  })
+
+  // The connection dropped mid-reply and the model continued: the stream is the raw pieces, the final
+  // is the agent's join of them (a newline at the cut; a resent sentence kept once).
+  it.each([
+    ['a newline joins the pieces', ['It orbits the Ear', 'Sorry, the Earth.'], 'It orbits the Ear\nSorry, the Earth.'],
+    [
+      'the model resent a sentence',
+      ['It orbits the Earth. It has no air and no water at all.', 'It has no air and no water at all. It is dry.'],
+      'It orbits the Earth. It has no air and no water at all. It is dry.'
+    ]
+  ])('shows a reply continued after a dropped connection once when %s', (_label, pieces, text) => {
+    expect(streamThenComplete({ status: 'complete', text }, pieces)).toEqual([text])
   })
 })

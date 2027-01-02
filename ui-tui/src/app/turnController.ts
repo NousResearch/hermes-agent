@@ -133,12 +133,52 @@ const finalTail = (finalText: string, segments: Msg[]) => {
   return tail
 }
 
+// The agent drops a resent passage from 32 characters up; whitespace aside that is still at least this many.
+const MIN_RESENT_CHARS = 16
+
+// Whether the gateway's final text holds everything the tail streamed. After a dropped connection the agent
+// joins the pieces again: a newline where the stream had none, and a passage the model resent kept once. So
+// whitespace is ignored, and streamed text may be missing only where it repeats what the final just said.
+const carriesTail = (finalText: string, tail: string) => {
+  const final = finalText.replace(/\s+/g, '')
+  const streamed = tail.replace(/\s+/g, '')
+
+  if (final.includes(streamed)) {
+    return true
+  }
+
+  let said = 0
+
+  for (let at = 0; at < streamed.length; ) {
+    if (streamed[at] === final[said]) {
+      at++
+      said++
+
+      continue
+    }
+
+    let resent = MIN_RESENT_CHARS
+
+    while (resent <= said && !streamed.startsWith(final.slice(said - resent, said), at)) {
+      resent++
+    }
+
+    if (resent > said) {
+      return false
+    }
+
+    at += resent
+  }
+
+  return true
+}
+
 // Whether the streamed tail is a segment of its own: only when the gateway's final text does not
 // already carry it — otherwise the tail IS the answer and flushing would move the tool shelf/trail
 // under it. Never without a final text (`rawText` is then the buffer, #16391), nor when a
 // transform_llm_output plugin rewrote the reply: the tail is the raw text the rewrite replaces.
 const keepsStreamedTail = (tail: string, completionText: null | string | undefined, transformed?: boolean | null) =>
-  Boolean(tail && completionText != null && !transformed && !completionText.includes(tail))
+  Boolean(tail && completionText != null && !transformed && !carriesTail(completionText, tail))
 
 const interruptedText = (partial: string) => (partial ? `${partial}\n\n*[interrupted]*` : '*[interrupted]*')
 

@@ -274,7 +274,10 @@ def test_a_guessed_pause_is_for_background_agents_only_and_ends_with_the_burst(c
 
 @pytest.mark.parametrize("asked", [600, None])
 def test_refusals_stop_being_free_once_the_provider_kept_the_call_longer_than_it_said(clock, asked):
+    from agent.error_classifier import FailoverReason
+
     agent, retry = _agent(), TurnRetryState()
+    classified = SimpleNamespace(retryable=True, reason=FailoverReason.rate_limit)
     served = _ticket(pacing._lane_for(agent, agent.model), 1)
     pacing._enqueue(served)
     first, free = clock.now, 0
@@ -283,7 +286,7 @@ def test_refusals_stop_being_free_once_the_provider_kept_the_call_longer_than_it
         ticket.started = clock.now
         clock.now += 0.1
         _refuse(ticket, asked)
-        if not pacing.may_requeue(agent, retry):
+        if not pacing.may_requeue(agent, retry, classified):
             break
         free += 1
         clock.now = served.lane.open_at + 0.1
@@ -450,6 +453,24 @@ def test_queueing_again_for_free_leaves_the_only_key_usable(provider, monkeypatc
     assert judged == []
 
 
+def test_a_soft_failure_that_queues_again_leaves_the_only_key_usable():
+    from agent.turn_response_check import retry_invalid_response
+
+    judged, retry = [], TurnRetryState()
+    agent = _agent(api_mode="codex_responses", _invoke_api_request_error_hook=lambda **_: None,
+                   _extract_api_error_context=lambda _error: {},
+                   _recover_with_credential_pool=lambda **kw: judged.append(kw) or (False, True))
+    pacing._enqueue(_ticket(pacing._lane_for(agent, "m"), 1))  # another agent on the key is being served
+    refused = SimpleNamespace(status="failed", output=[], error=dict(_LIMIT))
+    with pacing.request_turn(agent, retry) as turn:
+        turn.reply = refused
+    verdict = retry_invalid_response(
+        agent, response=refused, error_details=["failed"], _retry=retry, thinking_spinner=None, messages=[], api_kwargs=None,
+        conversation_history=None, retry_count=0, max_retries=3, compression_attempts=0, api_call_count=1, api_request_id="r",
+        api_start_time=0.0, api_duration=0.1, effective_task_id="t", turn_id="turn")
+    assert (verdict.action, verdict.retry_count, judged) == ("continue", 0, [])
+
+
 def test_a_waiting_agent_reports_well_inside_the_shortest_child_timeout(clock):
     reported = []
     agent = _agent(_emit_diagnostic_wait=lambda _text: reported.append(clock.now))
@@ -470,7 +491,7 @@ def test_a_cancelled_summary_stops_waiting_at_once():
     def summarize():
         with aux_interrupt_protection(cancel_event=cancelled):
             try:
-                with pacing.auxiliary_turn(_client("k"), "m", "custom"):
+                with pacing.auxiliary_turn(_client("k"), "m"):
                     outcome.append("sent")
             except AuxiliaryExplicitCancellation:
                 outcome.append("cancelled")

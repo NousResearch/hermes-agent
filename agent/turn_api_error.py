@@ -178,7 +178,7 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
-    requeue = may_requeue(agent, _retry)
+    requeue = may_requeue(agent, _retry, classified)
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,

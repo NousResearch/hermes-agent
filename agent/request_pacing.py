@@ -81,8 +81,6 @@ class Ticket:
     owner: int
     priority: int
     order: int
-    provider: str = ""
-    model: str = ""
     paced: bool = True
     started: float = 0.0
     waited: float = 0.0
@@ -280,20 +278,22 @@ def _judge(reply: Any) -> tuple[bool, Optional[Exception]]:
     return False, _EmbeddedProviderError(error) if error else None
 
 
-def _refused_wait(failure: Exception, ticket: Ticket) -> Optional[float]:
-    """Seconds a refusal for the rate asked for, 0 when it named none; None for every other failure, a spent plan
-    allowance included."""
+def _refused_wait(failure: Exception) -> Optional[float]:
+    """Seconds a refusal for the rate (a 429, or its code inside an HTTP 200 reply) asked for, 0 when it named none;
+    None for every other failure, a spent plan allowance included. The caller classifies the failure, once, not this."""
     from agent.agent_runtime_helpers import extract_api_error_context
     from agent.auxiliary_client import _ClassifiedAttempt
     from agent.auxiliary_rate_limit_backoff import rate_limit_retry_after
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
-    from agent.error_classifier import FailoverReason, classify_api_error, names_quota_exhaustion
-    from agent.retry_utils import RETRY_AFTER_CAP_S
+    from agent.error_classifier import _THROTTLE_CODES, names_quota_exhaustion
+    from agent.retry_utils import RETRY_AFTER_CAP_S, _status_of, provider_error_source
 
     if isinstance(failure, _ClassifiedAttempt):
         failure = failure.failure.error
-    classified = classify_api_error(failure, provider=ticket.provider, model=ticket.model)
-    if not classified.retryable or classified.reason not in (FailoverReason.rate_limit, FailoverReason.upstream_rate_limit):
+    body = getattr(failure, "body", None)
+    carried = body.get("error") if isinstance(body, dict) else None
+    code = str((carried.get("code") or carried.get("type")) if isinstance(carried, dict) else "")
+    if _status_of(provider_error_source(failure)) != 429 and code != "429" and code not in _THROTTLE_CODES:
         return None
     context = extract_api_error_context(failure)
     wait, reset_at = rate_limit_retry_after(failure), _parse_absolute_timestamp(context.get("reset_at"))
@@ -320,7 +320,7 @@ def _settled(ticket: Ticket) -> Iterator[Ticket]:
     finally:
         try:
             if isinstance(failure, Exception) and ticket.open and not is_cancellation(failure):
-                ticket.wait = _refused_wait(failure, ticket)
+                ticket.wait = _refused_wait(failure)
         finally:
             _release(ticket, accepted=accepted)
 
@@ -420,7 +420,7 @@ def request_turn(agent: Any, retry: Any) -> Iterator[Ticket]:
     order = getattr(retry, "pacing_order", None)
     retry.pacing_order = order = next(_sequence) if order is None else order
     lane = _lane_for(agent, agent.model)
-    ticket = retry.pacing_ticket = Ticket(lane, id(agent), _priority(agent), order, agent.provider, agent.model,
+    ticket = retry.pacing_ticket = Ticket(lane, id(agent), _priority(agent), order,
                                           paced=not lane.last_refusal or not _can_move(agent))
     token = _turn_agent.set(agent)
     try:
@@ -432,12 +432,15 @@ def request_turn(agent: Any, retry: Any) -> Iterator[Ticket]:
         _turn_agent.reset(token)
 
 
-def may_requeue(agent: Any, retry: Any) -> bool:
+def may_requeue(agent: Any, retry: Any, classified: Any) -> bool:
     """Whether the call just refused for the rate should simply queue again without spending one of its attempts:
     other agents on the lane are being served or are waiting with it, and the provider has not kept this one waiting
     longer than it said. The user's chat retries on its own timing when the provider named no pause."""
+    from agent.error_classifier import FailoverReason
+
     ticket, retry.pacing_ticket = retry.pacing_ticket, None
-    if ticket is None or ticket.wait is None or _can_move(agent):
+    if ticket is None or ticket.wait is None or _can_move(agent) or not classified.retryable or (
+            classified.reason not in (FailoverReason.rate_limit, FailoverReason.upstream_rate_limit)):
         return False
     now = time.monotonic()
     with _lock:
@@ -455,8 +458,8 @@ def may_requeue(agent: Any, retry: Any) -> bool:
         return spare
 
 
-def _auxiliary_ticket(owner: Any, model: Any, provider: Any) -> Ticket:
-    return Ticket(_lane_for(owner, model), 0, AUXILIARY, next(_sequence), str(provider or ""), str(model or ""))
+def _auxiliary_ticket(owner: Any, model: Any) -> Ticket:
+    return Ticket(_lane_for(owner, model), 0, AUXILIARY, next(_sequence))
 
 
 def _auxiliary_pauses(ticket: Ticket) -> Iterator[float]:
@@ -485,20 +488,20 @@ def _auxiliary_pauses(ticket: Ticket) -> Iterator[float]:
 
 
 @contextlib.contextmanager
-def auxiliary_turn(owner: Any, model: Any, provider: Any) -> Iterator[Ticket]:
+def auxiliary_turn(owner: Any, model: Any) -> Iterator[Ticket]:
     """:func:`request_turn` for an auxiliary call (title, summary, vision)."""
-    with _settled(_auxiliary_ticket(owner, model, provider)) as ticket:
+    with _settled(_auxiliary_ticket(owner, model)) as ticket:
         for pause in _auxiliary_pauses(ticket):
             ticket.granted.wait(pause)
         yield ticket
 
 
 def auxiliary(call: Any) -> Any:
-    """Decorate ``call(client, kwargs, *, provider=...)`` so each auxiliary request takes its turn."""
+    """Decorate ``call(client, kwargs, **options)`` so each auxiliary request takes its turn."""
     if inspect.iscoroutinefunction(call):
         @functools.wraps(call)
         async def paced_async(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-            with _settled(_auxiliary_ticket(client, kwargs.get("model"), options.get("provider"))) as ticket:
+            with _settled(_auxiliary_ticket(client, kwargs.get("model"))) as ticket:
                 for pause in _auxiliary_pauses(ticket):
                     await asyncio.sleep(pause)
                 reply = ticket.reply = await call(client, kwargs, **options)
@@ -507,7 +510,7 @@ def auxiliary(call: Any) -> Any:
 
     @functools.wraps(call)
     def paced(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-        with auxiliary_turn(client, kwargs.get("model"), options.get("provider")) as ticket:
+        with auxiliary_turn(client, kwargs.get("model")) as ticket:
             reply = ticket.reply = call(client, kwargs, **options)
         return reply
     return paced

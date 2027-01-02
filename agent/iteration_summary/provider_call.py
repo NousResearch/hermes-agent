@@ -12,11 +12,10 @@ def managed_summary_call(agent: Any, api_request_id: str, request: dict[str, Any
     from hermes_cli.middleware import _safe_copy, llm_execution_middleware_active, run_llm_execution_middleware
 
     def send(next_request):
-        provider = str(getattr(agent, "provider", "") or "provider")
-        with request_pacing.auxiliary_turn(agent, next_request.get("model"), provider) as turn:
+        with request_pacing.auxiliary_turn(agent, next_request.get("model")) as turn:
             reply = turn.reply = relay_llm.execute_current(
                 next_request, callback,
-                name=provider, model_name=str(getattr(agent, "model", "") or ""),
+                name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
                 metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
                     "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
                 defer_logical_completion=True,

@@ -1,0 +1,16 @@
+name: delegation_advisor
+title: Delegation Advisor
+repo: https://github.com/vonSpok/hermes-delegation-advisor
+sha: 97237ab5e5585f6febd28ab985faaf9c5168fef0
+description: Check todo dependencies, ownership and write conflicts before delegating work
+maintainer: vonSpok
+tier: community
+category: tools
+version: "3.3.0"
+requires_hermes: ">=1.1.0"
+readme: true
+capabilities:
+  provides_tools: [analyze_plan, check_delegation]
+  provides_hooks: [on_tool_start, post_tool_call, subagent_start, subagent_stop, transform_tool_result]
+  provides_middleware: []
+  requires_env: []

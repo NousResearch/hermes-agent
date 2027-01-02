@@ -37,7 +37,12 @@ _WORKTREE_MUTATIONS = frozenset({
 _WORKTREE_TARGET_ACTIONS = frozenset({"move", "remove"})
 _STASH_SAFE_ACTIONS = frozenset({"list", "show", "create", "store", "drop", "clear"})
 _RESET_WORKTREE_MODES = frozenset({"--hard", "--merge", "--keep"})
-# `reset`/`stash`/`clean`/`restore` reach this set only in their SAFE forms (_mutates_worktree
+# `git apply` only reports with these, unless `--apply` is there too. `--cached` writes the index alone.
+_APPLY_SAFE_OPTIONS = frozenset({"--check", "--stat", "--numstat", "--summary"})
+_AM_SAFE_OPTIONS = frozenset({"--show-current-patch", "--show-current-patch=diff", "--show-current-patch=raw", "--quit"})
+# `git apply` / `git am` options whose separate value may be any text; git rejects a non-value after the others.
+_PATCH_OPTIONS_WITH_TEXT = ("--exclude", "--include", "--directory", "--build-fake-ancestor", "--resolvemsg")
+# `reset`/`stash`/`clean`/`restore`/`apply`/`am` reach this set only in their SAFE forms (_mutates_worktree
 # runs first); listing them skips a pointless `git config --get alias.<sub>` subprocess.
 _KNOWN_GIT_BUILTINS = frozenset({
     "add", "am", "apply", "blame", "branch", "bundle", "cat-file", "clean", "clone", "commit",
@@ -425,6 +430,27 @@ def _has_flag(args: list[str], long: str, letter: str, short_only: bool = False)
         for arg in args)
 
 
+def _options(args: list[str]) -> list[str]:
+    """The words git reads as options. ``--stat`` is a path in ``--exclude --stat`` (git also takes
+    ``--exc``), and a file name after ``--``."""
+    options: list[str] = []
+    words = iter(args)
+    for word in words:
+        if word in {"--", "--end-of-options"}:
+            break
+        options.append(word)
+        if len(word) > 2 and any(option.startswith(word) for option in _PATCH_OPTIONS_WITH_TEXT):
+            next(words, None)
+    return options
+
+
+def _apply_writes_files(args: list[str]) -> bool:
+    options = _options(args)
+    if "--cached" in options:
+        return False
+    return any(arg.startswith("--ap") for arg in options) or _APPLY_SAFE_OPTIONS.isdisjoint(options)
+
+
 # Subcommands whose worktree impact depends on their arguments -> predicate(args).
 _CONDITIONAL_MUTATIONS: dict[str, Callable[[list[str]], bool]] = {
     "reset": lambda args: any(
@@ -434,7 +460,10 @@ _CONDITIONAL_MUTATIONS: dict[str, Callable[[list[str]], bool]] = {
     "clean": lambda args: not _has_flag(args, "--dry-run", "n", short_only=True),
     # `restore` touches the worktree unless ONLY --staged was requested.
     "restore": lambda args: (_has_flag(args, "--worktree", "W")
-                             or not _has_flag(args, "--staged", "S"))}
+                             or not _has_flag(args, "--staged", "S")),
+    "apply": _apply_writes_files,
+    # --abort and --skip rewrite the tree as well, to undo a stopped `am`.
+    "am": lambda args: _AM_SAFE_OPTIONS.isdisjoint(_options(args))}
 
 
 def _mutates_worktree(subcommand: str, args: list[str]) -> bool:
@@ -496,8 +525,12 @@ def _inspect_github_cli(
     if not _is_within(current_dir, root):
         return None
     index = _consume_options(args, 0, frozenset({"-R", "--repo", "--hostname"}))
-    is_checkout = args[index : index + 2] == ["pr", "checkout"]
-    return f"{_executable_name(executable)} pr checkout" if is_checkout else None
+    command = args[index : index + 2]
+    if command == ["repo", "sync"]:
+        # Without a destination repository it fast-forwards (--force: hard-resets) the local checkout.
+        index = _consume_options(args, index + 2, frozenset({"-b", "--branch", "-s", "--source"}))
+        return f"{_executable_name(executable)} repo sync" if index >= len(args) else None
+    return f"{_executable_name(executable)} pr checkout" if command == ["pr", "checkout"] else None
 
 
 def _inspect_shell(

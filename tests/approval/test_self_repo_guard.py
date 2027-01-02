@@ -41,6 +41,24 @@ class TestBlocksMutationsInSourceRepo:
             "clean -fd",
             "cherry-pick abc123",
             "revert HEAD",
+            "apply patch.diff",
+            "apply --whitespace=fix patch.diff",
+            "apply --index patch.diff",
+            "apply --stat --apply patch.diff",
+            "apply --apply --check patch.diff",
+            "apply --check --app patch.diff",
+            "apply -- --stat",
+            # The word after an option that takes a value is that value, not a reporting option.
+            "apply --exclude --stat patch.diff",
+            "apply --directory --cached patch.diff",
+            "apply --exc --stat patch.diff",
+            "apply --end-of-options --stat",
+            "am mbox.patch",
+            "am --abort",
+            "am --skip",
+            "am --continue",
+            "am -- --quit",
+            "am --resolvemsg --quit mbox.patch",
         ],
     )
     def test_cwd_inside_repo(self, repo, sub):
@@ -96,9 +114,14 @@ class TestBlocksMutationsInSourceRepo:
         [
             "gh pr checkout 51020",
             "hub pr checkout 51020",
+            "gh repo sync",
+            "gh repo sync --force",
+            "gh repo sync --branch main",
+            "gh repo sync -b main --source upstream/repo --force",
+            "gh repo sync -s upstream/repo",
         ],
     )
-    def test_pr_checkout_clients(self, repo, command):
+    def test_github_clients(self, repo, command):
         hit, _ = _detect(command, repo, repo)
         assert hit is True
 
@@ -221,6 +244,21 @@ class TestAllowsSafeCommands:
             "git fetch origin main",
             "git worktree add /tmp/wt feature-branch",
             "git push fork feature-branch",
+            "git apply --check patch.diff",
+            "git apply --stat patch.diff",
+            "git apply --numstat patch.diff",
+            "git apply --summary patch.diff",
+            "git apply --cached patch.diff",
+            "git apply --exclude docs --stat patch.diff",
+            "git apply --exclude=docs --stat patch.diff",
+            "git apply --exclude -- --stat patch.diff",
+            "git am --show-current-patch",
+            "git am --show-current-patch=diff",
+            "git am --show-current-patch=raw",
+            "git am --quit",
+            "gh repo sync owner/fork",
+            "gh repo sync owner/fork --force --branch main",
+            "gh repo sync --source upstream/repo owner/fork",
             "ls -la",
             "grep -rn checkout tools/",
         ],

@@ -237,6 +237,7 @@ def _load_sibling_file(name: str):
 
 
 _nostr_auth = _load_sibling("nostr_auth")
+_voice_notes = _load_sibling("voice_notes")
 
 # bech32 (BIP-173) npub <-> hex so mention detection and allow-lists accept either form.
 from gateway.authz_mixin import (
@@ -1433,10 +1434,15 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 logger.warning("Buzz: attachment %s does not match imeta", what)
                 return None
         try:
-            return await cache_media_bytes_async(bytes(data), filename=metadata["filename"], mime_type=metadata["mime_type"])
+            cached = await cache_media_bytes_async(bytes(data), filename=metadata["filename"], mime_type=metadata["mime_type"])
         except (OSError, ValueError) as exc:
             logger.warning("Buzz: attachment cache write failed: %s", exc)
             return None
+        if cached is None:
+            return None
+        return await asyncio.to_thread(
+            _voice_notes.reclassify_buzz_voice_note, cached, metadata.get("filename", ""), "",
+        )
 
     async def _cache_inbound_attachments(self, metadata_items: list[dict]) -> list[CachedMedia]:
         return [a for m in metadata_items if (a := await self._download_attachment(m)) is not None]
@@ -1494,8 +1500,12 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         message_type = MessageType.TEXT
         if attachments:
             # Mixed kinds use document semantics so an audio member is not mistaken for a voice note (STT).
-            kinds = {attachment.kind for attachment in attachments}
-            message_type = _ATTACHMENT_KIND_TYPES.get(next(iter(kinds)), MessageType.DOCUMENT) if len(kinds) == 1 else MessageType.DOCUMENT
+            # Homogeneous Buzz voice notes must be VOICE: AUDIO skips auto-transcription.
+            if _voice_notes.attachments_are_voice_notes(attachments):
+                message_type = MessageType.VOICE
+            else:
+                kinds = {attachment.kind for attachment in attachments}
+                message_type = _ATTACHMENT_KIND_TYPES.get(next(iter(kinds)), MessageType.DOCUMENT) if len(kinds) == 1 else MessageType.DOCUMENT
         await self._dispatch_message(
             text=dispatch_text, chat_id=channel_id, chat_type=chat_type, user_id=pubkey,
             user_name=await self._resolve_user_name(pubkey), message_id=event_id,
@@ -1681,6 +1691,12 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         media_urls: list[str] = []
         media_types: list[str] = []
         media_kinds: list[str] = []
+        voice_notes: list[bool] = []
+        markdown_names: dict[str, str] = {}
+        for match in _MARKDOWN_MEDIA_RE.finditer(text):
+            url = match.group("url")
+            if _is_relay_media_url(url, self.relay_url):
+                markdown_names[url] = match.group("alt").strip()
         from gateway.platforms.base import cache_media_bytes_async, validate_inbound_media_size
         for url in urls:
             path_match = _MEDIA_PATH_RE.fullmatch(urlsplit(url).path)
@@ -1705,13 +1721,20 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             if cached is None:
                 logger.warning("Buzz: rejected invalid inbound media %s", label)
                 continue
+            cached = await asyncio.to_thread(
+                _voice_notes.reclassify_buzz_voice_note, cached, markdown_names.get(url) or download_path.name, text,
+            )
             media_urls.append(cached.path)
             media_types.append(cached.media_type)
             media_kinds.append(cached.kind)
+            voice_notes.append(_voice_notes.is_buzz_voice_note(cached))
         if media_urls:
             logger.info("Buzz: localized %d inbound media attachment(s) for message %s", len(media_urls), message_id[:12])
-        # Priority order: image > audio > video > any other kind.
-        message_type = MessageType.TEXT if not media_kinds else next((mt for k, mt in _MEDIA_KIND_PRIORITY if k in media_kinds), MessageType.DOCUMENT)
+        # Priority order: image > audio > video > any other kind. Voice notes need VOICE, not AUDIO.
+        if media_urls and voice_notes and all(voice_notes):
+            message_type = MessageType.VOICE
+        else:
+            message_type = MessageType.TEXT if not media_kinds else next((mt for k, mt in _MEDIA_KIND_PRIORITY if k in media_kinds), MessageType.DOCUMENT)
         if not cleaned_text:
             cleaned_text = "(attachment)" if media_urls else "(Buzz media attachment unavailable)"
         return cleaned_text, media_urls, media_types, message_type

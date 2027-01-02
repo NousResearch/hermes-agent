@@ -24,6 +24,11 @@ def _project_instead_of_summary(
     summarizer still reads the originals). The summary would rewrite the prefix anyway, so the prune enters
     on its cold-cache gate; its runway/credit accounting follows the real cache state.
 
+    Room: while the provider still holds the prefix, the prune makes it read almost the whole prompt again. One that
+    lands just under the threshold only adds that cost to the summary due a few calls later, so there it must also
+    leave the headroom a compaction needs not to count as marginal (``MARGINAL_HEADROOM_FRACTION``). A request already
+    over the model's window is exempt: it cannot be sent as it is, and a summary that times out would end the turn.
+
     Fit: the projected rows rewrite the anchored prefix, so they are re-measured rough. Everything the caller's
     pressure carried beyond the rough rows (the provider-vs-rough gap of an anchored reading, request-only
     prefill/system/turn context, the assembled extras) is kept as one overhead, or the request-only part
@@ -32,7 +37,8 @@ def _project_instead_of_summary(
     re-priced for the rewrite (the provider count less the removed rough size: the whole gap kept), which is
     installed on commit, so the next request assembly reads the same anchored figure; it is never floored at
     the pre-projection real reading, which priced the bodies being stubbed. Without such an anchor the next
-    assembly floors at the last real reading, so the fit does too. A MoA route is never projected: its advisor
+    assembly floors at the last real reading, so the fit does too; the room is read without that floor, which still
+    counts the results being removed. A MoA route is never projected: its advisor
     guidance is request-only, absent from the anchor and unknown post-tool. The rewrite holds the session
     compression lock (skipped while another holder has it) and releases it before any fallback summary.
     Engines without explicit ``accept`` are not projected."""
@@ -44,6 +50,7 @@ def _project_instead_of_summary(
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
     from agent.prompt_cache_clock import prompt_cache_is_cold
     from agent.compaction.context_accounting import anchored_context_tokens, repriced_usage_anchor
+    from agent.compaction.persistence.locks import request_exceeds_model_window
 
     if has_replayable_native_compaction_checkpoint(agent, messages):
         # Rows before a replayable native Responses checkpoint are excluded from the wire request,
@@ -57,26 +64,41 @@ def _project_instead_of_summary(
     anchor = agent._usage_anchor
     anchored_before = anchored_context_tokens(messages, anchor)
     carried = max(pressure - anchored_before, 0) if anchored_before is not None else 0
+    cold = prompt_cache_is_cold(agent)
+    ceiling = None if cold or request_exceeds_model_window(agent, pressure) else _warm_prefix_ceiling(agent, compressor)
     with _session_compression_lock(agent) as locked:
         if not locked:
             return messages
         detached = detach_undispatched_steer_rows(agent, messages)
         result, repriced = messages, None
         try:
-            def _projected_pressure(projected: list) -> int:
+            def _projected_pressure(projected: list) -> tuple[int, int]:
+                """``(request size for the fit, request size for the room it leaves)``."""
                 measured = [*projected, *detached] if detached else projected
                 rough = _tc._preflight_request_tokens(agent, measured, system_prompt or "", anchored=False)
                 anchor_after = repriced_usage_anchor(anchor, messages, projected) if anchored_before is not None else None
                 reading = anchored_context_tokens(measured, anchor_after) if anchor_after is not None else None
                 if reading is None:
-                    return _pressure_with_real_floor(compressor, rough + overhead)
-                return max(reading + carried, rough + request_only)
+                    return _pressure_with_real_floor(compressor, rough + overhead), rough + overhead
+                after = max(reading + carried, rough + request_only)
+                return after, after
+
+            def _worth_committing(projected: list) -> bool:
+                fit, after = _projected_pressure(projected)
+                if flow._request_verdict(agent, compressor, fit)[0].allow:
+                    return False
+                if ceiling is None or after <= ceiling:
+                    return True
+                logger.info("Tool-result prune not kept: ~%s tokens would leave too little room before the next summary "
+                            "to be worth a new prompt cache (session=%s)", f"{after:,}", agent.session_id or "none")
+                return False
 
             result = flow._proactive_tool_result_prune(
                 agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
-                cold_cache=True, account_as_cold=prompt_cache_is_cold(agent),
-                accept=lambda projected: not flow._request_verdict(agent, compressor, _projected_pressure(projected))[0].allow)
+                cold_cache=True, account_as_cold=cold, accept=_worth_committing)
             if result is not messages:
+                logger.info("Tool-result prune kept instead of a summary (session=%s, prompt cache %s)",
+                            agent.session_id or "none", "expired" if cold else "rewritten")
                 # Re-priced on the rows without staged steers, before they are reattached.
                 repriced = _repriced_anchors(agent, anchor if anchored_before is not None else None, messages, result)
         finally:
@@ -84,6 +106,19 @@ def _project_instead_of_summary(
         if repriced is not None:
             _commit_projected_sizes(agent, compressor, anchor, *repriced)
     return result
+
+
+def _warm_prefix_ceiling(agent: Any, compressor: Any) -> int | None:
+    """The largest request a prune may leave behind while the provider holds this chat's prefix; None when no cached
+    prefix is known (no cache reported, or already rewritten since the last reply), so there is nothing to lose."""
+    from agent.compaction.attempt import MARGINAL_HEADROOM_FRACTION
+    from agent.compaction.route_plan import route_plan_for_agent
+    from agent.prompt_cache_clock import UNKNOWN, cache_window
+
+    window = cache_window(agent)
+    if window is None or window.confidence == UNKNOWN:
+        return None
+    return int(route_plan_for_agent(agent, compressor=compressor).threshold_tokens * (1 - MARGINAL_HEADROOM_FRACTION))
 
 
 def _repriced_anchors(agent: Any, anchor: Any, before: list, after: list) -> tuple[dict | None, Any]:

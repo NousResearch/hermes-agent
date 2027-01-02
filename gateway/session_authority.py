@@ -914,12 +914,12 @@ class SessionAuthority:
         return await tracked_write(self, partial(
             self._admit_native_write, principal_id='messaging:' + identity, session_id=ref.session_id,
             request_id=request_id, payload=payload, fence=fence, rewrite=rewrite,
-            raw=raw, owner_raw=raw if opted else None, relay_arrival=getattr(event, '_relay_arrival', None)),
+            raw=raw, owner_raw=raw if opted else None, relay_arrival=getattr(event, '_relay_arrival', None), intent=getattr(event, '_admit_intent', 'queue')),
             then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),
             refused=refused)
 
     def _admit_native_write(self, *, principal_id, session_id, request_id, payload, fence=None, rewrite=None,
-                            raw=None, owner_raw=None, relay_arrival=None):
+                            raw=None, owner_raw=None, relay_arrival=None, intent='queue'):
         # Off the loop and in admission order: the redelivery reconcile reads the ledger it decides
         # against, so a concurrent first delivery of the same message cannot slip between them.
         from gateway.session_ingress_media import drop_capture_lease, reconcile_native_retry, release_unheld_media
@@ -935,7 +935,7 @@ class SessionAuthority:
                                              request_id=request_id, payload=payload, raw=raw)
             # A /retry re-send's rewrite runs inside the admission's own write; an exact replay runs no rewrite.
             row, created = store.admissions.admit(epoch=self.epoch, principal_id=principal_id, session_id=session_id,
-                                                  request_id=request_id, payload=payload, gate=self.gate_refusal(fence),
+                                                  request_id=request_id, payload=payload, intent=intent, gate=self.gate_refusal(fence),
                                                   rewrite=rewrite.rewrite if rewrite is not None else None)
             if rewrite is not None:
                 rewrite.applied = created

@@ -102,3 +102,26 @@ async def test_interrupt_promotes_internal_wake_queued_behind_discarded_human_he
     await _run_command(runner, adapter, source, key, _COMMAND_REASONS[0])
     assert adapter.restarted == [wake]
     assert runner._overflow_queue(key) == [later_human]
+
+
+@pytest.mark.asyncio
+async def test_interrupt_command_preserves_parked_human_followup_and_background_delegations(monkeypatch):
+    """/interrupt keeps queued follow-ups and detached background delegations: only the running
+    turn is interrupted."""
+    adapter, runner, source, key = _gateway()
+    human = _event(source, "queued follow-up", internal=False)
+    adapter._pending_messages[key] = human
+    delegation_interrupts = []
+    monkeypatch.setattr(
+        "agent.subagents.background.interrupt_for_session",
+        lambda **kwargs: delegation_interrupts.append(kwargs),
+    )
+    command_guard = asyncio.Event()
+    adapter._active_sessions[key] = command_guard
+    await runner._interrupt_and_clear_session(
+        key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="interrupt_command",
+        preserve_pending_input=True, interrupt_background_delegations=False,
+    )
+    await adapter._drain_pending_after_session_command(key, command_guard)
+    assert adapter.restarted == [human]
+    assert delegation_interrupts == []

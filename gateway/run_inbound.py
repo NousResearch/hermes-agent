@@ -687,17 +687,21 @@ class GatewayInboundMixin(
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
 
-    async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None) -> None:
+    async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None,
+                                   cancel_queued: bool = True) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main
         cancelled the adapter task that ran it and dropped its pending slot. Cancels the still-queued
         ``messaging:*`` rows and their goal reminders first (other automation, LOCAL/API input
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
-        claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
+        claimed generation: a turn still constructing its agent latches the Stop for adopt_agent.
+
+        ``cancel_queued=False`` (/interrupt): interrupt only the claimed generation and leave every
+        queued row standing, in its own place and under its own receipt."""
         from gateway.session_authorities import active_authority
         authority = active_authority(self)
         sid = authority.logical_owner(self.session_store.peek_session_id(_quick_key)) if authority else None
         if not sid or sid not in authority.sessions:
-            if authority is not None:
+            if authority is not None and cancel_queued:
                 # The chat's first input, and a command's turn, not committed yet never commit.
                 authority.fence_route(_quick_key, arrival)
             return
@@ -713,7 +717,7 @@ class GatewayInboundMixin(
         # A FIFO paused on a lost (``unknown``) turn is the operator's to resume: its pause notice
         # promised the queued followers stay saved, so a /new from the chat leaves them queued.
         paused = any(row.status == 'unknown' for row in rows)
-        if not paused:
+        if cancel_queued and not paused:
             # Input (and a command's turn) that arrived before this and is not committed yet never
             # commits after it; one that committed before the fence is in the second listing and
             # cancelled below. A paused FIFO keeps both, like its queued followers.
@@ -725,7 +729,7 @@ class GatewayInboundMixin(
             async with ordered:
                 rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         from gateway.session_automation import goal_wake_round
-        for row in [] if paused else rows:
+        for row in [] if paused or not cancel_queued else rows:
             if row.status == 'queued' and (row.principal_id.startswith('messaging:') or (
                     row.principal_id == 'automation:' + _quick_key and goal_wake_round(row.request_id)[0])):
                 if arrival is not None and authority.queued_after_relay_command(row.admission_id, arrival):
@@ -1084,7 +1088,7 @@ class GatewayInboundMixin(
     # Idle-path built-ins with bespoke flow (confirmations, prompt rewrites, one-shot MoA), each
     # handled by ``_hm_cmd_<name>`` → ``(handled, result)``; ``(False, None)`` falls through to the agent.
     _HM_CANONICAL_COMMANDS = frozenset({
-        "new", "start", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
+        "new", "start", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "interrupt", "moa",
     })
 
     async def _hm_dispatch_canonical_command(

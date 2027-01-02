@@ -626,8 +626,14 @@ class GatewayAgentCacheMixin:
     async def _interrupt_and_clear_session(
         self, session_key: str, source: SessionSource, *, interrupt_reason: str,
         invalidation_reason: str, release_running_state: bool = True,
+        preserve_pending_input: bool = False,
+        interrupt_background_delegations: bool = True,
     ) -> None:
-        """Interrupt the current run and clear queued session state consistently."""
+        """Interrupt the current run and clear queued session state consistently.
+
+        ``preserve_pending_input`` (/interrupt): keep the adapter's pending follow-up instead of
+        discarding it. ``interrupt_background_delegations=False`` (/interrupt): leave detached
+        background delegations running, as a normal busy-time correction does."""
         if not session_key:
             return
         state = self._peek_session_state(session_key)
@@ -651,10 +657,13 @@ class GatewayAgentCacheMixin:
             cancel_preagent_setup(self, session_key)
         # The turn's hard interrupt reaches only its in-turn children; background delegations were
         # detached at dispatch and would otherwise run to completion and wake the session later.
+        # /interrupt (``interrupt_background_delegations=False``) leaves them running: only the
+        # running turn is stopped, as for a busy-time interrupt.
         from agent.subagents.background import interrupt_for_session
-        interrupt_for_session(
-            session_key=session_key, reason=invalidation_reason,
-            parent_session_id=str(getattr(running_agent, "session_id", "") or ""))
+        if interrupt_background_delegations:
+            interrupt_for_session(
+                session_key=session_key, reason=invalidation_reason,
+                parent_session_id=str(getattr(running_agent, "session_id", "") or ""))
         if running_agent and running_agent is not _AGENT_PENDING_SENTINEL:
             # Plugins holding a per-turn external resource (an outbound RPC blocked on a tool result
             # the loop will never consume) learn the turn is gone. Fires for /stop and the /new
@@ -688,7 +697,7 @@ class GatewayAgentCacheMixin:
                     await adapter.interrupt_session_activity(session_key, source.chat_id, metadata=metadata)
                 else:
                     await adapter.interrupt_session_activity(session_key, source.chat_id)
-            if adapter and hasattr(adapter, "get_pending_message"):
+            if adapter and hasattr(adapter, "get_pending_message") and not preserve_pending_input:
                 # Discard a stale human follow-up (the slot held only user text when /stop started doing
                 # this, 59575d6a917) — but an internal wake (async-delegation completion, notify+wake)
                 # shares the slot now and was claim-settled on admission, so dropping it loses it for

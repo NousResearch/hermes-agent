@@ -32,13 +32,15 @@ class DiscordPlatformEventsMixin:
     def _source_for_platform_event(
         self, *, chat_id: str, user_id: Optional[str], user_name: Optional[str],
         thread_id: Optional[str], guild_id: Optional[str], message_id: Optional[str] = None,
+        chat_type: Optional[str] = None, role_authorized: bool = False,
     ):
         """Build the SessionSource the gateway authorizes against; missing identity raises (fail closed)."""
         if not user_id or not chat_id:
             raise ValueError("gateway_platform_event requires actor and chat identities")
         return self.build_source(
-            chat_id=chat_id, chat_type="thread" if thread_id else "group", user_id=user_id,
+            chat_id=chat_id, chat_type=chat_type or ("thread" if thread_id else "group"), user_id=user_id,
             user_name=user_name, thread_id=thread_id, guild_id=guild_id, message_id=message_id,
+            role_authorized=role_authorized,
         )
 
     async def _fire_platform_event(self, event: dict[str, Any], source) -> None:
@@ -50,15 +52,6 @@ class DiscordPlatformEventsMixin:
             await handler(event, source)
         except Exception:
             logger.debug("[%s] gateway_platform_event dispatch error", self.name, exc_info=True)
-
-    @staticmethod
-    def _platform_events_subscribed() -> bool:
-        """has_hook fast-path shared by every Discord fire-site."""
-        try:
-            from hermes_cli.lifecycle import has_hook
-            return has_hook("gateway_platform_event")
-        except Exception:
-            return False
 
     async def _emit_platform_event(self, event_type: str, build) -> None:
         """Normalize one event via ``build()`` -> ``(payload, source_kwargs)`` (None drops) and dispatch."""
@@ -182,7 +175,21 @@ class DiscordPlatformEventsMixin:
             user_name=getattr(member, "display_name", None) if member is not None else None,
             thread_id=thread_id, guild_id=str(guild_id) if guild_id is not None else None,
             message_id=str(message_id),
+            chat_type="dm" if guild_id is None else ("thread" if thread_id else "group"),
+            role_authorized=self._reaction_role_authorized(user_id, member, guild_id),
         )
+
+    def _reaction_role_authorized(self, user_id, member, guild_id) -> bool:
+        """Reuse the guild-scoped message role check; reactions never mint DM role grants."""
+        if guild_id is None:
+            return False
+        client = getattr(self, "_client", None)
+        get_guild = getattr(client, "get_guild", None)
+        guild = get_guild(guild_id) if callable(get_guild) else None
+        if guild is None:
+            return False
+        self._refresh_live_gates()
+        return self._role_grants(str(user_id), member, guild=guild, is_dm=False)
 
     async def _on_platform_reaction_add(self, payload) -> None:
         """Normalize ``on_raw_reaction_add`` into event_type ``reaction`` (raw = works on uncached messages)."""

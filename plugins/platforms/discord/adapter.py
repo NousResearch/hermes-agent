@@ -670,6 +670,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                      DiscordSlashAuthMixin, DiscordPlatformEventsMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
 
+    @staticmethod
+    def _platform_events_subscribed() -> bool:
+        """Keep the core hook import at the adapter's existing boundary."""
+        try:
+            from hermes_cli.lifecycle import has_hook
+            return has_hook("gateway_platform_event")
+        except Exception:
+            return False
+
     MAX_MESSAGE_LENGTH = 2000
     _SPLIT_THRESHOLD = 1900  # near the 2000-char split point
     supports_code_blocks = True  # Discord markdown renders fenced code blocks natively

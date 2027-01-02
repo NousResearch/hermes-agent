@@ -111,3 +111,83 @@ def test_no_subscriber_skips(monkeypatch):
 def test_no_gateway_callback_fails_closed():
     a = _with_client(_adapter())
     asyncio.run(a._on_platform_reaction_add(_payload()))  # no raise
+
+
+def _gateway_observer(a, monkeypatch):
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.run import GatewayRunner
+    from unittest.mock import MagicMock
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True)})
+    runner.adapters = {Platform.DISCORD: a}
+    runner.pairing_store = MagicMock()
+    runner.pairing_store.is_approved.return_value = False
+    invoke = MagicMock()
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoke)
+    a.set_platform_event_handler(runner._handle_gateway_platform_event)
+    return runner, invoke
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_dm_reaction_without_member_uses_dm_authorization(cached, monkeypatch):
+    # Group-only permission must not let this actor's private reaction through.
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "123")
+    monkeypatch.setenv("DISCORD_GROUP_ALLOWED_USERS", "777")
+    a = _with_client(_adapter(), channel=SimpleNamespace(id=555) if cached else None)
+    runner, invoke = _gateway_observer(a, monkeypatch)
+    payload = _payload(guild_id=None)
+    payload.member = None
+    asyncio.run(a._on_platform_reaction_add(payload))
+    invoke.assert_not_called()
+    # An explicit DM grant does admit it, with an unambiguously DM source.
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "777")
+    parts = a._reaction_event_parts(payload)
+    source = a._source_for_platform_event(**parts[1])
+    assert source.chat_type == "dm", "DM reaction must use the DM authorization axis"
+    assert source.role_authorized is False
+    assert runner._is_user_authorized(source)
+    asyncio.run(a._on_platform_reaction_add(payload))
+    invoke.assert_called_once()
+
+
+@pytest.mark.parametrize("thread", [False, True])
+@pytest.mark.parametrize("allowed_role", [False, True])
+def test_guild_reaction_role_grant_reaches_gateway(thread, allowed_role, monkeypatch):
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "123")
+    monkeypatch.setenv("DISCORD_GROUP_ALLOWED_USERS", "")
+    channel = _DiscordThread() if thread else SimpleNamespace()
+    channel.id = 555
+    guild = SimpleNamespace(id=999, get_member=lambda _uid: None)
+    channel.guild = guild
+    a = _with_client(_adapter(), channel=channel)
+    a._client.get_guild = lambda _gid: guild
+    a._allowed_role_ids = {42}
+    a._refresh_live_gates = lambda: None  # policy snapshot is synthetic; role logic stays real
+    runner, invoke = _gateway_observer(a, monkeypatch)
+    payload = _payload()
+    payload.member = SimpleNamespace(
+        bot=False, display_name="member", guild=guild,
+        roles=[SimpleNamespace(id=42 if allowed_role else 43)],
+    )
+    asyncio.run(a._on_platform_reaction_add(payload))
+    assert invoke.call_count == int(allowed_role), "gateway must admit only a verified role grant"
+    parts = a._reaction_event_parts(payload)
+    source = a._source_for_platform_event(**parts[1])
+    assert source.chat_type == ("thread" if thread else "group")
+    assert source.role_authorized is allowed_role
+    assert runner._is_user_authorized(source) is allowed_role
+
+
+def test_dm_reaction_does_not_mint_role_grant(monkeypatch):
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "123")
+    a = _with_client(_adapter())
+    # Even a member-shaped stand-in in a DM must not introduce a role grant.
+    a._role_grants = lambda *args, **kwargs: True
+    _, invoke = _gateway_observer(a, monkeypatch)
+    payload = _payload(guild_id=None)
+    parts = a._reaction_event_parts(payload)
+    source = a._source_for_platform_event(**parts[1])
+    assert source.role_authorized is False
+    asyncio.run(a._on_platform_reaction_add(payload))
+    invoke.assert_not_called()

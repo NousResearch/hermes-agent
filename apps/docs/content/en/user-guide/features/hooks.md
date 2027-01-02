@@ -1566,6 +1566,7 @@ Every payload is additive and event-specific; there is no monolithic gateway pay
 | `event_type` | Platforms | Payload fields |
 |--------------|-----------|----------------|
 | `reaction` | telegram | `emojis: list[str]`, `custom_emoji_ids: list[str]`, `chat_id: str`, `message_id: str`, `thread_id: str \| None` (Telegram reaction updates carry no topic id, so currently always `None`). |
+| `reaction` | discord | `emojis: list[str]`, `custom_emoji_ids: list[str]`, `chat_id: str`, `message_id: str`, `thread_id: str \| None`, `message_author_id: str \| None`. Discord is add-only (`on_raw_reaction_add`): removals do not fire. Raw events cover uncached messages; a cached thread supplies `thread_id`. The reactor is the authorized source: DMs use DM authorization, and guild reactions carry only the adapter's verified guild-role grant. DMs receive no role grant from this event. |
 | `message_edited` | telegram, discord | `chat_id: str`, `message_id: str`, `thread_id: str \| None`, `text: str \| None` (edited text or caption, bounded; `None` for media-only edits or when uncached), `edited_at: str \| None` (ISO 8601). |
 | `message_deleted` | discord | `chat_id: str`, `message_id: str`, `thread_id: str \| None`, `author_id: str \| None`. Discord's delete event does not identify the deleter; the authorized source is the deleted message's author, and uncached deletions never fire. |
 | `thread_created` | discord | `thread_id: str`, `parent_chat_id: str \| None`, `name: str \| None`, `owner_id: str \| None`. |

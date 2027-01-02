@@ -12,6 +12,7 @@ from agent.runtime_cwd import (
     resolve_context_cwd,
     set_session_cwd,
 )
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 
 def _raise_oserror(*args, **kwargs):
@@ -64,3 +65,59 @@ class TestSessionCwdOverride:
         finally:
             rt._SESSION_CWD.reset(token)
 
+
+class TestMissingCwdWarning:
+    """The skills watch resolves every published project scope on each poll: a deleted project must
+    not add a log line per lookup."""
+
+    @staticmethod
+    def _warnings(caplog, folder):
+        return [r for r in caplog.records if r.levelname == "WARNING" and str(folder) in r.getMessage()]
+
+    @pytest.mark.parametrize("source", ["session", "TERMINAL_CWD"])
+    def test_repeated_lookups_warn_once_per_folder(self, monkeypatch, tmp_path, caplog, source):
+        gone, also_gone = tmp_path / "gone", tmp_path / "also-gone"
+        monkeypatch.delenv("TERMINAL_CWD", raising=False)
+        for folder in (gone, also_gone, gone, also_gone):
+            token = set_session_cwd(str(folder) if source == "session" else "")
+            if source == "TERMINAL_CWD":
+                monkeypatch.setenv("TERMINAL_CWD", str(folder))
+            try:
+                assert resolve_context_cwd() is None
+                assert resolve_agent_cwd() == Path.cwd()
+            finally:
+                rt.reset_session_cwd(token)
+        assert len(self._warnings(caplog, gone)) == 1
+        assert len(self._warnings(caplog, also_gone)) == 1
+
+    def test_a_folder_that_came_back_and_vanished_again_warns_again(self, monkeypatch, tmp_path, caplog):
+        folder = tmp_path / "project"
+        monkeypatch.setenv("TERMINAL_CWD", str(folder))
+        resolve_context_cwd()
+        folder.mkdir()
+        assert resolve_context_cwd() == folder
+        folder.rmdir()
+        resolve_context_cwd()
+        resolve_context_cwd()
+        assert len(self._warnings(caplog, folder)) == 2
+
+    def test_each_profile_gets_its_own_warning(self, monkeypatch, tmp_path, caplog):
+        # One process serves many profiles and routes each log record to its own profile's files.
+        gone = tmp_path / "gone"
+        monkeypatch.setenv("TERMINAL_CWD", str(gone))
+        for home in ("a", "b", "a", "b"):
+            token = set_hermes_home_override(tmp_path / home)
+            try:
+                resolve_context_cwd()
+            finally:
+                reset_hermes_home_override(token)
+        assert len(self._warnings(caplog, gone)) == 2
+
+    def test_the_folder_looked_up_longest_ago_is_forgotten_past_the_bound(self, monkeypatch, tmp_path, caplog):
+        monkeypatch.setattr(rt, "_MAX_REPORTED_MISSING", 2)
+        watched, deleted, newer = (tmp_path / name for name in ("watched", "deleted", "newer"))
+        for folder in (watched, deleted, watched, newer, watched, deleted):
+            monkeypatch.setenv("TERMINAL_CWD", str(folder))
+            resolve_context_cwd()
+        assert len(self._warnings(caplog, watched)) == 1
+        assert len(self._warnings(caplog, deleted)) == 2

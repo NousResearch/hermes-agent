@@ -9,11 +9,14 @@ logical cwd via `_SESSION_CWD`.
 
 import logging
 import os
+import threading
+from collections import OrderedDict
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
 
 from hermes_cli._startup_fast import project_root_str
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +78,32 @@ def scope_terminal_cwd() -> str:
     return terminal_env("TERMINAL_CWD", "")
 
 
+# (profile home, label, path) already reported missing. The skills watch resolves every published project
+# scope on each poll (5 s, backing off to 30 s when idle), so an unguarded warning never stops repeating.
+# Least recently looked up first: past the bound a long-deleted folder is forgotten, while the folders the
+# watch keeps resolving (at most 32 scopes per poll) stay.
+_reported_missing: OrderedDict[tuple[str, str, str], None] = OrderedDict()
+_MAX_REPORTED_MISSING = 256
+_reported_missing_lock = threading.Lock()
+
+
 def _existing_dir(raw: str, label: str) -> Path | None:
+    """*raw* as a directory, or None after a warning: once per profile and folder, again if it returns and vanishes
+    or was forgotten."""
     p = Path(raw).expanduser()
-    if p.is_dir():
+    key = (hermes_home_key(get_hermes_home()), label, raw)
+    found = p.is_dir()
+    with _reported_missing_lock:
+        reported = key in _reported_missing
+        _reported_missing.pop(key, None)
+        if not found:
+            _reported_missing[key] = None  # last: the most recent
+            while len(_reported_missing) > _MAX_REPORTED_MISSING:
+                _reported_missing.popitem(last=False)
+    if found:
         return p
-    logger.warning("%s does not exist: %s", label, raw)
+    if not reported:
+        logger.warning("%s does not exist: %s", label, raw)
     return None
 
 

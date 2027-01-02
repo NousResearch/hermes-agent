@@ -1,5 +1,6 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
+import { normalizeCjkFlankingStrong } from '@/lib/markdown-cjk-strong'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
@@ -940,14 +941,14 @@ function rewriteOutsideMath(part: string, sourceListIds: Set<string>): string {
 }
 
 function normalizeVisibleProse(text: string, sourceListIds: Set<string>): string {
-  if (!text.includes('`')) {
-    return rewriteOutsideMath(text, sourceListIds)
-  }
+  const rewritten = !text.includes('`')
+    ? rewriteOutsideMath(text, sourceListIds)
+    : text
+        .split(INLINE_CODE_SPLIT_RE)
+        .map(part => (part.startsWith('`') ? part : rewriteOutsideMath(part, sourceListIds)))
+        .join('')
 
-  return text
-    .split(INLINE_CODE_SPLIT_RE)
-    .map(part => (part.startsWith('`') ? part : rewriteOutsideMath(part, sourceListIds)))
-    .join('')
+  return normalizeCjkFlankingStrong(rewritten)
 }
 
 function isEscapedAt(text: string, index: number): boolean {

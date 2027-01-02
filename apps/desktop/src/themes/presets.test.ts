@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUILTIN_THEME_LIST, DEFAULT_TYPOGRAPHY, nousTheme } from './presets'
+import { BUILTIN_THEME_LIST, BUILTIN_THEMES, DEFAULT_TYPOGRAPHY, hepburnTheme, nousTheme } from './presets'
 
 // #40364: none of the UI text/mono fonts carry emoji glyphs, so every font
 // stack must end with a color-emoji fallback or emoji render as tofu on
@@ -90,5 +90,28 @@ describe('theme typography Thai script fallback (HADESK-266)', () => {
       expect(idx, `${face} missing from ${label}`).toBeGreaterThanOrEqual(0)
       expect(idx, `${face} must precede the generic families in ${label}`).toBeLessThan(genericIdx)
     }
+  })
+})
+
+describe('Hepburn desktop theme', () => {
+  it('registers the WebUI palette and follows Nous typography', () => {
+    expect(BUILTIN_THEMES.hepburn).toBe(hepburnTheme)
+    expect(hepburnTheme.description).toContain('Hermes WebUI')
+    expect(hepburnTheme.typography).toBe(nousTheme.typography)
+
+    expect(hepburnTheme.colors).toMatchObject({
+      background: '#fff3f7',
+      foreground: '#3d1a28',
+      primary: '#d44a7a',
+      sidebarBackground: '#fbe4ed'
+    })
+
+    expect(hepburnTheme.darkColors).toMatchObject({
+      background: '#110a0f',
+      foreground: '#f2e4ee',
+      card: '#241420',
+      primary: '#f278ad',
+      sidebarBackground: '#1e0f19'
+    })
   })
 })

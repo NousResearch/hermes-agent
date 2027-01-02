@@ -67,7 +67,8 @@ def stage_toolkit(source: Path, tools: Path, target: str, *, cache: Path | None 
     if target.startswith("linux-"):
         carry_libatomic(next(out.glob("node-*")), target)
     lock = json.loads((source / "pm/lock.json").read_text(encoding="utf-8-sig"))
-    (out / "toolkit.json").write_text(json.dumps({"id": toolkit_id(lock, target)}) + "\n", encoding="utf-8")
+    facts = {"id": toolkit_id(lock, target), "python": next(out.glob("python-*")).name}
+    (out / "toolkit.json").write_text(json.dumps(facts) + "\n", encoding="utf-8")
 
 
 def stage_light_git(source: Path, tools: Path, target: str) -> None:

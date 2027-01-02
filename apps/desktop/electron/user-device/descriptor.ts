@@ -235,8 +235,6 @@ export function detectDeviceFacts(host: DescriptorHost, deviceId: string): Devic
   const osName = deviceOs(host.platform)
   const shellExecutable = deviceShell(host)
   const cuaDriver = findCuaDriver(host)
-  // Windows lets no other program start one inside the app's package: only the copies PM made outside it.
-  const roots = osName === 'windows' || !host.bundledToolsDir ? [] : [host.bundledToolsDir]
 
   return {
     cuaDriver,
@@ -257,6 +255,7 @@ export function detectDeviceFacts(host: DescriptorHost, deviceId: string): Devic
       username: host.username
     },
     shellExecutable,
-    tools: findDeviceTools(host, [...host.hermesToolsDirs, ...roots])
+    // Never the app's own copies: a signed app or an AppImage's mount is no place for what an agent installs.
+    tools: findDeviceTools(host, host.hermesToolsDirs)
   }
 }

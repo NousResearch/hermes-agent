@@ -90,20 +90,46 @@ it('puts the tools in place once something needs them, keeps nothing that failed
 
   expect((await light.act('remove')).status).toBe('missing')
   expect(existsSync(root)).toBe(false)
-  // Removed by the user: no agent brings them back, only the user does.
-  expect(light.packedToolkit()).toBe(false)
+  // Removed by the user: no agent or restart brings them back, only the user does.
+  for (const later of [light, tools({ toolkit })]) {
+    expect(later.packedToolkit()).toBe(false)
+    await later.unpackBundled()
+    expect(existsSync(root)).toBe(false)
+  }
+  const renewed = tools({ toolkit })
+  expect(renewed.packedToolkit(true)).toBe(true)
+  expect(await renewed.unpackBundled({ asked: true })).toBe(true)
+  expect(tools({ toolkit }).toolkitDir()).not.toBeNull()
 })
 
-it('serves the older toolkit until the new one is in, then drops it and an earlier build’s download', async () => {
-  for (const folder of ['toolkit-1.0.0', 'cua-driver-0.82.1']) {
-    mkdirSync(path.join(root, folder), { recursive: true })
-    writeFileSync(path.join(root, folder, 'toolkit.json'), '{}')
-  }
+it('serves the older toolkit until the new one is in, then drops it', async () => {
+  mkdirSync(path.join(root, 'toolkit-1.0.0'), { recursive: true })
+  writeFileSync(path.join(root, 'toolkit-1.0.0', 'toolkit.json'), '{}')
   const light = tools()
   expect(light.toolkitDir()).toBe(path.join(root, 'toolkit-1.0.0'))
   expect(light.packedToolkit()).toBe(true)
   expect(await light.unpackBundled()).toBe(true)
   expect(readdirSync(root)).toEqual(['toolkit-2.0.0'])
+})
+
+it('keeps the Python that virtual environments run on through updates, until the user removes the tools', async () => {
+  const withPython = (python: string, text: string, version: string) =>
+    tools({ toolkit: pin({ [`${python}/bin/python3`]: text, 'toolkit.json': JSON.stringify({ python }) }, version) })
+  const interpreter = path.join(root, 'python-3.1', 'bin', 'python3')
+
+  await withPython('python-3.1', 'first', '1').unpackBundled()
+  expect(readFileSync(interpreter, 'utf8')).toBe('first')
+  // Another tool changed: what an agent installed into this Python stays too.
+  await withPython('python-3.1', 'again', '2').unpackBundled()
+  expect(readFileSync(interpreter, 'utf8')).toBe('first')
+  const newer = withPython('python-3.2', 'newer', '3')
+  await newer.unpackBundled()
+  expect(readdirSync(root).sort()).toEqual(['python-3.1', 'python-3.2', 'toolkit-3'])
+
+  rmSync(path.join(root, 'python-3.2'), { recursive: true })
+  expect(newer.packedToolkit()).toBe(true)
+  await newer.act('remove')
+  expect(existsSync(root)).toBe(false)
 })
 
 it.skipIf(process.platform === 'win32')('never leaves half a tool where agents look for it', async () => {
@@ -123,7 +149,7 @@ it.skipIf(process.platform === 'win32')('never leaves half a tool where agents l
   expect(existsSync(root)).toBe(false)
   disk.stuck = () => false
   expect((await light.act('remove')).status).toBe('missing')
-  expect(readdirSync(parent)).toEqual([])
+  expect(readdirSync(parent)).toEqual(['tools.off'])
 })
 
 it('leaves Git the computer already has alone', async () => {
@@ -204,11 +230,11 @@ it('unpacks only Git for a plugin, and leaves the toolkit the user removed alone
   const light = tools({ git, toolkit: pin(TOOLKIT) })
   await light.act('install')
   await light.act('remove')
-  expect(await light.unpackBundled('git')).toBe(true)
+  expect(await light.unpackBundled({ only: 'git' })).toBe(true)
   expect(readdirSync(root)).toEqual(['git-2.0.0'])
   expect(light.packedToolkit()).toBe(false)
   // macOS and Linux builds carry no Git.
-  expect(await tools().unpackBundled('git')).toBe(false)
+  expect(await tools().unpackBundled({ only: 'git' })).toBe(false)
   expect(readdirSync(root)).toEqual(['git-2.0.0'])
 })
 

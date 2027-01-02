@@ -1,8 +1,8 @@
 // What a remote agent needs on this computer and Light carries: Python, Node, uv, ripgrep and cua-driver (the
 // toolkit), and Git Bash on Windows. Each is put into a `<name>-<version>` folder once something needs it.
 import { spawn } from 'node:child_process'
-import { constants, existsSync, readdirSync, readFileSync } from 'node:fs'
-import { copyFile, cp, mkdir, rename, rm, stat } from 'node:fs/promises'
+import { constants, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFile, cp, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -32,10 +32,10 @@ const EXTRACT_TIMEOUT_MS = 10 * 60_000
 /** What the lookups run: bash for commands, git for plugins. */
 const GIT_FILES = [path.join('bin', 'bash.exe'), path.join('cmd', 'git.exe')]
 
-function toolkitVersion(folder: string): null | string {
+/** What the build wrote about a toolkit: its id, and the folder of its Python. */
+function toolkitFacts(folder: string): { id?: string; python?: string } | null {
   try {
-    const { id } = JSON.parse(readFileSync(path.join(folder, TOOLKIT_ID), 'utf8')) as { id?: unknown }
-    return typeof id === 'string' && /^[a-f0-9]{16}$/.test(id) ? id : null
+    return JSON.parse(readFileSync(path.join(folder, TOOLKIT_ID), 'utf8'))
   } catch {
     return null
   }
@@ -53,8 +53,8 @@ export function lightToolPins(
     pins.git = { bundled: sfx, place: (from, to, signal) => placeGit(from, to, artifact, signal), version }
   }
   const toolkit = path.join(resources, BUNDLED_TOOLKIT)
-  const id = toolkitVersion(toolkit)
-  if (id) {
+  const id = toolkitFacts(toolkit)?.id
+  if (id && /^[a-f0-9]{16}$/.test(id)) {
     pins.toolkit = { bundled: toolkit, place: placeToolkit, version: id }
   }
   return pins
@@ -116,9 +116,13 @@ async function moveInto(from: string, to: string, signal?: AbortSignal) {
   }
 }
 
-function hasProgram(name: LightToolName, folder: string) {
-  const has = (file: string) => existsSync(path.join(folder, file))
-  return name === 'git' ? GIT_FILES.every(has) : has(TOOLKIT_ID)
+/** *pythons*: the folder that has the toolkit's Python. */
+function hasProgram(name: LightToolName, folder: string, pythons = path.dirname(folder)) {
+  if (name === 'git') {
+    return GIT_FILES.every(file => existsSync(path.join(folder, file)))
+  }
+  const facts = toolkitFacts(folder)
+  return Boolean(facts) && (!facts?.python || existsSync(path.join(pythons, facts.python)))
 }
 
 const removeTree = (dir: string) => rm(dir, { force: true, maxRetries: 10, recursive: true, retryDelay: 200 })
@@ -135,14 +139,18 @@ export interface LightToolsHost {
 
 export class LightTools {
   private status: LightToolsState['status'] | null = null
-  /** The user removed the tools: they come back only when the user allows an agent or asks for them. */
+  /** The user removed the tools: Git comes back only when the user allows an agent or asks for it. */
   private removed = false
+  /** The same for the toolkit, also after a restart. */
+  private readonly toolkitOff: string
   private active?: LightToolName[]
   private pending?: { controller: AbortController; done: Promise<void> }
   /** This build's own Git is being put in place: it counts as packed until `changed` has announced it. */
   private settling = false
 
-  constructor(private readonly host: LightToolsHost) {}
+  constructor(private readonly host: LightToolsHost) {
+    this.toolkitOff = `${host.root}.off`
+  }
 
   private folders(): string[] {
     try {
@@ -195,16 +203,20 @@ export class LightTools {
     const target = path.join(stage, name)
     await mkdir(target, { mode: 0o700, recursive: true })
     await pin.place(pin.bundled, target, signal)
-    if (!hasProgram(name, target)) {
+    if (!hasProgram(name, target, target)) {
       throw new Error(`The ${name} package has no program in it`)
     }
     signal.throwIfAborted()
+    const python = name === 'toolkit' && toolkitFacts(target)?.python
+    if (python) {
+      // Beside the toolkit, and kept by updates: virtual environments run on the Python they were made with.
+      const shared = path.join(this.host.root, python)
+      await (existsSync(shared)
+        ? removeTree(path.join(target, python))
+        : moveInto(path.join(target, python), shared, signal))
+    }
     const folder = `${name}-${pin.version}`
     const outdated = this.owned(name).filter(owned => owned !== folder)
-    if (name === 'toolkit') {
-      // Downloaded on request by earlier Light builds; the toolkit has it.
-      outdated.push(...this.folders().filter(old => old.startsWith('cua-driver-')))
-    }
     if (existsSync(path.join(this.host.root, folder))) {
       await this.discard(path.join(this.host.root, folder))
     }
@@ -219,8 +231,7 @@ export class LightTools {
     const stage = path.join(this.host.root, '.partial')
     let ended: LightToolsState['status'] | null
     this.status = 'installing'
-    // Git alone, for a plugin, does not bring back a toolkit the user removed.
-    this.removed &&= Boolean(this.host.pins.toolkit) && !names.includes('toolkit')
+    this.removed = false
     this.active = names
     try {
       for (const name of names) {
@@ -246,6 +257,7 @@ export class LightTools {
     // Even if deleting fails halfway: the folder may already be out of use.
     this.removed = true
     try {
+      await writeFile(this.toolkitOff, '')
       // Nothing to move when an earlier try got that far: finish deleting it.
       await (existsSync(this.host.root) ? this.discard(this.host.root) : removeTree(`${this.host.root}.removed`))
       this.status = null
@@ -264,15 +276,10 @@ export class LightTools {
     return done
   }
 
-  /** The toolkit is still inside the app and will be put in place for the next agent that is allowed. */
-  packedToolkit(): boolean {
-    return (
-      !this.removed &&
-      this.status !== 'failed' &&
-      this.status !== 'cancelled' &&
-      Boolean(this.host.pins.toolkit) &&
-      this.wanted().includes('toolkit')
-    )
+  /** The toolkit is still inside the app, and an agent gets it. *asked*: the user is allowing one right now. */
+  packedToolkit(asked = false): boolean {
+    const gaveUp = this.status === 'failed' || this.status === 'cancelled' || existsSync(this.toolkitOff)
+    return (asked || !gaveUp) && Boolean(this.host.pins.toolkit) && this.wanted().includes('toolkit')
   }
 
   /**
@@ -291,9 +298,16 @@ export class LightTools {
       : null
   }
 
-  /** Something needs the tools this build carries, or *only* one of them. True once they are in place. */
-  async unpackBundled(only?: LightToolName): Promise<boolean> {
-    const needed = (name: LightToolName) => !only || name === only
+  /**
+   * Something needs the tools this build carries. True once they are in place. A toolkit the user removed stays away
+   * unless the user *asked*, by allowing an agent.
+   */
+  async unpackBundled({ asked = false, only }: { asked?: boolean; only?: LightToolName } = {}): Promise<boolean> {
+    if (asked) {
+      this.bringBack()
+    }
+    const needed = (name: LightToolName) =>
+      only ? name === only : name !== 'toolkit' || !existsSync(this.toolkitOff)
     // A job already on a tool settles it for this caller too: never start over what failed or the user cancelled.
     const joined = this.active ?? []
     await this.pending?.done
@@ -304,11 +318,21 @@ export class LightTools {
     return (Object.keys(this.host.pins) as LightToolName[]).some(needed) && !this.wanted().some(needed)
   }
 
+  private bringBack() {
+    rmSync(this.toolkitOff, { force: true })
+    if (!this.pending) {
+      this.status = null
+    }
+  }
+
   async act(action: LightToolsAction): Promise<LightToolsState> {
     if (action === 'cancel') {
       this.pending?.controller.abort()
       await this.pending?.done
     } else if (action !== 'state' && !this.pending) {
+      if (action === 'install') {
+        this.bringBack()
+      }
       await this.run(action === 'install' ? signal => this.install(this.wanted(), signal) : () => this.remove())
     }
     return this.state()

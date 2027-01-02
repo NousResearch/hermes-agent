@@ -195,8 +195,9 @@ echo finished
     found = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
   }
 
-  const wrong = ['python 42', 'node 42', ...DEVICE_TOOLS.map((tool: string): RegExp => new RegExp(`^${tool} at .*light-tools.toolkit-`, 'm'))]
-    .filter((expected): boolean => (typeof expected === 'string' ? !found.includes(expected) : !expected.test(found)))
+  const wrong = [/^python 42/m, /^node 42/m, /^uv \d/m, /^ripgrep \d/m, /^cua-driver \d/m,
+    ...DEVICE_TOOLS.map((tool: string): RegExp => new RegExp(`^${tool} at .*light-tools.(toolkit|python)-`, 'm'))]
+    .filter((expected: RegExp): boolean => !expected.test(found))
 
   if (wrong.length) { throw new Error(`Light's own tools do not all run on this computer (${wrong.join(', ')}):\n${found}`) }
 

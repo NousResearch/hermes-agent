@@ -115,7 +115,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
         bundledToolsDir: deps.bundledToolsDir ?? lightTools,
         findOnPath: deps.findOnPath,
         hermesToolsDirs: [
-          ...[tools?.toolkitDir()].filter(dir => typeof dir === 'string'),
+          // Light's Python is beside its toolkit.
+          ...[tools?.toolkitDir(), lightTools].filter(dir => typeof dir === 'string'),
           ...hermesToolsDirs(deps.hermesHome, process.env, isWindows)
         ]
       }))
@@ -174,8 +175,12 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   })
 
   if (light) {
-    // Earlier Light builds downloaded ripgrep here on request; the toolkit has it.
-    void rm(path.join(app.getPath('userData'), 'light-ripgrep'), { force: true, recursive: true }).catch(() => undefined)
+    // Earlier Light builds downloaded these on request; the toolkit has them.
+    const downloads = lightTools && fs.existsSync(lightTools) ? fs.readdirSync(lightTools) : []
+    const drivers = downloads.filter(name => name.startsWith('cua-driver-')).map(name => path.join(lightTools!, name))
+    for (const old of [path.join(app.getPath('userData'), 'light-ripgrep'), ...drivers]) {
+      void rm(old, { force: true, recursive: true }).catch(() => undefined)
+    }
   }
 
   const save = (agents: Record<string, UserDeviceMode>, apply: () => void) => {
@@ -275,9 +280,9 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   }
 
   let unpackChecked = false
-  const unpackTools = async () => {
+  const unpackTools = async (asked = false) => {
     unpackChecked = true
-    await tools?.unpackBundled()
+    await tools?.unpackBundled({ asked })
   }
 
   ipcMain.handle('hermes:user-device:state', () => {
@@ -312,7 +317,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       rememberLog(`[user-device] execution on this computer for one agent: ${mode}`)
 
       if (mode === 'on') {
-        void unpackTools()
+        void unpackTools(true)
       }
     }
 
@@ -382,12 +387,12 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     if (packed) {
       return waited || (packed.gaveUp && !consented)
         ? { code: DEVICE_CANNOT_RUN, message: GIT_BASH_NEEDED, ok: false }
-        : unpackTools().then(() => authorize(params, rawAgent, allowed, true))
+        : unpackTools(consented).then(() => authorize(params, rawAgent, allowed, true))
     }
 
     // The first agent allowed waits for its tools. If that fails, commands still run with what this computer has.
-    if (granting && !waited && tools?.packedToolkit()) {
-      return unpackTools().then(() => authorize(params, rawAgent, allowed, true))
+    if (granting && !waited && tools?.packedToolkit(consented)) {
+      return unpackTools(consented).then(() => authorize(params, rawAgent, allowed, true))
     }
 
     return authority.authorize(params, agent, consented)
@@ -441,7 +446,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       }
       authority.cancelAll()
     },
-    unpackGit: async () => (await tools?.unpackBundled('git')) ?? false
+    unpackGit: async () => (await tools?.unpackBundled({ only: 'git' })) ?? false
   }
 }
 

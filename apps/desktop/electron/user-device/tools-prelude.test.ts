@@ -39,10 +39,27 @@ describe.skipIf(process.platform === 'win32')('the tools Hermes supplies to comm
     expect(await run('python; python3', `${store}:${program('theirs-too', 'python')}`)).toBe('theirs-too\nours')
   })
 
+  it('keeps Python from the Microsoft Store, which has a versioned alias beside the stand-in’s names', async () => {
+    const store = program('store/Microsoft/WindowsApps', 'python3')
+    program('store/Microsoft/WindowsApps', 'python3.12.exe')
+    expect(await run('python3', store)).toBe('store/Microsoft/WindowsApps')
+  })
+
+  it('passes the stand-in without moving the user’s other folders around', async () => {
+    const store = program('AppData/Local/Microsoft/WindowsApps', 'python3')
+    const first = program('first', 'node')
+    const later = program('later', 'python3')
+    program('later', 'node')
+    expect(await run('python3; node', `${first}:${store}:${later}`)).toBe('later\nfirst')
+  })
+
   it('comes back after a saved PATH replaces it, when the backend asks', async () => {
     const saved = `PATH=/nonexistent:${JSON.stringify(program('driver-old', 'x'))}`
     const cuaDriver = path.join(program('driver', 'cua-driver'), 'cua-driver')
     expect(await run(`${saved}; _hermes_device_tools; python3; cua-driver`, dir, { cuaDriver })).toBe('ours\ndriver')
+    // A virtual environment the agent activated stays in front.
+    const venv = program('venv', 'cua-driver')
+    expect(await run(`PATH=${JSON.stringify(venv)}:$PATH; _hermes_device_tools; cua-driver`, dir, { cuaDriver })).toBe('venv')
     // Asked twice, PATH does not grow.
     expect(await run('a=$PATH; _hermes_device_tools; [ "$a" = "$PATH" ] && echo same', dir, { cuaDriver })).toBe('same')
   })

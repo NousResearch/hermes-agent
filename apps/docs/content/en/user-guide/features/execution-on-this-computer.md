@@ -86,12 +86,14 @@ Commands run with the programs already on your computer. Where you have no worki
 ripgrep, the agent gets the copy that comes with Hermes; yours always wins, and nothing is installed
 system-wide. The stand-ins an operating system ships (the Microsoft Store's `python3`, and macOS's
 `/usr/bin/python3` without the developer tools) do not count as your own. Git Bash on Windows and the
-computer-use driver come with Hermes too. On macOS and Linux, `git` is the system's own.
+computer-use driver come with Hermes too. On macOS and Linux, `git` is the system's own. Full Desktop offers only
+the copies it has set up outside the app, which a packaged macOS or Linux app may not have.
 
 **Hermes Light** carries all of these although it has no agent of its own. It puts them in its app data folder
 the first time you allow an agent, and the **Commands and computer use** row under **This computer** removes
-them again. What an agent adds to these copies with `pip` or `npm` is gone after an update that replaces them;
-a virtual environment or a project folder keeps it.
+them again, until you choose **Install** there or allow an agent again. Updates keep the Python that virtual
+environments were made with; removing the tools removes it, and those environments stop working. What an agent
+adds with `npm install -g` is gone after an update that replaces Node.js.
 
 ## What the agent sees
 

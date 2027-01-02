@@ -45,13 +45,17 @@ def test_a_tool_the_app_gains_mid_chat_works_in_that_chat(tmp_path):
     assert env.execute("bash -c new-tool")["output"].strip() == "works"
 
 
-def test_deleting_a_file_works_on_a_computer_without_python(tmp_path):
+@pytest.mark.parametrize("placeholder", [False, True])
+def test_deleting_a_file_works_on_a_computer_without_python(tmp_path, placeholder):
     env = _device(tmp_path)
     bare = tmp_path / "bin"
     bare.mkdir()
     for name in ("rm", "base64", "mktemp", "mv", "awk", "grep", "cat", "wc"):
         found = subprocess.run(["bash", "-c", f"type -P {name}"], capture_output=True, encoding="utf-8", check=False).stdout.strip()
         (bare / name).symlink_to(found)
+    for name in ("python3", "python") if placeholder else ():  # the Microsoft Store's
+        (bare / name).write_text("#!/bin/bash\necho 'Python was not found; run without arguments'\nexit 49\n", encoding="utf-8")
+        (bare / name).chmod(0o755)
     env.execute(f"export PATH={shlex.quote(str(bare))}")
     files = ShellFileOperations(env)
     doomed, kept = tmp_path / "it's doomed.txt", tmp_path / "folder"

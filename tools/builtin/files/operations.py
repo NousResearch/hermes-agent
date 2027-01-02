@@ -1002,10 +1002,8 @@ class ShellFileOperations(FileOperations):
 
         Base64-encodes the snippet so it survives every shell/quoting layer
         as pure ASCII: Windows ``subprocess`` list-arg quoting and ``bash``
-        double-quote processing both eat backslashes, which otherwise
-        corrupts Windows paths (``C:\\Users\\x``) and byte literals
-        (``b'\\xfe\\xff'``) embedded in a ``-c`` program. ``exec`` decodes
-        and runs it unchanged.
+        double-quote processing both eat backslashes, which corrupts Windows
+        paths (``C:\\Users\\x``) and byte literals in a ``-c`` program.
         """
         encoded = base64.b64encode(snippet.encode("utf-8")).decode("ascii")
         if py is None:
@@ -1016,9 +1014,11 @@ class ShellFileOperations(FileOperations):
 
     def _exec_any_python(self, snippet: str) -> ExecuteResult:
         """``python3``, else ``python``: the only name on some systems, and beside Microsoft's ``python3`` stand-in."""
-        result = self._exec_python_snippet(snippet)
-        missing = any(sign in (result.stdout or "") for sign in ("python3", "Python was not found"))
-        return self._exec_python_snippet(snippet, py="python") if result.exit_code != 0 and missing else result
+        for py in (None, "python"):
+            result = self._exec_python_snippet(snippet, py=py)
+            if result.exit_code != 127 and not (result.exit_code and "Python was not found" in (result.stdout or "")):
+                return result
+        return ExecuteResult(stdout=result.stdout, exit_code=127)
 
     def _try_read_utf16(self, path: str, offset: int, limit: int,
                         file_size: int) -> Optional[ReadResult]:

@@ -56,9 +56,10 @@ const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 /**
  * Defines and runs `_hermes_device_tools`, which puts what Hermes supplies on PATH. The user's own Python, Node, uv or
  * rg always wins, also over a stand-in the OS put before it on PATH (Microsoft Store aliases, and macOS's
- * /usr/bin/python3 without the developer tools, which opens an installer dialog). A backend sources its saved PATH after this, so a
- * current one calls the function again (terminal_backends/device.py). It starts no process except on that macOS path:
- * each one costs tens of milliseconds in Git Bash.
+ * /usr/bin/python3 without the developer tools, which opens an installer dialog). Python from the Store is the user's
+ * own: it adds a versioned alias (pm/user_facing.py `_python_stub_dir`). A backend sources its saved PATH after this,
+ * so a current one calls the function again (terminal_backends/device.py). It starts no process except on that macOS
+ * path: each one costs tens of milliseconds in Git Bash.
  */
 export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, platform: NodeJS.Platform): string {
   const folder = (dir: string) => quote(shellPath(dir, platform))
@@ -66,7 +67,8 @@ export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, 
 
   if (spec.cuaDriver) {
     const dir = folder(path.dirname(spec.cuaDriver))
-    calls.push(`case "$PATH:" in ${dir}:*) ;; *) PATH=${dir}:$PATH ;; esac`)
+    // Once: moved to the front again, it could pass a virtual environment the agent activated since.
+    calls.push(`case ":$PATH:" in *:${dir}:*) ;; *) PATH=${dir}:$PATH ;; esac`)
   }
 
   if (!calls.length) {
@@ -76,17 +78,20 @@ export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, 
   const standIn =
     platform === 'darwin'
       ? '[ "$at" = /usr/bin ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1'
-      : '[[ $at = */Microsoft/WindowsApps ]]'
+      : '[[ $at = */Microsoft/WindowsApps && $name = python* ]] && ! compgen -G "$at/python3.*.exe" >/dev/null'
 
   return `_hermes_tool() {
-  local dir=$1 rest="$PATH:" at name hidden=; shift
+  local dir=$1 all="$PATH:" rest="$PATH:" at name hidden= before=; shift
   while [ -n "$rest" ]; do
     at=\${rest%%:*}; rest=\${rest#*:}
     [ -n "$at" ] || continue
     for name in "$@"; do
       [ -x "$at/$name" ] && [ ! -d "$at/$name" ] || continue
-      if ${standIn}; then hidden=1; continue; fi
-      [ -z "$hidden" ] || PATH=$at:$dir:$PATH
+      if ${standIn}; then
+        [ -n "$hidden" ] || before=\${all%"$at:$rest"}
+        hidden=1; continue
+      fi
+      if [ -n "$hidden" ]; then PATH=$before$at:$dir:\${all#"$before"}; PATH=\${PATH%:}; fi
       return 0
     done
   done

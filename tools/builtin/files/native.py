@@ -37,7 +37,7 @@ NO_TEMP_SHELL_ERROR = ("[ -n \"$tmp\" ] || { [ -w \"$d\" ] || printf 'Permission
 # its own (`docker run -v f:/work/f`). The shell writer then stages the content in the temp folder and copies it over.
 STAGE_ELSEWHERE_SHELL = ("[ -n \"$tmp\" ] || [ -w \"$d\" ] || [ ! -f \"$t\" ] || [ ! -w \"$t\" ] || "
                          "tmp=\"$(mktemp \"${TMPDIR:-/tmp}/.hermes-copy.XXXXXX\" 2>/dev/null || true)\"; ")
-SWAP_SHELL = ("case \"$tmp\" in */.hermes-copy.*) r=copy;; *) r=\"$(mv -f \"$tmp\" \"$t\" 2>&1)\" && r= || r=\"${r:-$t could not be replaced}\";; esac; "
+SWAP_SHELL = ("case \"${tmp##*/}\" in .hermes-copy.*) r=copy;; *) r=\"$(mv -f \"$tmp\" \"$t\" 2>&1)\" && r= || r=\"${r:-$t could not be replaced}\";; esac; "
               "if [ -n \"$r\" ]; then { [ -f \"$t\" ] && [ -w \"$t\" ]; } || { printf '%s' \"$r\"; exit 1; }; "
               "cat \"$tmp\" > \"$t\"; rm -f \"$tmp\"; fi; ")
 

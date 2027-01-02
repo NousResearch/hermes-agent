@@ -889,7 +889,7 @@ class ShellFileOperations(FileOperations):
             '|| { tmp="$d/.hermes-tmp.$$"; : > "$tmp" && echo "$tmp"; } 2>/dev/null)" || tmp=; '
             f"{_native_io.STAGE_ELSEWHERE_SHELL}{_native_io.NO_TEMP_SHELL_ERROR}"
             "trap 'rm -f \"$tmp\"' EXIT; "
-            'if [ -e "$t" ] && [ "${tmp%.hermes-copy.*}" = "$tmp" ]; then '  # a copy staged elsewhere stays 0600
+            'if [ -e "$t" ] && n="${tmp##*/}" && [ "${n#.hermes-copy.}" = "$n" ]; then '  # a copy staged elsewhere stays 0600
             'm="$(stat -c%a "$t" 2>/dev/null || stat -f%Lp "$t" 2>/dev/null || true)"; '
             '[ -n "$m" ] && chmod "$m" "$tmp" 2>/dev/null || true; '
             "fi; "

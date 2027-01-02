@@ -144,6 +144,21 @@ def test_a_writable_file_in_a_folder_that_takes_no_new_file_is_edited_in_place(r
     assert _files(root / "a") == {"app.conf": "new"} and stat.S_IMODE(conf.stat().st_mode) == 0o640
 
 
+@not_root
+def test_a_folder_named_like_the_staged_copy_keeps_modes_and_the_read_only_mark(root, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    folder = root / "a/project.hermes-copy.v1"
+    folder.mkdir()
+    for name, mode in (("run.sh", 0o755), ("kept.txt", 0o444)):
+        (folder / name).write_text("old\n", encoding="utf-8")
+        (folder / name).chmod(mode)
+        _j(read_file_tool(str(folder / name), task_id="perm"))
+    assert "error" not in _j(write_file_tool(str(folder / "run.sh"), "new\n", task_id="perm"))
+    assert "error" in _j(write_file_tool(str(folder / "kept.txt"), "new\n", task_id="perm"))
+    assert stat.S_IMODE((folder / "run.sh").stat().st_mode) == 0o755
+    assert (folder / "kept.txt").read_text(encoding="utf-8") == "old\n"
+
+
 def _foreign(root, someone_elses, name="shared/foreign.txt"):
     path = root / name
     path.parent.mkdir(exist_ok=True)

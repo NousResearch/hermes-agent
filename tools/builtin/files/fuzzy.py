@@ -672,6 +672,13 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                 return content, 0, None, drift_err
 
         effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
+        # Single-line exact matches are literal, non-overlapping str.replace spans.
+        # Avoid copying the entire file once per match, but leave row pairing and
+        # CRLF ownership to the normal splice path.
+        if (strategy_name == "exact" and len(matches) > 1 and not isinstance(keep_line_endings, list)
+                and not re.search(r"[\r\n]", old_string) and not re.search(r"[\r\n]", effective_new)):
+            _note_edit_match(strategy_name)
+            return content.replace(old_string, effective_new), len(matches), strategy_name, None
         new_content = _apply_replacements(
             content, matches, effective_new,
             old_string=old_string if strategy_name != "exact" else None,

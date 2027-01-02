@@ -994,6 +994,14 @@ def test_crlf_block_binds_like_lf_block(tail):
             assert got == (ROWS.format(nl).replace("    a = 1", "    a = 9"), 1, "exact", None)
 
 
+@pytest.mark.parametrize("new", ["", "id_v2", "id_v2\nnext"])
+def test_exact_replace_all_keeps_mixed_endings(new):
+    content = "idid\r\nπ=id\nid"
+    got = fuzzy_find_and_replace(content, "id", new, replace_all=True, keep_line_endings=True)
+    first = new.replace("\n", "\r\n")
+    assert got == (f"{first}{first}\r\nπ={new}\n{new}", 4, "exact", None)
+
+
 def test_lf_copy_does_not_hide_crlf_copy():
     content = "x = 1\ny\nx = 1\r\nz\n"
     got, count, _, err = fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n", keep_line_endings=True)

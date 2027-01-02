@@ -14,6 +14,7 @@ import random
 import re
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
@@ -36,6 +37,7 @@ class MCPRuntimeStore:
     tool_scopes: dict[ServerKey, set[Optional[str]]] = field(default_factory=dict)
     adopted_identities: dict[ServerKey, dict[Optional[str], Optional[str]]] = field(default_factory=dict)
     connecting: set[ServerKey] = field(default_factory=set)
+    tearing_down: dict[ServerKey, set[asyncio.Task[Any]]] = field(default_factory=dict)
     connect_errors: dict[ServerKey, str] = field(default_factory=dict)
     orphaned_adopters: dict[str, set[str]] = field(default_factory=dict)
     lazy_configs: dict[ServerKey, dict[str, Any]] = field(default_factory=dict)
@@ -64,6 +66,7 @@ class MCPRuntimeStore:
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
     loop_borrowers: int = 0  # one-off connections (tests, single reads) running on the loop unregistered
+    unscoped_moved_to: Optional[str] = None
 
 
 _RUNTIME_STORE = MCPRuntimeStore()
@@ -483,14 +486,93 @@ _KEYED_LEDGERS = (
 _KEYED_SETS = ("connecting", "parallel_safe")
 
 
+def _live_owner_key(key: ServerKey) -> ServerKey:
+    """Resolve a bare key captured before multiplexing started against the live migration (under ``_lock``)."""
+    if isinstance(key, str) and _store.unscoped_moved_to is not None:
+        return (_store.unscoped_moved_to, key)
+    return key
+
+
+def _has_pending_teardown(key: ServerKey) -> bool:
+    """True while a detached teardown task for *key* is still running (under ``_lock``)."""
+    key = _live_owner_key(key)
+    bucket = _store.tearing_down.get(key)
+    if not bucket:
+        return False
+    done = {task for task in bucket if task.done() or task.get_loop().is_closed()}
+    if done:
+        bucket.difference_update(done)
+        if not bucket:
+            _store.tearing_down.pop(key, None)
+            return False
+    return True
+
+
+def _discard_teardown_task_locked(key: ServerKey, task: asyncio.Task[Any]) -> bool:
+    bucket = _store.tearing_down.get(key)
+    if bucket is None or task not in bucket:
+        return False
+    bucket.discard(task)
+    if not bucket:
+        _store.tearing_down.pop(key, None)
+    return True
+
+
+def _clear_teardown_task(key: ServerKey, task: asyncio.Task[Any]) -> None:
+    with _store.lock:
+        if _discard_teardown_task_locked(_live_owner_key(key), task):
+            return
+        for other_key in list(_store.tearing_down):
+            if _discard_teardown_task_locked(other_key, task):
+                return
+
+
+def _track_teardown_tasks(key: ServerKey, tasks: Iterable[Any]) -> None:
+    """Hold *key* out of fresh connect/retry admission until detached teardown *tasks* exit."""
+    live = [
+        task for task in tasks
+        if isinstance(task, asyncio.Task) and not task.done() and not task.get_loop().is_closed()
+    ]
+    if not live:
+        return
+    with _store.lock:
+        live_key = _live_owner_key(key)
+        bucket = _store.tearing_down.setdefault(live_key, set())
+        added = [task for task in live if task not in bucket]
+        bucket.update(added)
+    if not added:
+        return
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    for task in added:
+        def _on_done(
+            _t: asyncio.Future[Any], _k: ServerKey = live_key, _tracked: asyncio.Task[Any] = task
+        ) -> None:
+            _clear_teardown_task(_k, _tracked)
+
+        task_loop = task.get_loop()
+        if running_loop is task_loop:
+            task.add_done_callback(_on_done)
+        elif not task_loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                task_loop.call_soon_threadsafe(task.add_done_callback, _on_done)
+        if task.done() or task_loop.is_closed():
+            _clear_teardown_task(live_key, task)
+
+
 def rekey_unscoped_connections(scope: str) -> None:
     from tools.registry import registry  # health: allow PLC0415 -- avoid models<->registry cycle
 
     with _store.lock:
+        _store.unscoped_moved_to = scope
         for attr in _KEYED_LEDGERS:
             ledger = getattr(_store, attr)
             for key in [k for k in ledger if isinstance(k, str)]:
                 ledger[(scope, key)] = ledger.pop(key)
+        for key in [k for k in _store.tearing_down if isinstance(k, str)]:
+            _store.tearing_down.setdefault((scope, key), set()).update(_store.tearing_down.pop(key))
         for attr in _KEYED_SETS:
             keys = getattr(_store, attr)
             bare = {k for k in keys if isinstance(k, str)}

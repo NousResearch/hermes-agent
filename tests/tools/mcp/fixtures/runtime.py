@@ -49,6 +49,7 @@ def _clear_all() -> None:
             "tool_scopes",
             "adopted_identities",
             "connecting",
+            "tearing_down",
             "connect_errors",
             "orphaned_adopters",
             "lazy_configs",
@@ -68,6 +69,7 @@ def _clear_all() -> None:
             "tool_server_names",
         ):
             getattr(store, attr).clear()
+        store.unscoped_moved_to = None
     for toolset in list(registry.get_registered_toolset_names()):
         if toolset.startswith("mcp-"):
             for name in list(registry.get_tool_names_for_toolset(toolset)):

@@ -376,7 +376,14 @@ def _ensure_mcp_loop():
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
-        if only_if_idle and (_store.servers or _store.connecting or _store.loop_borrowers):
+        if only_if_idle and (
+            _store.servers or _store.connecting or _store.loop_borrowers
+            or any(
+                not task.done() and not task.get_loop().is_closed()
+                for tasks in _store.tearing_down.values()
+                for task in tasks
+            )
+        ):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
             return False
         loop, thread = _store.loop, _store.thread
@@ -420,6 +427,12 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
 
     with _store.lock:
         no_replacement_loop = _store.loop is None
+        for key, tasks in list(_store.tearing_down.items()):
+            tasks.difference_update(
+                {t for t in tasks if t.get_loop() is loop or t.done() or t.get_loop().is_closed()}
+            )
+            if not tasks:
+                _store.tearing_down.pop(key, None)
     _get_oauth_manager().close(loop=loop, clear_entries=no_replacement_loop)
     _kill_orphaned_mcp_children(include_active=True)
     return True
@@ -596,25 +609,37 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                         _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
 
     def clear_selected_status():
-        _store.connecting.difference_update(selected_status)
+        if wildcard:
+            _store.connecting.difference_update(selected_status)
         for key in selected_status:
+            if not wildcard and key in _store.connecting:
+                continue
             _store.connect_errors.pop(key, None)
             _store.scope_keys.pop(key, None)
             _store.tool_scopes.pop(key, None)
             _store.adopted_identities.pop(key, None)
 
     if servers_snapshot:
+        if not wildcard:
+            for key, server in zip(selected, servers_snapshot):
+                _models._track_teardown_tasks(key, (getattr(server, "_task", None),))
+
         async def _shutdown():
             results = await asyncio.gather(*(server.shutdown() for server in servers_snapshot), return_exceptions=True)
             for server, result in zip(servers_snapshot, results):
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
+            if not wildcard:
+                for key, server in zip(selected, servers_snapshot):
+                    _models._track_teardown_tasks(key, (getattr(server, "_task", None),))
             with _store.lock:
                 for key in selected:
                     _store.servers.pop(key, None)
                     _store.scope_keys.pop(key, None)
                 clear_selected_status()
-                _clear_connect_cooldowns(None if wildcard else selected_status)
+                _clear_connect_cooldowns(
+                    None if wildcard else {k for k in selected_status if k not in _store.connecting}
+                )
 
         with _store.lock:
             loop = _store.loop
@@ -632,7 +657,9 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     with _store.lock:
         if not servers_snapshot:
             clear_selected_status()
-        _clear_connect_cooldowns(None if wildcard else selected_status)
+        _clear_connect_cooldowns(
+            None if wildcard else {k for k in selected_status if k not in _store.connecting}
+        )
     _stop_mcp_loop(only_if_idle=not wildcard)
     if names is None:
         from tools.mcp.transport import _close_mcp_stderr_logs

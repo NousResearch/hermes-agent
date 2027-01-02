@@ -166,9 +166,18 @@ class McpRateLimitedError(ConnectionError):
     transport support, so no fallback runs; ``retry_after`` (seconds, None when the server named none)
     is the wait its ``Retry-After`` header asked for."""
 
-    def __init__(self, message: str, retry_after: Optional[float]):
+    def __init__(
+        self,
+        message: str,
+        retry_after: Optional[float],
+        *,
+        retry_at: Optional[float] = None,
+        retry_identity: Optional[_models.TransportIdentity] = None,
+    ):
         super().__init__(message)
         self.retry_after = retry_after
+        self.retry_at = retry_at
+        self.retry_identity = retry_identity
 
 
 # Streamable-HTTP rejection statuses an SSE-only server (or its load balancer) produces for the
@@ -319,7 +328,10 @@ def _rate_limited_error(server_name: str, rejection: dict, wait: Optional[float]
     return McpRateLimitedError(
         f"MCP server '{server_name}': rate limited (HTTP 429 from {method} {url}{': ' + body if body else ''})"
         + (f"; retrying in {wait:.0f}s as its Retry-After asks" if wait is not None and wait >= 0.5 else ""),
-        retry_after=wait)
+        retry_after=wait,
+        retry_at=rejection.get("retry_at"),
+        retry_identity=rejection.get("identity"),
+    )
 
 
 def _auth_error_detail(exc: BaseException) -> str:

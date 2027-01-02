@@ -118,3 +118,44 @@ def test_a_client_that_is_not_the_sdk_gets_the_real_conversation():
     create_anthropic_message(client, _body())
 
     assert seen == [_body()]
+
+
+def test_opaque_family_sends_correct_thinking_to_messages_endpoint(endpoint, monkeypatch):
+    """Exercise real config-shaped routes, agent request builder and SDK over loopback."""
+    from run_agent import AIAgent
+
+    url, bodies = endpoint
+    config = {
+        "providers": {
+            "loopback": {
+                "api": url, "transport": "anthropic_messages",
+                "models": {
+                    "ep-12345": {"anthropic_model_family": "claude-haiku-4-5"},
+                    "ep-67890": {"anthropic_model_family": "claude-haiku-5-5"},
+                },
+            }
+        }
+    }
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: config)
+    agent = AIAgent(
+        api_key="test-key", base_url=url, provider="custom", api_mode="anthropic_messages",
+        model="ep-12345", quiet_mode=True, skip_context_files=True, skip_memory=True,
+    )
+    agent.max_tokens = 4096
+    agent.reasoning_config = {"enabled": True, "effort": "high"}
+    messages = [{"role": "user", "content": "think"}]
+
+    assert agent._interruptible_streaming_api_call(agent._build_api_kwargs(messages)).content[0].text == "OK"
+    old = json.loads(bodies[-1])
+    assert old["model"] == "ep-12345"
+    assert "thinking" not in old
+
+    agent.switch_model("ep-67890", "custom", api_key="test-key", base_url=url, api_mode="anthropic_messages")
+    agent.reasoning_config = {"enabled": True, "effort": "high"}
+    assert agent._interruptible_streaming_api_call(agent._build_api_kwargs(messages)).content[0].text == "OK"
+    new = json.loads(bodies[-1])
+    assert new["model"] == "ep-67890"
+    assert new["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert new["output_config"] == {"effort": "high"}
+    assert all("anthropic_model_family" not in payload for payload in (old, new))

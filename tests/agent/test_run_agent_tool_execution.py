@@ -893,6 +893,44 @@ class TestMcpParallelToolBatch:
 
 
 class TestHandleMaxIterations:
+    def test_opaque_anthropic_family_survives_summary_and_empty_retry(self, agent, monkeypatch):
+        base_url = "https://example.invalid/anthropic"
+        agent.api_mode = "anthropic_messages"
+        agent.provider = "custom"
+        agent.model = "ep-12345"
+        agent.base_url = agent._anthropic_base_url = base_url
+        agent._is_anthropic_oauth = False
+        agent.reasoning_config = {"enabled": True, "effort": "high"}
+        agent.max_tokens = None
+        agent.context_compressor.context_length = 8192
+        agent._cached_system_prompt = "You are helpful."
+        agent._use_prompt_caching = False
+        agent._custom_providers = [{
+            "base_url": base_url,
+            "models": {"ep-12345": {"anthropic_model_family": "claude-haiku-5-5"}},
+        }]
+        requests = []
+
+        def summary_call(_agent, _request_id, kwargs, _callback, *, retry_count):
+            requests.append(dict(kwargs))
+            blocks = [] if retry_count == 0 else [
+                SimpleNamespace(type="text", text="Summary")
+            ]
+            return SimpleNamespace(content=blocks, stop_reason="end_turn")
+
+        monkeypatch.setattr("agent.chat_completion_helpers.managed_summary_call", summary_call)
+        result = agent._handle_max_iterations([{"role": "user", "content": "work"}], 60)
+
+        assert result == "Summary"
+        assert len(requests) == 2
+        assert requests[0] == requests[1]
+        for kwargs in requests:
+            assert kwargs["model"] == "ep-12345"
+            assert kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
+            assert kwargs["output_config"] == {"effort": "high"}
+            assert kwargs["max_tokens"] == 8191
+            assert "anthropic_model_family" not in kwargs
+
     @pytest.mark.parametrize("api_mode,platform", [
         ("chat_completions", "cli"), ("chat_completions", "cron"),
         ("anthropic_messages", "cli"),

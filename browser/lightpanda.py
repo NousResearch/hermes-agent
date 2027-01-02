@@ -363,9 +363,6 @@ def lightpanda_engine_status() -> tuple[bool, str]:
     from browser.session_cloud import get_cloud_provider, use_real_profile
     if get_cdp_override_raw():
         return False, "a CDP override is active (/browser connect or browser.cdp_url)"
-    # Real profile before the cloud provider: browser_exec resolves it first, so it claims the session.
-    if use_real_profile():
-        return False, "browser.use_real_profile is on (Lightpanda cannot load a Chromium profile)"
     try:
         provider = get_cloud_provider()
     except ValueError:  # an unknown explicit provider name: browser_exec reports it on use
@@ -376,4 +373,7 @@ def lightpanda_engine_status() -> tuple[bool, str]:
     from tools.browser_use_cli import _read_browser_cfg, is_legacy_browser_use_cloud_config
     if is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         return False, "Browser Use cloud (BROWSER_USE_API_KEY) is selected"
-    return True, "Hermes spawns `lightpanda serve` per browser session"
+    reason = "Hermes spawns `lightpanda serve` per browser session"
+    if use_real_profile():  # real_profile_cdp() refuses this engine, and the session falls back to Lightpanda
+        reason += "; browser.use_real_profile has no effect (Lightpanda cannot load a Chromium profile)"
+    return True, reason

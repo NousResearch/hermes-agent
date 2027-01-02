@@ -2135,6 +2135,38 @@ display:
   # "⏳ Working — 12 min, terminal".
   # busy_ack_detail: true
 
+  # Routine per-turn credit notices (CLI and gateway): the "• Grant spent · $X
+  # top-up left" footer, usage-band warnings ("⚠ Credits 90% used · $20 cap") and
+  # the 90% allowance heads-up ("credits.window.<id>"). Useful as a glanceable
+  # balance cue on rich platforms; pure footer noise on per-message-cost
+  # transports (SMS/iMessage). These are the only keys this filter hides.
+  # Never hidden by this filter: depletion ("✕ Credit access paused"), restored,
+  # the usage-window hard stop ("credits.window_limit") and the paid-spending
+  # transition ("credits.window_payg"). Those deliver whenever emitted, because
+  # the agent stops, resumes, or starts spending credits on them.
+  # Precedence: this is a render-layer per-platform refinement.
+  #   - display.credits_notices is the master switch and gates emission upstream;
+  #     when it is false NOTHING is emitted, including depletion/restored, and
+  #     show_credits has nothing to filter.
+  #   - display.suppress_warning_notifications (global or per-platform) can still
+  #     hide every credit notice, even depletion/restored: warning_notifications
+  #     classifies all credits.* notices as diagnostics and suppresses them when
+  #     enabled. "Always deliver" above is relative to show_credits only.
+  # Scope: applies to the CLI REPL and gateway platforms. It does not affect the
+  # TUI/desktop notification path, which renders notices through its own channel.
+  # Default: unset (null) inherits each platform's display tier — true for
+  # edit-capable tiers (telegram, discord, slack, …); false for no-edit / batch
+  # tiers (signal, bluebubbles, email, webhook).
+  # Left unset here on purpose: a value under display: applies to EVERY platform
+  # and replaces its built-in default.
+  # Per-platform override: display.platforms.<platform>.show_credits
+  # Example:
+  #   display:
+  #     platforms:
+  #       sendblue:
+  #         show_credits: false
+  # show_credits: true
+
   # What Enter does when Hermes is already busy (CLI and gateway platforms).
   #   interrupt: Interrupt the current run and redirect Hermes (default)
   #   queue:     Queue your message for the next turn

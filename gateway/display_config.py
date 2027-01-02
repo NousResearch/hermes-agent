@@ -32,6 +32,17 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     # Delete tool-progress / "⏳ Working" bubbles after a SUCCESSFUL final response where deletion is
     # supported (Telegram); failed runs keep them as breadcrumbs.
     "cleanup_progress": False,
+    # Routine credit notices ("• Grant spent · $X top-up left" and usage-band
+    # warnings). On by default; per-message-cost platforms (SMS/iMessage) can opt
+    # down. Only the routine keys in _ROUTINE_CREDIT_KEYS/_ROUTINE_CREDIT_PREFIXES
+    # are filtered: depletion, restored, the usage-window hard stop
+    # (credits.window_limit) and the paid-spending transition (credits.window_payg)
+    # always render when emitted. This is a render-layer per-platform refinement;
+    # the global display.credits_notices switch still gates emission upstream
+    # (off = nothing, including depleted), and display.suppress_warning_notifications
+    # can still suppress every credit notice as a diagnostic. See
+    # should_show_credit_notice.
+    "show_credits": True,
     # Working-state text on text-rendering indicators (Slack assistant status): "full"/true = verb +
     # argument preview, "verb" = verb only (keeps paths out of shared channels), "off"/false = static.
     "live_status": "full",
@@ -43,11 +54,13 @@ _TIER_HIGH = {
     "tool_progress": "all", "show_reasoning": False, "tool_preview_length": 40,
     "streaming": None,  # follow global
     "interim_assistant_messages": True, "long_running_notifications": True, "busy_ack_detail": True,
+    "show_credits": True,
 }
 _TIER_MEDIUM = {**_TIER_HIGH, "tool_progress": "new"}
 _TIER_LOW = {
     **_TIER_HIGH, "tool_progress": "off", "streaming": False,
     "interim_assistant_messages": False, "long_running_notifications": False, "busy_ack_detail": False,
+    "show_credits": False,
 }
 _TIER_MINIMAL = {**_TIER_LOW, "tool_preview_length": 0}
 
@@ -140,6 +153,67 @@ def resolve_tool_progress(user_config: dict, platform_key: str, env_mode: str | 
     return resolve_display_setting(user_config, platform_key, "tool_progress"), False
 
 
+# Credit notices that follow show_credits: the routine balance cues, which are
+# footer noise on per-message-cost transports. Everything else is never gated by
+# this filter -- notably credits.depleted / credits.restored (the agent stops or
+# resumes), credits.window_limit (the usage-window hard stop) and
+# credits.window_payg (the switch to purchased credits), which are emitted by
+# agent/credits_tracker.py.
+_ROUTINE_CREDIT_KEYS = frozenset({"credits.usage", "credits.grant_spent"})
+_ROUTINE_CREDIT_PREFIXES = ("credits.window.",)  # credits.window.<gauge id>: 90% heads-up
+
+
+def is_routine_credit_notice(notice_key: str | None) -> bool:
+    """True only for the explicit routine credit keys that show_credits filters."""
+    key = notice_key or ""
+    return key in _ROUTINE_CREDIT_KEYS or key.startswith(_ROUTINE_CREDIT_PREFIXES)
+
+
+def should_show_credit_notice(
+    user_config: dict,
+    platform_key: str,
+    notice_key: str,
+) -> bool:
+    """Whether a notice should be rendered for a platform, honoring show_credits.
+
+    The single gating decision shared by the gateway and CLI render paths:
+
+    * Only the explicit routine credit notices -- ``credits.usage`` (usage-band
+      warnings), ``credits.grant_spent`` (grant-spent footer) and
+      ``credits.window.<id>`` (the 90% allowance heads-up) -- follow the resolved
+      ``show_credits`` setting for the platform.
+    * Every other notice is never gated by this filter, including non-credit
+      notices, ``credits.depleted`` / ``credits.restored``, ``credits.window_limit``
+      (the usage-window hard stop) and ``credits.window_payg`` (purchased credits
+      being used). Unknown credit keys fail open so a new critical notice is not
+      hidden by an old allow-list.
+
+    Precedence. This is a render-layer refinement, not the master switch:
+
+    * The global ``display.credits_notices`` setting gates *emission* upstream in
+      ``AIAgent._emit_credits_notices`` (run_agent.py): when it is false, no credit
+      notice is emitted at all, including depleted/restored, and this filter never
+      runs. So "never gated" here is relative to this filter; the global off-switch
+      still wins because emission never happens.
+    * ``display.suppress_warning_notifications`` (per platform or global) can still
+      suppress these notices after emission: ``gateway/warning_notifications.py::
+      is_diagnostic_notice`` classifies every ``credits.*`` key as a diagnostic, so
+      ``render_notification`` drops it when diagnostics are muted. That gate is
+      downstream of this one and is not bypassed by "never gated" here.
+
+    Scope. This governs the gateway platform notice callback
+    (``gateway/run_turn_runner.py``) and the CLI REPL flush
+    (``hermes_cli/cli_stream_mixin.py``). It does NOT cover the TUI/desktop
+    notification path: local-viewer notices go through
+    ``gateway/run_turn_progress.py::_local_notice_callback_sync`` to the
+    ``notification.show`` WS event, so ``show_credits`` has no effect there.
+    Wiring that path is out of scope for this setting.
+    """
+    if not is_routine_credit_notice(notice_key):
+        return True
+    return bool(resolve_display_setting(user_config, platform_key, "show_credits", True))
+
+
 # --- Normalisation of YAML quirks (bare ``off`` → False in YAML 1.1, etc.) ---
 
 _TRUTHY = {"true", "1", "yes", "on"}
@@ -208,6 +282,7 @@ _NORMALISERS: dict[str, Any] = {
     "busy_steer_ack_enabled": _norm_bool,
     "thinking_progress": _norm_bool,
     "cleanup_progress": _norm_cleanup_progress,
+    "show_credits": _norm_bool,
     "live_status": _norm_tristate("full", "off", {"full", "verb", "off"}, extra_truthy={"all"}),
     "tool_progress_grouping": _norm_choice(("accumulate", "latest", "separate")),
     "reasoning_style": _norm_choice(("code", "blockquote", "subtext")),

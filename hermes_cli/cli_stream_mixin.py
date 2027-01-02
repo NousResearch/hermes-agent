@@ -134,11 +134,12 @@ class CLIStreamMixin:
             if not text:
                 return
             level = getattr(notice, "level", "info") or "info"
+            key = getattr(notice, "key", "") or ""
             from gateway.warning_notifications import is_diagnostic_notice, render_notification
             def queue_notice():
                 if not hasattr(self, "_pending_credit_notices"):
                     self._pending_credit_notices = []
-                self._pending_credit_notices.append((level, text))
+                self._pending_credit_notices.append((level, text, key))
             render_notification(queue_notice, platform="cli", diagnostic=is_diagnostic_notice(notice),
                                 user_config=getattr(getattr(self, "agent", None), "_notification_config", None))
         except Exception:
@@ -155,7 +156,15 @@ class CLIStreamMixin:
                 return
             self._pending_credit_notices = []
             colors = {"error": "\033[31m", "warn": "\033[33m", "success": "\033[32m", "info": _DIM}
-            for level, text in pending:
+            from gateway.display_config import should_show_credit_notice
+            user_config = getattr(self, "config", None) or {}
+            for entry in pending:
+                level, text = entry[0], entry[1]
+                # Older/manual queue entries are (level, text); they carry no notice key
+                # and are treated as non-routine, which is never gated.
+                key = entry[2] if len(entry) > 2 else ""
+                if not should_show_credit_notice(user_config, "cli", key):
+                    continue
                 _cprint(f"  {colors.get(level, _DIM)}{text}{_RST}")
         except Exception:
             pass

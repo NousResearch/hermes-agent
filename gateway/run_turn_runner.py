@@ -608,7 +608,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _notice_callback_sync(self, notice) -> None:
         """Credits / out-of-band notices (usage bands, depletion, restored) fire from the agent's
         sync worker thread; hop onto the gateway loop. Fired-once latch lives on the cached agent."""
-        from gateway.run import render_notice_line
+        from gateway.run import _platform_config_key, render_notice_line
         from gateway.warning_notifications import is_diagnostic_notice, render_notification
         from gateway.bot_peer_notices import automatic_notices_allowed
         if self._ctx.mute_notification_reply or not self._status_live() or not automatic_notices_allowed(self._ctx.source):
@@ -618,6 +618,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # is a desktop / terminal nudge; in a chat it is noise (/usage has the numbers).
         key = str(getattr(notice, "key", "") or "")
         if key == "credits.window_limit" or key.startswith("credits.window."):
+            return
+        # Per-platform credit-notice suppression. Only the routine credit notices honor
+        # show_credits; depletion / restored / usage-window stop / paid-spending transition
+        # always pass; non-credit notices are never gated.
+        # See should_show_credit_notice.
+        from gateway.display_config import should_show_credit_notice
+        if not should_show_credit_notice(self._ctx.user_config, _platform_config_key(self._ctx.source.platform), key):
             return
         diagnostic = is_diagnostic_notice(notice)
         def present():

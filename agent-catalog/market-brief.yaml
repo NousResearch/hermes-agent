@@ -1,0 +1,41 @@
+# Copy this file to agent-catalog/market-brief.yaml in a PR to NousResearch/hermes-agent.
+# Replace: maintainer, repo, sha (40-char full commit from your public repo).
+name: market-brief
+version: "1.1.0"
+description: "A sourced daily crypto brief: moves, positioning, flows, macro, unlocks."
+maintainer: "Devvor"
+tier: community
+repo: "https://github.com/Devvor/market-brief"
+sha: "f94e3ec9532fefe723eb6a5270da46c2a94da92d"
+title: Crypto Market Brief
+category: research
+tags: [crypto, markets, positioning, flows, macro]
+toolsets: [web, terminal, memory, session_search, skills, cronjob, clarify]
+job: "I pull a fresh read on crypto — what moved, how leverage and flows are set, the macro backdrop — and what's scheduled next."
+not_my_job: "I don’t give trade advice, price targets or buy/sell calls, and I don’t touch wallets or orders."
+instructions: "Ask for today’s brief or name coins to cover. I pull free public data — prices, positioning, flows, macro — and cite every number with its source and time."
+starters:
+  - label: "Today's crypto brief"
+    prompt: "Give me today's crypto market brief: BTC, ETH and SOL moves, leverage and flows, the macro backdrop, and what's scheduled next."
+  - label: "What moved and why"
+    prompt: "Why did BTC move today? Check the price data, positioning and flows, search for reported reasons, and label what is verified versus reported."
+  - label: "Check my coins"
+    prompt: "Check these coins for me: bitcoin, ethereum, solana, chainlink. Show 1d, 7d and 30d moves plus positioning if a perp exists, and cite the source."
+  - label: "Is there an unlock coming?"
+    prompt: "Does any of my tracked coins have a token unlock coming in the next two weeks? Give dates, sizes and who receives the tokens."
+playbooks:
+  - name: market-snapshot
+    title: "Pull market data and charts"
+    description: "Fetch prices and moves, perp open interest and funding, stablecoin and DEX flows, Treasury yields and FX, and draw a move chart."
+  - name: write-the-brief
+    title: "Write the brief"
+    description: "Turn the data into a one-screen sourced brief that separates verified numbers from reported causes."
+  - name: unlock-check
+    title: "Check token unlocks"
+    description: "Read public unlock calendars, check perp positioning, and report dates and sizes without forecasting."
+routines:
+  - id: daily-brief
+    name: Daily crypto brief
+    description: "Write a one-screen sourced crypto brief each morning: moves, positioning, flows, macro and what's scheduled."
+    schedule: "0 7 * * *"
+    deliver: inbox

@@ -736,11 +736,88 @@ async function entryExistsOnDisk(fullPath: string): Promise<boolean> {
   }
 }
 
+// `git clean -n` prints `Would remove <path>` per entry; with core.quotePath on, a
+// path with a quote, backslash, control or non-ASCII byte comes back C-quoted in ASCII.
+function unquoteGitPath(raw: string): string {
+  if (!raw.startsWith('"') || !raw.endsWith('"')) {
+    return raw
+  }
+
+  const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, '\\': 92 }
+  const bytes: number[] = []
+  const body = raw.slice(1, -1)
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf8'))
+    } else if (/[0-7]{3}/.test(body.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(body.slice(i + 1, i + 4), 8))
+      i += 3
+    } else {
+      bytes.push(escapes[body[i + 1]] ?? body.charCodeAt(i + 1))
+      i += 1
+    }
+  }
+
+  return Buffer.from(bytes).toString('utf8')
+}
+
+// Move what `git clean -fd` would delete to the OS Trash, so a Discard of new
+// files can be undone from Finder/Explorer/Files. Inspired by Claude Cowork
+// (desktop v18.57950.1, 2026-12-08: "Changed Discard ... to move new files to
+// the Trash instead of deleting them").
+//
+// Only listed entries are ever touched. A second full clean would rescan the
+// tree: trashing an untracked .gitignore exposes the files it hid, and an agent
+// may still be writing. An entry the Trash refuses (no trash on this volume,
+// permissions) is deleted on the spot, by its literal path. Without a complete
+// listing nothing is removed. Nested repositories are never listed by -n.
+async function trashUntracked(
+  git: SimpleGit,
+  gitBin: string,
+  cwd: string,
+  flags: string[],
+  pathspecs: string[],
+  trashItem: (target: string) => Promise<void>
+): Promise<string[]> {
+  const config = [...GIT_CONFIG, 'core.quotePath=true'].flatMap(entry => ['-c', entry])
+  // Git translates `Would remove`, so the listing runs in the C locale.
+  const options = { cwd, env: { ...simpleGitHostEnv(process.env, gitBin), LC_ALL: 'C' } }
+  const listing = await execGit(gitBin, [...config, 'clean', '-n', ...flags, ...pathspecs], options)
+
+  if (listing.code !== 0) {
+    throw new Error(`Could not list the new files, so none were removed. ${listing.stderr.trim()}`.trim())
+  }
+
+  const trashed: string[] = []
+
+  for (const line of listing.stdout.split('\n')) {
+    if (!line.startsWith('Would remove ')) {
+      continue
+    }
+
+    const rel = unquoteGitPath(line.slice('Would remove '.length)).replace(/\/$/, '')
+
+    try {
+      await trashItem(path.join(cwd, rel))
+      trashed.push(rel)
+    } catch {
+      await git.raw(['clean', '-f', ...flags, '--', literalPathspec(rel)])
+    }
+  }
+
+  return trashed
+}
+
 // Discard changes back to the committed state. Destructive — the renderer
-// confirms first. Restores tracked files and removes untracked ones.
-async function reviewRevert(repoPath, filePath, gitBin) {
+// confirms first. Restores tracked files; untracked ones go to the Trash when
+// the caller passes one (Electron's shell.trashItem), else are deleted.
+async function reviewRevert(repoPath, filePath, gitBin, deps: { trashItem?: (target: string) => Promise<void> } = {}) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, requireGit(gitBin))
+  const bin = requireGit(gitBin)
+  const git = gitFor(cwd, bin)
 
   if (!filePath) {
     await assertNoGitOperationInProgress(cwd, git)
@@ -770,7 +847,18 @@ async function reviewRevert(repoPath, filePath, gitBin) {
     await git.raw(['checkout', 'HEAD', ...target])
   }
 
-  await git.raw(['clean', '-fd', ...target])
+  const removeNew = async (flags: string[], pathspecs: string[]): Promise<string[]> => {
+    if (deps.trashItem) {
+      return trashUntracked(git, bin || 'git', cwd, flags, pathspecs, deps.trashItem)
+    }
+
+    await git.raw(['clean', '-f', ...flags, ...pathspecs])
+
+    return []
+  }
+
+  // After the checkout: restoring an edited .gitignore changes what the clean removes.
+  const trashed = await removeNew(['-d'], target)
 
   // A force-added (`git add -f`) staged new file matches `.gitignore`, so plain
   // `clean -fd` leaves it on disk after reset. Remove only those exact staged
@@ -796,7 +884,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   }
 
   for (const batch of batchPathspecs(remainingAdditions)) {
-    await git.raw(['clean', '-fdx', '--', ...batch])
+    trashed.push(...(await removeNew(['-d', '-x'], ['--', ...batch])))
   }
 
   // Restore the source end of any staged rename pair so reverting the renamed
@@ -814,7 +902,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
     }
   }
 
-  return { ok: true }
+  return { ok: true, trashed }
 }
 
 // Resolve a ref to a commit sha (captures the turn baseline for "Last turn").

@@ -3505,6 +3505,7 @@
     "promptNotices.mcpReloadDeferred",
     "promptNotices.mcpReloadUnavailable",
     "promptNotices.restoredDraftAttachmentsDropped",
+    "promptNotices.reviewTrashed",
     "promptNotices.sessionCommands.busy",
     "promptNotices.sessionCommands.busyCompressing",
     "promptNotices.sessionCommands.countOne",

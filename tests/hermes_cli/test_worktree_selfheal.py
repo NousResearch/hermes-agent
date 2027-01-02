@@ -103,6 +103,16 @@ class TestCleanupFailedWorktreeAdd:
             str(repo), repo / ".worktrees" / "never-existed", "hermes/never-existed"
         )  # must not raise
 
+    def test_a_name_whose_branch_exists_is_refused_and_the_branch_kept(self, repo):
+        from hermes_cli.worktree_ops import _setup_worktree
+
+        _git(repo, "checkout", "-q", "-b", "hermes/feature")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "work")
+        _git(repo, "checkout", "-q", "main")
+
+        assert _setup_worktree(str(repo), sync_base=False, name="feature") is None
+        assert _git(repo, "log", "-1", "--format=%s", "hermes/feature").stdout.strip() == "work"
+
 
 class TestMaintainPackHealth:
     def _pack_count(self, repo):

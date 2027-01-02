@@ -528,6 +528,12 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
         _cprint(f"\033[31m✗ Worktree already exists: {wt_path}\033[0m")
         print(f"  Pick a different name, or remove it with: git worktree remove {wt_path}")
         return None
+    # The cleanup of a failed add deletes the branch of this name: never one that was there before.
+    if name and _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name}"], repo_root,
+                     stdin=subprocess.DEVNULL, env=noninteractive_git_env()).returncode == 0:
+        _cprint(f"\033[31m✗ Branch already exists: {branch_name}\033[0m")
+        print(f"  Pick a different name, or open it with: git worktree add {wt_path} {branch_name}")
+        return None
 
     ensure_worktrees_excluded(repo_root)
 

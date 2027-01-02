@@ -54,3 +54,27 @@ export function classifyOwnerMessageGate({
   }
   return { action: 'forward_owner' };
 }
+
+/**
+ * Classify a fromMe group message before it can enter the inbound queue.
+ *
+ * A forward_group decision still requires the shared group JID check in
+ * bridge.js. Groups never take the owner-DM path or bypass mention rules.
+ */
+export function classifyFromMeGroupGate({
+  mode,
+  enabled,
+  recentlySent,
+  messageId,
+}) {
+  if (mode !== 'bot') {
+    return { action: 'drop_mode' };
+  }
+  if (recentlySent && recentlySent.has(messageId)) {
+    return { action: 'drop_echo' };
+  }
+  if (!enabled) {
+    return { action: 'drop_disabled' };
+  }
+  return { action: 'forward_group' };
+}

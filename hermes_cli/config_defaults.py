@@ -1523,8 +1523,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
 
-    "whatsapp": {
-        # reply_prefix: None = built-in header, "" disables; web_version: "2.3000.N" pins the WhatsApp Web build.
+    "whatsapp": {  # reply_prefix: None = built-in header, "" disables; web_version: "2.3000.N" pins the WhatsApp Web build.
+        "process_from_me_groups": False,  # Opt-in; group/mention gates still apply.
     },
 
     "telegram": {

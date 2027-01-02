@@ -19,7 +19,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, generateMessageIDV2, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -34,7 +34,10 @@ import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
 import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
-import { classifyOwnerMessageGate } from './owner_message_gate.js';
+import {
+  classifyFromMeGroupGate,
+  classifyOwnerMessageGate,
+} from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
 import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
@@ -88,7 +91,7 @@ const WHATSAPP_DEBUG =
 // TTL flows. Default OFF: existing deployments see no behavior change.
 //
 // Heuristic limitation: we distinguish bot-API-sent from owner-typed by
-// looking up `key.id` in `recentlySentIds` (populated when /send returns).
+// looking up `key.id` in `recentlySentIds` (registered before transmission).
 // On bridge restart that set is empty, so a few in-flight bot replies may
 // briefly look like owner-typed until they age out. Acceptable; we don't
 // persist the set.
@@ -103,6 +106,12 @@ const SEND_READ_RECEIPTS =
   process.env &&
   typeof process.env.WHATSAPP_SEND_READ_RECEIPTS === 'string' &&
   ['1', 'true', 'yes', 'on'].includes(process.env.WHATSAPP_SEND_READ_RECEIPTS.toLowerCase());
+
+// Internal bridge flag populated from whatsapp.process_from_me_groups in
+// config.yaml. Same-account group messages remain disabled by default.
+const PROCESS_FROM_ME_GROUPS = ['1', 'true', 'yes', 'on'].includes(
+  String(process.env.WHATSAPP_PROCESS_FROM_ME_GROUPS || '').trim().toLowerCase(),
+);
 
 const PORT = parseInt(getArg('port', '3000'), 10);
 const SESSION_DIR = getArg('session', path.join(process.env.HOME || '~', '.hermes', 'whatsapp', 'session'));
@@ -204,10 +213,14 @@ function sendWithTimeout(chatId, payload, options = {}, timeoutMs = SEND_TIMEOUT
       timeoutMs,
     );
   });
-  return enqueueSend(() =>
-    Promise.race([sock.sendMessage(chatId, payload, options), timeoutPromise])
-      .finally(() => clearTimeout(timer))
-  );
+  return enqueueSend(() => {
+    // A timeout does not cancel Baileys: reserve the ID before it can emit an
+    // echo, and retain it even if the HTTP request fails before the send settles.
+    const messageId = options.messageId || generateMessageIDV2(sock.user?.id);
+    rememberSentId(messageId);
+    return Promise.race([sock.sendMessage(chatId, payload, { ...options, messageId }), timeoutPromise])
+      .finally(() => clearTimeout(timer));
+  });
 }
 
 function formatOutgoingMessage(message) {
@@ -703,16 +716,32 @@ async function startSocket() {
       // Handle fromMe messages based on mode
       let fromOwner = false;
       if (msg.key.fromMe) {
-        if (isGroup || chatId.includes('status')) {
+        if (chatId.includes('status')) {
           emitDebugEvent({
             stage: 'ignored',
-            reason: isGroup ? 'from_me_group' : 'from_me_status',
+            reason: 'from_me_status',
             chatId: redactWhatsAppId(chatId),
           });
           continue;
         }
 
-        if (WHATSAPP_MODE === 'bot') {
+        if (isGroup) {
+          const decision = classifyFromMeGroupGate({
+            mode: WHATSAPP_MODE,
+            enabled: PROCESS_FROM_ME_GROUPS,
+            recentlySent: recentlySentIds,
+            messageId: msg.key.id,
+          });
+          if (decision.action !== 'forward_group') {
+            emitDebugEvent({
+              stage: 'ignored',
+              reason: decision.action === 'drop_echo' ? 'agent_echo' : 'from_me_group',
+              chatId: redactWhatsAppId(chatId),
+              messageId: msg.key.id,
+            });
+            continue;
+          }
+        } else if (WHATSAPP_MODE === 'bot') {
           // Bot mode: separate bot number. fromMe inbound is either
           //   (a) an echo of our own /send (recentlySentIds will catch it), or
           //   (b) a message the owner typed from their own phone using the
@@ -774,12 +803,10 @@ async function startSocket() {
         }
       }
 
-      // Handle !fromMe messages (from other people) based on mode.
-      // Self-chat mode only responds to the user's own messages to
-      // themselves — stranger DMs / group pings must never reach the
-      // Python gateway, otherwise a pairing-code reply fires in response
-      // to arbitrary incoming messages (#8389).
-      if (!msg.key.fromMe) {
+      // All groups must pass the group JID policy before media extraction.
+      // Only fromMe DMs have already completed admission above.
+      if (isGroup || !msg.key.fromMe) {
+        // Never send pairing codes to strangers from a self-chat account (#8389).
         if (WHATSAPP_MODE === 'self-chat') {
           try {
             writeJsonLine({
@@ -807,9 +834,9 @@ async function startSocket() {
             writeJsonLine({
               event: 'ignored',
               reason: isGroup ? 'group_policy_rejected' : 'allowlist_mismatch',
-              chatId,
-              senderId,
-              senderAltId,
+              chatId: redactWhatsAppId(chatId),
+              senderId: redactWhatsAppId(senderId),
+              senderAltId: redactWhatsAppId(senderAltId),
             });
           } catch {}
           continue;
@@ -902,8 +929,13 @@ async function startSocket() {
       inboundExtractions.remember({ key: { id: `${chatId}:${msg.key.id}` }, extraction });
       const event = await extraction;
       event.fromOwner = fromOwner;
+      if (isGroup && PROCESS_FROM_ME_GROUPS && event.quotedMessageId) {
+        // The linked account also writes human messages. Only a known send can wake Hermes by quote.
+        event.quotedFromAgent = (!event.quotedRemoteJid || event.quotedRemoteJid === chatId)
+          && recentlySentIds.has(event.quotedMessageId);
+      }
 
-      // Ignore Hermes' own reply messages in self-chat mode to avoid loops.
+      // Keep the prefix fallback for replies sent before the bridge restarted.
       if (msg.key.fromMe && ((REPLY_PREFIX && event.body.startsWith(REPLY_PREFIX)) || recentlySentIds.has(msg.key.id))) {
         if (WHATSAPP_DEBUG) {
           emitDebugEvent({

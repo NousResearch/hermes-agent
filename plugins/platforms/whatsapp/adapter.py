@@ -625,6 +625,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
 # or a policy/allowlist edit lands only after the bridge is killed by hand (#126824).
 _BRIDGE_CONSUMED_ENV = _BRIDGE_PASSTHROUGH_ENV + (
     "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS", "WHATSAPP_WEB_VERSION",
+    "WHATSAPP_PROCESS_FROM_ME_GROUPS",
     "HERMES_IMAGE_CACHE_DIR", "HERMES_AUDIO_CACHE_DIR", "HERMES_DOCUMENT_CACHE_DIR",
 )
 _BRIDGE_FINGERPRINT_FILE = "bridge.env-fingerprint"
@@ -710,6 +711,17 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Text debounce batching: rapid bursts (forwards, paste-splits) would otherwise each trigger a separate agent turn.
         # Telegram cadence and ceilings (#44883); ``0`` dispatches each message immediately.
         self._configure_text_batch_delays()
+
+    @property
+    def _process_from_me_groups(self) -> bool:
+        value = _extra_or_secret(self.config.extra, "process_from_me_groups", "WHATSAPP_PROCESS_FROM_ME_GROUPS", False)
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+    def _message_is_reply_to_bot(self, data: dict[str, Any]) -> bool:
+        # On a shared account the quoted sender alone also matches messages the operator typed.
+        if data.get("isGroup") and self._process_from_me_groups and not data.get("quotedFromAgent"):
+            return False
+        return super()._message_is_reply_to_bot(data)
 
     def _bridge_url(self, path: str) -> str:
         return f"http://127.0.0.1:{self._bridge_port}/{path}"
@@ -878,6 +890,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 bridge_env[_key] = _v
             else:
                 bridge_env.pop(_key, None)
+        bridge_env["WHATSAPP_PROCESS_FROM_ME_GROUPS"] = str(self._process_from_me_groups).lower()
         # bridge.js gates DMs BEFORE Python sees them: it must run the same dm_policy / allow_from the
         # adapter resolved (scoped env → this profile's YAML → default), or a secondary's YAML
         # ``dm_policy: pairing`` runs under the default profile's allowlist and drops valid pairing DMs.
@@ -1800,6 +1813,7 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("group_policy", "WHATSAPP_GROUP_POLICY", "lower"), ("mention_patterns", "WHATSAPP_MENTION_PATTERNS", "json"),
     ("free_response_chats", "WHATSAPP_FREE_RESPONSE_CHATS", "csv"), ("allow_from", "WHATSAPP_ALLOWED_USERS", "csv"),
     ("group_allow_from", "WHATSAPP_GROUP_ALLOWED_USERS", "csv"),
+    ("process_from_me_groups", "WHATSAPP_PROCESS_FROM_ME_GROUPS", "lower"),
 )
 
 

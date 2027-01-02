@@ -20,7 +20,8 @@ import pytest
 
 from hermes_cli import _launchers
 from pm.cli import _gc_store
-from pm import filesystem
+from pm import environments, filesystem
+from pm.install_states import collect_orphan_install_states
 from pm.lock import Facts
 from pm.store import Store
 
@@ -33,6 +34,7 @@ def launcher_gc_env(tmp_path, monkeypatch):
     root.mkdir(parents=True)
     store.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_launchers, "FHS_BIN", tmp_path / "usr/local/bin", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_INSTALL_ROOT", str(root))
     monkeypatch.delenv("HERMES_RUNTIME_DIR", raising=False)
@@ -55,6 +57,43 @@ def _entry(store: Path, name: str, executable: Path) -> Path:
     else:
         interpreter.symlink_to(executable)
     return interpreter
+
+
+def _select_python(store: Path, entry: str) -> None:
+    (store / "facts.json").write_text(
+        json.dumps({"schema": 1, "packages": {"python": {"entry": entry}}}),
+        encoding="utf-8",
+    )
+
+
+def _launcher_directory(location: str, home: Path, root: Path, monkeypatch) -> Path:
+    """An existing directory to publish a launcher into, by *location*.
+
+    ``local_bin`` and ``termux_prefix`` are where ``hermes doctor --fix`` publishes its
+    command directly: the user's ``~/.local/bin``, or ``$PREFIX/bin`` on Termux.
+    """
+    directories = {
+        "home": home / "bin",
+        "local": root / ".hermes" / "bin",
+        "legacy": root / "bin",
+        "local_bin": Path.home() / ".local" / "bin",
+        "termux_prefix": home.parent / "com.termux" / "files" / "usr" / "bin",
+    }
+    monkeypatch.delenv("PREFIX", raising=False)
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    if location == "termux_prefix":
+        monkeypatch.setenv("PREFIX", str(directories[location].parent))
+        monkeypatch.setenv("TERMUX_VERSION", "118")
+    directory = directories[location]
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _publish_like_doctor(root: Path, store: Path, out: Path, entry_name: str) -> Path | None:
+    """Publish ``hermes`` the way ``hermes doctor --fix`` does while the store still selects
+    *entry_name*: bound to that interpreter, and left behind by the repin that follows."""
+    _select_python(store, entry_name)
+    return _launchers.stage_launcher("hermes", root, out)
 
 
 def _write_cmd(target: Path, python: Path, root: Path) -> None:
@@ -137,21 +176,24 @@ def test_launcher_python_rejects_missing_or_malformed_shell_token(tmp_path, body
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("location", ["home", "local", "legacy"])
+@pytest.mark.parametrize("location", ["home", "local", "legacy", "local_bin", "termux_prefix"])
 @pytest.mark.parametrize("entry_name", [
     "python-old", "python space", "python-'quote", 'python-"quote',
     "python-#hash", "python-[brackets]", r"python-\slash", "python-café",
     *(f"python-{separator}-old" for separator in "\t\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
 ])
-def test_gc_preserves_posix_launcher_interpreter_and_launches(launcher_gc_env, location, entry_name):
+def test_gc_preserves_posix_launcher_interpreter_and_launches(launcher_gc_env, monkeypatch, location, entry_name):
     home, root, store = launcher_gc_env
     old_python = _entry(store, entry_name, Path(sys._base_executable).resolve())
     _entry(store, "python-current", Path(sys._base_executable).resolve())
-    out = {"home": home / "bin", "local": root / ".hermes/bin", "legacy": root / "bin"}[location]
-    out.mkdir(parents=True, exist_ok=True)
-    launcher = _launchers.mint_launcher(
-        "hermes", root, out, old_python, None
-    )
+    out = _launcher_directory(location, home, root, monkeypatch)
+    if location in ("local_bin", "termux_prefix"):
+        # The command doctor leaves in a directory every tool shares outlives the repin that
+        # moved the store's selection on, so nothing but this file names the old interpreter.
+        launcher = _publish_like_doctor(root, store, out, entry_name)
+        _select_python(store, "python-current")
+    else:
+        launcher = _launchers.mint_launcher("hermes", root, out, old_python, None)
     _write_orphan(store)
     assert launcher is not None
     probe = root / "hermes_cli" / "main.py"
@@ -180,12 +222,11 @@ def test_gc_preserves_posix_launcher_interpreter_and_launches(launcher_gc_env, l
 @pytest.mark.platforms("windows", "posix")
 @pytest.mark.parametrize("location", ["home", "local", "legacy"])
 @pytest.mark.parametrize("form", ["cmd", "exe"])
-def test_gc_preserves_windows_launcher_interpreter(launcher_gc_env, location, form):
+def test_gc_preserves_windows_launcher_interpreter(launcher_gc_env, monkeypatch, location, form):
     home, root, store = launcher_gc_env
     old_python = _entry(store, "python-old", Path(sys._base_executable).resolve())
     _entry(store, "python-current", Path(sys._base_executable).resolve())
-    out = {"home": home / "bin", "local": root / ".hermes/bin", "legacy": root / "bin"}[location]
-    out.mkdir(parents=True, exist_ok=True)
+    out = _launcher_directory(location, home, root, monkeypatch)
     target = out / f"hermes.{form}"
     writer = _write_cmd if form == "cmd" else _write_exe
     writer(target, old_python, root)
@@ -229,16 +270,20 @@ def test_gc_ignores_foreign_launcher_and_external_python(
 
 
 @pytest.mark.platforms("windows", "posix")
-def test_gc_legacy_directory_skips_unrelated_unreadable_file(launcher_gc_env, monkeypatch):
-    _home, root, store = launcher_gc_env
+@pytest.mark.parametrize("unrelated_name", ["other-tool.exe", "hermes-agent.old"])
+@pytest.mark.parametrize("location", ["home", "local", "legacy"])
+def test_gc_launcher_directory_skips_unrelated_unreadable_file(
+    launcher_gc_env, monkeypatch, location, unrelated_name
+):
+    """A backup of a convenience command is not a published launcher."""
+    home, root, store = launcher_gc_env
     python = Path(sys._base_executable).resolve()
     old_python = _entry(store, "python-old", python)
     _entry(store, "python-current", python)
-    out = root / "bin"
-    out.mkdir()
+    out = _launcher_directory(location, home, root, monkeypatch)
     launcher = _launchers.mint_launcher("hermes", root, out, old_python, None)
     assert launcher is not None
-    unrelated = out / "other-tool.exe"
+    unrelated = out / unrelated_name
     unrelated.write_bytes(b"not a Hermes launcher")
     _write_orphan(store)
     original_stat = Path.stat
@@ -250,46 +295,1023 @@ def test_gc_legacy_directory_skips_unrelated_unreadable_file(launcher_gc_env, mo
 
     monkeypatch.setattr(Path, "stat", unrelated_unreadable)
     removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
     assert removed == 1 and kept == 2
     assert old_python.is_file()
     assert not (store / "python-orphan").exists()
 
 
 @pytest.mark.platforms("windows", "posix")
-@pytest.mark.parametrize("failure", ["directory_status", "directory_scan", "launcher_status", "launcher_read", "launcher_text_read"])
-@pytest.mark.parametrize("location", ["local", "legacy"])
-def test_gc_refuses_incomplete_launcher_scan_on_low_level_io_error(
-    launcher_gc_env, monkeypatch, failure, location
+@pytest.mark.parametrize("location", ["local_bin", "termux_prefix"])
+def test_gc_shared_command_directory_skips_unrelated_unreadable_entries(
+    launcher_gc_env, monkeypatch, location
 ):
+    """The command directories doctor publishes into belong to every tool on the machine: the
+    sweep neither lists them nor looks at an entry that is not a launcher name."""
+    home, root, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = root / ".hermes" / "bin"
+    out.mkdir(parents=True)
+    assert _launchers.mint_launcher("hermes", root, out, old_python, None) is not None
+    shared = _launcher_directory(location, home, root, monkeypatch)
+    unrelated = [shared / name for name in ("other-tool", "hermes-agent.old", "hermes.exe.7331.deleteme")]
+    for path in unrelated:
+        path.write_bytes(b"not a Hermes launcher")
+    _write_orphan(store)
+
+    def refuse(method, when):
+        original = getattr(Path, method)
+
+        def refused(self, *args, **kwargs):
+            if when(self):
+                raise PermissionError("entry of the shared command directory unavailable")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, refused)
+
+    refuse("iterdir", lambda self: self == shared)
+    for method in ("read_bytes", "read_text", "stat"):
+        refuse(method, lambda self: self in unrelated)
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert removed == 1 and kept == 2
+    assert old_python.is_file()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("checkout", ["never_there", "deleted"])
+@pytest.mark.parametrize("location", ["local_bin", "termux_prefix"])
+def test_gc_ignores_convenience_forwarder_in_shared_command_directory(
+    launcher_gc_env, monkeypatch, location, checkout
+):
+    """What ``expose_cli`` leaves in the shared directory forwards to a checkout's own launcher
+    and names no interpreter: it keeps nothing itself, and reading it never aborts the sweep.
+    No launcher at the far end, because the checkout was never there or was deleted since, and
+    the handoff leads nowhere: the dead-checkout control for a forwarder the sweep follows."""
+    home, _root, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    second = home / "hermes-agent-b"
+    if checkout == "deleted":
+        out = second / ".hermes" / "bin"
+        out.mkdir(parents=True)
+        assert _launchers.mint_launcher("hermes", second, out, old_python, None) is not None
+    shared = _launcher_directory(location, home, _root, monkeypatch)
+    published = _launchers._publish_conveniences(second, shared, _launchers.WINDOWS_BIN_LAUNCHERS)
+    assert published and all(path.is_file() for path in published)
+    if checkout == "deleted":
+        shutil.rmtree(second)
+    _write_orphan(store)
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert removed == 2 and kept == 1
+    assert not old_python.exists()
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("location", ["home", "fhs", "local_with_prefix"])
+@pytest.mark.parametrize("primary", ["old", "current", "external"])
+def test_gc_follows_lone_agent_convenience(launcher_gc_env, monkeypatch, location, primary):
+    home, root, store = launcher_gc_env
+    if location == "local_with_prefix":
+        _launcher_directory("termux_prefix", home, root, monkeypatch)
+    shared = {"home": home / "bin", "fhs": _launchers.FHS_BIN,
+              "local_with_prefix": Path.home() / ".local/bin"}[location]
+    second = home / "second"
+    out = second / ".hermes/bin"
+    out.mkdir(parents=True)
+    python = Path(sys._base_executable).resolve()
+    # A path containing the bootstrap marker is not the bootstrap argument.
+    old = _entry(store, "python-sys.path.insert(0, old", python)
+    current = _entry(store, "python-current", python)
+    interpreter = {"old": old, "current": current, "external": python}[primary]
+    assert _launchers.mint_launcher("hermes", second, out, interpreter, None)
+    if primary != "old":
+        assert _launchers.mint_launcher("hermes-acp", second, out, old, None)
+    assert _launchers._publish_conveniences(second, shared, ["hermes-agent"])
+    _write_orphan(store)
+    assert _gc_store(Store(store), Facts(store / "facts.json")) == (1, 2)
+    assert old.is_file() and not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("form", ["cmd", "exe"])
+def test_gc_discovers_legacy_sibling_from_external_launcher(launcher_gc_env, form):
+    home, _, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    second = home / "second"
+    legacy = second / "bin"
+    legacy.mkdir(parents=True)
+    shared = home / "bin"
+    shared.mkdir()
+    writer = _write_cmd if form == "cmd" else _write_exe
+    writer(shared / f"hermes.{form}", python, second)
+    writer(legacy / f"hermes-acp.{form}", old, second)
+    _write_orphan(store)
+
+    assert _gc_store(Store(store), Facts(store / "facts.json")) == (1, 2)
+    assert old.is_file() and not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_keeps_sibling_of_visible_shell_launcher(launcher_gc_env):
+    home, _, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    second = home / "second"
+    local = second / ".hermes/bin"
+    local.mkdir(parents=True)
+    shared = home / "bin"
+    shared.mkdir()
+    assert _launchers.mint_launcher("hermes", second, shared, python, None)
+    assert _launchers.mint_launcher("hermes-acp", second, local, old, None)
+    _write_orphan(store)
+
+    assert _gc_store(Store(store), Facts(store / "facts.json")) == (1, 2)
+    assert old.is_file() and not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+def test_gc_keeps_exe_when_disk_zip_seek_fails(launcher_gc_env, monkeypatch):
+    """The entire EXE reads successfully, but seeking to its ZIP trailer fails."""
+    home, _, store = launcher_gc_env
+    _, old = _second_checkout_launcher(launcher_gc_env, True, "exe")
+    target = home / "bin/hermes.exe"
+    data = target.read_bytes()
+    original = io.open
+
+    class BrokenSeek(io.BytesIO):
+        def seek(self, offset, whence=os.SEEK_SET):
+            if whence == os.SEEK_END:
+                raise OSError("cannot seek to ZIP trailer")
+            return super().seek(offset, whence)
+
+    def open_launcher(file, mode="r", *args, **kwargs):
+        if mode == "rb" and file in (target, str(target)):
+            return BrokenSeek(data)
+        return original(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", open_launcher)
+    assert _gc_store(Store(store), Facts(store / "facts.json")) == (1, 2)
+    assert old.is_file() and not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_does_not_probe_foreign_exec_target(launcher_gc_env, monkeypatch):
+    home, root, store = launcher_gc_env
+    shared = _launcher_directory("local_bin", home, root, monkeypatch)
+    other = home / "other-tool"
+    assert _launchers._write_shell(shared / "hermes", [str(other)])
+    original = Path.stat
+
+    def guarded(self, *args, **kwargs):
+        if self == other:
+            raise PermissionError("not a launcher")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", guarded)
+    _write_orphan(store)
+    _gc_store(Store(store), Facts(store / "facts.json"))
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("ending", ["", "\r", "\r\n"])
+def test_gc_keeps_launcher_a_shared_forwarder_names(launcher_gc_env, monkeypatch, ending):
+    """A forwarder in a shared directory is the one trace a checkout's launcher leaves outside
+    its own tree, and all a sweep sees of it when no record it reads names that checkout: one
+    that runs on another home's store records itself under its own home alone. The sweep follows
+    the handoff once, and keeps the interpreter the launcher it ends at still starts on, as it
+    does for that launcher in the checkout's own tree."""
+    home, _first, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    second = home / ("hermes-agent-b" + ending)
+    out = second / ".hermes" / "bin"
+    out.mkdir(parents=True)
+    assert _launchers.mint_launcher("hermes", second, out, old_python, None) is not None
+    shared = _launcher_directory("local_bin", home, _first, monkeypatch)
+    published = _launchers._publish_conveniences(second, shared, _launchers.WINDOWS_BIN_LAUNCHERS)
+    assert published and all(path.is_file() for path in published)
+    _write_orphan(store)
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == (1, 2)
+    assert old_python.is_file()
+    assert shared / "hermes" in _launchers._publish_conveniences(second, shared, ["hermes"])
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_ignores_unreadable_interpreter_outside_the_store(launcher_gc_env, monkeypatch, tmp_path):
+    """A launcher names its interpreter where a forwarder names the launcher it hands off to,
+    and the sweep reads that line both ways. ``exec <python> -I -c <script>`` is what
+    ``mint_launcher`` writes, and is no forwarder: minted for an interpreter outside the
+    store, an install the store does not own, it leads nowhere. Nothing of that interpreter is
+    the sweep's to read, so one this account cannot read neither keeps an entry nor refuses the
+    sweep. The forwarder form, ``exec <launcher> ...`` without ``-I -c``, is still followed:
+    ``test_gc_keeps_launcher_a_shared_forwarder_names``.
+    """
     _home, root, store = launcher_gc_env
     python = Path(sys._base_executable).resolve()
     old_python = _entry(store, "python-old", python)
     _entry(store, "python-current", python)
-    out = root / (".hermes/bin" if location == "local" else "bin")
+    outside = tmp_path / "python-outside"
+    shutil.copy2(python, outside)
+    outside.chmod(0)
+    if os.access(outside, os.R_OK):
+        # Root, or a filesystem the mode bits do not take effect on.
+        def refuse(method):
+            original = getattr(Path, method)
+
+            def refused(self, *args, **kwargs):
+                if self == outside:
+                    raise PermissionError("interpreter outside the store unreadable")
+                return original(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, method, refused)
+
+        for method in ("read_bytes", "read_text"):
+            refuse(method)
+    out = root / ".hermes" / "bin"
     out.mkdir(parents=True)
+    assert _launchers.mint_launcher("hermes", root, out, outside, None) is not None
+    _write_orphan(store)
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == (2, 1)
+    assert not old_python.exists()
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+def _second_checkout_launcher(gc_env, second_alive: bool, form: str) -> tuple[Path, Path]:
+    """``python-old`` and the second of two checkouts under one HERMES_HOME, hence one store.
+
+    The first upgraded and moved the shared facts on to ``python-current``; the second starts
+    on ``python-old`` through its own command in the shared ``<home>/bin``.
+    """
+    home, _first, store = gc_env
+    second = home / "hermes-agent-b"
+    if second_alive:
+        second.mkdir()
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = home / "bin"
+    out.mkdir()
+    if form == "shell":
+        launcher = _launchers.mint_launcher("hermes", second, out, old_python, None)
+    else:
+        launcher = out / f"hermes.{form}"
+        (_write_cmd if form == "cmd" else _write_exe)(launcher, old_python, second)
+    assert launcher is not None
+    _write_orphan(store)
+    return second, old_python
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("invoked_from, second_alive", [
+    ("first", True), ("first", False), ("second", True),
+])
+def test_gc_keeps_interpreter_of_second_checkout_sharing_store(
+    launcher_gc_env, monkeypatch, invoked_from, second_alive
+):
+    """Another checkout is not another store: a launcher that still starts a live checkout keeps
+    its interpreter from the first checkout's gc too. One whose checkout is gone, the
+    dead-checkout control, keeps nothing."""
+    _home, first, store = launcher_gc_env
+    second, old_python = _second_checkout_launcher(launcher_gc_env, second_alive, "shell")
+    invoking = {"first": first, "second": second}[invoked_from]
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(invoking))
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == ((1, 2) if second_alive else (2, 1))
+    assert old_python.is_file() == second_alive
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("form", ["cmd", "exe"])
+@pytest.mark.parametrize("invoked_from, second_alive", [
+    ("first", True), ("first", False), ("second", True),
+])
+def test_gc_keeps_interpreter_of_second_checkouts_windows_launcher(
+    launcher_gc_env, monkeypatch, invoked_from, second_alive, form
+):
+    _home, first, store = launcher_gc_env
+    second, old_python = _second_checkout_launcher(launcher_gc_env, second_alive, form)
+    invoking = {"first": first, "second": second}[invoked_from]
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(invoking))
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == ((1, 2) if second_alive else (2, 1))
+    assert old_python.is_file() == second_alive
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+def _install_record(checkout: Path, records: Path | None = None) -> Path:
+    """Write, and return, the record a checkout's install state carries for it:
+    ``installs/<key>/inputs/.project-root`` (``pm.lock._record_install_state``), under the
+    invoking home's ``installs/`` or under *records*. It outlives the checkout until the orphan
+    sweep removes the state dir."""
+    records = environments.installs_root() if records is None else records
+    record = records / environments.install_key(checkout) / "inputs" / ".project-root"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(str(checkout.resolve()), encoding="utf-8")
+    return record
+
+
+def _second_checkout_launcher_in_own_tree(
+    gc_env, monkeypatch, second_alive: bool, location: str, form: str
+) -> tuple[Path, Path, Path]:
+    """``python-old`` and a second checkout whose store-bound launcher is in its own tree.
+
+    Both checkouts recorded their pins in the one store they share. The first upgraded and
+    moved the shared facts on to ``python-current``; the second still starts on ``python-old``
+    through the launcher ``ensure_install_launchers`` publishes into its own ``.hermes/bin``
+    (or ``bin``) and nowhere else: on POSIX the shared directories hold forwarders to it.
+    Unless *second_alive*, the second checkout was deleted since, and only its install record,
+    the third return, still names it.
+    """
+    home, _first, store = gc_env
+    second = home / "hermes-agent-b"
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = _launcher_directory(location, home, second, monkeypatch)
+    if form == "shell":
+        launcher = _launchers.mint_launcher("hermes", second, out, old_python, None)
+    else:
+        launcher = out / f"hermes.{form}"
+        (_write_cmd if form == "cmd" else _write_exe)(launcher, old_python, second)
+    assert launcher is not None
+    _install_record(home / "hermes-agent")
+    record = _install_record(second)
+    if not second_alive:
+        shutil.rmtree(second)
+    _write_orphan(store)
+    return second, old_python, record
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("location", ["local", "legacy"])
+@pytest.mark.parametrize("invoked_from, second_alive", [
+    ("first", True), ("first", False), ("second", True),
+])
+def test_gc_keeps_install_local_launcher_of_second_checkout(
+    launcher_gc_env, monkeypatch, invoked_from, second_alive, location
+):
+    """A second checkout's store-bound launcher is in that checkout's own tree, which none of
+    the first checkout's launcher directories reaches: its install record names it, and through
+    that its interpreter stays from the first checkout's gc too (#146823). Deleted, with only
+    the record left, it keeps nothing: the dead-checkout control."""
+    _home, first, store = launcher_gc_env
+    second, old_python, _record = _second_checkout_launcher_in_own_tree(
+        launcher_gc_env, monkeypatch, second_alive, location, "shell"
+    )
+    invoking = {"first": first, "second": second}[invoked_from]
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(invoking))
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == ((1, 2) if second_alive else (2, 1))
+    assert old_python.is_file() == second_alive
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("form", ["cmd", "exe"])
+@pytest.mark.parametrize("invoked_from, second_alive", [
+    ("first", True), ("first", False), ("second", True),
+])
+def test_gc_keeps_install_local_windows_launchers_of_second_checkout(
+    launcher_gc_env, monkeypatch, invoked_from, second_alive, form
+):
+    """The Windows launcher forms of the second checkout's own ``.hermes/bin``, read through
+    its install record as the shell form is."""
+    _home, first, store = launcher_gc_env
+    second, old_python, _record = _second_checkout_launcher_in_own_tree(
+        launcher_gc_env, monkeypatch, second_alive, "local", form
+    )
+    invoking = {"first": first, "second": second}[invoked_from]
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(invoking))
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == ((1, 2) if second_alive else (2, 1))
+    assert old_python.is_file() == second_alive
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+def _checkout_beside_shared_runtime_store(
+    gc_env, monkeypatch, alive: bool, location: str, form: str
+) -> tuple[Path, Path, Path]:
+    """``python-old``, the checkout recorded beside the store rather than under the home that
+    sweeps it, and that record.
+
+    The store is the first home's (``<home>/tools``). The invoking checkout belongs to a second
+    home that runs on that store through ``HERMES_RUNTIME_DIR``, so ``installs_root()`` names the
+    second home's own, empty, ``installs/``: only the record under the store's home, the third
+    return, names the first home's checkout. That checkout's store-bound launcher is published
+    into its own ``.hermes/bin`` (``local``), or into the managed ``bin`` of the first home, the
+    one that owns the store (``managed_bin``): the other place Windows puts a checkout's commands
+    (``ensure_install_launchers``, ``ensure_windows_bin_launchers``). Nowhere else. Either still
+    starts on ``python-old`` after the facts, which belong to the store, moved on to
+    ``python-current``. Unless *alive*, the checkout was deleted since, and only its record still
+    names it.
+    """
+    store_home, checkout, store = gc_env
+    caller_home = store_home.parent / "hermes-b"
+    caller = caller_home / "hermes-agent"
+    (caller_home / "installs").mkdir(parents=True)
+    caller.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(caller_home))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(caller))
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = store.parent / "bin" if location == "managed_bin" else checkout / ".hermes" / "bin"
+    out.mkdir(parents=True)
+    if form == "shell":
+        launcher = _launchers.mint_launcher("hermes", checkout, out, old_python, None)
+    else:
+        launcher = out / f"hermes.{form}"
+        (_write_cmd if form == "cmd" else _write_exe)(launcher, old_python, checkout)
+    assert launcher is not None
+    record = _install_record(checkout, store.parent / "installs")
+    if not alive:
+        shutil.rmtree(checkout)
+    _write_orphan(store)
+    return checkout, old_python, record
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("location", ["local", "managed_bin"])
+@pytest.mark.parametrize("alive", [True, False])
+@pytest.mark.parametrize("linked", ["chain", "direct", None])
+def test_gc_keeps_checkout_recorded_beside_a_shared_runtime_store(
+    launcher_gc_env, monkeypatch, alive, location, linked
+):
+    """A store serves every home ``HERMES_RUNTIME_DIR`` points at it, and the checkouts recorded
+    under its own home are found from any of them: gc invoked from another keeps the interpreter
+    their install-local launchers still start, and that of the launcher in the managed ``bin`` of
+    the home that owns the store, which the store alone leads to from there. A recorded checkout
+    that was deleted, the dead-checkout control, keeps nothing."""
+    _store_home, _checkout, store = launcher_gc_env
+    _checkout, old_python, _record = _checkout_beside_shared_runtime_store(
+        launcher_gc_env, monkeypatch, alive, location, "shell"
+    )
+    if linked:
+        # Moving only the large tools tree leaves bin and installs at the original home.
+        volume = store.parent.parent / "volume"
+        volume.mkdir()
+        store.symlink_to(store.rename(volume / "tools"), target_is_directory=True)
+        if linked == "chain":
+            alias = Path(os.environ["HERMES_HOME"]) / "tools"
+            alias.symlink_to(store, target_is_directory=True)
+            monkeypatch.setenv("HERMES_RUNTIME_DIR", str(alias))
+        from pm import cli, paths, runtime
+
+        # Exercise command preparation and parsing without bootstrapping Python.
+        results = []
+
+        def sweep(args):
+            selected = paths.writable_store_root()
+            assert selected == volume / "tools"
+            options = vars(args).copy()
+            link = options.get("_inventory_link")
+            hints = {} if link is None else {"inventory_link": link}
+            results.append(_gc_store(Store(selected), Facts(selected / "facts.json"), **hints))
+            return 0
+
+        def child(command, *, env, check):
+            from subprocess import CompletedProcess
+
+            monkeypatch.setenv("HERMES_RUNTIME_DIR", env["HERMES_RUNTIME_DIR"])
+            monkeypatch.setattr(runtime, "is_runtime", lambda: True)
+            monkeypatch.setattr(cli, "cmd_gc", sweep)
+            return CompletedProcess(command, cli.main(command[1:]))
+
+        monkeypatch.setattr(runtime, "runtime_command", lambda script, argv: [str(script), *argv])
+        monkeypatch.setattr(runtime.subprocess, "run", child)
+        assert runtime.run_cli(["gc"]) == 0
+        (removed, kept), = results
+        store = store.resolve()
+    else:
+        removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == ((1, 2) if alive else (2, 1))
+    assert old_python.is_file() == alive
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("inside", [True, False])
+def test_gc_follows_python_entry_junction(launcher_gc_env, inside):
+    import _winapi
+
+    home, root, store = launcher_gc_env
+    old = _entry(store if inside else home, "python-old", Path(sys._base_executable).resolve())
+    if not inside:
+        (store / "python-old").mkdir()
+    alias = home / "python-link"
+    _winapi.CreateJunction(str(old.parent), str(alias))
+    interpreter = alias / old.name
+    assert interpreter.samefile(old)
+    out = home / "bin"
+    out.mkdir()
+    _write_cmd(out / "hermes.cmd", interpreter, root)
+    _write_orphan(store)
+
+    _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert interpreter.is_file()
+    assert (store / "python-old").exists() == inside
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize("double_slash", [False, True])
+def test_gc_follows_linked_python_entry_directory(launcher_gc_env, inside, double_slash):
+    home, root, store = launcher_gc_env
+    old = _entry(store if inside else home, "python-old", Path(sys._base_executable).resolve())
+    alias = home / "other-tools" / "python-old"
+    alias.parent.mkdir()
+    destination = old.parents[1]
+    if double_slash:
+        destination = Path("/" + str(destination))
+    alias.symlink_to(destination, target_is_directory=True)
+    interpreter = alias / "bin/python3"
+    assert interpreter.samefile(old)
+    out = home / "bin"
+    out.mkdir()
+    assert _launchers.mint_launcher("hermes", root, out, interpreter, None)
+    if not inside:
+        (store / "python-old").mkdir()
+    _write_orphan(store)
+
+    _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert interpreter.is_file()
+    assert (store / "python-old").exists() == inside
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("inside", [True, False])
+def test_gc_preserves_entries_along_executable_links(launcher_gc_env, inside):
+    home, root, store = launcher_gc_env
+    old = _entry(store if inside else home, "python-old", Path(sys._base_executable).resolve())
+    if not inside:
+        (store / "python-old").mkdir()
+    bridge = store / "python-bridge" / "bin/python3"
+    bridge.parent.mkdir(parents=True)
+    bridge.symlink_to(os.path.relpath(old, bridge.parent))
+    interpreter = home / "venv/bin/python3"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.symlink_to(bridge)
+    out = home / "bin"
+    out.mkdir()
+    assert _launchers.mint_launcher("hermes", root, out, interpreter, None)
+    _write_orphan(store)
+
+    _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert interpreter.is_file()
+    assert (store / "python-old").exists() == inside
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_refuses_failed_interpreter_link_resolution(launcher_gc_env, monkeypatch):
+    import errno
+
+    home, root, store = launcher_gc_env
+    old = _entry(store, "python-old", Path(sys._base_executable).resolve())
+    _write_orphan(store)
+    linked = home / "linked-tools"
+    linked.symlink_to(store, target_is_directory=True)
+    interpreter = linked / old.relative_to(store)
+    out = home / "bin"
+    out.mkdir()
+    assert _launchers.mint_launcher("hermes", root, out, interpreter, None)
+    original = os.readlink
+
+    def unreadable(path, *args, **kwargs):
+        if Path(path) == linked:
+            raise OSError(errno.EIO, "link unavailable")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "readlink", unreadable)
+        with pytest.raises(OSError, match="link unavailable"):
+            _gc_store(Store(store), Facts(store / "facts.json"))
+    assert old.is_file() and (store / "python-orphan").exists()
+    _gc_store(Store(store), Facts(store / "facts.json"))
+    assert old.is_file() and not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_refuses_retargeted_runtime_link(launcher_gc_env, monkeypatch):
+    from pm import cli, paths, runtime
+    from subprocess import CompletedProcess
+
+    home, _, store = launcher_gc_env
+    alias = home / "linked"
+    alias.symlink_to(store, target_is_directory=True)
+    other = home / "replacement"
+    other.mkdir()
+    _write_orphan(other)
+    _write_orphan(store)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(alias))
+
+    def prepare(script, argv):
+        alias.rename(home / "previous")
+        alias.symlink_to(other, target_is_directory=True)
+        return [str(script), *argv]
+
+    def child(command, *, env, check):
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", env["HERMES_RUNTIME_DIR"])
+        assert paths.writable_store_root() == store
+        monkeypatch.setattr(runtime, "is_runtime", lambda: True)
+        return CompletedProcess(command, cli.main(command[1:]))
+
+    monkeypatch.setattr(runtime, "runtime_command", prepare)
+    monkeypatch.setattr(runtime.subprocess, "run", child)
+    with pytest.raises(OSError, match="Cannot verify linked store"):
+        runtime.run_cli(["gc"])
+    assert all((root / "python-orphan").exists() for root in (store, other))
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("present", [True, False])
+def test_gc_historical_acp_handoff_needs_no_second_sibling_probe(launcher_gc_env, present):
+    home, root, store = launcher_gc_env
+    out = home / "bin"
+    out.mkdir()
+    old = _entry(store, "python-old", Path(sys._base_executable).resolve())
+    if present:
+        assert _launchers.mint_launcher("hermes", root, out, old, None)
+    assert _launchers._write_shell(out / "hermes-acp", [str(out / "hermes"), "acp"])
+    _write_orphan(store)
+    _gc_store(Store(store), Facts(store / "facts.json"))
+    assert old.is_file() == present
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("location", ["local", "managed_bin"])
+@pytest.mark.parametrize("alive", [True, False])
+@pytest.mark.parametrize("form", ["cmd", "exe"])
+def test_gc_keeps_windows_launchers_of_checkout_beside_a_shared_runtime_store(
+    launcher_gc_env, monkeypatch, alive, location, form
+):
+    """The Windows launcher forms, in that checkout's own ``.hermes/bin`` and in the managed
+    ``bin`` of the home that owns the store, reached through the record beside the store as the
+    shell form is. A recorded checkout that was deleted keeps nothing through either."""
+    _store_home, _checkout, store = launcher_gc_env
+    _checkout, old_python, _record = _checkout_beside_shared_runtime_store(
+        launcher_gc_env, monkeypatch, alive, location, form
+    )
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == ((1, 2) if alive else (2, 1))
+    assert old_python.is_file() == alive
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("entry", ["stray_file", "state_without_record"])
+def test_gc_ignores_install_records_entry_that_holds_no_record(launcher_gc_env, entry):
+    """Proven absent is not discovery failed. ``installs/`` holds what is no checkout state (a
+    file beside the state dirs, as a file browser leaves there) and a state dir whose record a
+    sync has not written back yet: neither can name a checkout, so the sweep goes on."""
+    home, root, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = root / ".hermes" / "bin"
+    out.mkdir(parents=True)
+    assert _launchers.mint_launcher("hermes", root, out, old_python, None) is not None
+    if entry == "stray_file":
+        stray = environments.installs_root() / ".DS_Store"
+        stray.parent.mkdir(parents=True)
+        stray.write_bytes(b"\0")
+    else:
+        environments.install_state_dir(home / "hermes-agent-c").mkdir(parents=True)
+    _write_orphan(store)
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == (1, 2)
+    assert old_python.is_file()
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("damage", ["unreadable", "undecodable"])
+def test_gc_refuses_sweep_when_install_record_cannot_be_read(launcher_gc_env, monkeypatch, damage):
+    """A record that exists and cannot be read leaves the inventory of live checkouts
+    incomplete: the checkout it names still starts on an entry of this store, so the sweep stops
+    before it removes anything, as it does for a launcher it cannot inspect."""
+    _home, _first, store = launcher_gc_env
+    _second, _old_python, record = _second_checkout_launcher_in_own_tree(
+        launcher_gc_env, monkeypatch, True, "local", "cmd"
+    )
+    if damage == "unreadable":
+        original = Path.open
+
+        def refuse(self, *args, **kwargs):
+            if self == record:
+                raise PermissionError("install record unreadable")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", refuse)
+    else:
+        record.write_bytes(b"\xff\xfe")
+
+    with pytest.raises(OSError, match="Cannot read install record"):
+        _gc_store(Store(store), Facts(store / "facts.json"))
+    assert (store / "python-old").is_dir()
+    assert (store / "python-current").is_dir()
+    assert (store / "python-orphan").is_dir()
+
+
+@pytest.mark.platforms("windows", "posix")
+def test_gc_refuses_sweep_when_install_records_cannot_be_listed(launcher_gc_env, monkeypatch):
+    """A records root that exists and cannot be listed is not an empty one: which checkouts it
+    names is unknown, so the sweep stops before it removes anything."""
+    _home, _first, store = launcher_gc_env
+    _second, _old_python, _record = _second_checkout_launcher_in_own_tree(
+        launcher_gc_env, monkeypatch, True, "local", "cmd"
+    )
+    records = environments.installs_root()
+    original = Path.iterdir
+
+    def refuse(self):
+        if self == records:
+            raise PermissionError("install records unlistable")
+        return original(self)
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+
+    with pytest.raises(OSError, match="Cannot list install records"):
+        _gc_store(Store(store), Facts(store / "facts.json"))
+    assert (store / "python-old").is_dir()
+    assert (store / "python-current").is_dir()
+    assert (store / "python-orphan").is_dir()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("found_by", ["launcher", "record"])
+def test_gc_refuses_sweep_when_checkout_cannot_be_inspected(launcher_gc_env, monkeypatch, found_by):
+    """A checkout that exists and cannot be looked at is not one that was deleted. Whichever way
+    the sweep learns of it, a launcher that starts it or the record that names it, the interpreter
+    that checkout runs on stays, and the sweep stops before it removes anything."""
+    _home, _first, store = launcher_gc_env
+    if found_by == "launcher":
+        second, _old_python = _second_checkout_launcher(launcher_gc_env, True, "shell")
+    else:
+        second, _old_python, _record = _second_checkout_launcher_in_own_tree(
+            launcher_gc_env, monkeypatch, True, "local", "cmd"
+        )
+    original_stat = Path.stat
+
+    def uninspectable(self, *args, **kwargs):
+        if self == second:
+            raise PermissionError("checkout cannot be looked at")
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", uninspectable)
+
+    with pytest.raises(OSError, match="Cannot inspect checkout"):
+        _gc_store(Store(store), Facts(store / "facts.json"))
+    assert (store / "python-old").is_dir()
+    assert (store / "python-current").is_dir()
+    assert (store / "python-orphan").is_dir()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("exists_answer", ["raises", "answers_false"])
+def test_gc_keeps_interpreter_of_checkout_it_cannot_look_at(
+    launcher_gc_env, monkeypatch, exists_answer
+):
+    """``pm gc`` collects the install states of deleted checkouts before it takes stock of the
+    launchers, and that first step must not take a checkout it cannot look at for a deleted one.
+    Were it to remove that checkout's record, the sweep would no longer reach the launcher that
+    checkout starts on, and would reclaim its interpreter while the checkout still needs it. The
+    record stays, and the sweep then stops before it removes anything.
+
+    What ``Path.exists`` makes of a look that fails is the interpreter's business: Python 3.14
+    answers False, older ones let the error escape. Both are pinned here; neither may pass for a
+    deleted checkout."""
+    _home, first, store = launcher_gc_env
+    second, old_python, record = _second_checkout_launcher_in_own_tree(
+        launcher_gc_env, monkeypatch, True, "local", "shell"
+    )
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(first))
+    recorded = second.resolve()  # the path its record names: the one both steps look up
+    original_stat, original_exists = Path.stat, Path.exists
+
+    def uninspectable(self, *args, **kwargs):
+        if self == recorded:
+            raise PermissionError("checkout cannot be looked at")
+        return original_stat(self, *args, **kwargs)
+
+    def answered(self, *args, **kwargs):
+        if self == recorded:
+            if exists_answer == "raises":
+                raise PermissionError("checkout cannot be looked at")
+            return False
+        return original_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", uninspectable)
+    monkeypatch.setattr(Path, "exists", answered)
+
+    collect_orphan_install_states(environments.installs_root())
+    assert record.is_file(), "the orphan collection removed the record of a checkout it cannot look at"
+
+    with pytest.raises(OSError, match="Cannot inspect checkout"):
+        _gc_store(Store(store), Facts(store / "facts.json"))
+    assert old_python.is_file()
+    assert (store / "python-current").is_dir()
+    assert (store / "python-orphan").is_dir()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_collects_install_state_of_a_checkout_that_is_really_gone(launcher_gc_env, monkeypatch):
+    """The dead-checkout control, through the same two steps: a checkout that really was deleted
+    is still collected, record and all, so nothing keeps its interpreter."""
+    _home, first, store = launcher_gc_env
+    _second, old_python, record = _second_checkout_launcher_in_own_tree(
+        launcher_gc_env, monkeypatch, False, "local", "shell"
+    )
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(first))
+
+    assert collect_orphan_install_states(environments.installs_root()) == [record.parent.parent]
+    assert not record.exists()
+
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (removed, kept) == (2, 1)
+    assert not old_python.exists()
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_gc_keeps_install_state_whose_record_names_no_path(launcher_gc_env):
+    """A record that names no path at all (a NUL byte in it, as a hand-edited one may carry)
+    proves nothing about its checkout either: it is not the state of a checkout seen deleted, so
+    the collection keeps it, and must not fail on it. ``pm gc`` collects before it sweeps, so an
+    error there ends the whole command."""
+    home, _root, _store = launcher_gc_env
+    record = _install_record(home / "hermes-agent-b")
+    record.write_text("bad\x00path", encoding="utf-8")
+
+    assert collect_orphan_install_states(environments.installs_root()) == []
+    assert record.is_file()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("invalid", ["/bad\x00path", "", "relative"])
+def test_gc_refuses_sweep_when_install_record_names_no_path(launcher_gc_env, invalid):
+    """The same record one step later, in the sweep: ``pm gc`` collects, then takes stock of the
+    launchers, and that reads every record for the checkout it names. One that names no path
+    cannot be looked up, so which checkout it belongs to, and what that checkout still starts on,
+    is unknown. Like a checkout it cannot look at, that is no checkout seen deleted: the sweep
+    refuses, and stops before it removes anything. The path error itself must not escape: it is
+    no refusal, and leaves the one reading it to guess which record, and what, went wrong."""
+    home, _root, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    record = _install_record(home / "hermes-agent-b")
+    record.write_text(invalid, encoding="utf-8")
+    _write_orphan(store)
+
+    assert collect_orphan_install_states(environments.installs_root()) == []
+    assert record.is_file()
+
+    with pytest.raises(OSError, match="Cannot inspect checkout"):
+        _gc_store(Store(store), Facts(store / "facts.json"))
+    assert (store / "python-old").is_dir()
+    assert (store / "python-current").is_dir()
+    assert (store / "python-orphan").is_dir()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("ending", [" ", "\t", "\n", "\r", "\r\n"])
+def test_gc_keeps_checkout_whose_name_ends_in_whitespace(launcher_gc_env, ending):
+    """Both orphan collection and launcher discovery need the exact recorded path.
+    Trimming or translating a newline can make a live checkout look deleted."""
+    home, _first, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    second = home / ("hermes-agent-b" + ending)
+    second.mkdir()
+    out = second / ".hermes" / "bin"
+    out.mkdir(parents=True)
+    assert _launchers.mint_launcher("hermes", second, out, old_python, None) is not None
+    record = _install_record(second)
+    _write_orphan(store)
+
+    collected = collect_orphan_install_states(environments.installs_root())
+    removed, kept = _gc_store(Store(store), Facts(store / "facts.json"))
+
+    assert (collected, (removed, kept)) == ([], (1, 2))
+    assert record.is_file()
+    assert old_python.is_file()
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("launched", [True, False])
+def test_gc_keeps_launched_entry_of_a_pin_the_facts_dropped(launcher_gc_env, launched):
+    """gc first forgets the pins no live checkout holds, then asks the launchers. An entry such
+    a pin named stays while a launcher still starts on it; with none, it is reclaimed."""
+    _home, root, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = root / ".hermes" / "bin"
+    out.mkdir(parents=True)
+    if launched:
+        assert _launchers.mint_launcher("hermes", root, out, old_python, None) is not None
+    # The checkout that recorded python-old is gone, so its pin is dead in the shared facts.
+    (store / "facts.json").write_text(json.dumps({"schema": 1, "packages": {"python": {
+        "entry": "python-current",
+        "previous": [{"entry": "python-old", "owners": ["deleted-checkout"]}],
+    }}}), encoding="utf-8")
+    _write_orphan(store)
+    facts = Facts(store / "facts.json")
+
+    removed, kept = _gc_store(Store(store), facts)
+
+    assert [row["entry"] for row in facts.variants("python")] == ["python-current"]
+    assert (removed, kept) == ((1, 2) if launched else (2, 1))
+    assert old_python.is_file() == launched
+    assert (store / "python-current").is_dir()
+    assert not (store / "python-orphan").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("failure", [
+    "directory_status", "directory_entries", "launcher_status", "launcher_read", "launcher_text_read",
+])
+@pytest.mark.parametrize("location", ["local", "legacy"])
+def test_gc_refuses_incomplete_launcher_scan_on_low_level_io_error(
+    launcher_gc_env, monkeypatch, failure, location
+):
+    home, root, store = launcher_gc_env
+    python = Path(sys._base_executable).resolve()
+    old_python = _entry(store, "python-old", python)
+    _entry(store, "python-current", python)
+    out = _launcher_directory(location, home, root, monkeypatch)
     launcher = _launchers.mint_launcher("hermes", root, out, old_python, None)
     assert launcher is not None
     _write_orphan(store)
 
-    if failure in ("directory_status", "launcher_status"):
+    if failure in ("directory_status", "directory_entries", "launcher_status"):
         original_stat = Path.stat
-        broken = out if failure == "directory_status" else launcher
+        broken = {"directory_status": out, "launcher_status": launcher}.get(failure)
 
         def unreadable_status(self, *args, **kwargs):
-            if self == broken:
+            # directory_entries: the directory reads, but nothing inside it can be looked up.
+            if self == broken or (failure == "directory_entries" and out in self.parents):
                 raise PermissionError("launcher status unavailable")
             return original_stat(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "stat", unreadable_status)
-    elif failure == "directory_scan":
-        original_iterdir = Path.iterdir
-
-        def unreadable_directory(self):
-            if self == out:
-                raise PermissionError("launcher directory unavailable")
-            return original_iterdir(self)
-
-        monkeypatch.setattr(Path, "iterdir", unreadable_directory)
     elif failure == "launcher_read":
         original_read = Path.read_bytes
 
@@ -300,14 +1322,14 @@ def test_gc_refuses_incomplete_launcher_scan_on_low_level_io_error(
 
         monkeypatch.setattr(Path, "read_bytes", unreadable_launcher)
     else:
-        original_read_text = Path.read_text
+        original_open = Path.open
 
-        def unreadable_text(self, *args, **kwargs):
-            if self == launcher:
+        def unreadable_text(self, mode="r", *args, **kwargs):
+            if self == launcher and "b" not in mode:
                 raise PermissionError("launcher text unreadable")
-            return original_read_text(self, *args, **kwargs)
+            return original_open(self, mode, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", unreadable_text)
+        monkeypatch.setattr(Path, "open", unreadable_text)
 
     with pytest.raises(OSError, match="Cannot (scan launcher directory|inspect launcher)"):
         _gc_store(Store(store), Facts(store / "facts.json"))
@@ -329,7 +1351,7 @@ def test_gc_aborts_when_parser_read_fails_after_preflight(
     out = root / (".hermes/bin" if location == "local" else "bin")
     out.mkdir(parents=True)
     # mint_launcher's form is platform-dependent (shell script here, zip-appended
-    # .exe on Windows), and the read_text index depends on that form: non-.exe
+    # .exe on Windows), and the text read index depends on that form: non-.exe
     # files get a preflight text read, so _owns_launcher's read is #2, while an
     # .exe skips it and _owns_launcher's read is #1. Pin each text-reader case
     # to one writer form so the index holds on every platform.
@@ -358,19 +1380,19 @@ def test_gc_aborts_when_parser_read_fails_after_preflight(
 
         monkeypatch.setattr(Path, "read_bytes", fail_second_read)
     else:
-        original = Path.read_text
+        original = Path.open
         calls = 0
         fail_at = {"owner_text_exe": 1, "owner_text_cmd": 2, "checkout_text": 3}[reader]
 
-        def fail_parser_read(self, *args, **kwargs):
+        def fail_parser_read(self, mode="r", *args, **kwargs):
             nonlocal calls
-            if self == launcher:
+            if self == launcher and "b" not in mode:
                 calls += 1
                 if calls == fail_at:
                     raise PermissionError("launcher changed during read")
-            return original(self, *args, **kwargs)
+            return original(self, mode, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", fail_parser_read)
+        monkeypatch.setattr(Path, "open", fail_parser_read)
 
     with pytest.raises(OSError, match="Cannot inspect launcher"):
         _gc_store(Store(store), Facts(store / "facts.json"))

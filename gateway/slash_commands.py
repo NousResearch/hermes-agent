@@ -123,16 +123,25 @@ def _execute(command: str, **ctx_kwargs):
 
 def _restart_notify_payload(event: MessageEvent) -> dict:
     """Requester routing info so the new gateway process can notify them once back online.
-    ``profile`` is persisted so the notice leaves through the requester's own profile bot after the
-    restart (a bare platform lookup would resolve the default profile's adapter)."""
+    ``profile`` is the runtime that executed the turn; ``transport_profile`` is the RECEIVING bot
+    (``transport_profile_of``), which the next process answers through and re-authorizes under —
+    the two differ when a route re-homed the chat (e.g. a named bot routed to ``default``)."""
+    from gateway.session_identity import transport_profile_of
+
     source = event.source
     data = {"platform": source.platform.value if source.platform else None,
             "chat_id": source.chat_id, "chat_type": source.chat_type}
+    # Persist requester identity for the post-restart auth check even when this
+    # /restart did not arrive via the upstream relay.
+    if source.user_id:
+        data["user_id"] = source.user_id
     if source.delivered_via_upstream_relay is True:
         data["delivered_via_upstream_relay"] = True
-        data.update({k: getattr(source, k) for k in ("user_id", "scope_id") if getattr(source, k)})
+        if source.scope_id:
+            data["scope_id"] = source.scope_id
     optional = (("thread_id", source.thread_id), ("message_id", event.message_id),
-                ("profile", getattr(source, "profile", None)))
+                ("profile", getattr(source, "profile", None)),
+                ("transport_profile", transport_profile_of(source)))
     data.update({k: v for k, v in optional if v})
     return data
 

@@ -45,6 +45,9 @@ def rig(tmp_path, monkeypatch):
     generation, _ = adapter._begin_polling_generation()  # connected, first getUpdates still pending
     runner.adapters = {Platform.TELEGRAM: adapter}
     runner.delivery_router = SimpleNamespace(adapters=runner.adapters)
+    # This fixture isolates send-path retry. A DM marker has no user_id, so the
+    # post-restart auth check would otherwise consume it before the send gate runs.
+    runner._is_user_authorized = lambda _source: True
     runner._failed_platforms = {}
     runner._background_tasks = set()
     runner._running = True

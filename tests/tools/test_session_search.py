@@ -1659,6 +1659,26 @@ class TestDiscoveryTemporalNarrowing:
 
 
 class TestDiscoverySessionExclusion:
+    def test_long_exclusion_list_hides_the_last_lineage(self, db, persistence):
+        seed_session(db, "earlier", "cli")
+        seed_session(db, "child", "cli", parent_session_id="earlier")
+        seed_session(db, "other", "cli")
+        for sid in ("earlier", "other"):
+            seed_messages(db, sid, {"role": "user", "content": "orchard harvest"})
+
+        excluded = [f"previous-{i}" for i in range(127)] + ["child"]
+        result = json.loads(session_search(
+            query="orchard", exclude_session_ids=excluded, persistence=persistence))
+        assert [row["session_id"] for row in result["results"]] == ["other"]
+
+    def test_oversized_exclusions_fail_instead_of_searching_with_a_prefix(self, db, persistence):
+        result = json.loads(session_search(
+            query="orchard", exclude_session_ids=["same"] * 129, persistence=persistence))
+        assert result["success"] is False
+        assert "exclude_session_ids" in result["error"]
+        assert "128" in result["error"]
+        assert "results" not in result
+
     def test_exclude_session_ids_drops_whole_lineage(self, db, persistence):
         seed_session(db, "s_root", "cli")
         seed_messages(db, "s_root", {"role": "user", "content": "unique lineage token alpha"})

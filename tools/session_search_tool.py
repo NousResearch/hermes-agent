@@ -76,7 +76,7 @@ _RESUME_HINT = ("To resume one: `hermes --resume <session_id>`; it opens the lat
 # returns, so interactive matches buried under cron hits survive the demotion pass.
 _DISCOVER_SCAN_LIMIT = 300
 # exclude_session_ids: ids already inspected this task; capped so a runaway list can't fan out lineage walks.
-_EXCLUDE_SESSION_IDS_CAP = 20
+_EXCLUDE_SESSION_IDS_CAP = 128
 # Relative time bounds: "7d" / "24h" / "2w" = now minus N hours/days/weeks.
 _RELATIVE_BOUND_RE = re.compile(r"^(\d+)\s*(h|d|w)$", re.IGNORECASE)
 _RELATIVE_UNIT_SECONDS = {"h": 3600, "d": 86400, "w": 604800}
@@ -235,16 +235,12 @@ def _in_time_window(started_ts: Optional[int], after_ts: Optional[int], before_t
 
 
 def _normalize_exclude_session_ids(raw: Any) -> list[str]:
-    """Deduped, stripped session ids from a str or list, capped at ``_EXCLUDE_SESSION_IDS_CAP``."""
-    items = [raw] if isinstance(raw, str) else list(raw) if isinstance(raw, (list, tuple)) else []
-    out: list[str] = []
-    for item in items:
-        sid = item.strip() if isinstance(item, str) else ""
-        if sid and sid not in out:
-            out.append(sid)
-        if len(out) >= _EXCLUDE_SESSION_IDS_CAP:
-            break
-    return out
+    """Match the schema's maxItems before deduplication. A partial list can surface excluded hits."""
+    items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else []
+    if len(items) > _EXCLUDE_SESSION_IDS_CAP:
+        raise ValueError(f"exclude_session_ids accepts at most {_EXCLUDE_SESSION_IDS_CAP} entries. No search was run.")
+    ids = (item.strip() for item in items if isinstance(item, str))
+    return list(dict.fromkeys(sid for sid in ids if sid))
 
 
 def _excluded_lineage_roots(persistence, exclude_session_ids: list[str]) -> set[str]:
@@ -1189,6 +1185,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     sort_norm = sort.strip().lower() if isinstance(sort, str) else None
     try:
         after_ts, before_ts = _parse_iso_bound(after), _parse_iso_bound(before)
+        excluded = [] if sid else _normalize_exclude_session_ids(exclude_session_ids)
     except ValueError as e:
         return tool_error(str(e), success=False)
     sort_norm = sort_norm if sort_norm in ("newest", "oldest") else None
@@ -1200,7 +1197,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
-        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids), scope=scope)
+        exclude_session_ids=excluded, scope=scope)
 
 
 def session_search(query: str = "", role_filter: str | None = None, limit: int | None = None, db=None,
@@ -1362,7 +1359,7 @@ SESSION_SEARCH_SCHEMA = {
                 "description": (
                     "Discovery shape only. Session ids already inspected this task. "
                     "Those sessions and their lineage are omitted so a later query "
-                    "explores instead of repeating the same hit."
+                    f"explores instead of repeating the same hit. At most {_EXCLUDE_SESSION_IDS_CAP} entries."
                 ),
                 "maxItems": _EXCLUDE_SESSION_IDS_CAP,
             },

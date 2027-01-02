@@ -672,10 +672,19 @@ interface PendingClarifyLocation {
   partIndex: number
 }
 
+/**
+ * True for a row that was appended for one request and never had a provider tool call (an MCP approval):
+ * its tool id is that request's id. Nothing completes such a row, so it stays result-less after it is
+ * answered. It must never host a later request, or that card opens far up the transcript.
+ */
+const madeForAnotherRequest = (part: Extract<ChatMessagePart, { type: 'tool-call' }>, requestId: string | undefined) =>
+  Boolean(part.clarifyRequestId) && part.clarifyRequestId === part.toolCallId && part.toolCallId !== requestId
+
 function findPendingClarifyLocation(
   messages: ChatMessage[],
   payload: GatewayEventPayload,
-  toolNames: ReadonlySet<string>
+  toolNames: ReadonlySet<string>,
+  { rearming = false }: { rearming?: boolean } = {}
 ): PendingClarifyLocation | null {
   const stableId = toolId(payload)
   const matchValues = toolPayloadMatchValues(payload)
@@ -689,6 +698,10 @@ function findPendingClarifyLocation(
       const part = message.parts[partIndex]
 
       if (part.type !== 'tool-call' || !toolNames.has(part.toolName) || part.result !== undefined) {
+        continue
+      }
+
+      if (rearming && madeForAnotherRequest(part, stableId)) {
         continue
       }
 
@@ -890,7 +903,9 @@ function rearmBlockingToolCall(
   clarifyPayload: GatewayEventPayload & { name: string },
   occurredAt: number
 ): PendingClarifyProjection & { at: null | PendingClarifyLocation } {
-  const location = findPendingClarifyLocation(messages, clarifyPayload, new Set([clarifyPayload.name]))
+  const location = findPendingClarifyLocation(messages, clarifyPayload, new Set([clarifyPayload.name]), {
+    rearming: true
+  })
 
   if (location) {
     const message = messages[location.messageIndex]

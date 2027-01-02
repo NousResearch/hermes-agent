@@ -234,6 +234,39 @@ class TestNetworkPathUserinfo:
     def test_comments_relative_urls_and_placeholders_unchanged(self, text):
         _assert_unchanged(text)
 
+    @pytest.fixture(params=["force", "egress"])
+    def redact(self, request):
+        if request.param == "egress":
+            return redact_for_egress
+        return lambda text: redact_sensitive_text(text, force=True)
+
+    @pytest.mark.parametrize("password", ["Syn9thetic99", "SyntheticSecret9"])
+    @pytest.mark.parametrize(
+        ("prefix", "suffix"),
+        [("address\uff1a", ""), ("<", ">"), ("", ""), ("mount '", "'")],
+        ids=["fullwidth-colon", "angle-brackets", "bare", "quoted-mount"],
+    )
+    def test_network_path_password_is_masked(self, redact, password, prefix, suffix):
+        text = f"{prefix}//user:{password}@host/share{suffix}"
+        assert redact(text) == f"{prefix}//user:***@host/share{suffix}"
+
+    @pytest.mark.parametrize("text", [
+        "<//localhost:8080>help@example.org",
+        "\u5730\u5740\uff1a//localhost:8080\uff0c\u8054\u7cfbhelp@example.org",
+        "\u5730\u5740\uff1a//localhost:8080\u3002help@example.org",
+        "<//localhost:8080\uff08help@example.org",
+        "\u5730\u5740\uff1a//localhost:8080\uff1bhelp@example.org",
+        "<//cdn.example.org>\u3002contact:helpdesk@example.org",
+        "<//cdn.example.org>contact:maintainers@example.org",
+        "[\u5730\u5740\uff1a//localhost:8080](mailto:helpdesk@example.org)",
+        "\u5730\u5740\uff1a//localhost:8080(helpdesk@example.org)",
+        "[\u5730\u5740\uff1a//cdn.example.org](mailto:helpdesk@example.org)",
+        "\u5730\u5740\uff1a//localhost:8080,helpdesk@example.org",
+        '<img src="//cdn.example.org/a.png">',
+    ])
+    def test_an_address_after_the_path_is_not_a_login(self, redact, text):
+        assert redact(text) == text
+
 
 class TestGoogleOAuthCredentials:
     """#64351: a pasted ``client_secret.json`` / OAuth access token logged as a chat preview leaked."""

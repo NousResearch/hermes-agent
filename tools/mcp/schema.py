@@ -510,8 +510,6 @@ def config_fingerprint(config: dict) -> str:
         "args": configured_args(config),  # as the server gets them; a raw date is not JSON and fails every server's discovery
         "url": config.get("url"),
         "transport": config.get("transport"),
-        "utility_families": {family: _parse_boolish(tools_filter.get(family), default=True)
-                             for family in ("resources", "prompts", "skills")},
         "tools_include": sorted(tools_filter.get("include") or []),
         "tools_exclude": sorted(tools_filter.get("exclude") or []),
     }

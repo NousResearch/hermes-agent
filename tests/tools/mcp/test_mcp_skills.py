@@ -13,7 +13,7 @@ import pytest
 from tools.mcp import runtime
 from tools.mcp import skill_loading as loading
 from tools.mcp.connection import MCPServerTask
-from tools.mcp.handlers import _register_server_tools, _select_utility_schemas
+from tools.mcp.handlers import _register_from_cache_sync, _register_server_tools, _select_utility_schemas
 from tools.mcp.models import get_runtime_store
 from tools.mcp.skills import EXTENSION, SkillVerificationError, parse_entry, read_verified
 from tools.registry import registry
@@ -268,11 +268,19 @@ def test_only_advertised_enabled_skills_get_utilities(resources, extensions, con
     assert ({"list_skills", "skill_view"} <= keys) == expected
 
 
-@pytest.mark.parametrize("family", ["skills", "resources", "prompts"])
-def test_disabling_utility_family_invalidates_lazy_schema_cache(connected, family):
+@pytest.mark.parametrize("config, offered", [
+    ({}, True), ({"tools": {"skills": False}}, False), ({"tools": {"resources": False}}, False)])
+def test_the_saved_tool_list_offers_skills_only_while_they_are_on(connected, config, offered):
+    """A server's saved tools stand in for it until it connects, whatever was switched off since they were saved."""
     from tools.mcp.schema import config_fingerprint, get_cached_entry
-    assert get_cached_entry("docs", config_fingerprint({})) is not None
-    assert get_cached_entry("docs", config_fingerprint({"tools": {family: False}})) is None
+    entry = get_cached_entry("docs", config_fingerprint(config))
+    names = {name.replace("docs", "saved") for name in ("mcp__docs__list_skills", "mcp__docs__skill_view")}
+    registered = _register_from_cache_sync("saved", config, json.loads(json.dumps(entry).replace("__docs__", "__saved__")))
+    try:
+        assert (names <= set(registered)) == offered
+    finally:
+        for name in registered:
+            registry.deregister(name)
 
 
 def test_supports_maximum_manifest_and_rejects_larger_or_invalid_manifests():

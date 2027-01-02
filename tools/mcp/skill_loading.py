@@ -209,10 +209,13 @@ def _view(server, args: dict) -> dict:
 def _make_handler(operation: str):
     def factory(server_name: str, tool_timeout: float):
         def handler(args: dict, **kwargs) -> str:
-            from tools.mcp.manager import _get_connected_server_for_call  # health: allow PLC0415 -- manager imports handlers
-            server = _get_connected_server_for_call(server_name)
-            if not server or not server.session:
-                return tool_error(f"MCP server '{server_name}' is not connected")
+            from tools.mcp.handlers import _acquire_call_server  # health: allow PLC0415 -- handlers registers this module's tools
+            try:
+                server, error = _acquire_call_server(server_name, tool_timeout)
+            except InterruptedError:
+                return tool_error("MCP call interrupted: user sent a new message")
+            if server is None:
+                return error
             if not supports_skills(server):
                 return tool_error(f"MCP server '{server_name}' does not advertise the Skills extension and resources")
             if operation == "view" and (not isinstance(args.get("uri"), str) or not args["uri"]):

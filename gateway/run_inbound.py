@@ -874,14 +874,11 @@ class GatewayInboundMixin(
             self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:
-            queue_during_drain = self._queue_during_drain_enabled(effective_busy_input_mode)
-            if queue_during_drain:
-                self._queue_or_replace_pending_event(_quick_key, event)
-            return (
-                t("gateway.busy.drain_queued", action=self._status_action_gerund())
-                if queue_during_drain
-                else t("gateway.busy.drain_rejected", action=self._status_action_gerund())
-            )
+            if self._queue_during_drain_enabled(effective_busy_input_mode):
+                queued = self._queue_or_replace_pending_event(_quick_key, event)
+                action = self._status_action_gerund()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return t("gateway.busy.drain_queued" if queued else "gateway.busy.drain_not_queued", action=action)
+            return t("gateway.busy.drain_rejected", action=self._status_action_gerund())
         if effective_busy_input_mode == "queue":
             logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
             self._queue_or_replace_pending_event(_quick_key, event)

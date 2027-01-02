@@ -104,17 +104,18 @@ class GatewayBusySessionMixin:
         state = self._peek_session_state(session_key)
         return state.conversation.queued_events if state else None
 
-    def _enqueue_fifo(self, session_key: str, queued_event: MessageEvent, adapter: Any) -> None:
-        """Append a /queue event to the FIFO chain for a session."""
+    def _enqueue_fifo(self, session_key: str, queued_event: MessageEvent, adapter: Any) -> bool:
+        """Append a /queue event to the FIFO chain for a session; True when it was stored."""
         pending_slot = getattr(adapter, "_pending_messages", None) if adapter is not None else None
-        if pending_slot is None:
-            return
+        if not isinstance(pending_slot, dict):
+            return False
         if session_key in pending_slot:
             self._session_state(session_key).conversation.queued_events.append(queued_event)
         else:
             pending_slot[session_key] = queued_event
         queued_event._gateway_accepted = True
         queued_event._mute_exempt = True  # accepted: a later /mute never drops it on replay
+        return True
 
     def _promote_queued_event(
         self, session_key: str, adapter: Any, pending_event: Optional[MessageEvent]
@@ -493,7 +494,8 @@ class GatewayBusySessionMixin:
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
         """Total pending /queue items for a session — slot + overflow."""
         depth = len(self._overflow_queue(session_key) or ())
-        if adapter is not None and session_key in getattr(adapter, "_pending_messages", {}):
+        pending = getattr(adapter, "_pending_messages", None) if adapter is not None else None
+        if isinstance(pending, dict) and session_key in pending:
             depth += 1
         return depth
 
@@ -760,11 +762,11 @@ class GatewayBusySessionMixin:
         "notification_category",
     )
 
-    def _queue_or_replace_pending_event(self, session_key: str, event: MessageEvent) -> None:
+    def _queue_or_replace_pending_event(self, session_key: str, event: MessageEvent) -> bool:
         from gateway.platforms.base import merge_pending_message_event
         adapter = self._delivery_adapter_for(event.source)
         if not adapter:
-            return
+            return False
         # FIFO so each follow-up gets its own turn in arrival order (the single pending slot used to
         # be silently OVERWRITTEN). Photo bursts still merge into the head slot (album semantics).
         pending_slot = getattr(adapter, "_pending_messages", None)
@@ -803,16 +805,16 @@ class GatewayBusySessionMixin:
                 merge_text=event.message_type == MessageType.TEXT,
             )
             event._gateway_accepted = True
-            return
+            return True
 
         if self._queue_depth(session_key, adapter=adapter) >= self._BUSY_QUEUE_MAX_PENDING:
             logger.warning(
                 "Dropping busy-mode follow-up for session %s — pending queue at cap (%d).",
                 session_key, self._BUSY_QUEUE_MAX_PENDING,
             )
-            return
+            return False
 
-        self._enqueue_fifo(session_key, event, adapter)
+        return self._enqueue_fifo(session_key, event, adapter)
 
     async def _prepare_busy_steer_text(self, event: MessageEvent) -> str:
         """Steerable text for a busy follow-up, transcribing voice-message media first.
@@ -911,8 +913,8 @@ class GatewayBusySessionMixin:
         if not adapter:
             return
         if self._queue_during_drain_enabled(effective_mode):
-            self._queue_or_replace_pending_event(session_key, event)
-            message = t("gateway.busy.drain_queued", action=self._status_action_gerund())
+            queued = self._queue_or_replace_pending_event(session_key, event)
+            message = t("gateway.busy.drain_queued" if queued else "gateway.busy.drain_not_queued", action=self._status_action_gerund())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         else:
             message = t("gateway.busy.drain_rejected", action=self._status_action_gerund())
         await self._send_busy_reply(event, adapter, message)
@@ -1131,7 +1133,7 @@ class GatewayBusySessionMixin:
     def _compose_busy_ack_message(
         self, event: MessageEvent, now: float, _busy_state, running_agent: Any, *,
         is_steer_mode: bool, is_queue_mode: bool, is_redirect_mode: bool,
-        demoted_for_subagents: bool, demoted_for_compression: bool,
+        demoted_for_subagents: bool, demoted_for_compression: bool, queued: bool = True,
     ) -> str:
         from gateway.run import (
             _AGENT_PENDING_SENTINEL, _hermes_home, _load_gateway_config, _platform_config_key
@@ -1175,13 +1177,13 @@ class GatewayBusySessionMixin:
             head, tail = t("gateway.busy.redirected_head"), t("gateway.busy.redirected_tail")
         elif is_queue_mode and demoted_for_subagents:
             # Explain the demotion: the follow-up didn't kill the subagent; /stop is the escape hatch.
-            head, tail = t("gateway.busy.subagent_working_head"), self._BUSY_DEMOTED_TAIL
+            head, tail = t("gateway.busy.subagent_working_head"), (self._BUSY_DEMOTED_TAIL if queued else t("gateway.busy.demoted_not_queued_tail"))
         elif is_queue_mode and demoted_for_compression:
-            head, tail = t("gateway.busy.compressing_head"), self._BUSY_DEMOTED_TAIL
+            head, tail = t("gateway.busy.compressing_head"), (self._BUSY_DEMOTED_TAIL if queued else t("gateway.busy.demoted_not_queued_tail"))
         elif is_queue_mode:
-            head, tail = t("gateway.busy.queued_head"), t("gateway.busy.queued_tail")
+            head, tail = t("gateway.busy.queued_head" if queued else "gateway.busy.queue_not_queued_head"), t("gateway.busy.queued_tail" if queued else "gateway.busy.queue_not_queued_tail")
         else:
-            head, tail = t("gateway.busy.interrupting_head"), t("gateway.busy.interrupting_tail")
+            head, tail = t("gateway.busy.interrupting_head"), t("gateway.busy.interrupting_tail" if queued else "gateway.busy.interrupt_not_queued_tail")
         message = t("gateway.busy.ack", head=head, detail=status_detail, tail=tail)
 
         # One-time onboarding hint about the queue/interrupt knob (flag persisted to config.yaml).
@@ -1268,8 +1270,9 @@ class GatewayBusySessionMixin:
         _steer = await self._resolve_busy_steer_or_redirect(event, session_key, effective_mode, running_agent)
         # Queue as the next turn — skipped after a successful steer/redirect (the text is already in
         # the run and must NOT replay). FIFO gives each text its own turn (raw merge would join them).
+        queued = True
         if not _steer.steered and not _steer.redirected:
-            self._queue_or_replace_pending_event(session_key, event)
+            queued = self._queue_or_replace_pending_event(session_key, event)
         # Store the message so it's processed as the next turn after the current run finishes (or is
         # interrupted). Skip this for a successful steer — the text already landed inside the run and must
         # NOT also be replayed as a next-turn user message. Route through _queue_or_replace_pending_event
@@ -1279,10 +1282,10 @@ class GatewayBusySessionMixin:
         # messages sent while the agent was busy (interrupt mode, or a steer that fell back to queue)
         # arrived as one mashed-together turn (#43066 sub-bug 2). The FIFO path gives each text its own turn
         # in arrival order while still preserving photo-burst / album merge semantics for media.
-        await self._busy_interrupt_and_ack(event, session_key, adapter, _busy_state, running_agent, _steer)
+        await self._busy_interrupt_and_ack(event, session_key, adapter, _busy_state, running_agent, _steer, queued=queued)
         return True
 
-    async def _busy_interrupt_and_ack(self, event, session_key, adapter, _busy_state, running_agent, _steer) -> None:
+    async def _busy_interrupt_and_ack(self, event, session_key, adapter, _busy_state, running_agent, _steer, *, queued: bool = True) -> None:
         """Interrupt-mode abort (voice transcribed) and the busy ack, after the steer/redirect resolution.
         Shared by the in-process busy handler and the session authority's busy preempt."""
         from gateway.run import _AGENT_PENDING_SENTINEL
@@ -1316,7 +1319,7 @@ class GatewayBusySessionMixin:
             event, now, _busy_state, running_agent, is_steer_mode=is_steer_mode,
             is_queue_mode=is_queue_mode, is_redirect_mode=is_redirect_mode,
             demoted_for_subagents=_steer.demoted_for_subagents,
-            demoted_for_compression=_steer.demoted_for_compression,
+            demoted_for_compression=_steer.demoted_for_compression, queued=queued,
         )
         await self._send_busy_ack_reply(event, adapter, message)
 
@@ -1475,10 +1478,12 @@ class GatewayBusySessionMixin:
             return t("gateway.queue.usage")
         await _busy_accepted()
         adapter = self._delivery_adapter_for(source)
+        outcome = None
         if adapter:
             queued = self._queued_turn_event(event, queued_text, has_media)
-            if await self._queue_command_turn(quick_key, event, queued, adapter, t("gateway.queue.queued")):
-                return None  # its commit sends the ack
+            outcome = await self._queue_command_turn(quick_key, event, queued, adapter, t("gateway.queue.queued"))
+        if outcome is not False:
+            return None if outcome is True else t("gateway.queue.not_queued")
         depth = self._queue_depth(quick_key, adapter=adapter)
         return t("gateway.queue.queued") + (t("gateway.queue.queued_depth", depth=depth) if depth > 1 else "")
 
@@ -1525,7 +1530,7 @@ class GatewayBusySessionMixin:
         async def _queue_fallback(reply: str) -> Optional[str]:
             # Turn-boundary fallback: queue the steer text as its own follow-up turn.
             adapter = self._delivery_adapter_for(source)
-            if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
+            outcome = await self._queue_command_turn(quick_key, event, MessageEvent(
                 text=steer_text, message_type=MessageType.TEXT, source=event.source,
                 # A slash command dict carries the invocation's reply context (Slack); a platform
                 # object such as a Discord interaction is no chat message, so the turn gets none.
@@ -1533,9 +1538,10 @@ class GatewayBusySessionMixin:
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, attachment_note=event.attachment_note,
                 edit_revision=event.edit_revision,
-            ), adapter, reply):
+            ), adapter, reply) if adapter else None
+            if outcome is True:
                 return None  # its commit sends the reply
-            return reply
+            return reply if outcome is False else t("gateway.steer.not_queued")
 
         if running_agent is _AGENT_PENDING_SENTINEL:
             return await _queue_fallback(t("gateway.steer.queued_starting"))
@@ -1602,15 +1608,14 @@ class GatewayBusySessionMixin:
         return await self._hm_authority_admission(self._as_fifo_turn(event, stop_epoch), source, session_key, False)
 
     async def _queue_command_turn(self, session_key: str, command: MessageEvent, event: MessageEvent, adapter,
-                                  ack: Optional[str] = None, stop_epoch: Optional[int] = None) -> bool:
+                                  ack: Optional[str] = None, stop_epoch: Optional[int] = None) -> Optional[bool]:
         """A turn of its own after the current run. True: committed in the background like a busy
         text follow-up (``dispatch_shared_busy``), and ``ack`` is sent once the row commits, never
-        on the transport's earlier release or a refusal. False: the in-process slot (no authority),
-        and the caller answers with ``ack`` itself."""
+        on the transport's earlier release or a refusal. False: the in-process slot stored the event
+        (caller answers with ``ack``). None: nothing stored (no usable slot); don't claim queued."""
         event._mute_exempt = True  # a slash command's own turn: commands pierce /mute
         if not self._command_turn_admitted(event, session_key):
-            self._enqueue_fifo(session_key, event, adapter)
-            return False
+            return False if self._enqueue_fifo(session_key, event, adapter) else None
         from gateway.session_ingress import dispatch_shared_busy
         from gateway.session_ingress_context import carry_callback
         carry_callback(command, event)  # the native or relay callback authenticated the command's event

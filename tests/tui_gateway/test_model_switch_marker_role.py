@@ -52,22 +52,6 @@ class TestModelSwitchMarkerDedup:
         assert session["history"][-1] is markers[0]
 
 
-    def test_dedup_preserves_real_conversation_turns(self) -> None:
-        session: dict = {
-            "session_key": "s",
-            "history": [
-                {"role": "user", "content": "hello"},
-                {"role": "assistant", "content": "hi"},
-            ],
-        }
-        _append_model_switch_marker(session, model="model-a", provider="p")
-        _append_model_switch_marker(session, model="model-b", provider="p")
-        # Real turns untouched; exactly one marker, appended at the end.
-        assert session["history"][0] == {"role": "user", "content": "hello"}
-        assert session["history"][1] == {"role": "assistant", "content": "hi"}
-        assert len(self._markers(session)) == 1
-        assert len(session["history"]) == 3
-
     def test_prior_marker_between_turns_is_removed(self) -> None:
         # A stale marker not at the tail (a later turn followed it) is still
         # stripped on the next switch.

@@ -1,0 +1,17 @@
+name: mad-bounty
+repo: https://github.com/mad-bounty/mad-bounty
+sha: 9ba89264aa777881b3be3f0c563317558493197d
+subdir: hermes-plugin
+description: "Post, claim, submit and settle USDC bounties on Base through the MAD Bounty escrow contract, where poster and worker both lock a deposit. Portable Agent Plugins v1 package: the 14-tool MCP server (pinned @mad-bounty/mcp@1.0.0 over npx stdio, server gated trust: untrusted, write tools return unsigned transactions) plus the mad-bounty skill. Needs Node.js/npm on PATH. Disclosure — payments plugin: its tools move real USDC on Base mainnet by default through an immutable, non-upgradeable escrow contract (rejected rewards and deposits are burned, not refunded, and contract bugs are permanent); the MCP server is the npm package @mad-bounty/mcp run via npx, which is not covered by the pinned sha; write tools return unsigned transactions for your own wallet unless you give the server a private key yourself."
+maintainer: GGBossman
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://madbounty.org
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

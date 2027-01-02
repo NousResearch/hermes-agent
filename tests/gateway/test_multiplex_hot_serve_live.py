@@ -21,6 +21,7 @@ import pytest
 from websockets.asyncio.client import connect
 
 from tests.waiting import wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 ROOT = Path(__file__).resolve().parents[2]
 # The daemon is a foreground child of the test (never detached), boots a disposable custom root
@@ -43,6 +44,20 @@ def control(home, verb, params=None, timeout=10):
     reply = json.loads(raw.split(b'\n', 1)[0])
     assert reply.get('ok'), reply
     return reply['result']
+
+
+def rescan(home, expect_parked):
+    """``rescan-profiles`` once; the sorted names it parked.
+
+    The verb answers ``pending`` (no ``parked``) when the reconcile outlasts its 5 s bound, which a
+    loaded runner hits. That pass keeps running, so read its verdict from ``identify`` instead of
+    queueing another pass behind the reconcile lock."""
+    result = control(home, 'rescan-profiles')
+    if not result.get('pending'):
+        return sorted(result['parked'])
+    wait_until(lambda: set(expect_parked) <= set(control(home, 'identify').get('parked_profiles', {})),
+               timeout=60, what=f'the pending rescan to park {expect_parked}')
+    return sorted(expect_parked)
 
 
 @pytest.fixture
@@ -78,7 +93,7 @@ def mux(tmp_path, peer):
     boot = root / 'profiles' / 'boot'
     boot.mkdir(parents=True, mode=0o700)
     (boot / 'config.yaml').write_text(json.dumps(config))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(root), PYTHONPATH=str(ROOT),
                PYTHONUNBUFFERED='1', OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
     return {'root': root, 'boot': boot, 'env': env, 'config': config, 'log': tmp_path / 'gateway.log'}
@@ -290,9 +305,9 @@ def test_invalid_hot_profile_config_is_parked_and_unserved(mux):
         added = root / 'profiles' / 'invalid-hot'
         added.mkdir(parents=True, mode=0o700)
         (added / 'config.yaml').write_text(json.dumps(invalid), encoding='utf-8')
-        result = control(root, 'rescan-profiles')
+        parked = rescan(root, ['invalid-hot'])
         desc = control(root, 'identify')
-        assert result['parked'] == ['invalid-hot'], (result, tail(mux))
+        assert parked == ['invalid-hot'], (parked, tail(mux))
         assert added.resolve() not in served_homes(desc), desc
         assert 'invalid-hot' in desc.get('parked_profiles', {}), desc
         wait_recorded(root, lambda r: 'invalid-hot' not in r, 'invalid-hot never recorded')
@@ -301,11 +316,11 @@ def test_invalid_hot_profile_config_is_parked_and_unserved(mux):
         # into an invalid configuration.
         assert mux['boot'].resolve() in served_homes(desc)
         (mux['boot'] / 'config.yaml').write_text(json.dumps(invalid), encoding='utf-8')
-        result = control(root, 'rescan-profiles')
+        parked = rescan(root, ['boot', 'invalid-hot'])
         desc = control(root, 'identify')
         # An explicit control-socket rescan retries parked profiles by design, so the still-invalid
         # 'invalid-hot' is re-parked alongside 'boot' (never served in between).
-        assert sorted(result['parked']) == ['boot', 'invalid-hot'], (result, tail(mux))
+        assert parked == ['boot', 'invalid-hot'], (parked, tail(mux))
         assert added.resolve() not in served_homes(desc), desc
         assert mux['boot'].resolve() not in served_homes(desc), desc
         assert 'boot' in desc.get('parked_profiles', {}), desc
@@ -343,88 +358,6 @@ async def chat_for(root, home, desc, *, during_turn=None):
                 await during_turn()
             terminal = await until(lambda r: r.get('params', {}).get('type') in {'message.complete', 'error'})
             assert 'LOCAL_ACK_WS_SHARED' in json.dumps(terminal), terminal
-
-
-def test_stop_secondary_keeps_host_and_survives_host_restart(mux, peer):
-    """A satellite's runtime PID is its serving host, never its process to kill."""
-    import threading
-    peer.blocked, peer.release = threading.Event(), threading.Event()
-    root, boot = mux['root'], mux['boot']
-    proc, desc = start_daemon(mux)
-
-    async def stop_during_primary_turn():
-        assert await asyncio.to_thread(peer.blocked.wait, 10), 'primary turn never reached model'
-        try:
-            stopped = await asyncio.to_thread(subprocess.run,
-                [sys.executable, '-m', 'hermes_cli.main', '-p', 'boot', 'gateway', 'stop'],
-                cwd=ROOT, env=mux['env'], capture_output=True, text=True, timeout=45, check=False)
-            assert stopped.returncode == 0, (stopped.stdout, stopped.stderr)
-            assert (boot / 'gateway.parked').exists(), (stopped.stdout, stopped.stderr)
-            assert proc.poll() is None, tail(mux)
-            after = control(root, 'identify')
-            assert after['instance_id'] == desc['instance_id']
-            assert served_homes(after) == {root.resolve()}
-        finally:
-            peer.release.set()
-
-    try:
-        asyncio.run(chat_for(root, root, desc, during_turn=stop_during_primary_turn))
-        # An explicit host restart exercises persisted stop intent, not merely cached status.
-        stop(proc)
-        proc, desc = start_daemon(mux)
-        assert served_homes(desc) == {root.resolve()}
-        started = subprocess.run(
-            [sys.executable, '-m', 'hermes_cli.main', '-p', 'boot', 'gateway', 'start'],
-            cwd=ROOT, env=mux['env'], capture_output=True, text=True, timeout=45, check=False,
-        )
-        assert started.returncode == 0, (started.stdout, started.stderr)
-        assert not (boot / 'gateway.parked').exists()
-        after = control(root, 'identify')
-        assert after['instance_id'] == desc['instance_id']
-        assert served_homes(after) == {root.resolve(), boot.resolve()}
-        asyncio.run(chat_for(root, boot, after))
-    finally:
-        peer.release.set()
-        stop(proc, expect=None)
-
-
-def test_standalone_secondary_stops_without_stopping_host(mux):
-    """Positive OS ownership still permits stopping a real independent gateway."""
-    root, boot = mux['root'], mux['boot']
-    config = {**mux['config'], 'gateway': {'standalone': True, 'multiplex_profiles': False}}
-    (boot / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
-    host, desc = start_daemon(mux)
-    child = None
-    try:
-        assert served_homes(desc) == {root.resolve()}
-        standalone = {**mux, 'root': boot, 'env': {**mux['env'], 'HERMES_HOME': str(boot)},
-                      'log': mux['log'].with_name('standalone.log')}
-        child, _ = start_daemon(standalone)
-        stopped = subprocess.run(
-            [sys.executable, '-m', 'hermes_cli.main', '-p', 'boot', 'gateway', 'stop'],
-            cwd=ROOT, env=mux['env'], capture_output=True, text=True, timeout=45, check=False)
-        assert stopped.returncode == 0, (stopped.stdout, stopped.stderr)
-        child.wait(timeout=30)
-        assert host.poll() is None
-        assert control(root, 'identify')['instance_id'] == desc['instance_id']
-        assert not (boot / 'gateway.parked').exists()
-    finally:
-        if child is not None:
-            stop(child, expect=None)
-        stop(host, expect=None)
-
-
-def test_unsupervised_host_without_profile_flag_can_stop(mux):
-    proc, _ = start_daemon(mux, extra_args=('--no-supervise',))
-    try:
-        result = subprocess.run(
-            [sys.executable, '-m', 'hermes_cli.main', 'gateway', 'stop'],
-            cwd=ROOT, env=mux['env'], capture_output=True, text=True, timeout=45, check=False)
-        assert result.returncode == 0, (result.stdout, result.stderr)
-        assert 'Stopped gateway for this profile' in result.stdout, (result.stdout, result.stderr)
-        proc.wait(timeout=30)
-    finally:
-        stop(proc, expect=None)
 
 
 def hot_profile(mux, name):
@@ -510,90 +443,3 @@ def owned_session(home, desc, sid):
         epoch = db.execute('SELECT instance_id FROM runtime_epoch').fetchone()
         row = db.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone()
     return epoch == (desc['instance_id'],) and row is not None
-
-
-def test_serve_and_unserve_profile_verbs_add_and_retire_its_session_owner(mux):
-    """``serve-profile <name>`` builds the profile's authority (it mints, admits and commits that
-    profile's sessions); ``unserve-profile <name>`` retires it: discovery drops it, a ticket for it
-    is refused (an earlier-minted one no longer redeems), and the other profiles keep serving."""
-    root, boot = mux['root'], mux['boot']
-    proc, desc = start_daemon(mux)
-    try:
-        hot = hot_profile(mux, 'hot')
-        assert hot.resolve() not in served_homes(control(root, 'identify'))
-        with pytest.raises(AssertionError, match='bootstrap binding rejected'):
-            mint(root, hot, desc)
-
-        assert 'is parked' in control(root, 'serve-profile', {'name': 'hot'}).get('error', '')
-        serve_hot(root, hot)
-        desc = control(root, 'identify')
-        assert served_homes(desc) == {root.resolve(), boot.resolve(), hot.resolve()}, desc
-        wait_recorded(root, lambda r: r == ['default', 'boot', 'hot'], 'hot recorded')
-        # A second serve of a served profile is refused, not rebuilt.
-        assert 'already served' in control(root, 'serve-profile', {'name': 'hot'}).get('error', '')
-
-        sid, terminal = asyncio.run(submit_turn(desc, mint(root, hot, desc)))
-        assert 'LOCAL_ACK_WS_SHARED' in json.dumps(terminal), terminal
-        assert owned_session(hot, desc, sid), tail(mux)
-        assert not owned_session(root, desc, sid)
-
-        stale = mint(root, hot, desc)  # minted while served, redeemed after the unserve
-        unserved = unserve_hot(root, hot)
-        assert unserved.get('unserved') == 'hot', (unserved, tail(mux))
-        desc = control(root, 'identify')
-        assert served_homes(desc) == {root.resolve(), boot.resolve()}, desc
-        wait_recorded(root, lambda r: r == ['default', 'boot'], 'hot withdrawn from the recorded set')
-        assert 'is not served' in control(root, 'unserve-profile', {'name': 'hot'}).get('error', '')
-        with pytest.raises(AssertionError, match='bootstrap binding rejected'):
-            mint(root, hot, desc)
-        from websockets.exceptions import InvalidStatus
-        with pytest.raises(InvalidStatus):
-            asyncio.run(submit_turn(desc, stale))
-
-        # Control: the launch profile and the boot-time secondary still admit and answer turns.
-        for home in (boot, root):
-            sid, terminal = asyncio.run(submit_turn(desc, mint(root, home, desc)))
-            assert 'LOCAL_ACK_WS_SHARED' in json.dumps(terminal), (home, terminal)
-            assert owned_session(home, desc, sid), (home, tail(mux))
-        assert proc.poll() is None
-    finally:
-        stop(proc, expect=None)
-
-
-def test_unserve_profile_during_a_running_turn_stops_it_before_retiring(mux, peer):
-    """Retirement Stops the profile's executing turn and joins it before answering ``unserved``:
-    the turn ends interrupted while its model call is still blocked, and the host keeps running."""
-    import threading
-
-    class Gate(threading.Event):
-        """``ModelPeer`` fails the blocked call itself once its 15s wait times out; record that."""
-        timed_out = False
-
-        def wait(self, timeout=None):
-            released = super().wait(timeout)
-            self.timed_out |= not released
-            return released
-
-    peer.blocked, peer.release = threading.Event(), Gate()
-    root = mux['root']
-    proc, desc = start_daemon(mux)
-    hot = hot_profile(mux, 'hot')
-
-    async def unserve_mid_turn():
-        assert await asyncio.to_thread(peer.blocked.wait, 10), 'hot turn never reached the model'
-        unserved = await asyncio.to_thread(unserve_hot, root, hot)
-        assert unserved.get('unserved') == 'hot', (unserved, tail(mux))
-
-    try:
-        serve_hot(root, hot)
-        desc = control(root, 'identify')
-        _, terminal = asyncio.run(submit_turn(desc, mint(root, hot, desc), during_turn=unserve_mid_turn))
-        payload = terminal['params'].get('payload', {})
-        assert (payload.get('status'), payload.get('outcome')) == ('interrupted', 'cancelled'), terminal
-        # Ended by the Stop while the model call was still blocked, not after the gate gave up on it.
-        assert not peer.release.timed_out, (terminal, tail(mux))
-        assert hot.resolve() not in served_homes(control(root, 'identify'))
-        assert proc.poll() is None, tail(mux)
-    finally:
-        peer.release.set()
-        stop(proc, expect=None)

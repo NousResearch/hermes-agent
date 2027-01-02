@@ -8,7 +8,10 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from gateway.session_identity import replace_source
-from hermes_state_runtime import RuntimeStoreError, get_session_admission, list_session_admissions
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+from persistence.core.errors import AuthorityRefusal
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.test_automation_compression_media import _admit_human, _discord_owner
 from tests.gateway.test_automation_notification_category import _SOURCE, _authority, _native_owner
 
@@ -25,12 +28,12 @@ async def test_wake_admits_as_the_committed_turn_when_the_origin_drifted(tmp_pat
                'chat_id': '42', 'chat_type': 'dm', 'exit_code': 0, 'output': 'done', 'started_at': 1.0,
                'parent_session_id': sid}
         assert await runner._inject_watch_notification('[done]', evt) is True
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(sid), pending_only=False)
-        human, wake = rows[0]['payload']['native_text_v1'], rows[-1]['payload']['native_text_v1']
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(sid), pending_only=False)
+        human, wake = rows[0].payload['native_text_v1'], rows[-1].payload['native_text_v1']
         assert wake['source'] == {k: v for k, v in human['source'].items() if k != 'message_id'}
         assert wake['provenance'] == human['provenance']
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -42,10 +45,35 @@ async def test_wake_refuses_another_user_on_a_per_user_route(tmp_path, monkeypat
     try:
         other = adapter.build_source(**{**fields, 'user_id': '7'})
         event = MessageEvent(text='notice', source=other, internal=True, metadata=dict(metadata))
-        with pytest.raises(RuntimeStoreError, match='admission_conflict'):
+        with pytest.raises(AuthorityRefusal, match='admission_conflict'):
             await authority.admit_automation(adapter, event, 'notice')
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('shared, evt_fields, names_nobody', [
+    (True, {}, True),                                              # borrows the last speaker, who did not ask
+    (True, {'user_id': _SOURCE['user_id']}, False),                # runs as the person who asked
+    (True, {'user_id': _SOURCE['user_id'], 'borrowed_sender': '1'}, True),  # work a borrowed turn started
+    (False, {}, False),                                            # one person's chat: it is theirs
+])
+async def test_a_wake_hides_a_borrowed_speaker_from_hooks_but_still_runs_as_them(
+        tmp_path, monkeypatch, shared, evt_fields, names_nobody):
+    from gateway.session_envelope import restore_native
+    fields = {**_SOURCE, 'chat_type': 'group' if shared else 'dm', 'thread_id': '9' if shared else None}
+    runner, authority, _adapter, source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1', fields)
+    try:
+        route, sid = metadata['gateway_session_key'], metadata['gateway_session_id']
+        evt = {'type': 'completion', 'session_id': 'proc_x', 'session_key': route, 'started_at': 1.0,
+               'parent_session_id': sid, **evt_fields}
+        assert await runner._inject_watch_notification('[done]', evt) is True
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(sid), pending_only=False)
+        event = restore_native(rows[-1].payload, runner)
+        assert event._borrowed_sender is names_nobody
+        assert event.source.user_id == source.user_id  # authorization, memory and routing stay as they were
+    finally:
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -56,20 +84,20 @@ async def test_subagent_process_notice_enters_its_parent_route_but_not_after_res
     key = runner.session_store._generate_session_key(source)
     worker, nested = root + '-worker', root + '-nested'
     # Shaped like reserve_child_execution's rows (gateway/session_worker_child.py).
-    authority.db.create_session(worker, source='subagent', parent_session_id=root, model_config={'_delegate_from': root})
-    authority.db.create_session(nested, source='subagent', parent_session_id=worker,
-                                model_config={'_delegate_from': worker})
+    seed_session(authority.persistence, worker, 'subagent', parent_session_id=root, model_config={'_delegate_from': root})
+    seed_session(authority.persistence, nested, 'subagent', parent_session_id=worker,
+                 model_config={'_delegate_from': worker})
     if compressed:
-        authority.db.append_message(root, 'user', 'human')
-        authority.db.publish_compression_child(parent_session_id=root, child_session_id=root + '-tip', source='discord',
-                                               messages=[{'role': 'user', 'content': 'summary'}],
-                                               require_compression_lease=False)
+        seed_messages(authority.persistence, root, {'role': 'user', 'content': 'human'})
+        authority.persistence.lineage.publish_compression_child(root, CompressionChild(session_id=root + '-tip', source='discord'),
+                                                                [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
+                                                                require_compression_lease=False)
         assert runner.session_store.advance_compression_session(key, root, root + '-tip') is not None
     event = {'type': 'completion', 'session_id': 'proc-worker', 'started_at': 1,
              'session_key': key, 'parent_session_id': nested}
     assert await runner._inject_watch_notification('worker-finished', event) is True
-    rows = list_session_admissions(authority.db, session_id=root, pending_only=False)
-    assert len(rows) == 2 and 'worker-finished' in rows[-1]['payload']['text']
+    rows = authority.persistence.admissions.list(session_id=root, pending_only=False)
+    assert len(rows) == 2 and 'worker-finished' in rows[-1].payload['text']
     runner.session_store.reset_session(key)
     # A notice pinned to a session /new closed is never admitted to the fresh one: dropped, or requeued
     # while the completion pre-flight reads a reset compression tip as uncertain.
@@ -82,12 +110,12 @@ async def test_subagent_process_notice_enters_its_parent_route_but_not_after_res
 async def test_subagent_row_without_delegate_provenance_owns_no_route(tmp_path, monkeypatch):
     runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
     root = (await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='human'))).ref.session_id
-    authority.db.create_session(root + '-orphan', source='subagent', parent_session_id=root)
+    seed_session(authority.persistence, root + '-orphan', 'subagent', parent_session_id=root)
     event = {'type': 'completion', 'session_id': 'proc-orphan', 'started_at': 1,
              'session_key': runner.session_store._generate_session_key(source), 'parent_session_id': root + '-orphan'}
     # The completion pre-flight calls this pin gone, so admission must not take it either.
     assert await runner._inject_watch_notification('orphan', event) is None
-    assert len(list_session_admissions(authority.db, session_id=root, pending_only=False)) == 1
+    assert len(authority.persistence.admissions.list(session_id=root, pending_only=False)) == 1
 
 
 @pytest.mark.asyncio
@@ -96,14 +124,14 @@ async def test_subagent_notice_is_dropped_after_its_resumed_child_was_switched_a
     root = (await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='human'))).ref.session_id
     key = runner.session_store._generate_session_key(source)
     worker = root + '-worker'
-    authority.db.create_session(worker, source='subagent', parent_session_id=root, model_config={'_delegate_from': root})
+    seed_session(authority.persistence, worker, 'subagent', parent_session_id=root, model_config={'_delegate_from': root})
     # /resume the child, then /resume its parent: the child ends at a user boundary (session_switch).
     runner.session_store.switch_session(key, worker)
     runner.session_store.switch_session(key, root)
     event = {'type': 'completion', 'session_id': 'proc-worker', 'started_at': 1,
              'session_key': key, 'parent_session_id': worker}
     assert await runner._inject_watch_notification('worker-finished', event) is None
-    assert len(list_session_admissions(authority.db, session_id=root, pending_only=False)) == 1
+    assert len(authority.persistence.admissions.list(session_id=root, pending_only=False)) == 1
 
 
 async def _resumed_delegate_route(tmp_path, monkeypatch):
@@ -112,7 +140,7 @@ async def _resumed_delegate_route(tmp_path, monkeypatch):
     key = runner.session_store._generate_session_key(source)
     child = root + '-worker'
     # A delegate run (shaped like reserve_child_execution's row) resumed on the chat with /resume <id> --all.
-    authority.db.create_session(child, source='subagent', parent_session_id=root, model_config={'_delegate_from': root})
+    seed_session(authority.persistence, child, 'subagent', parent_session_id=root, model_config={'_delegate_from': root})
     assert runner.session_store.switch_session(key, child) is not None
     await _admit_human(runner, authority, MessageEvent(text='on child', source=source, message_id='h2'))
     return runner, authority, source, key, child
@@ -120,10 +148,10 @@ async def _resumed_delegate_route(tmp_path, monkeypatch):
 
 def _compress(runner, authority, key, child):
     tip = child + '-tip'
-    authority.db.append_message(child, 'user', 'on child')
-    authority.db.publish_compression_child(parent_session_id=child, child_session_id=tip, source='discord',
-                                           messages=[{'role': 'user', 'content': 'summary'}],
-                                           require_compression_lease=False)
+    seed_messages(authority.persistence, child, {'role': 'user', 'content': 'on child'})
+    authority.persistence.lineage.publish_compression_child(child, CompressionChild(session_id=tip, source='discord'),
+                                                            [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
+                                                            require_compression_lease=False)
     assert runner.session_store.advance_compression_session(key, child, tip) is not None
     return tip
 
@@ -136,11 +164,11 @@ async def test_wake_on_a_resumed_delegate_passes_preflight_after_compression(tmp
     tip = _compress(runner, authority, key, child)
     event = {'type': 'completion', 'session_id': 'proc', 'started_at': 1, 'session_key': key, 'parent_session_id': tip}
     assert await runner._inject_watch_notification('done', event) is True
-    wake = list_session_admissions(authority.db, session_id=child)[-1]
+    wake = authority.persistence.admissions.list(session_id=child)[-1]
     # The drain's pre-claim check (and startup recovery's): a refusal pauses the chat behind the wake.
-    await check_native_route(runner, wake['payload'], authority.physical_target(SessionRef(authority.profile_id, child)),
+    await check_native_route(runner, wake.payload, authority.physical_target(SessionRef(authority.profile_id, child)),
                              source, runner._adapter_for_source(source))
-    authority.db.close()
+    authority.runner.session_store.close_all_db_handles()
     await asyncio.sleep(0)
 
 
@@ -153,7 +181,7 @@ async def test_notice_pinned_before_compression_reaches_the_resumed_delegate_cha
     event = {'type': 'completion', 'session_id': 'proc-before', 'started_at': 1, 'session_key': key,
              'parent_session_id': child}
     assert await runner._inject_watch_notification('before', event) is True
-    authority.db.close()
+    authority.runner.session_store.close_all_db_handles()
     await asyncio.sleep(0)
 
 
@@ -161,12 +189,12 @@ async def test_notice_pinned_before_compression_reaches_the_resumed_delegate_cha
 async def test_process_notice_from_a_subagent_of_a_resumed_delegate_reaches_the_chat(tmp_path, monkeypatch):
     runner, authority, _, key, child = await _resumed_delegate_route(tmp_path, monkeypatch)
     nested = child + '-nested'  # delegate_task inside the resumed conversation
-    authority.db.create_session(nested, source='subagent', parent_session_id=child, model_config={'_delegate_from': child})
+    seed_session(authority.persistence, nested, 'subagent', parent_session_id=child, model_config={'_delegate_from': child})
     event = {'type': 'completion', 'session_id': 'proc-nested', 'started_at': 1, 'session_key': key,
              'parent_session_id': nested}
     assert await runner._inject_watch_notification('nested done', event) is True
-    assert 'nested done' in list_session_admissions(authority.db, session_id=child)[-1]['payload']['text']
-    authority.db.close()
+    assert 'nested done' in authority.persistence.admissions.list(session_id=child)[-1].payload['text']
+    authority.runner.session_store.close_all_db_handles()
     await asyncio.sleep(0)
 
 
@@ -203,12 +231,12 @@ async def test_relay_wake_row_reverifies_the_source_it_stores(tmp_path, monkeypa
         route = runner.session_store._generate_session_key(human.source)
         event = MessageEvent(text='notice', source=_relay_source(), internal=True, metadata={
             'gateway_session_key': route, 'gateway_session_id': runner.session_store.peek_session_id(route)})
-        row = get_session_admission(authority.db, admission_id=(
+        row = authority.persistence.admissions.get(admission_id=(
             await authority.admit_automation(adapter, event, 'notice')).admission_id)
         assert row is not None
-        assert restore_native(row['payload'], runner).source.message_id is None
+        assert restore_native(row.payload, runner).source.message_id is None
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -224,19 +252,19 @@ async def test_wake_after_a_reset_borrows_the_previous_conversations_envelope(tm
         event = {'type': 'completion', 'session_id': 'proc-fresh', 'started_at': 1, 'session_key': route,
                  'parent_session_id': fresh.session_id}
         assert await runner._inject_watch_notification('fresh done', event) is True
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(fresh.session_id),
-                                       pending_only=False)
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(fresh.session_id),
+                                                     pending_only=False)
         wake = rows[-1]
-        assert wake['payload']['native_text_v1']['automation']['owner'] == fresh.session_id
-        assert 'fresh done' in wake['payload']['text']
+        assert wake.payload['native_text_v1']['automation']['owner'] == fresh.session_id
+        assert 'fresh done' in wake.payload['text']
         # The borrowed envelope passes the drain's pre-claim route proof, not only admission.
         from gateway.session_contract import SessionRef
         from gateway.session_envelope import check_native_route
-        await check_native_route(runner, wake['payload'],
+        await check_native_route(runner, wake.payload,
                                  authority.physical_target(SessionRef(authority.profile_id, fresh.session_id)),
                                  _source, runner._adapter_for_source(_source))
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -256,33 +284,14 @@ async def test_wake_prefers_the_fresh_conversations_own_envelope(tmp_path, monke
         event = {'type': 'completion', 'session_id': 'proc-fresh', 'started_at': 1, 'session_key': route,
                  'parent_session_id': fresh.session_id}
         assert await runner._inject_watch_notification('fresh done', event) is True
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(fresh.session_id),
-                                       pending_only=False)
-        current = next(r['payload']['native_text_v1'] for r in reversed(rows[:-1])
-                       if 'native_text_v1' in r['payload'] and 'automation' not in r['payload']['native_text_v1'])
-        wake = rows[-1]['payload']['native_text_v1']
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(fresh.session_id),
+                                                     pending_only=False)
+        current = next(r.payload['native_text_v1'] for r in reversed(rows[:-1])
+                       if 'native_text_v1' in r.payload and 'automation' not in r.payload['native_text_v1'])
+        wake = rows[-1].payload['native_text_v1']
         assert wake['source'] == {k: v for k, v in current['source'].items() if k != 'message_id'}
     finally:
-        authority.db.close()
-
-
-@pytest.mark.asyncio
-async def test_wake_walks_more_than_one_reset(tmp_path, monkeypatch):
-    """Two resets in a row: the walk reaches the conversation that still holds the envelope."""
-    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
-    try:
-        route = metadata['gateway_session_key']
-        runner.session_store.reset_session(route)
-        fresh = runner.session_store.reset_session(route)
-        assert fresh is not None
-        event = {'type': 'completion', 'session_id': 'proc-twice', 'started_at': 1, 'session_key': route,
-                 'parent_session_id': fresh.session_id}
-        assert await runner._inject_watch_notification('twice done', event) is True
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(fresh.session_id),
-                                       pending_only=False)
-        assert 'twice done' in rows[-1]['payload']['text']
-    finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -298,10 +307,10 @@ async def test_wake_without_any_envelope_still_refuses(tmp_path, monkeypatch):
         event = MessageEvent(text='notice', source=empty_source,
                              internal=True, metadata={'gateway_session_key': empty.session_key,
                                                       'gateway_session_id': fresh.session_id})
-        with pytest.raises(RuntimeStoreError, match='not_found'):
+        with pytest.raises(AuthorityRefusal, match='not_found'):
             await authority.admit_automation(adapter, event, 'notice')
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -317,11 +326,11 @@ async def test_wake_after_nine_resets_still_reaches_the_old_envelope(tmp_path, m
         event = {'type': 'completion', 'session_id': 'proc-nine', 'started_at': 1, 'session_key': route,
                  'parent_session_id': fresh.session_id}
         assert await runner._inject_watch_notification('nine done', event) is True
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(fresh.session_id),
-                                       pending_only=False)
-        assert 'nine done' in rows[-1]['payload']['text']
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(fresh.session_id),
+                                                     pending_only=False)
+        assert 'nine done' in rows[-1].payload['text']
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -338,13 +347,13 @@ async def test_wake_does_not_borrow_across_users_on_a_shared_route(tmp_path, mon
                              internal=True, metadata={'gateway_session_key': route,
                                                       'gateway_session_id': fresh.session_id,
                                                       'requester_user_id': '7'})
-        with pytest.raises(RuntimeStoreError, match='not_found'):
+        with pytest.raises(AuthorityRefusal, match='not_found'):
             await authority.admit_automation(adapter, event, 'notice')
         # Without a producer identity the predecessor's last speaker is never borrowed either.
         legacy = MessageEvent(text='notice', source=adapter.build_source(**{**fields, 'user_id': '42'}),
                               internal=True, metadata={'gateway_session_key': route,
                                                        'gateway_session_id': fresh.session_id})
-        with pytest.raises(RuntimeStoreError, match='not_found'):
+        with pytest.raises(AuthorityRefusal, match='not_found'):
             await authority.admit_automation(adapter, legacy, 'notice')
         # The same route's own user still resolves.
         own = MessageEvent(text='notice', source=adapter.build_source(**{**fields, 'user_id': '42'}),
@@ -357,10 +366,10 @@ async def test_wake_does_not_borrow_across_users_on_a_shared_route(tmp_path, mon
                              internal=True, metadata={'gateway_session_key': route,
                                                       'gateway_session_id': fresh.session_id,
                                                       'requester_user_id': '7'})
-        with pytest.raises(RuntimeStoreError, match='not_found'):
+        with pytest.raises(AuthorityRefusal, match='not_found'):
             await authority.admit_automation(adapter, again, 'notice')
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -372,22 +381,22 @@ async def test_wake_crosses_an_intermediate_compression_tip(tmp_path, monkeypatc
         first = runner.session_store.reset_session(route)
         assert first is not None
         tip = first.session_id + '-tip'
-        authority.db.append_message(first.session_id, 'user', 'fresh')
-        authority.db.publish_compression_child(parent_session_id=first.session_id, child_session_id=tip,
-                                               source='discord', messages=[{'role': 'user', 'content': 'summary'}],
-                                               require_compression_lease=False)
+        seed_messages(authority.persistence, first.session_id, {'role': 'user', 'content': 'fresh'})
+        authority.persistence.lineage.publish_compression_child(
+            first.session_id, CompressionChild(session_id=tip, source='discord'),
+            [NewMessage.from_live({'role': 'user', 'content': 'summary'})], require_compression_lease=False)
         assert runner.session_store.advance_compression_session(route, first.session_id, tip) is not None
         second = runner.session_store.reset_session(route)
         assert second is not None
-        assert (authority.db.get_session(second.session_id) or {}).get('parent_session_id') == tip
+        assert authority.persistence.sessions.get(second.session_id).parent_session_id == tip
         event = {'type': 'completion', 'session_id': 'proc-compressed', 'started_at': 1,
                  'session_key': route, 'parent_session_id': second.session_id}
         assert await runner._inject_watch_notification('compressed done', event) is True
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(second.session_id),
-                                       pending_only=False)
-        assert 'compressed done' in rows[-1]['payload']['text']
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(second.session_id),
+                                                     pending_only=False)
+        assert 'compressed done' in rows[-1].payload['text']
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -400,12 +409,12 @@ async def test_wake_does_not_borrow_a_legacy_unmarked_branch_parent(tmp_path, mo
     try:
         root = metadata['gateway_session_id']
         # The historic branch sequence closed the parent before creating the child.
-        authority.db.end_session(root, 'branched')
-        authority.db.create_session('legacy-branch-child', source='telegram', parent_session_id=root)
+        authority.persistence.sessions.end(root, 'branched')
+        seed_session(authority.persistence, 'legacy-branch-child', 'telegram', parent_session_id=root)
         assert wake_route_envelope(
             authority, SessionRef(authority.profile_id, 'legacy-branch-child')) is None
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -416,16 +425,16 @@ async def test_wake_does_not_follow_a_delegate_or_branch_parent(tmp_path, monkey
     _runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
     try:
         root = metadata['gateway_session_id']
-        authority.db.create_session('branch-test', source='telegram', parent_session_id=root,
-                                    model_config={'_branched_from': root})
-        authority.db.create_session('delegate-test', source='subagent', parent_session_id=root,
-                                    model_config={'_delegate_from': root})
-        authority.db.end_session(root, 'session_switch')  # /branch --here closes the parent
+        seed_session(authority.persistence, 'branch-test', 'telegram', parent_session_id=root,
+                     model_config={'_branched_from': root})
+        seed_session(authority.persistence, 'delegate-test', 'subagent', parent_session_id=root,
+                     model_config={'_delegate_from': root})
+        authority.persistence.sessions.end(root, 'session_switch')  # /branch --here closes the parent
         assert wake_route_envelope(authority, SessionRef(authority.profile_id, 'branch-test')) is None
         assert wake_route_envelope(authority, SessionRef(authority.profile_id, 'delegate-test')) is None
         assert wake_route_envelope(authority, SessionRef(authority.profile_id, root)) is not None
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -440,8 +449,8 @@ async def test_consecutive_route_wakes_on_a_shared_route_keep_landing(tmp_path, 
     try:
         for tick in ('tick-1', 'tick-2', 'tick-3'):
             assert await admit_route_wake(runner, adapter, source, tick, 'loop-tick') is True, tick
-        rows = list_session_admissions(authority.db, session_id=authority.logical_owner(metadata['gateway_session_id']),
-                                       pending_only=False)
-        assert [r['payload']['text'] for r in rows[-3:]] == ['tick-1', 'tick-2', 'tick-3']
+        rows = authority.persistence.admissions.list(
+            session_id=authority.logical_owner(metadata['gateway_session_id']), pending_only=False)
+        assert [r.payload['text'] for r in rows[-3:]] == ['tick-1', 'tick-2', 'tick-3']
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()

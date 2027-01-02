@@ -15,7 +15,7 @@ _QUESTION_KEYS = ("qid", "question", "choices", "multi_select")
 
 def ask_clarify_batch(turn, questions) -> dict:
     from gateway.session_server_requests import ask_viewer_result
-    from tools.clarify_gateway import get_clarify_timeout
+    from approval.clarify_gateway import get_clarify_timeout
     authority, session_id, _generation = turn._approval_owner
     live = authority.sessions.get(session_id)
     agent = (getattr(turn._ctx, "agent_holder", None) or [None])[0]
@@ -26,11 +26,12 @@ def ask_clarify_batch(turn, questions) -> dict:
     wire = [{key: entry.get(key) for key in _QUESTION_KEYS if entry.get(key) is not None} for entry in questions]
     timeout = get_clarify_timeout()
     # ``qids``: the viewer's batch panel locks each answer with ``clarify.lock`` (#140400).
-    result = ask_viewer_result(live.event_stream, session_id, "clarify", {"questions": wire},
-                               cancelled=interrupted, timeout=timeout if timeout > 0 else None,
-                               qids=[entry["qid"] for entry in questions])
+    result, ended = ask_viewer_result(live.event_stream, session_id, "clarify", {"questions": wire},
+                                      cancelled=interrupted, timeout=timeout if timeout > 0 else None,
+                                      qids=[entry["qid"] for entry in questions])
     if result is None:
-        return {"answers": {}, "outcome": "cancelled" if interrupted() else "timed_out"}
+        # Withdrawn (``cancelled``) or never delivered: the authority says which, not the interrupt flag.
+        return {"answers": {}, "outcome": "cancelled" if ended == "cancelled" else "timed_out"}
     answers = result.get("answers")
     if not isinstance(answers, dict):
         return {"answers": {}, "outcome": "cancelled"}

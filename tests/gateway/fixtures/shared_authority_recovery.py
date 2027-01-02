@@ -6,17 +6,17 @@ import os
 from pathlib import Path
 
 from gateway.platforms.event import MessageEvent
-from hermes_state_runtime import list_session_admissions
+from gateway.session_authority import admission_row
 from tests.waiting import async_wait_until, wait_until
 
 
 def rows(authority, sid):
-    return list_session_admissions(authority.db, session_id=sid, pending_only=False)
+    return [admission_row(record) for record in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
 
 
 async def verify_envelope_guards(runner, source):
     from gateway.session_contract import SessionActor, Submission
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     authority = runner.session_authority
     ref = authority.register(source)
     before = rows(authority, ref.session_id)
@@ -24,7 +24,7 @@ async def verify_envelope_guards(runner, source):
     try:
         await authority.submit(actor, Submission('forged-source', ref, {
             'text': 'FORGED', 'native_text_v1': {'source': {'internal': True}}}, 'queue'))
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         assert exc.reason == 'invalid_params'
     else:
         raise AssertionError('client supplied its own trusted source')
@@ -37,7 +37,7 @@ async def verify_envelope_guards(runner, source):
     for event in unsupported:
         try:
             await authority.admit_native(event)
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             assert exc.reason == 'invalid_params'
         else:
             raise AssertionError('unsupported envelope ACKed without recoverable trust')
@@ -89,6 +89,8 @@ async def recover_probe(runner, adapter, source, peer):
     safe_source = replace(source, chat_id='recover-chat', thread_id='recover-thread')
     binding = (safe_sid, safe_source, adapter)
     initial = rows(authority, safe_sid)
+    follower_pending = any(r['request_id'] == 'unknown-follower' and r['status'] == 'queued'
+                           for r in rows(authority, blocked_sid))
     # Current authorization, not yesterday's accepted boolean, must gate claim.
     os.environ['TELEGRAM_ALLOWED_USERS'] = 'different-user'
     denied = await authority.recover_native_sessions([binding])
@@ -110,24 +112,38 @@ async def recover_probe(runner, adapter, source, peer):
     assert rows(authority, safe_sid) == initial
     assert not peer.requests
     recovered = await authority.recover_native_sessions([binding, (blocked_sid, source, adapter)])
-    assert recovered[blocked_sid] == 'unknown_execution', recovered
-    task = authority.sessions[safe_sid].task
-    if task is not None:
-        await asyncio.wait_for(task, 35)
+    # The chat's lost turn settles at recovery and is never replayed; its follower runs (#164405).
+    assert recovered[blocked_sid] == 'ready', recovered
+    for sid in (safe_sid, blocked_sid):
+        task = authority.sessions[sid].task
+        if task is not None:
+            await asyncio.wait_for(task, 35)
     safe = rows(authority, safe_sid)
     blocked = rows(authority, blocked_sid)
     assert safe[0]['status'] == 'terminal' and safe[0]['outcome'] == 'completed', safe
     assert safe[0]['payload'] == before['safe'][0]['payload']
-    assert next(r for r in blocked if r['request_id'] == 'crash-started')['status'] == 'unknown'
-    assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'queued'
+    lost = next(r for r in blocked if r['request_id'] == 'crash-started')
+    assert (lost['status'], lost['outcome']) == ('terminal', 'interrupted'), lost
+    assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'terminal'
     assert authority.sessions[safe_sid].source.platform == source.platform
-    assert authority.agent(SessionRef('default', blocked_sid)) is None
     already_completed = initial[0]['status'] == 'terminal'
-    assert len(peer.requests) == (0 if already_completed else 1), peer.requests
+    assert len(peer.requests) == (0 if already_completed else 1) + follower_pending, peer.requests
+    # The lost turn is never the request's new input: only the safe row and the follower reach the model.
+    assert not any('BLOCK_FIFO_CRASH' in json.dumps(r['messages'][-1]) for r in peer.requests), peer.requests
+    # Exact routing: each delivery goes to its own chat, never the other one.
+    chats = {'recover-chat': safe_source.chat_id, 'blocked': source.chat_id}
+    assert chats['recover-chat'] != chats['blocked']
+    assert all(d['chat_id'] in chats.values() for d in adapter.deliveries), adapter.deliveries
+    assert not any('interrupted before Hermes finished it' in d['content'] for d in adapter.deliveries
+                   if d['chat_id'] == chats['recover-chat']), adapter.deliveries
+    assert not any('LOCAL_ACK' in d['content'] and 'RECOVER' in d['content'] for d in adapter.deliveries
+                   if d['chat_id'] == chats['blocked']), adapter.deliveries
     if not already_completed:
-        assert 'RECOVER_EXACTLY_ONCE' in json.dumps(peer.requests[0])
-        assert adapter.deliveries and all(d['chat_id'] == 'recover-chat' for d in adapter.deliveries)
-        assert any('LOCAL_ACK' in d['content'] for d in adapter.deliveries)
+        assert any('RECOVER_EXACTLY_ONCE' in json.dumps(r) for r in peer.requests)
+        assert any(d['chat_id'] == chats['recover-chat'] and 'LOCAL_ACK' in d['content'] for d in adapter.deliveries)
+    if follower_pending:
+        assert [d for d in adapter.deliveries if d['chat_id'] == chats['blocked']
+                and 'interrupted before Hermes finished it' in d['content']], adapter.deliveries
     evidence = {'safe': safe, 'blocked': blocked, 'model_calls': len(peer.requests),
                 'deliveries': adapter.deliveries, 'recovery': recovered}
     Path(os.environ['HERMES_HOME'], 'recovery-receipt.json').write_text(json.dumps(evidence, indent=2))

@@ -9,8 +9,11 @@ home channel) is that profile's, the one the watcher delivers through. SQLite ru
 import asyncio
 from functools import partial
 
+from gateway.run_first_login import handoff_requested, handoff_waits
 from gateway.session_busy_controls import authorize
-from hermes_state_runtime import RuntimeStoreError
+from gateway.session_persistence import authority_persistence
+from persistence.authority.coordination import HandoffStatus
+from persistence.core.errors import AuthorityRefusal as RuntimeStoreError, HandoffUnsettled
 
 
 def handlers(connection):
@@ -57,33 +60,25 @@ _UNSETTLED = {'session_busy': 'wait for the current turn to finish, then retry t
                                    'in it (or resume it) first, then retry the handoff'}
 
 
-def require_settled(db, session_id, conn):
-    """Refuse a handoff while durable work still owns *session_id*: any queued, started or unknown
-    admission, a live worker, or a live turn lease on its runtime lineage. A recovered ``unknown``
-    turn has no resident drain task, yet moving its route would hand the lane a turn whose outcome
-    nobody resolved. Runs on the caller's write transaction: inside ``request_handoff``'s, and again
-    when the watcher repoints (``check_settled``), so a turn admitted after the request still wins."""
-    from hermes_state_mutation_guards import MUTATION_GUARD_REFUSALS, require_idle
-    from hermes_state_runtime_workers import runtime_lineage
-    try:
-        require_idle(db, conn, sorted(runtime_lineage(conn, session_id)))
-    except MUTATION_GUARD_REFUSALS:
-        raise HandoffRefusal('session_busy', _UNSETTLED['session_busy']) from None
-    except RuntimeStoreError as exc:
-        if exc.reason not in _UNSETTLED:
-            raise
-        raise HandoffRefusal(exc.reason, _UNSETTLED[exc.reason]) from None
+def _unsettled(exc):
+    """The human refusal for :class:`HandoffUnsettled`: durable work still owns the session (any
+    queued, started or unknown admission, a live worker, or a live turn lease on its runtime lineage).
+    A recovered ``unknown`` turn has no resident drain task, yet moving its route would hand the lane
+    a turn whose outcome nobody resolved. The store checks it in its own write transaction: inside
+    ``request_handoff``'s, and again when the watcher repoints (``check_settled``), so a turn admitted
+    after the request still wins."""
+    return HandoffRefusal(exc.reason, _UNSETTLED[exc.reason])
 
 
-async def check_settled(db, session_id):
-    """The watcher's re-check of ``require_settled`` right before it repoints the route; a refusal
+async def check_settled(store, session_id):
+    """The watcher's re-check of the settled condition right before it repoints the route; a refusal
     fails the handoff with the human reason (the CLI and Desktop show ``handoff_error``)."""
-    if db is None or not callable(getattr(db, '_execute_write', None)):
+    if store is None:
         return
     try:
-        await asyncio.to_thread(db._execute_write, partial(require_settled, db, session_id))
-    except HandoffRefusal as exc:
-        raise RuntimeError(exc.detail) from None
+        await store.aio.coordination.check_handoff_settled(session_id=session_id)
+    except HandoffUnsettled as exc:
+        raise RuntimeError(_unsettled(exc).detail) from None
 
 
 async def request(connection, ref, params):
@@ -92,26 +87,40 @@ async def request(connection, ref, params):
     if not isinstance(platform_name, str) or not platform_name.strip():
         raise HandoffRefusal('invalid_params', 'platform required', field='platform')
     platform_name = platform_name.strip().lower()
+    from gateway.early_attach import is_open
+    if is_open(connection.authority.runner):
+        from agent.i18n import t
+        # Its consumer starts after the logins; clients give up on a pending handoff after a minute.
+        raise HandoffRefusal('command_unavailable', t('gateway.busy.still_starting_retry'))
     live = connection.authority.sessions[ref.session_id]
     if live.task is not None and not live.task.done():
         # The watcher's repoint and synthetic turn would race the running one.
         raise HandoffRefusal('session_busy', _UNSETTLED['session_busy'])
-    db = connection.authority.db
+    coordination = authority_persistence(connection.authority).coordination
 
     def write():
         home = _destination(platform_name)
-        if not db.request_handoff(ref.session_id, platform_name, _guard=partial(require_settled, db, ref.session_id)):
+        try:
+            queued = coordination.request_handoff(session_id=ref.session_id, platform=platform_name, require_settled=True)
+        except HandoffUnsettled as exc:
+            raise _unsettled(exc) from None
+        if not queued:
             raise HandoffRefusal('session_busy', 'a handoff of this session is already in flight; wait for it to settle',
                            field='handoff')
         return home
+    handoff_requested(connection.authority.runner, ref.session_id)
     home = await asyncio.to_thread(write)
     return {'queued': True, 'session_key': ref.session_id, 'platform': platform_name, 'home_name': home.name}
 
 
 async def state(connection, ref, params):
-    _session(connection, ref, params, {'session_id', 'profile'}, 'session:read')
-    record = await asyncio.to_thread(connection.authority.db.get_handoff_state, ref.session_id) or {}
-    return {field: record.get(field) or '' for field in ('state', 'platform', 'error')}
+    """``waiting``: the platform's bot has yet to log in. A client that shows it polls with ``wait`` from then on."""
+    _session(connection, ref, params, {'session_id', 'profile', 'wait'}, 'session:read')
+    coordination = authority_persistence(connection.authority).coordination
+    record = await asyncio.to_thread(coordination.get_handoff, session_id=ref.session_id)
+    reply = {field: str(getattr(record, field, None) or '') for field in ('state', 'platform', 'error')}
+    waits = handoff_waits(connection.authority.runner, ref.session_id, params.get('wait') is True)
+    return {**reply, 'waiting': True} if waits and reply['state'] == 'pending' else reply
 
 
 async def fail(connection, ref, params):
@@ -120,10 +129,11 @@ async def fail(connection, ref, params):
     _session(connection, ref, params, {'session_id', 'profile', 'error'}, 'session:control')
     reason = params.get('error')
     reason = (reason.strip() if isinstance(reason, str) else '')[:500] or 'handoff failed'
-    db = connection.authority.db
+    coordination = authority_persistence(connection.authority).coordination
 
     def write():
-        failed = db.fail_handoff(ref.session_id, reason, only_states=('pending',))
-        return failed, (db.get_handoff_state(ref.session_id) or {}).get('state') or ''
+        failed = coordination.fail_handoff(session_id=ref.session_id, error=reason, only_states=(HandoffStatus.PENDING,))
+        record = coordination.get_handoff(session_id=ref.session_id)
+        return failed, str(record.state) if record is not None else ''
     failed, current = await asyncio.to_thread(write)
     return {'failed': bool(failed), 'state': 'failed' if failed else current}

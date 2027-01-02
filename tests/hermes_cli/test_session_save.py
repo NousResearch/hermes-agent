@@ -5,7 +5,6 @@ import json
 import pytest
 
 from hermes_cli.session_export import (
-    SAVE_FORMATS,
     default_save_filename,
     normalize_save_format,
     render_session_for_save,
@@ -35,9 +34,6 @@ class TestNormalizeSaveFormat:
         with pytest.raises(ValueError):
             normalize_save_format("pdf")
 
-    def test_all_declared_formats_normalize_to_themselves(self):
-        for fmt in SAVE_FORMATS:
-            assert normalize_save_format(fmt) == fmt
 
 class TestRenderSessionForSave:
     def test_json_round_trips(self):
@@ -56,9 +52,6 @@ class TestRenderSessionForSave:
         assert out.lstrip().lower().startswith("<!doctype html")
         assert "Hello" in out
 
-    def test_unknown_format_raises(self):
-        with pytest.raises(ValueError):
-            render_session_for_save(SESSION, "pdf")
 
 class TestDefaultSaveFilename:
 

@@ -4,7 +4,8 @@ import logging
 from typing import Any
 
 from gateway.session_envelope import restore_native_source
-from hermes_state_runtime import RuntimeStoreError, latest_session_admission
+from gateway.session_persistence import authority_persistence
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -14,9 +15,9 @@ _RECOVERY_RETRY_DELAYS = (5, 30, 120, 300)
 
 def _latest_native(authority: Any, owner: str) -> Any:
     """The session's newest native admission payload, or None (one newest-first read, not its history)."""
-    row = latest_session_admission(authority.db, session_id=owner,
-                                   accept=lambda payload: 'native_text_v1' in payload)
-    return row['payload'] if row is not None else None
+    row = authority_persistence(authority).admissions.latest_admission(session_id=owner,
+                                                                       payload_marker='native_text_v1')
+    return row.payload if row is not None else None
 
 
 def recovered_native_source(runner: Any, authority: Any, entry: Any, owner: str) -> Any:
@@ -29,7 +30,7 @@ def recovered_native_source(runner: Any, authority: Any, entry: Any, owner: str)
     if payload is not None:
         try:
             return restore_native_source(payload, runner)
-        except RuntimeStoreError:
+        except AuthorityRefusal:
             pass  # the authority reports the precise refusal without consuming the queue
     return runner._restored_source(entry)
 
@@ -47,38 +48,43 @@ def verified_restored_relay_source(runner: Any, entry: Any) -> Any:
             continue
         try:
             return restore_native_source(payload, runner)
-        except RuntimeStoreError:
+        except AuthorityRefusal:
             continue  # no current verified connector: keep the ordinary fail-closed selector
     return None
 
 
-async def recover_after_late_connection(runner: Any) -> None:
-    """A late Relay connection retries every served profile's durable FIFO. A failure here is a
-    recovery failure, not a connection failure: it is logged and retried in the background, never
-    raised into the reconnect watcher, which would dispose the adapter it has just published."""
+async def recover_after_late_connection(runner: Any, current: Any = None) -> None:
+    """A late connection retries every served profile's durable FIFO; a bot's first login after the start,
+    only the chats of that bot: another one may still refuse the answers. *current* returns its adapter of
+    the moment, or None while it cannot send: a retry may meet a newer one. A failure here is a recovery
+    failure, not a connection failure: it is logged and retried in the background, never raised into the
+    reconnect watcher, which would dispose the adapter it has just published."""
     from gateway.session_authorities import serving_authorities
 
     for authority in serving_authorities(runner):
-        if not await _try_recover(runner, authority):
-            runner._retain_background_task(asyncio.create_task(_retry_recovery(runner, authority)))
+        if not await _try_recover(runner, authority, current):
+            runner._retain_background_task(asyncio.create_task(_retry_recovery(runner, authority, current)))
 
 
-async def _try_recover(runner: Any, authority: Any) -> bool:
+async def _try_recover(runner: Any, authority: Any, current: Any = None) -> bool:
     from gateway.run_runtime import recover_profile_native_sessions
 
+    only = current() if current is not None else None
+    if current is not None and only is None:
+        return False
     try:
-        await recover_profile_native_sessions(runner, authority)
-        return True
+        await recover_profile_native_sessions(runner, authority, only=only)
+        return current is None or current() is only  # replaced meanwhile: this pass may have found nothing
     except Exception:
-        logger.warning("Native recovery after a late Relay connection failed (%s)",
+        logger.warning("Native recovery after a late connection failed (%s)",
                        getattr(authority, 'profile_id', '?'), exc_info=True)
         return False
 
 
-async def _retry_recovery(runner: Any, authority: Any) -> None:
+async def _retry_recovery(runner: Any, authority: Any, current: Any = None) -> None:
     for delay in _RECOVERY_RETRY_DELAYS:
         await asyncio.sleep(delay)
-        if not getattr(runner, '_running', True) or await _try_recover(runner, authority):
+        if not getattr(runner, '_running', True) or await _try_recover(runner, authority, current):
             return
-    logger.error("Native recovery for %s gave up; queued input runs at the next restart or reconnect",
+    logger.error("Native recovery for %s gave up; queued input waits for a new message or the next restart",
                  getattr(authority, 'profile_id', '?'))

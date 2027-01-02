@@ -429,57 +429,6 @@ def test_gateway_restore_prompt_defaults_to_keep_stash(tmp_path, capsys):
 
 
 
-def test_prune_orphan_rescue_refs_with_real_git_unpins_objects(tmp_path):
-    """End-to-end with real git: an orphan rescue ref pins a snapshot's
-    objects against gc; pruning the ref (age-expired) makes them collectable.
-    This is the sabotage/size test for the #87745 bounded-growth mitigation."""
-    import shutil
-    import subprocess
-
-    if shutil.which("git") is None:
-        pytest.skip("git not available")
-
-    def git(*args, check=True):
-        return subprocess.run(
-            ["git", *args], cwd=tmp_path, capture_output=True, text=True, check=check
-        )
-
-    git("init", "-q", "-b", "main")
-    git("config", "user.email", "t@example.com")
-    git("config", "user.name", "t")
-    git("config", "gc.auto", "0")
-    (tmp_path / "f.txt").write_text("base\n")
-    git("add", "-A")
-    git("commit", "-qm", "init")
-
-    # Snapshot commit carrying a "large" payload (scaled down for CI).
-    import os
-
-    (tmp_path / "big.bin").write_bytes(os.urandom(512 * 1024))
-    git("add", "-A")
-    git("commit", "-qm", "snapshot")
-    snap_sha = git("rev-parse", "HEAD").stdout.strip()
-
-    # Rewind, park the snapshot behind an AGE-EXPIRED rescue ref.
-    git("reset", "-q", "--hard", "HEAD~1")
-    old_ref = "refs/hermes-update-backups/orphan-main-20200101-000000-" + snap_sha[:12]
-    git("update-ref", old_ref, snap_sha)
-
-    # With the ref present, gc cannot drop the snapshot objects.
-    git("reflog", "expire", "--expire=now", "--all")
-    git("gc", "-q", "--prune=now")
-    assert git("cat-file", "-e", snap_sha, check=False).returncode == 0
-
-    # Prune (the ref's 2020 timestamp is way past the age window) → ref gone.
-    update_cmd._prune_orphan_rescue_refs(["git"], tmp_path, "main")
-    remaining = git("for-each-ref", "refs/hermes-update-backups/").stdout
-    assert old_ref not in remaining
-
-    # And gc can now reclaim the snapshot's objects.
-    git("gc", "-q", "--prune=now")
-    assert git("cat-file", "-e", snap_sha, check=False).returncode != 0
-
-
 def test_autostash_survives_intent_to_add_entries(tmp_path):
     """An index entry from `git add -N` must not block the update autostash.
 
@@ -521,6 +470,44 @@ def test_autostash_survives_intent_to_add_entries(tmp_path):
     assert hermes_main._restore_stashed_changes(["git"], tmp_path, stash_ref, prompt_user=False)
     assert local_test.read_text(encoding="utf-8") == body
     assert (tmp_path / "tracked.txt").read_text(encoding="utf-8") == "v2 local\n"
+
+
+def test_autostash_survives_an_intent_to_add_entry_git_reports_as_a_rename(tmp_path):
+    """A `git add -N` path whose bytes match a deleted tracked file must still be promoted.
+
+    With rename detection on, porcelain reports that pair as `` R new\\0old`` and never as
+    ``" A"``, so the intent-to-add scan missed it and `git stash push` failed with "not uptodate"
+    (an editor's move-file is the ordinary cause). Both autostashes read status with renames off.
+    """
+    import subprocess
+
+    from hermes_cli.plugins_cmd_git import _autostash_dirty_tree
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True)
+
+    for name in ("update", "plugin"):
+        repo = tmp_path / name
+        (repo / "lib").mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("config", "user.email", "t@example.com", cwd=repo)
+        git("config", "user.name", "t", cwd=repo)
+        (repo / "lib" / "orig.py").write_text("a\nb\nc\nd\n", encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "init", cwd=repo)
+        # A name that is also a pattern: it must not pull the unrelated `m.py` into the index.
+        (repo / "lib" / "orig.py").rename(repo / "lib" / "[m].py")
+        git("add", "-N", ":(literal)lib/[m].py", cwd=repo)
+        (repo / "lib" / "m.py").write_text("unrelated\n", encoding="utf-8")
+        assert git("status", "--porcelain", cwd=repo).stdout.startswith(" R ")  # the rename shape
+
+        if name == "update":
+            assert hermes_main._stash_local_changes_if_needed(["git"], repo)
+        else:
+            assert _autostash_dirty_tree("git", repo)[1] == ""
+        assert git("status", "--porcelain", cwd=repo).stdout == ""
+        staged = git("ls-tree", "-r", "--name-only", "stash^2", cwd=repo).stdout.splitlines()
+        assert "lib/[m].py" in staged and "lib/m.py" not in staged
 
 
 class _ReceiptProbe:

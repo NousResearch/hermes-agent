@@ -1,13 +1,7 @@
-import type {
-  OfficialSkillInfo,
-  SkillHubPreview,
-  SkillHubScanResult,
-  SkillHubSearchResponse,
-  SkillHubSourcesResponse,
-  SkillInfo,
-  StarmapGraph
-} from '@/types/hermes'
+import type { OfficialSkillInfo, SkillInfo, StarmapGraph } from '@/types/hermes'
 import type { ActionResponse } from '@/types/hermes'
+import type { CatalogSource } from '@/types/skill-catalog'
+import type { SkillHubPreview, SkillHubScanResult, SkillHubSearchResponse, SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
 
@@ -22,11 +16,13 @@ export function getSkills(profile?: ProfileScope): Promise<SkillInfo[]> {
  *  learned — backing the Capabilities detail pane's full-skill view. */
 export function getSkillContent(
   name: string,
-  profile?: ProfileScope
+  profile?: ProfileScope,
+  /** The row's own folder: the name alone may resolve to another skill. */
+  folder?: string
 ): Promise<{ content: string; name: string; path: string }> {
   return window.hermesDesktop.api<{ content: string; name: string; path: string }>({
     ...capabilityScoped(profile),
-    path: `/api/skills/content?name=${encodeURIComponent(name)}`
+    path: `/api/skills/content?name=${encodeURIComponent(name)}${folder ? `&path=${encodeURIComponent(folder)}` : ''}`
   })
 }
 
@@ -113,22 +109,34 @@ const HUB_REQUEST_TIMEOUT_MS = 45_000
 /** The full built-in optional-skills catalog (local checkout scan — fast),
  *  with per-profile installed flags. Feeds the Capabilities Skills list's
  *  "available to install" rows. */
-export function getOfficialSkills(profile?: ProfileScope): Promise<{ skills: OfficialSkillInfo[] }> {
-  return window.hermesDesktop.api<{ skills: OfficialSkillInfo[] }>({
+export function getOfficialSkills(profile?: ProfileScope): Promise<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }> {
+  return window.hermesDesktop.api<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/official'
   })
 }
 
 export interface SkillHubUpdate {
-  name: string
+  /** Stock hub rows: a hub skill whose upstream source has a newer version. */
+  name?: string
   identifier: string
-  source: string
+  source?: string
+  /** Provider check rows (`check` method, keyed by identifier): only `update_available` rows are listed. */
+  installed_version?: string | null
+  latest_version?: string | null
+  state?: 'current' | 'update_available' | 'removed' | 'pending' | 'unavailable' | 'blocked'
+  installation_revision?: string | null
 }
 
-/** Hub skills with a newer upstream version (`hermes skills check`). Slow: fetches every source. */
-export function getSkillHubUpdates(profile?: ProfileScope): Promise<{ updates: SkillHubUpdate[] }> {
-  return window.hermesDesktop.api<{ updates: SkillHubUpdate[] }>({
+export interface SkillHubUpdatesResponse {
+  updates: SkillHubUpdate[]
+  /** A provider source whose check failed; its managed installs have no verdict. */
+  provider_errors?: { source: string; code: string; message: string }[]
+}
+
+/** Hub skills with a newer upstream version (`hermes skills check`), plus provider check rows. Slow: fetches every source. */
+export function getSkillHubUpdates(profile?: ProfileScope): Promise<SkillHubUpdatesResponse> {
+  return window.hermesDesktop.api<SkillHubUpdatesResponse>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/updates',
     timeoutMs: 120_000
@@ -166,9 +174,9 @@ export function previewSkillHub(identifier: string, profile?: ProfileScope): Pro
   })
 }
 
-export function scanSkillHub(identifier: string, profile?: null | string): Promise<SkillHubScanResult> {
-  return hermesApi<SkillHubScanResult>({
-    ...profileScoped(profile),
+export function scanSkillHub(identifier: string, profile?: ProfileScope): Promise<SkillHubScanResult> {
+  return window.hermesDesktop.api<SkillHubScanResult>({
+    ...capabilityScoped(profile),
     path: `/api/skills/hub/scan?identifier=${encodeURIComponent(identifier)}`,
     timeoutMs: HUB_REQUEST_TIMEOUT_MS
   })
@@ -198,5 +206,15 @@ export function updateSkillsFromHub(profile?: ProfileScope): Promise<ActionRespo
     path: '/api/skills/hub/update',
     method: 'POST',
     body: {}
+  })
+}
+
+/** Update the one hub skill recorded under `name`. An older Hermes has no such route and refuses. */
+export function updateSkillFromHub(name: string, profile?: ProfileScope): Promise<ActionResponse> {
+  return window.hermesDesktop.api<ActionResponse>({
+    ...capabilityScoped(profile),
+    path: '/api/skills/hub/update-one',
+    method: 'POST',
+    body: { name }
   })
 }

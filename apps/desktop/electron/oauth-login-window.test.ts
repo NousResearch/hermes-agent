@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { OauthLoginFlights } from './oauth-login-flights'
+import { OauthLoginFlights, SilentLoginSuppressedError } from './oauth-login-flights'
 import { type OauthLoginWindowLike, startOauthLoginWindow } from './oauth-login-window'
+import { adoptShellPreference } from './shell-wording'
+import { SHELL_CHOICE_KEY } from './window-chrome'
 
 const GATEWAY = 'https://fedora.example.ts.net'
 
@@ -78,6 +80,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  adoptShellPreference(null)
 })
 
 test('an unattended sign-in never shows its window and gives up after the deadline', async () => {
@@ -159,6 +162,7 @@ test('a foreground silent sign-in reveals itself when auto-SSO does not finish',
 })
 
 test('an interactive sign-in opens visible on the provider chooser', () => {
+  adoptShellPreference({ [SHELL_CHOICE_KEY]: 'false' })
   const h = harness()
 
   h.start({ silent: false, background: false })
@@ -222,4 +226,39 @@ test('overnight burst: ten refused requests open one hidden window and none is e
   void flights.run(key, 'foreground', () => h.start({ silent: false, background: false }))
   expect(h.windows).toHaveLength(2)
   expect(h.windows[1].state.visible).toBe(true)
+})
+
+test("hidden sign-ins that keep ending on a provider's login page spread out instead of one a minute", async () => {
+  const h = harness()
+  const flights = new OauthLoginFlights()
+
+  // An hour of a signed-out machine being polled every few seconds.
+  for (let elapsed = 0; elapsed < 60 * 60_000; elapsed += 13_000) {
+    const opened = h.windows.length
+
+    const attempt = flights
+      .run('jar', 'background', () => h.start({ silent: true, background: true }))
+      .catch(error => error)
+
+    if (h.windows.length > opened) {
+      h.windows[opened].navigate('https://portal.example.test/oauth/authorize')
+    }
+
+    await vi.advanceTimersByTimeAsync(13_000)
+    expect(await attempt).toBeInstanceOf(Error)
+  }
+
+  expect(h.windows.length).toBeLessThanOrEqual(12)
+  expect(h.windows.length).toBeGreaterThan(5)
+
+  // The user's own click is never held back.
+  await expect(flights.run('jar', 'background', () => h.start({ silent: true, background: true }))).rejects.toThrow(
+    SilentLoginSuppressedError
+  )
+  const opened = h.windows.length
+  const click = flights.run('jar', 'foreground', () => h.start({ silent: false, background: false }))
+  expect(h.windows).toHaveLength(opened + 1)
+  h.cookie.present = true
+  h.windows[opened].navigate()
+  await expect(click).resolves.toMatchObject({ ok: true })
 })

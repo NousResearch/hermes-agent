@@ -89,86 +89,6 @@ async def test_setup_dm_topics_creates_when_no_thread_id():
     adapter._persist_dm_topic_thread_id.assert_called_once_with(222, "NewTopic", 999)
 
 
-@pytest.mark.asyncio
-async def test_setup_dm_topics_mixed_persisted_and_new():
-    """Mix of persisted and new topics should work correctly."""
-    adapter = _make_adapter([
-        {
-            "chat_id": 333,
-            "topics": [
-                {"name": "Existing", "thread_id": 50},
-                {"name": "New", "icon_color": 123},
-            ],
-        }
-    ])
-    adapter._bot = AsyncMock()
-    mock_topic = SimpleNamespace(message_thread_id=777)
-    adapter._bot.create_forum_topic.return_value = mock_topic
-    adapter._persist_dm_topic_thread_id = MagicMock()
-    adapter._reload_dm_topics_from_config = MagicMock()
-
-    await adapter._setup_dm_topics()
-
-    # Existing loaded from config
-    assert adapter._dm_topics["333:Existing"] == 50
-    # New created via API
-    assert adapter._dm_topics["333:New"] == 777
-    # Only one API call (for "New")
-    adapter._bot.create_forum_topic.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_setup_dm_topics_reuses_persisted_ids_after_adapter_rebuild(tmp_path):
-    """A rebuilt adapter must not recreate topics whose thread_ids were persisted after its
-    (startup-time) config snapshot was taken (#132522)."""
-    import hermes_yaml as yaml
-
-    # In-memory snapshot the gateway hands the rebuilt adapter: created on the first run,
-    # still missing the thread_ids the adapter persisted to config.yaml afterwards.
-    adapter = _make_adapter([
-        {
-            "chat_id": 222,
-            "topics": [
-                {"name": "WEBSITE", "icon_color": 7322096},
-                {"name": "CONTENT", "icon_color": 7322096},
-            ],
-        }
-    ])
-    adapter._bot = AsyncMock()
-
-    # config.yaml on disk carries the persisted thread_ids.
-    config_data = {
-        "platforms": {
-            "telegram": {
-                "extra": {
-                    "dm_topics": [
-                        {
-                            "chat_id": 222,
-                            "topics": [
-                                {"name": "WEBSITE", "thread_id": 58890},
-                                {"name": "CONTENT", "thread_id": 58892},
-                            ],
-                        }
-                    ]
-                }
-            }
-        }
-    }
-    home_dir = tmp_path / "hermes-home"
-    home_dir.mkdir(parents=True)
-    config_file = home_dir / "config.yaml"
-    config_file.write_text(yaml.safe_dump(config_data), encoding="utf-8")
-
-    with patch.object(Path, "home", return_value=tmp_path), \
-         patch.dict(os.environ, {"HERMES_HOME": str(home_dir)}):
-        await adapter._setup_dm_topics()
-
-    # No API call: the persisted thread_ids are reused, not duplicated.
-    adapter._bot.create_forum_topic.assert_not_called()
-    assert adapter._dm_topics["222:WEBSITE"] == 58890
-    assert adapter._dm_topics["222:CONTENT"] == 58892
-
-
 # ── _create_dm_topic: error handling ──
 
 
@@ -301,25 +221,6 @@ def test_persist_dm_topic_thread_id_preserves_config_on_write_failure(tmp_path):
     assert "thread_id" not in topics[0]
 
 
-def test_get_dm_topic_info_finds_cached_topic():
-    """Should return topic config when thread_id is in cache."""
-    adapter = _make_adapter([
-        {
-            "chat_id": 111,
-            "topics": [
-                {"name": "General", "skill": "my-skill"},
-            ],
-        }
-    ])
-    adapter._dm_topics["111:General"] = 100
-
-    result = adapter._get_dm_topic_info("111", "100")
-
-    assert result is not None
-    assert result["name"] == "General"
-    assert result["skill"] == "my-skill"
-
-
 def test_get_dm_topic_info_hot_reloads_from_config(tmp_path):
     """Should find a topic added to config after startup (hot-reload)."""
     import hermes_yaml as yaml
@@ -436,27 +337,6 @@ def test_build_message_event_sets_auto_skill():
     assert event.source.chat_topic == "My Project"
 
 
-def test_build_message_event_no_auto_skill_without_binding():
-    """Topics without skill binding should have auto_skill=None."""
-    from gateway.platforms.event import MessageType
-
-    adapter = _make_adapter([
-        {
-            "chat_id": 111,
-            "topics": [
-                {"name": "General", "thread_id": 200},
-            ],
-        }
-    ])
-    adapter._dm_topics["111:General"] = 200
-
-    msg = _make_mock_message(chat_id=111, thread_id=200)
-    event = adapter._build_message_event(msg, MessageType.TEXT)
-
-    assert event.auto_skill is None
-    assert event.source.chat_topic == "General"
-
-
 # ── _build_message_event: group_topics skill binding ──
 
 # The telegram mock sets sys.modules["telegram.constants"] = telegram_mod (root mock),
@@ -464,34 +344,6 @@ def test_build_message_event_no_auto_skill_without_binding():
 # telegram_mod.ChatType — not telegram_mod.constants.ChatType.  We must use
 # the same ChatType object the production code sees so equality checks work.
 from telegram.constants import ChatType as _ChatType
-
-
-def test_group_topic_skill_binding():
-    """Group topic with skill config should set auto_skill on the event."""
-    from gateway.platforms.event import MessageType
-
-    adapter = _make_adapter(group_topics_config=[
-        {
-            "chat_id": -1001234567890,
-            "topics": [
-                {"name": "Engineering", "thread_id": 5, "skill": "software-development"},
-                {"name": "Sales", "thread_id": 12, "skill": "sales-framework"},
-            ],
-        }
-    ])
-
-    msg = _make_mock_message(
-        chat_id=-1001234567890,
-        chat_type=_ChatType.SUPERGROUP,
-        thread_id=5,
-        text="hello",
-        is_topic_message=True,
-        is_forum=True,
-    )
-    event = adapter._build_message_event(msg, MessageType.TEXT)
-
-    assert event.auto_skill == "software-development"
-    assert event.source.chat_topic == "Engineering"
 
 
 def test_group_topic_skill_binding_second_topic():

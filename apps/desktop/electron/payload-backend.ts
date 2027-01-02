@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 
+import { type BootProgress, stablePayloadResources } from './appimage-payload'
 import { INSTALL_STAMP, type InstallStamp, type PayloadRuntime } from './install-stamp'
 
 export interface PayloadInfo extends PayloadRuntime {
@@ -35,6 +36,30 @@ export function bundledPayload(
     sitePackages: path.join(root, runtime.sitePackages),
     commands,
     shim: commands.hermes
+  }
+}
+
+/** The payload this launch runs: an AppImage's stable per-build copy, else the artifact's own. */
+export async function runnableBundledPayload(
+  log: (line: string) => void,
+  progress?: BootProgress
+): Promise<PayloadInfo | null> {
+  return bundledPayload(await stablePayloadResources(log, progress))
+}
+
+/** The backend that runs `args` with this payload's launcher. */
+export function bundledBackend(payload: PayloadInfo, args: string[], env: NodeJS.ProcessEnv) {
+  return {
+    kind: 'python',
+    label: `bundled payload at ${payload.root}`,
+    command: payload.shim,
+    args: [...args],
+    env: { ...env, HERMES_RUNTIME_DIR: payload.toolsDir },
+    ...payloadTicketRuntime(payload),
+    root: payload.repoDir,
+    bootstrap: false,
+    shell: false,
+    local: 'bundled' as const
   }
 }
 

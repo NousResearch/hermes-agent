@@ -11,9 +11,11 @@ import { isReauthRequiredError, waitForHermesReady } from './backend-health'
 import { isGatewayAuthRejection, normalizeRemoteBaseUrl, withTransientRetries } from './connection-config'
 import { createMediaProtocolHandler } from './media-protocol'
 import { createNativeAccessTokenCoordinator } from './native-access-token'
-import { nativeRefreshUrl, parseTokenResponse, tokenNeedsRefresh } from './native-oauth'
+import { nativeRefreshUrl, requestNativeTokens, tokenNeedsRefresh } from './native-oauth'
 import { loadNativeTokenSet, type NativeTokenStoreIo, persistNativeTokenSet } from './native-token-store'
-import { mintGatewayWsTicket, requestWithOauthFallback } from './oauth-rest-request'
+import { mintGatewayWsTicket, mintGatewayWsTicketWithRetries, requestWithOauthFallback } from './oauth-rest-request'
+import { RemoteLogins } from './remote-logins'
+import { createRegistryGatewayWsUrlHandler } from './remote-ws-headers'
 
 // Real HTTP and encrypted temp-file persistence; no Electron, OS keychain,
 // application state, external gateways or real credentials are touched.
@@ -41,7 +43,7 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
     writeStoreText: text => writeFileSync(storeFile, text, { mode: 0o600 })
   }
 
-  const state = { refreshStatus: 200, cookie: false, refreshes: 0, mutations: 0, tickets: 0, malformed: false }
+  const state = { refreshStatus: 200, cookie: false, refreshes: 0, mutations: 0, tickets: 0, malformed: false, loginId: '' }
 
   const server = createServer(async (req, res) => {
     let body = ''
@@ -57,6 +59,11 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       expect(JSON.parse(body)).toMatchObject({ refresh_token: 'old-rt', provider: 'nous' })
       await beforeRefreshResponse?.()
       res.statusCode = state.refreshStatus
+
+      if (state.loginId) {
+        res.setHeader('X-Hermes-Login-Id', state.loginId)
+      }
+
       res.end(
         JSON.stringify(
           state.malformed
@@ -106,6 +113,7 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       body: options.body === undefined ? undefined : JSON.stringify(options.body)
     })
 
+    options.onHeaders?.(Object.fromEntries(response.headers))
     const text = await response.text()
 
     if (!response.ok) {
@@ -129,12 +137,12 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
     storeTokens: (host, tokens) => persistNativeTokenSet(host, tokens, io),
     clearTokens: host => persistNativeTokenSet(host, null, io),
     isRefreshAuthRejection: error => readStatusCode(error) === 401,
-    refreshTokens: async (host, tokens) =>
-      parseTokenResponse(
-        await fetchJson(nativeRefreshUrl(host), null, {
-          method: 'POST',
-          body: { refresh_token: tokens.refreshToken, provider: tokens.provider }
-        })
+    refreshTokens: (host, tokens) =>
+      requestNativeTokens(
+        (url, body, opts) => fetchJson(url, null, { method: 'POST', body, ...opts }),
+        nativeRefreshUrl(host),
+        { refresh_token: tokens.refreshToken, provider: tokens.provider },
+        10_000
       )
   })
 
@@ -147,8 +155,9 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       userId: 'test'
     })
 
-  const mint = () =>
-    mintGatewayWsTicket(baseUrl, {
+  const mint = (issue: typeof mintGatewayWsTicket | typeof mintGatewayWsTicketWithRetries = mintGatewayWsTicket, onCookieTicket?: () => void) =>
+    issue(baseUrl, {
+      onCookieTicket,
       ensureNativeAccessToken: coordinator.ensure,
       fetchJson,
       fetchJsonViaOauthSession: fetchCookie
@@ -177,6 +186,91 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
   }
 }
 
+test.each([401, 503, 200, null])('window accepts consecutive tickets with refresh status %s', async status => {
+  const f = await fixture()
+  try {
+    if (status) {
+      f.seed()
+      f.state.refreshStatus = status
+    }
+    f.state.cookie = status !== 200
+    const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
+    const mint = () => win.mint(f.baseUrl, onCookie => f.mint(mintGatewayWsTicketWithRetries, onCookie))
+    const slot = win.capture(f.baseUrl)
+    for (const ticket of ['one-use-1', 'one-use-2']) {
+      expect(await mint()).toBe(ticket)
+      expect(win.dial(f.baseUrl, ticket)).toContain(slot.id)
+      expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
+    }
+    expect(!!slot.tokens).toBe(status === 200 || status === 503)
+    if (status === 503) {
+      const result = await win.logout(f.baseUrl, {
+        cloud: () => false, clear: url => f.coordinator.clearTokens(url), post: async () => ({ revoked: true }),
+        clearCookies: async () => { f.state.cookie = false; return true }, liveCookies: async () => f.state.cookie
+      })
+      expect(f.state.cookie).toBe(false)
+      expect(result.connected).toBe(false)
+    }
+    if (!slot.tokens) {
+      expect(win.connected(f.baseUrl, false)).toBe(false)
+      const late = mint()
+      const result = await win.logout(f.baseUrl, {
+        cloud: () => false, clear: () => {}, post: async () => ({ revoked: true }),
+        clearCookies: async () => true, liveCookies: async () => false
+      })
+      expect(result.remoteConfirmed).toBe(false)
+      await expect(late).rejects.toMatchObject({ needsOauthLogin: true })
+      await expect(mint()).rejects.toMatchObject({ needsOauthLogin: true })
+    }
+  } finally {
+    await f.close()
+  }
+})
+
+test.each(['primary', 'registry'])('%s retries failed cookie removal after a 503 fallback only until success', async path => {
+  const f = await fixture()
+  try {
+    f.seed()
+    f.state.refreshStatus = 503
+    f.state.cookie = true
+    const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
+    const mintTicket = (url: string) => win.mint(url, onCookie => f.mint(mintGatewayWsTicketWithRetries, onCookie))
+    const registry = createRegistryGatewayWsUrlHandler({
+      ensureBackend: async () => ({ authMode: 'oauth', baseUrl: f.baseUrl, wsUrl: '' }),
+      mintTicket,
+      buildTicketUrl: win.dial,
+      rememberHeaders: () => {}
+    })
+    const dial = path === 'primary' ? win.dial(f.baseUrl, await mintTicket(f.baseUrl)) : await registry({ connectionId: 'remote' })
+    expect(new URL(dial).searchParams.get('ticket')).toBe('one-use-1')
+    let attempts = 0
+    const logout = () => win.logout(f.baseUrl, {
+      cloud: () => false,
+      clear: url => f.coordinator.clearTokens(url),
+      post: async () => ({ revoked: true }),
+      clearCookies: async () => {
+        if (++attempts === 1) {
+          return false
+        }
+        f.state.cookie = false
+        return true
+      },
+      liveCookies: async () => f.state.cookie
+    })
+    await expect(logout()).resolves.toMatchObject({ connected: true, replaced: false })
+    expect(loadNativeTokenSet(f.baseUrl, f.io)).toBeNull()
+    expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
+    await expect(mintTicket(f.baseUrl)).rejects.toMatchObject({ needsOauthLogin: true })
+    await expect(logout()).resolves.toMatchObject({ connected: false })
+    expect(f.state.cookie).toBe(false)
+    expect(attempts).toBe(2)
+    await logout()
+    expect(attempts).toBe(2)
+  } finally {
+    await f.close()
+  }
+})
+
 test('HTTP rotation survives encrypted restart and concurrent ticket dials without replaying committed mutations', async () => {
   let markRefreshStarted!: () => void
   let releaseRefreshResponse!: () => void
@@ -195,6 +289,7 @@ test('HTTP rotation survives encrypted restart and concurrent ticket dials witho
   })
 
   try {
+    f.state.loginId = 'native:A'
     f.seed(2_000) // locally live, server rejects: the landed forced-refresh path
     const dials = Promise.all(Array.from({ length: 8 }, () => f.mint()))
     await refreshStarted
@@ -206,7 +301,7 @@ test('HTTP rotation survives encrypted restart and concurrent ticket dials witho
     expect(loginIsCurrent()).toBe(true) // abandoned login never stores a replacement
     expect(new Set(tickets).size).toBe(tickets.length)
     expect(f.state.refreshes).toBe(1)
-    expect(loadNativeTokenSet(f.baseUrl, f.io)?.refreshToken).toBe('fresh-rt')
+    expect(loadNativeTokenSet(f.baseUrl, f.io)).toMatchObject({ refreshToken: 'fresh-rt', loginId: 'native:A' })
     expect(await f.coordinator.ensure(f.baseUrl)).toBe('fresh')
     await expect(f.request('/mutation', 'POST')).rejects.toThrow()
     expect(f.state.mutations).toBe(1)

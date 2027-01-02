@@ -27,7 +27,7 @@ Use whenever someone wants to discuss, design, review, or explain an architectur
 ## Prerequisites
 
 - Node.js (any recent version; the build uses only `node:fs`, `node:path`, `node:url` — no npm install needed).
-- A static server for verification (`npx serve` or `python3 -m http.server`).
+- A static server for verification, bound to loopback (`npx serve -l tcp://127.0.0.1:3000` or `python3 -m http.server --bind 127.0.0.1`).
 
 ## How to Run
 
@@ -68,7 +68,7 @@ Follow the order — each step was earned by a correction the first time round.
 
 ## Publishing
 
-`atlas.html` is one self-contained file — no build step, no external assets beyond a Google Fonts stylesheet. Serve the folder with any static server (`npx serve`, `python3 -m http.server`) and hand over the URL, or let the repo's pages host serve the committed file. One URL, republished after every data change, never a second copy. If you keep a stable published URL, put it in `META.artifactUrl` so `SYSTEM.md` links to it.
+`atlas.html` is self-contained apart from a Google Fonts stylesheet. For a local preview, serve the folder on loopback (`npx serve -l tcp://127.0.0.1:3000` or `python3 -m http.server --bind 127.0.0.1`). To share the atlas, publish it on the repo’s pages host or another approved host and hand over that URL. Republish at the same URL after every data change and put it in `META.artifactUrl` so `SYSTEM.md` links to the published atlas.
 
 ## Pitfalls
 
@@ -76,7 +76,7 @@ Follow the order — each step was earned by a correction the first time round.
 - The renderer rebuilds its whole scene on every draw: a stray `render()` in a hover handler detaches the element under the cursor and the browser stops synthesising clicks — the map looks perfect in a screenshot while nothing responds.
 - Some in-app browsers render `file://` as a static snapshot; verify via a static server, not from disk.
 - Never delete a question — resolve or mark it dropped, so IDs stay stable.
-- After every decision, grep the outputs for stale words (`pending`, the old model name, the rejected design) — the person reads everything.
+- After every decision, `search_files` the outputs for stale words (`pending`, the old model name, the rejected design) — the person reads everything.
 - Large HTML/JS via shell heredocs is brittle; use `write_file` and keep the data block JSON-serializable.
 
 ## Verification

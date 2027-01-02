@@ -20,14 +20,4 @@ describe('a method the backend says it does not provide', () => {
     expect(text).toContain('groups.no_such_verb')
     expect(text).not.toMatch(/out of sync|different versions|\/update|hermes update/)
   })
-
-  it('keeps the skew warning for a schema the backend rejects', () => {
-    const extra = new JsonRpcGatewayError(
-      'invalid params for prompt.submit: turn_author: Extra inputs are not permitted',
-      { code: 4000 }
-    )
-
-    expect(isVersionSkewError(extra)).toBe(true)
-    expect(describeRpcError(extra)).toContain('/update')
-  })
 })

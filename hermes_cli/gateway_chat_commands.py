@@ -43,7 +43,7 @@ def _user_turns(snapshot):
     """Human-authored live user rows (``row_id`` = durable ``messages.id``), oldest first: no display-only
     kind other than a typed /steer, never a compaction handoff carrier, never a row a compression
     archived (shown in the snapshot's history, not a turn to rewind to)."""
-    from agent.context_compressor import is_user_originated_turn
+    from agent.compaction.context_compressor import is_user_originated_turn
     return [row for row in snapshot.get("messages", [])
             if type(row.get("row_id")) is int and row.get("display_kind") in (None, "", "steer")
             and not row.get("archived") and is_user_originated_turn(row)]
@@ -58,7 +58,7 @@ def _rewind_to(turns_back, *, retry=False):
         if retry:
             # Main's retry_last order: a turn that cannot be resent losslessly as text (an image
             # turn) is refused on the CAS snapshot, before session.mutate archives it.
-            from agent.context_compressor import retryable_user_text, user_originated_turn_view
+            from session_rules.turns import retryable_user_text, user_originated_turn_view
             try:
                 retryable_user_text((user_originated_turn_view(target) or {}).get("content"))
             except ValueError as exc:
@@ -88,7 +88,7 @@ async def _rewind(view, turns_back, *, retry=False):
     view.generation = snapshot["execution_generation"]
     content = (result.get("target_message") or {}).get("content")
     if retry:
-        from agent.context_compressor import retryable_user_text
+        from session_rules.turns import retryable_user_text
         with contextlib.suppress(ValueError):
             return retryable_user_text(content), result["rewound_count"]
     return content if isinstance(content, str) else "", result["rewound_count"]
@@ -166,8 +166,6 @@ async def _usage(view, rest):
     for label, key in (("Input tokens", "input_tokens"), ("Output tokens", "output_tokens"),
                        ("Total tokens", "total_tokens"), ("API calls", "api_calls")):
         lines.append(f"  {label}: {int(result.get(key) or 0):,}")
-    if isinstance(result.get("estimated_cost_usd"), (int, float)):
-        lines.append(f"  Cost: ${result['estimated_cost_usd']:.4f}")
     print("\n".join(lines))
 
 
@@ -188,6 +186,11 @@ async def forward(view, name, rest):
         reply = await view.client.rpc("slash.exec", session_id=view.session_id,
                                       command=name + (" " + rest if rest else ""))
     except GatewayRPCError as exc:
+        data = exc.data if isinstance(exc.data, dict) else {}
+        detail = data.get("detail")
+        if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
+            print(detail)
+            return
         if str(exc) != "unsupported_command":
             raise
         from hermes_cli.commands import resolve_command

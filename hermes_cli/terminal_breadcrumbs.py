@@ -55,8 +55,9 @@ def is_enabled() -> bool:
     """Config gate: ``session.terminal_continue`` (default true)."""
     try:
         from hermes_cli.config import load_config
+        from hermes_cli.config_schema import SessionSection
 
-        return bool((load_config().get("session") or {}).get("terminal_continue", True))
+        return SessionSection.from_config(load_config()).terminal_continue
     except Exception:
         return True
 
@@ -112,23 +113,15 @@ def resolve_breadcrumb_session() -> Optional[str]:
     if not session_id:
         return None
     try:
-        from hermes_state import SessionDB
         from hermes_constants import get_hermes_home
+        from persistence_assembly import open_persistence_reader
 
-        db = SessionDB(db_path=get_hermes_home() / "state.db", read_only=True)
+        with open_persistence_reader(get_hermes_home()) as persistence:
+            if not persistence.sessions.get(session_id):
+                return None  # session was deleted — fall back to latest
+            try:
+                return persistence.lineage.tip(session_id) or session_id
+            except Exception:
+                return session_id
     except Exception:
         return None
-    try:
-        if not db.get_session(session_id):
-            return None  # session was deleted — fall back to latest
-        try:
-            return db.get_compression_tip(session_id) or session_id
-        except Exception:
-            return session_id
-    except Exception:
-        return None
-    finally:
-        try:
-            db.close()
-        except Exception:
-            pass

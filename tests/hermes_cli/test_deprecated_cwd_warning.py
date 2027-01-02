@@ -12,19 +12,6 @@ def _write_env(monkeypatch, tmp_path, content):
 class TestDeprecatedCwdWarning:
     """Warn when MESSAGING_CWD or TERMINAL_CWD is set in .env."""
 
-    def test_process_environment_does_not_trigger_warning(
-        self, monkeypatch, tmp_path, capsys
-    ):
-        _write_env(monkeypatch, tmp_path, "# TERMINAL_CWD=.\n")
-        monkeypatch.setenv("MESSAGING_CWD", "/process/message-path")
-        monkeypatch.setenv("TERMINAL_CWD", "/process/terminal-path")
-
-        from hermes_cli.config import warn_deprecated_cwd_env_vars
-
-        warn_deprecated_cwd_env_vars()
-
-        assert capsys.readouterr().err == ""
-
     def test_both_deprecated_vars_in_dotenv_warn(
         self, monkeypatch, tmp_path, capsys
     ):

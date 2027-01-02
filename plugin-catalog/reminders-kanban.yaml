@@ -1,0 +1,30 @@
+name: reminders-kanban
+title: "Apple Reminders Kanban"
+version: "0.1.0-beta.8"
+repo: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin
+sha: eea8baeabe2c9360def926eab2b39170f9e1ce48
+subdir: plugin
+description: "Turn Apple Reminders lists into a Kanban board. Delegate a reminder to Hermes, answer questions in its chat, and review the result before checking it off. Experimental macOS preview. On request, setup builds a Swift EventKit helper with Xcode Command Line Tools, offers xcode-select --install if needed, and uses openssl to create a signing certificate if needed. It imports the certificate into the login keychain and trusts it for user-domain code signing. With macOS permission the helper reads and writes selected lists. Setup uses ~/Library/Application Support/reminders-kanban and ~/Library/Caches/reminders-kanban. Setup and helper subprocesses use a minimal environment without inherited provider credentials. A background check runs every five seconds while the owner is active. Delegated tasks use the profile's Hermes chats, model provider and unattended approval settings. A pre_llm_call hook and tool_execution middleware handle questions, replies and results. Hermes may send attachments to the model provider and dictation audio to the configured speech provider. The board reads task chat history and previews returned files from the host Mac. Desktop can relay signed pickup settings between Macs. Optional task links can read Tailscale status, set dashboard.public_url through the Hermes CLI, add a private Tailscale Serve route and check the supplied dashboard address. No telemetry or self-update."
+maintainer: nicolasdmolina
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+platforms:
+  - macos
+docs_url: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin/blob/eea8baeabe2c9360def926eab2b39170f9e1ce48/docs/installation.md
+image: https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/eea8baeabe2c9360def926eab2b39170f9e1ce48/docs/media/marketplace-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/eea8baeabe2c9360def926eab2b39170f9e1ce48/docs/media/board.png
+readme: true
+known_issues:
+  - "Needs Xcode Command Line Tools and macOS Reminders permission."
+  - "Clean-account setup and iPhone-to-Mac iCloud sync are not yet verified."
+capabilities:
+  provides_tools:
+    - reminders_kanban_finish
+    - reminders_kanban_ask
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware:
+    - tool_execution
+  requires_env: []

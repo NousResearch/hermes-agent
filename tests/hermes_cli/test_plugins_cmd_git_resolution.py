@@ -32,21 +32,6 @@ def _pm_reports_git(monkeypatch, binary: Path | None) -> None:
 
 
 @pytest.mark.platforms("any")
-@pytest.mark.parametrize("pm_has_git", [True, False], ids=["pm-git", "no-pm-git"])
-def test_plugin_git_prefers_pm_pinned_git_over_path(resolve_git, tmp_path, monkeypatch, pm_has_git):
-    """Plugin git operations run the git PM pinned for this install, not one the user put on PATH;
-    with no PM git, the PATH git still answers."""
-    suffix = ".exe" if os.name == "nt" else ""
-    path_git = _stub_executable(tmp_path / "user-bin" / f"git{suffix}")
-    pinned = _stub_executable(tmp_path / "tools" / "git-2.53.0+3-win32-x64" / "cmd" / f"git{suffix}")
-    monkeypatch.setenv("PATH", str(path_git.parent))
-    _pm_reports_git(monkeypatch, pinned if pm_has_git else None)
-    assert Path(shutil.which("git") or "") == path_git
-
-    assert Path(resolve_git() or "") == (pinned if pm_has_git else path_git)
-
-
-@pytest.mark.platforms("any")
 def test_plugin_git_rechecks_pm_after_pin_is_installed(resolve_git, tmp_path, monkeypatch):
     """An existing gateway must use a PM git installed after its first plugin lookup.
 

@@ -110,27 +110,75 @@ def test_fetch_error_still_marks_applied(tmp_path, monkeypatch):
     assert hermes_home_key(home) in env_loader._APPLIED_HOMES
 
 
-def test_success_marks_applied_and_second_call_noop(tmp_path, monkeypatch):
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    _write_enabled_config(home)
-    monkeypatch.setenv("BWS_ACCESS_TOKEN", "0.t")
-    monkeypatch.delenv("KEY_OK_40597", raising=False)
-
-    import agent.secret_sources.bitwarden as bw
-    calls = {"n": 0}
-
-    def fake_fetch(**kwargs):
-        calls["n"] += 1
-        return {"KEY_OK_40597": "v"}, []
-
-    monkeypatch.setattr(bw, "find_bws", lambda install_if_missing=True: home / "bws")
-    monkeypatch.setattr(bw, "fetch_bitwarden_secrets", fake_fetch)
+def test_hydration_locks_per_home_and_still_fetches_once(tmp_path, monkeypatch):
+    """#152902: a slow pull for home A holds only A's lock. An already-hydrated home and a cold home B
+    return without waiting; a second caller for A waits for the first and reuses its result."""
+    import threading
 
     from agent.secret_sources import registry
-    registry._reset_registry_for_tests()
 
-    env_loader._apply_external_secret_sources(home)
-    env_loader._apply_external_secret_sources(home)
-    assert calls["n"] == 1
-    monkeypatch.delenv("KEY_OK_40597", raising=False)
+    homes = {name: tmp_path / name for name in ("a", "b", "c")}
+    for home in homes.values():
+        home.mkdir()
+    for name in ("a", "c"):
+        (homes[name] / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    from types import SimpleNamespace
+
+    entered, release, calls = threading.Event(), threading.Event(), []
+
+    def _apply_all(cfg, home, environ=None):  # a successful source on every OS (``command`` is POSIX-only)
+        calls.append(Path(home).name)
+        if Path(home).name == "a":
+            entered.set()
+            release.wait(timeout=20)
+        ok = SimpleNamespace(name="fake", result=SimpleNamespace(ok=True), skipped_existing=())
+        return SimpleNamespace(sources=[ok], provenance={})
+
+    monkeypatch.setattr(registry, "apply_all", _apply_all)
+    env_loader.hydrate_profile_secret_sources(homes["c"])
+    assert hermes_home_key(homes["c"]) in env_loader._APPLIED_HOMES
+    first = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(homes["a"],), daemon=True)
+    second = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(homes["a"],), daemon=True)
+    first.start()
+    try:
+        assert entered.wait(timeout=10)
+        second.start()
+        for name in ("b", "c"):
+            done = threading.Event()
+            threading.Thread(target=lambda h=homes[name]: (env_loader.hydrate_profile_secret_sources(h), done.set()),
+                             daemon=True).start()
+            assert done.wait(timeout=5), f"home {name} waited for home a's pull"
+        assert second.is_alive()  # same home: serialized behind the first pull
+    finally:
+        release.set()
+        first.join(timeout=10)
+        second.join(timeout=10)
+    assert calls == ["c", "a"]
+
+
+def test_a_reset_during_a_pull_discards_that_pull_and_re_pulls(tmp_path, monkeypatch):
+    """Review of #152902's fix: a reset that lands while a pull is in flight (a cron fire after a config
+    edit) must win. The in-flight result is discarded and the home re-pulled, never recorded as loaded
+    with the pre-reset value (or with no value at all)."""
+    from types import SimpleNamespace
+
+    from agent.secret_sources import registry
+
+    home = tmp_path / "x"
+    home.mkdir()
+    (home / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    served = iter(["before", "after"])
+
+    def _apply_all(cfg, h, environ=None):
+        value = next(served)
+        if value == "before":  # the operator rotates the value and resets the home mid-pull
+            env_loader.reset_secret_source_cache(h)
+        environ["W2_KEY"] = value
+        ok = SimpleNamespace(name="fake", result=SimpleNamespace(ok=True), skipped_existing=())
+        return SimpleNamespace(sources=[ok], provenance={"W2_KEY": SimpleNamespace(source="fake", authoritative=True)})
+
+    monkeypatch.setattr(registry, "apply_all", _apply_all)
+    assert env_loader.hydrate_profile_secret_sources(home) == {"W2_KEY": "after"}
+    assert hermes_home_key(home) in env_loader._APPLIED_HOMES
+    assert env_loader.get_secret_source_values(home) == {"W2_KEY": "after"}
+    assert env_loader.hydrate_profile_secret_sources(home) == {"W2_KEY": "after"}

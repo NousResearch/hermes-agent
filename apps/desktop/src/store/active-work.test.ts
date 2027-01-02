@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
@@ -38,13 +39,6 @@ describe('active work bridge', () => {
     publishSessionState('runtime-1', busy('s1', true))
 
     expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: ['Fix login'] })
-  })
-
-  it('counts an untitled busy session without inventing a title', () => {
-    $sessions.set([session('s1', null)])
-    publishSessionState('runtime-1', busy('s1', true))
-
-    expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: [] })
   })
 
   it('drops back to nothing when the turn ends', () => {

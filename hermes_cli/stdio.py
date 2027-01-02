@@ -1,4 +1,4 @@
-"""Windows-safe stdio configuration.
+"""Windows-safe stdio configuration, and exit messages that survive a lost stdout.
 
 Forces UTF-8 on the Python side and also flips the console's code page to UTF-8 (65001). Both
 matter: Python-level only helps when Python's stdout is a real TTY; code-page flipping lets
@@ -7,10 +7,12 @@ subprocesses and child Python ``print()`` calls agree on encoding.
 
 from __future__ import annotations
 
+import errno
+import functools
 import os
 import sys
 
-__all__ = ["configure_windows_stdio", "is_windows"]
+__all__ = ["configure_windows_stdio", "is_windows", "tolerate_closed_stdout", "tolerate_lost_stdout"]
 
 _CONFIGURED = False
 
@@ -18,6 +20,31 @@ _CONFIGURED = False
 def is_windows() -> bool:
     """Return True iff running on native Windows (not WSL)."""
     return sys.platform == "win32"
+
+
+def tolerate_lost_stdout(print_last_lines):
+    """Exit messages print last, and a closed terminal (EIO after SIGHUP) or a reader that left
+    (EPIPE, ``hermes chat -q … | head``) means nobody can read them: drop the message and point
+    stdout at /dev/null so the shutdown flush cannot fail too. Raising made the exit a crash
+    (``crash_class=os_error``) with exit code 120. Any other OSError still raises."""
+
+    @functools.wraps(print_last_lines)
+    def wrapper(*args, **kwargs):
+        try:
+            print_last_lines(*args, **kwargs)
+            if sys.stdout is not None:  # None when the process started without a stdout (``>&-``)
+                sys.stdout.flush()  # a pipe buffers the message: its loss must surface here, not at shutdown
+        except OSError as exc:
+            if exc.errno not in (errno.EIO, errno.EPIPE):
+                raise
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+            except (OSError, ValueError, AttributeError):  # no real fd: drop the stream instead
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")
+
+    return wrapper
 
 
 def _flip_console_code_page_to_utf8() -> None:
@@ -118,3 +145,49 @@ def _augment_path_with_known_tools() -> None:
     prepend = [d for d in candidate_dirs if os.path.isdir(d) and d.lower() not in existing_lower]
     if prepend:
         os.environ["PATH"] = os.pathsep.join([*prepend, existing])
+
+
+def _stdout_reader_gone() -> bool:
+    """Whether stdout's reader has closed: a pending flush fails again, or (a large write leaves
+    nothing buffered) poll() reports the write end in error/hangup."""
+    try:
+        print(end="", flush=True)
+    except BrokenPipeError:
+        return True
+    try:
+        import select
+
+        poller = select.poll()
+        poller.register(sys.stdout.fileno(), select.POLLOUT)
+        return any(ev & (select.POLLERR | select.POLLHUP) for _fd, ev in poller.poll(0))
+    except (AttributeError, OSError, ValueError):  # no poll() on Windows, or no real fd
+        return False
+
+
+def tolerate_closed_stdout(entry):
+    """Wrap a CLI entry point so a reader closing stdout early (``hermes config show | head``)
+    exits quietly instead of printing a BrokenPipeError traceback. The final flush runs inside
+    the guard so output that fit in the buffer fails here, not as an "Exception ignored" line at
+    shutdown (via print(), a no-op when pythonw leaves sys.stdout None). A BrokenPipeError from
+    anything else (a socket, a child's pipe) still raises.
+    """
+    @functools.wraps(entry)
+    def wrapper(*args, **kwargs):
+        try:
+            try:
+                result = entry(*args, **kwargs)
+            except SystemExit:  # sys.exit(rc) / argparse --help: their output needs the flush too
+                print(end="", flush=True)
+                raise
+            print(end="", flush=True)
+            return result
+        except BrokenPipeError:
+            if not _stdout_reader_gone():
+                raise
+            # Point fd 1 at devnull so shutdown's own flush has somewhere to go; exit 1 like
+            # rich's on_broken_pipe, which the rich-rendered subcommands (skills list) already do.
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            raise SystemExit(1) from None
+
+    return wrapper

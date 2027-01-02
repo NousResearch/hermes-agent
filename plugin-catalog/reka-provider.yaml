@@ -1,28 +1,32 @@
 name: reka-provider
 title: Reka
 repo: https://github.com/reka-ai/reka-hermes
-sha: df031f732c9eddf8b39a0fa240b898da4ca2d6ff
+sha: e3410cb9dfe6dabe7a5c12eb67c7ca2f0cc488f8
 subdir: reka-provider
 description: >-
-  Reka as a Hermes model provider: Reka's agent-capable models on Reka's OpenAI-compatible API,
-  each with its context window, tool support and image input declared, and reasoning effort sent
-  as Reka's top-level reasoning_effort. Pick Reka in `hermes model` or use `--provider reka`.
-  Disclosure — registers one model provider at import and nothing else (no tools, hooks,
-  middleware, commands, background work or file access); chat requests (prompts, tool schemas and
-  results, supported user images) and the model list go to https://api.reka.ai/v1 (or
-  REKA_BASE_URL) through Hermes's own client with REKA_API_KEY, which Hermes reads; usage is
-  billed to your Reka account; the plugin itself opens no connections.
+  Reka as a Hermes model provider: Reka's agent-capable models, listed live from Reka's /v1/models
+  with each one's context window, tool support, image input and reasoning levels, on Reka's
+  OpenAI-compatible API, with reasoning effort sent as Reka's top-level reasoning_effort. Pick Reka
+  in `hermes model` or use `--provider reka`. Disclosure — registers one model provider at import
+  and nothing else (no tools, hooks, middleware, commands or background work); chat requests
+  (prompts, tool schemas and results, supported user images) go to https://api.reka.ai/v1 (or
+  REKA_BASE_URL) through Hermes's own client with REKA_API_KEY, which Hermes reads; the plugin
+  itself sends one request, GET {endpoint}/models with the key Hermes passes it, when Hermes lists
+  models, meets a model it has not seen, or starts a session with a saved list over a day old; it
+  writes and reads one file, plugin-data/reka-provider/models.json in the Hermes home (the last
+  model list: model IDs and declared capabilities, never the key); usage is billed to your Reka
+  account.
 maintainer: reka-ai
 tier: verified
 category: models
 requires_hermes: ">=0.21.6"
 docs_url: https://developer.reka.ai/integrations/agents#hermes
-version: "1.0.3"
+version: "1.1.0"
 readme: true
 platforms: []
 known_issues:
   - "Images inside tool results (screenshots, vision_analyze) reach the model as Hermes's text summary. Images you attach to a message go to the models that accept them."
-  - "The model list is fixed per release. A new Reka model appears after a reviewed SHA bump."
+  - "`hermes plugins validate` warns (catalog rule 9) about one private core import, `providers.base._profile_user_agent`, read so the model-list request carries the User-Agent Hermes's own requests send. It is imported inside a try: if a Hermes release removes it, the plugin sends `hermes-reka-provider` instead, which api.reka.ai also accepts."
 capabilities:
   provides_tools: []
   provides_hooks: []

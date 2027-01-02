@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
+import { JsonRpcGatewayClient } from '@hermes/shared'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import { HermesGateway } from './client'
 
@@ -91,5 +92,79 @@ test('a canonical clarify prompt drives the question card and its lock answers o
 
     for (const socket of server.clients) { socket.terminate() }
     await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+afterEach(() => vi.restoreAllMocks())
+
+// #169095: a redial wipes the delivered-prompt record while the card stays up. The answer must still
+// reach the owner as the fenced `clarify.respond`, not the generic lock the owner answers `expired`.
+test('a clarify answered after a redial still reaches its prompt owner', async () => {
+  const wsPackage = 'ws'
+  const { WebSocketServer } = await import(wsPackage)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  const sent: any[] = []
+  let dials = 0
+
+  const prompt = { kind: 'clarify', prompt_id: 'c1', execution_generation: 7, question: 'Which target?', choices: [] }
+
+  server.on('connection', (socket: any) => {
+    socket.on('message', (bytes: Buffer) => {
+      const frame = JSON.parse(bytes.toString())
+      if (frame.method === 'client.capabilities') { socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { server_requests: [] } })); return }
+      sent.push(frame)
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: frame.method === 'session.resume'
+        ? { session_id: 's', revision: 2, execution_generation: 7, prompts: [prompt] } : { status: 'resolved' } }))
+    })
+
+    if (++dials === 1) {
+      socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'clarify.request', session_id: 's', payload: prompt } }))
+    }
+  })
+  const client = new HermesGateway()
+  let received!: () => void
+  const ready = new Promise<void>(resolve => { received = resolve })
+  client.onRequest(() => { received() })
+
+  try {
+    const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?native_dial=fixture&ticket=one-use`
+    await client.connect(url)
+    await ready
+    client.close()
+    await client.connect(url)
+
+    sent.length = 0
+    await client.request('clarify.lock', { request_id: 'c1', question_id: 'c1', answer: 'staging' })
+    expect(sent.map(frame => [frame.method, frame.params])).toEqual([
+      ['session.resume', { session_id: 's', profile: 'default', defer_history: true, omit_messages: true }],
+      ['clarify.respond', { session_id: 's', profile: 'default', execution_generation: 7, prompt_id: 'c1', answer: 'staging' }]
+    ])
+  } finally {
+    client.close()
+
+    for (const socket of server.clients) { socket.terminate() }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+test('a clarify lock whose prompt owner record is gone refuses instead of silently expiring', async () => {
+  vi.spyOn(JsonRpcGatewayClient.prototype, 'connect').mockResolvedValue()
+  const wire = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({ status: 'ok' } as never)
+  const client = new HermesGateway()
+
+  try {
+    await client.connect('ws://localhost/api/ws?native_dial=fixture&ticket=fixture')
+    await expect(client.request('clarify.lock', { request_id: 'gone', question_id: 'gone', answer: 'staging' }))
+      .rejects.toThrow('Clarify prompt owner unavailable')
+    expect(wire).not.toHaveBeenCalled()
+
+    // Batch server requests still lock on the generic wire.
+    await expect(client.request('clarify.lock', { request_id: 'srq-1', question_id: 'q1', answer: 'staging' }))
+      .resolves.toEqual({ status: 'ok' })
+    expect(wire).toHaveBeenCalledWith('clarify.lock',
+      { request_id: 'srq-1', question_id: 'q1', answer: 'staging' }, expect.any(Number), undefined)
+  } finally {
+    client.close()
   }
 })

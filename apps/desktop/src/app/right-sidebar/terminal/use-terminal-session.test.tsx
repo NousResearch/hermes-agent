@@ -9,6 +9,9 @@ import { $connectionsRegistry } from '@/store/connections'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
+import { $terminalTakeover } from '../store'
+
+import { installManualFrames } from './manual-frames.test-helper'
 import { $terminals, closeAllTerminals, closeOtherTerminals, createTerminal, updateTerminalReviveBuffer } from './terminals'
 import { useTerminalSession } from './use-terminal-session'
 
@@ -16,7 +19,14 @@ const emulator = vi.hoisted(() => ({
   input: (_data: string) => {},
   output: '',
   latestFontFamilyRef: { current: 'monospace' },
-  mountedRef: { current: false }
+  mountedRef: { current: false },
+  opens: 0,
+  fits: 0,
+  webgl: 0,
+  webglLoaded: 0,
+  fitsAtWebgl: 0,
+  refreshedWithWebgl: 0,
+  fontGate: null as Promise<string> | null
 }))
 
 vi.mock('@xterm/xterm', () => ({
@@ -31,11 +41,21 @@ vi.mock('@xterm/xterm', () => ({
     constructor(options: Record<string, unknown>) {
       this.options = options
     }
-    loadAddon() {}
-    open() {}
+    loadAddon(addon?: { onContextLoss?: () => void }) {
+      if (typeof addon?.onContextLoss === 'function') {
+        emulator.webglLoaded += 1
+      }
+    }
+    open() {
+      emulator.opens += 1
+    }
     focus() {}
     dispose() {}
-    refresh() {}
+    refresh() {
+      if (emulator.webgl > 0) {
+        emulator.refreshedWithWebgl += 1
+      }
+    }
     clearSelection() {}
     getSelection() {
       return ''
@@ -69,7 +89,9 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
-    fit() {}
+    fit() {
+      emulator.fits += 1
+    }
   }
 }))
 vi.mock('@xterm/addon-serialize', () => ({
@@ -82,14 +104,22 @@ vi.mock('@xterm/addon-serialize', () => ({
 vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
 vi.mock('@xterm/addon-webgl', () => ({
   WebglAddon: class {
+    constructor() {
+      emulator.webgl += 1
+      emulator.fitsAtWebgl = emulator.fits
+    }
     onContextLoss() {}
     clearTextureAtlas() {}
+    dispose() {}
   }
 }))
-vi.mock('./links', () => ({ terminalLinkHandler: {}, terminalWebLinksAddon: () => ({}) }))
+vi.mock('./links', () => ({ terminalLinkHandler: () => ({}), terminalWebLinksAddon: () => ({}) }))
 vi.mock('./buffer', () => ({ makeTerminalReader: () => () => '', registerTerminalReader: () => () => {} }))
 vi.mock('./terminal-context-menu', () => ({ registerTerminalContextMenu: () => () => {} }))
-vi.mock('./terminal-font', () => ({ prepareTerminalFontFamily: async () => 'monospace' }))
+vi.mock('./terminal-font', () => ({
+  prepareTerminalFontFamily: async () => (emulator.fontGate ? emulator.fontGate : 'monospace'),
+  scaledTerminalFontSize: () => 11
+}))
 vi.mock('./use-terminal-font', () => ({ useTerminalFontController: () => emulator }))
 vi.mock('@/themes/context', () => ({ useTheme: () => ({ renderedMode: 'dark', theme: {}, themeName: 'test' }) }))
 
@@ -136,11 +166,11 @@ class Socket {
 // Real scrollback (a command and its output): main's idle-prompt heuristic would clear a lone line.
 const SAVED_HISTORY = '$ echo saved history\r\nsaved history'
 
-function Harness({ id }: { id: string }) {
+function Harness({ active = false, hidden = false, id }: { active?: boolean; hidden?: boolean; id: string }) {
   const { hostRef, status } = useTerminalSession({
     id,
     cwd: '/work',
-    active: false,
+    active,
     reviveBuffer: SAVED_HISTORY,
     onAddSelectionToChat: () => {}
   })
@@ -148,7 +178,7 @@ function Harness({ id }: { id: string }) {
   return (
     <>
       <span>{status}</span>
-      <div ref={hostRef} />
+      <div aria-hidden={hidden || undefined} ref={hostRef} />
     </>
   )
 }
@@ -156,6 +186,8 @@ function Harness({ id }: { id: string }) {
 beforeEach(() => {
   window.dispatchEvent(new PageTransitionEvent('pageshow'))
   localStorage.clear()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
   // A Webapp tab dials each host terminal with a one-use ticket from the ticket route.
   const realFetch = globalThis.fetch
   let minted = 0
@@ -174,6 +206,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $connectionsRegistry.set(null)
   window.dispatchEvent(new Event('beforeunload'))
   Reflect.deleteProperty(window, 'hermesDesktop')
   clearWebappSession()
@@ -182,6 +215,13 @@ afterEach(() => {
   Socket.persistent = false
   Socket.refusal = null
   emulator.output = ''
+  emulator.opens = 0
+  emulator.fits = 0
+  emulator.webgl = 0
+  emulator.webglLoaded = 0
+  emulator.fitsAtWebgl = 0
+  emulator.refreshedWithWebgl = 0
+  emulator.fontGate = null
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -371,7 +411,7 @@ it('preserves saved tabs when page unload closes the browser socket', async () =
   updateTerminalReviveBuffer(id, SAVED_HISTORY)
   render(<Harness id={id} />)
   await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
-  act(() => window.dispatchEvent(new Event('beforeunload')))
+  void act(() => window.dispatchEvent(new Event('beforeunload')))
   expect(Socket.instances[0].readyState).toBe(3)
   expect($terminals.get().find(tab => tab.id === id)?.reviveBuffer).toBe(SAVED_HISTORY)
 })
@@ -502,6 +542,15 @@ it('native Desktop: an SSH tab keeps Enter armed while its gateway is offline', 
       write: vi.fn(async () => true)
     }
   }
+  // The connection list is loaded: a remote tab waits for it before it binds a client.
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'nas', kind: 'ssh', label: 'NAS' }
+    ],
+    primary: 'local',
+    version: 2
+  } as unknown as DesktopConnectionsRegistry)
   const id = createTerminal('/work', { connectionId: 'nas', profile: 'default' })
   render(<Harness id={id} />)
   await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
@@ -566,6 +615,15 @@ it('native Desktop: a recorded SSH tab starts on its gateway while Sessions show
 it('native Desktop: a removed gateway shows the exited state and never attaches', async () => {
   const start = vi.fn(async () => ({ connectionId: 'nas', cwd: null, id: '', shell: '', unavailable: 'missing' }))
   const attach = nativeTerminalApi(start)
+  // The connection list is loaded: a remote tab waits for it before it binds a client.
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'nas', kind: 'ssh', label: 'NAS' }
+    ],
+    primary: 'local',
+    version: 2
+  } as unknown as DesktopConnectionsRegistry)
   const id = createTerminal('/work', { connectionId: 'nas', profile: 'work' })
   render(<Harness id={id} />)
 
@@ -573,4 +631,389 @@ it('native Desktop: a removed gateway shows the exited state and never attaches'
   expect(screen.getByText('closed')).toBeTruthy()
   expect(attach).not.toHaveBeenCalled()
   expect($terminals.get().some(tab => tab.id === id)).toBe(true)
+})
+
+// First reveal used to compile WebGL in the same turn as open+fit (p100 892–1133ms).
+// The PTY has to be fitted and accepting input before that compile runs.
+it('fits and accepts input before WebGL attaches on a later frame', async () => {
+  const { flush } = installManualFrames()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+
+  const write = vi.fn(async () => true)
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+
+  delete window.document.documentElement.dataset.hermesDesktopHost
+  ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+    terminal: {
+      attach: vi.fn(async () => true),
+      cwd: vi.fn(async () => null),
+      dispose: vi.fn(async () => true),
+      onData: vi.fn(() => () => {}),
+      onExit: vi.fn(() => () => {}),
+      resize: vi.fn(async () => true),
+      start,
+      write
+    }
+  }
+
+  const id = createTerminal('/work')
+  render(<Harness active id={id} />)
+
+  await waitFor(() => {
+    act(() => {
+      flush()
+    })
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  expect(emulator.opens).toBe(1)
+  expect(emulator.fits).toBeGreaterThan(0)
+  expect(emulator.webgl).toBe(0)
+  expect(emulator.webglLoaded).toBe(0)
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ cols: 80, rows: 24 }))
+
+  act(() => emulator.input('ls\r'))
+  expect(write).toHaveBeenCalledWith('pty-1', 'ls\r')
+  expect(emulator.webgl).toBe(0)
+
+  act(() => {
+    for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.webgl).toBe(1)
+  expect(emulator.webglLoaded).toBe(1)
+  expect(emulator.fits).toBeGreaterThan(emulator.fitsAtWebgl)
+  expect(emulator.refreshedWithWebgl).toBeGreaterThan(0)
+})
+
+it('defers WebGL for an inactive tab with a box until activation', async () => {
+  const { flush } = installManualFrames()
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness active={false} id={id} />)
+
+  await waitFor(() => {
+    act(() => flush())
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  act(() => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(emulator.webglLoaded).toBe(0)
+
+  view.rerender(<Harness active id={id} />)
+  act(() => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+  expect(emulator.webglLoaded).toBe(1)
+})
+
+it('does not compile WebGL while the host has no box, then attaches once it is shown', async () => {
+  const { flush } = installManualFrames()
+  const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(0)
+  const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(0)
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness id={id} />)
+
+  try {
+    await waitFor(() => {
+      act(() => {
+        flush()
+      })
+      expect(emulator.opens).toBe(1)
+    })
+
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(0)
+    expect(emulator.webglLoaded).toBe(0)
+    expect(start).not.toHaveBeenCalled()
+
+    width.mockReturnValue(640)
+    height.mockReturnValue(480)
+    view.rerender(<Harness active id={id} />)
+
+    act(() => {
+      for (let frame = 0; frame < 8; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(1)
+    expect(emulator.webglLoaded).toBe(1)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+  } finally {
+    width.mockRestore()
+    height.mockRestore()
+  }
+})
+
+it('leaves a background terminal unobserved until it is fronted', async () => {
+  let observed = 0
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor() {
+        observed += 1
+      }
+
+      disconnect() {}
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness id={id} />)
+
+  await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
+  expect(observed).toBe(0)
+
+  view.rerender(<Harness active id={id} />)
+  await waitFor(() => expect(observed).toBe(1))
+})
+
+it('fits on the activation frame itself and drops a pending fit once the tab is hidden', async () => {
+  const frames = installManualFrames()
+  const resizeCallbacks: Array<() => void> = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback)
+      }
+      disconnect() {}
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'zsh' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness active id={id} />)
+
+  await waitFor(() => {
+    act(() => frames.flush())
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  act(() => {
+    for (let frame = 0; frame < 8 && frames.pending() > 0; frame += 1) {
+      frames.flush()
+    }
+  })
+  expect(frames.pending()).toBe(0)
+
+  // Hide, then return: the activation frame itself must fit, and nothing may
+  // be left queued behind it (the old code fitted one frame late).
+  view.rerender(<Harness active={false} id={id} />)
+  expect(frames.pending()).toBe(0)
+  emulator.fits = 0
+  view.rerender(<Harness active id={id} />)
+  expect(frames.pending()).toBeGreaterThan(0)
+
+  act(() => frames.flush())
+  // Exactly one fit: the activation frame's start-or-fit. The open-tab focus
+  // frame repaints and focuses but must not fit a second time.
+  expect(emulator.fits).toBe(1)
+  // The focus frame may queue the shared redraw behind it (redrawAllTerminals). It never fits.
+  act(() => frames.flush())
+  expect(emulator.fits).toBe(1)
+  expect(frames.pending()).toBe(0)
+
+  // A resize burst already waiting on its frame dies with deactivation.
+  const observer = resizeCallbacks.at(-1)!
+  observer() // ResizeObserver's initial delivery: absorbed by the activation fit.
+  observer() // A real burst: exactly one frame is pending.
+  expect(frames.pending()).toBe(1)
+  emulator.fits = 0
+  view.rerender(<Harness active={false} id={id} />)
+  expect(frames.pending()).toBe(0)
+
+  act(() => frames.flush())
+  expect(emulator.fits).toBe(0)
+})
+
+it('starts neither the shell nor WebGL before the terminal opens, even when the pane is sized first', async () => {
+  const { flush } = installManualFrames()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  let releaseFont!: (family: string) => void
+  emulator.fontGate = new Promise(resolve => {
+    releaseFont = resolve
+  })
+  const resized: Array<() => void> = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resized.push(callback)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  render(<Harness active id={createTerminal('/work')} />)
+  await waitFor(() => expect(resized.length).toBeGreaterThan(0))
+
+  // The pane gets its box while the font is still loading.
+  await act(async () => {
+    resized.forEach(callback => callback())
+
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.opens).toBe(0)
+  expect(start).not.toHaveBeenCalled()
+  expect(emulator.webgl).toBe(0)
+
+  await act(async () => {
+    releaseFont('monospace')
+  })
+  await waitFor(() => {
+    act(() => {
+      flush()
+    })
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+  act(() => {
+    for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.opens).toBe(1)
+  expect(emulator.webglLoaded).toBe(1)
+})
+
+it('does not compile WebGL while the closed overlay keeps its box, then attaches when the terminal opens', async () => {
+  const { flush } = installManualFrames()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  // The user went back to the chat: the overlay is aria-hidden but keeps its size.
+  const view = render(<Harness active hidden id={id} />)
+
+  try {
+    await waitFor(() => {
+      act(() => {
+        flush()
+      })
+      expect(start).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(0)
+
+    view.rerender(<Harness active id={id} />)
+    act(() => {
+      $terminalTakeover.set(true)
+    })
+    act(() => {
+      for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(1)
+    expect(emulator.webglLoaded).toBe(1)
+  } finally {
+    $terminalTakeover.set(false)
+  }
+})
+
+it('attaches WebGL when a same-size keep-alive pane is revealed with nothing else changing', async () => {
+  const { flush } = installManualFrames()
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  // Takeover already open and the tab already active: only the pane's aria-hidden will change.
+  act(() => {
+    $terminalTakeover.set(true)
+  })
+  const view = render(<Harness active hidden id={id} />)
+
+  try {
+    await waitFor(() => {
+      act(() => {
+        flush()
+      })
+      expect(start).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flush()
+      }
+    })
+    expect(emulator.webgl).toBe(0)
+
+    view.rerender(<Harness active id={id} />)
+    // MutationObserver records are delivered on a microtask.
+    await act(async () => {})
+    act(() => {
+      for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(1)
+  } finally {
+    $terminalTakeover.set(false)
+  }
+})
+
+// A shell that ends cleanly (`exit`, Ctrl-D) closes its tab; one that fails or is killed keeps
+// its scrollback, since the error is usually the last thing it printed, and Enter opens a new shell.
+it.each([
+  [{ code: 0, signal: null }, false, null],
+  [{ code: 2, signal: null }, true, 'Shell ended (exit code 2)'],
+  [{ code: null, signal: '9' }, true, 'Shell ended (signal 9)']
+])('native Desktop: shell exit %j keeps the tab: %s', async (payload, kept, message) => {
+  let exit: ((value: { code: null | number; signal: null | string }) => void) | null = null
+  const start = vi.fn(async () => ({ id: `pty-${start.mock.calls.length}`, shell: 'bash' }))
+  nativeTerminalApi(start)
+  window.hermesDesktop!.terminal.onExit = vi.fn((_id: string, callback: typeof exit) => {
+    exit = callback
+
+    return () => {}
+  }) as never
+  const id = createTerminal('/work')
+  render(<Harness id={id} />)
+  await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
+
+  act(() => exit!(payload))
+
+  expect($terminals.get().some(tab => tab.id === id)).toBe(kept)
+
+  if (message) {
+    expect(emulator.output).toContain(message)
+    expect(screen.getByText('closed')).toBeTruthy()
+    act(() => emulator.input('\r'))
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2))
+  }
 })

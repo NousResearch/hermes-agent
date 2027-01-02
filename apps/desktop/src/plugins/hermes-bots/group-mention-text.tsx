@@ -46,8 +46,20 @@ const TITLE_KEYS = {
   human: 'mentionUser'
 } as const
 
+/** Lower-case handle -> the name shown for it. */
+type MentionNames = ReadonlyMap<string, string>
+
+/** A mention as shown: the agent's name for its handle, where the room has one. A handle at the end of a sentence
+ *  takes its full stop into the token. */
+function shownMention(token: string, names?: MentionNames) {
+  const handle = names?.has(token.toLowerCase()) ? token : token.replace(/[._-]+$/, '')
+  const name = names?.get(handle.toLowerCase())
+
+  return name ? { handle, text: `@${name}${token.slice(handle.length)}` } : null
+}
+
 /** Split one text node into prose and recognized mention spans. */
-export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels): ReactNode {
+export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
   const parts: ReactNode[] = []
   let last = 0
 
@@ -59,14 +71,16 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
     }
 
     const start = match.index ?? 0
+    const shown = kind === 'agent' ? shownMention(match[1], names) : null
+    const label = labels[TITLE_KEYS[kind]]
 
     if (start > last) {
       parts.push(text.slice(last, start))
     }
 
     parts.push(
-      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={labels[TITLE_KEYS[kind]]}>
-        {match[0]}
+      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={shown ? `${label} · @${shown.handle}` : label}>
+        {shown?.text ?? match[0]}
       </span>
     )
     last = start + match[0].length
@@ -83,15 +97,15 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
   return <Fragment>{parts}</Fragment>
 }
 
-function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels): ReactNode {
-  return Children.map(children, child => (typeof child === 'string' ? renderGroupMentionText(child, members, labels) : child))
+function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
+  return Children.map(children, child => (typeof child === 'string' ? renderGroupMentionText(child, members, labels, names) : child))
 }
 
 /** `decorateText` hook for the shell's `MessageTextContent`: the same
  *  splitter, applied to the direct text nodes of its paragraph-level
  *  containers (p / li / td). */
-export function groupMentionText(members: GroupMember[], labels: MentionLabels) {
-  return (children: ReactNode) => mapTextChildren(children, members, labels)
+export function groupMentionText(members: GroupMember[], labels: MentionLabels, names?: MentionNames) {
+  return (children: ReactNode) => mapTextChildren(children, members, labels, names)
 }
 
 /** Streamdown `components` override (older shells without

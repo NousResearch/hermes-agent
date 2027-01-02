@@ -3,7 +3,7 @@ a later tick admits it to the owner once, under the same delivery id."""
 from unittest.mock import Mock
 
 from cron import scheduler_delivery as delivery
-from tools import bot_live_delivery as mailbox
+from bots import live_delivery as mailbox
 
 
 def test_bot_chat_target_without_live_owner_is_parked_and_admitted_later(tmp_path, monkeypatch):
@@ -25,7 +25,7 @@ def test_bot_chat_target_without_live_owner_is_parked_and_admitted_later(tmp_pat
 
     admitted = []
 
-    def deliver(home, owner, message, *, delivery_id, notification_category="result"):
+    def deliver(home, owner, message, *, delivery_id, notification_category="result", presentation=None):
         admitted.append((delivery_id, message))
         return {"status": "queued", "message": message, "delivery_id": delivery_id}
 

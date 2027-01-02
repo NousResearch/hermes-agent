@@ -26,6 +26,10 @@ export const frNotifications = {
       label: 'Tâche en arrière-plan terminée',
       description: "Une commande terminal en arrière-plan s'est terminée."
     },
+    inbox: {
+      label: 'Résultats des tâches planifiées',
+      description: 'Une tâche planifiée est terminée et son résultat est dans la boîte de réception.'
+    },
     credits: {
       label: 'Alertes de crédits',
       description: "L'accès aux crédits est suspendu ou rétabli."
@@ -48,6 +52,15 @@ export const frNotifications = {
       unsupported: "Ce navigateur ne peut pas afficher de notifications. Le titre de l'onglet clignote quand même."
     }
   },
+  phonePresence: {
+    title: 'Cet ordinateur pour les notifications du téléphone',
+    description: 'Ce que cette fenêtre indique à Hermes sur votre présence. Un plugin de notifications sur téléphone décide quoi en faire.',
+    unsupported: 'Sur ce backend, les notifications du téléphone ne dépendent pas de votre activité.',
+    disconnected: 'Non connecté.',
+    watchingComputer: (time: string) => `Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cet ordinateur pour la dernière fois. Dernière saisie il y a ${time}.`,
+    watchingWindow: (time: string) => `Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cette fenêtre pour la dernière fois. Dernière saisie il y a ${time}.`,
+    watchingWindowNoInput: 'Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cette fenêtre pour la dernière fois. Aucune saisie détectée pour l’instant.'
+  },
   test: 'Envoyer une notification de test',
   testTitle: 'Hermes',
   testBody: 'Les notifications fonctionnent.',
@@ -59,5 +72,7 @@ export const frNotifications = {
     'Coupe les signaux automatiques de fin, d’activation et de réflexion, le retour haptique et les sons des notifications système. Les aperçus sonores et les réponses vocales restent audibles.',
   completionSoundTitle: 'Son de fin',
   completionSoundDesc: "Se joue à la fin d'un tour d'agent. Choisissez un préréglage et prévisualisez-le ici.",
-  completionSoundPreview: 'Aperçu'
+  completionSoundPreview: 'Aperçu',
+  completionSoundVolumeTitle: 'Volume du son de fin',
+  completionSoundVolumeDesc: "Règle le volume du son joué à la fin d'un tour d'agent."
 }

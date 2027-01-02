@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
+import { type LayoutRect, layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 
 export type FanDirection = 'horizontal' | 'vertical' | 'arc'
@@ -113,7 +114,7 @@ export function fanOffsets(direction: FanDirection, count: number, step: number)
   return out
 }
 
-const sameRect = (a: DOMRect | null, b: DOMRect) =>
+const sameRect = (a: LayoutRect | null, b: LayoutRect) =>
   a !== null && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height
 
 const OPEN_HUB_TIP_SIDE = { vertical: 'left', horizontal: 'top', arc: 'bottom' } as const
@@ -141,7 +142,7 @@ function fanTipSide(direction: FanDirection, offset: Point): NonNullable<FanMenu
  */
 export function FanMenu({ direction = 'vertical', gap = 4, hint = true, hub, items, label, tipAnchor }: FanMenuProps) {
   const anchorRef = useRef<HTMLSpanElement | null>(null)
-  const [rect, setRect] = useState<DOMRect | null>(null)
+  const [rect, setRect] = useState<LayoutRect | null>(null)
   const [open, setOpen] = useState(false)
   const hideTimer = useRef<number | undefined>(undefined)
   const unmountTimer = useRef<number | undefined>(undefined)
@@ -156,7 +157,7 @@ export function FanMenu({ direction = 'vertical', gap = 4, hint = true, hub, ite
     const el = anchorRef.current
 
     if (el) {
-      const next = el.getBoundingClientRect()
+      const next = layoutRect(el)
 
       setRect(current => (sameRect(current, next) ? current : next))
     }
@@ -197,8 +198,10 @@ export function FanMenu({ direction = 'vertical', gap = 4, hint = true, hub, ite
 
     window.addEventListener('scroll', measure, true)
     window.addEventListener('resize', measure)
+    const unsubscribeZoom = onBrowserZoomSettled(measure)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('scroll', measure, true)
       window.removeEventListener('resize', measure)
     }
@@ -336,7 +339,7 @@ const FanCluster = memo(function FanCluster({
   onPointerEnter: () => void
   onPointerLeave: () => void
   open: boolean
-  rect: DOMRect
+  rect: LayoutRect
   step: number
   tipAnchor: FanMenuProps['tipAnchor']
 }) {

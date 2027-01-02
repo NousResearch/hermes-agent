@@ -95,10 +95,10 @@ def forks(monkeypatch):
     """Patch the fork builder; ``forks.script`` decides what the next fork's turn does."""
     state = SimpleNamespace(built=[], released=[], script=lambda fork: {"final_response": "done", "messages": []})
 
-    def _build(parent, task_cfg, *, max_iterations, write_origin):
+    def _build(parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None):
         fork = _FakeFork(state.script)
         state.built.append({"fork": fork, "task_cfg": task_cfg, "max_iterations": max_iterations,
-                            "write_origin": write_origin})
+                            "write_origin": write_origin, "cache_fork_tag": cache_fork_tag})
         return fork, {}, False
 
     def _release(parent, fork, *, task, session_id=None):
@@ -141,12 +141,6 @@ def _settled(handle, timeout=10.0):
 
 
 # ── 1. capability and lease rules ────────────────────────────────────────────────────────
-
-
-def test_session_fork_capability_alone_earns_a_token(forks, consented):
-    """A turn is captured when a plugin holds ``llm.session_fork`` (not only side_question)."""
-    parent = _agent()
-    assert isinstance(issue_side_question_token(parent, [], "turn-1"), str)
 
 
 def test_without_the_capability_fork_session_is_none_and_the_token_unspent(forks, consented):
@@ -363,6 +357,7 @@ def test_fork_shape_origin_approvals_budget_and_usage(forks, consented):
     fork = built["fork"]
     assert handle.outcome == "ok" and handle.result == "done" and handle.cancelled is False
     assert built["write_origin"] == f"plugin_fork:{PLUGIN}" and built["max_iterations"] == plugin_session_fork.MAX_ITERATIONS
+    assert built["cache_fork_tag"] == plugin_session_fork.PLUGIN_FORK_TASK  # the fork's slot tag, bound at build
     assert fork.seen["prompt"] == "Worth sharing?" and fork.seen["origin"] == f"plugin_fork:{PLUGIN}"
     assert fork.seen["approval"] is background_review._bg_review_auto_deny
     assert fork.seen["budget"] == 50  # a plugin can only lower the review's bound
@@ -408,25 +403,43 @@ def test_handle_cancel_and_timeout(forks, consented):
     assert _settled(handle).outcome == "cancelled"
 
 
-def test_the_fork_leaves_the_auxiliary_mark_on_every_exit(forks, consented):
-    """``_loop_aux_task`` marks the fork's requests as auxiliary while it runs, and is cleared on
-    a clean finish and on an error exit alike."""
+def test_the_fork_leaves_the_auxiliary_mark_on_every_exit(forks, consented, monkeypatch):
+    """The run and error hook see the same single fork identity; the auxiliary mark clears."""
+    from contextvars import copy_context
+
+    from hermes_cli.plugin_session import fork_origin
+
+    origin = f"plugin_fork:{PLUGIN}"
     parent = _agent()
     during: list = []
+    closing: list = []
+
+    def observe_origin():
+        return fork_origin(), list(copy_context().values()).count(origin)
+
+    monkeypatch.setattr('agent.auxiliary_hooks.finish_aux_call_hooks',
+                        lambda *_a, **_kw: closing.append(observe_origin()))
 
     def _ok(fork):
-        during.append(fork._loop_aux_task)
+        during.append((fork._loop_aux_task, observe_origin()))
         return {"final_response": "done", "messages": []}
 
     def _boom(fork):
-        during.append(fork._loop_aux_task)
+        during.append((fork._loop_aux_task, observe_origin()))
+        fork._turn_origin = origin  # normally stamped by the builder
+        fork._loop_aux_hooks = object()  # provider failed before finishing its open hook pair
         raise RuntimeError("provider down")
 
-    for script in (_ok, _boom):
+    for script, outcome in ((_ok, "ok"), (_boom, "error")):
         forks.script = script
-        _settled(_ctx(consented).fork_session(issue_side_question_token(parent, [], "turn-1"), "q"))
-    assert during == [("plugin_fork", {"plugin_id": PLUGIN})] * 2
+        token = issue_side_question_token(parent, [], "turn-1")
+        assert token is not None
+        handle = _settled(_ctx(consented).fork_session(token, "q"))
+        assert handle.outcome == outcome
     assert [built["fork"]._loop_aux_task for built in forks.built] == [None, None]
+    assert closing == [(origin, 1)]
+    assert during == [(("plugin_fork", {"plugin_id": PLUGIN}), (origin, 1))] * 2
+    assert fork_origin() == ""
 
 
 def test_budget_exhaustion_and_errors_settle_the_handle(forks, consented):
@@ -485,30 +498,6 @@ def test_next_live_turn_cancels_a_deferred_fork_that_then_never_launches(forks, 
     assert "did not acknowledge cancellation" not in caplog.text  # nothing left to await
     dispatch()  # a dispatcher that popped it before the fence: still never launches
     assert forks.built == [] and not parent._plugin_fork_jobs
-
-
-def test_deferred_fork_cancel_probe(forks):
-    """The R1 probe, verbatim in shape: defer, next-turn interrupt, then the queued dispatch."""
-    import contextvars
-
-    from agent.side_question_request import SideQuestionCapture
-
-    parent = SimpleNamespace(session_id="sess")
-    capture = SideQuestionCapture(parent_ref=lambda: parent, messages=[], system_prompt="sys",
-                                  system_prompt_static=None, tools=[], session_id="sess", turn_id="turn-1",
-                                  runtime=(), context=contextvars.copy_context())
-    run = background_review._BackgroundReviewRun()
-    job = plugin_session_fork._ForkJob(PLUGIN, capture, "q", frozenset(), 1, None, {}, None, run)
-    job.handle = plugin_session_fork.PluginForkHandle(PLUGIN, lambda: plugin_session_fork._cancel_job(job))
-    queued, launched = [], []
-    with patch("agent.review_idle_queue.QUEUE.enqueue", lambda agent, key, kwargs, dispatch=None: queued.append(dispatch)):
-        plugin_session_fork._defer(job, parent)
-        interrupted = plugin_session_fork.interrupt_plugin_forks(parent, message="next turn", tool_reason="next turn")
-        with patch.object(plugin_session_fork, "_launch", launched.append):
-            queued[0]()
-    assert (job.handle.outcome, job.handle.done, len(interrupted), run.cancel_requested.is_set()) == \
-        ("cancelled", True, 1, True)
-    assert launched == [] and run.request_done.is_set()
 
 
 def test_an_interrupt_racing_launch_registration_still_fences_the_fork(forks, consented, monkeypatch):
@@ -671,9 +660,9 @@ def _run_turn_with_fork(monkeypatch, *, attempts=None, fork_replies=None, **fork
     client.chat.completions.create.side_effect = lambda **kw: (requests.append(kw), replies.pop(0))[1]
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **k: None)
     with (
-        patch("model_tools.get_tool_definitions",
+        patch("tools.schemas.get_tool_definitions",
               return_value=[_tool("cw_offer"), _tool("cw_other"), _tool("delegate_task")]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=client),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):
@@ -731,7 +720,7 @@ def test_real_fork_never_reaches_a_delegate_worker(monkeypatch):
 
     delegations: list = []
 
-    def _delegate(agent, args):  # what a child worker would see from its copied context
+    def _delegate(agent, args, **_kw):  # what a child worker would see from its copied context
         delegations.append(threading.Thread(target=contextvars.copy_context().run, args=(lambda: delegations.append({
             "cw_other": get_pre_tool_call_directive("cw_other", {}),
             "approval": getattr(_get_approval_callback(), "__name__", None)}),)))

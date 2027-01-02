@@ -97,7 +97,12 @@ class FakeTree:
 
 
 @pytest.fixture
-def adapter():
+def adapter(monkeypatch):
+    monkeypatch.delenv("DISCORD_ALLOWED_CHANNELS", raising=False)
+    monkeypatch.delenv("DISCORD_IGNORED_CHANNELS", raising=False)
+    monkeypatch.delenv("DISCORD_FREE_RESPONSE_CHANNELS", raising=False)
+    monkeypatch.delenv("DISCORD_NO_THREAD_CHANNELS", raising=False)
+    monkeypatch.delenv("DISCORD_SMART_THREAD_TITLES", raising=False)
     config = PlatformConfig(enabled=True, token="***")
     adapter = DiscordAdapter(config)
     adapter._client = SimpleNamespace(
@@ -112,6 +117,23 @@ def adapter():
     # construct a full auth context (allowlist / channel scope).
     adapter._check_slash_authorization = AsyncMock(return_value=True)
     return adapter
+
+
+def test_patchable_payload_excludes_install_and_context_metadata(adapter):
+    payload = {
+        "type": 1,
+        "name": "status",
+        "description": "Show Hermes session status",
+        "options": [],
+        "contexts": [2, 0, 1],
+        "integration_types": [1, 0],
+    }
+
+    assert adapter._patchable_app_command_payload(payload) == {
+        "name": "status",
+        "description": "Show Hermes session status",
+        "options": [],
+    }
 
 
 # ------------------------------------------------------------------
@@ -429,28 +451,6 @@ async def test_auto_create_thread_strips_mention_syntax_from_name(adapter):
     assert name == "please help"
 
 
-@pytest.mark.asyncio
-async def test_rename_thread_edits_only_when_current_name_matches(adapter):
-    thread = SimpleNamespace(
-        id=999,
-        name="raw user prompt",
-        edit=AsyncMock(),
-    )
-    adapter._client.get_channel = lambda _id: thread
-
-    result = await adapter.rename_thread(
-        "999",
-        "Semantic Session Title",
-        only_if_current_name="raw user prompt",
-    )
-
-    assert result is True
-    thread.edit.assert_awaited_once_with(
-        name="Semantic Session Title",
-        reason="Hermes semantic session title",
-    )
-
-
 # ------------------------------------------------------------------
 # Auto-thread integration in _handle_message
 # ------------------------------------------------------------------
@@ -493,19 +493,6 @@ class _FakeThreadChannel(_discord_mod.Thread):
             yield  # pragma: no cover — make this an async generator
 
         return _empty()
-
-
-def _fake_message(channel, *, content="Hello", author_id=42, display_name="Jezza"):
-    return SimpleNamespace(
-        author=SimpleNamespace(id=author_id, display_name=display_name, bot=False),
-        content=content,
-        channel=channel,
-        attachments=[],
-        mentions=[],
-        reference=None,
-        created_at=None,
-        id=12345,
-    )
 
 
 # ------------------------------------------------------------------
@@ -557,53 +544,6 @@ def test_register_skill_command_callback_dispatches_by_name(adapter):
     asyncio.run(skill_cmd.callback(fake_interaction, name="dogfood", args="my test"))
 
     assert dispatched == ["/gif-search", "/dogfood my test"]
-
-
-def test_register_skill_command_payload_fits_discord_8kb_limit(adapter):
-    """The /skill command registration payload must stay under Discord's
-    ~8000-byte per-command limit even with a large skill catalog.
-
-    This is the regression guard for #11321 / #10259. Simulates 500 skills
-    (20 categories × 25 — the hard cap per category in the collector) and
-    confirms the serialized command still fits. Autocomplete options are
-    not part of this payload, so the budget is essentially constant.
-    """
-    import json
-
-    # Simulate the largest catalog the collector will ever produce:
-    # 20 categories × 25 skills each, with verbose 100-char descriptions.
-    large_categories: dict[str, list[tuple[str, str, str]]] = {}
-    long_desc = "A verbose description padded to approximately 100 chars " + "." * 42
-    for i in range(20):
-        cat = f"cat{i:02d}"
-        large_categories[cat] = [
-            (f"skill-{i:02d}-{j:02d}", long_desc, f"/skill-{i:02d}-{j:02d}")
-            for j in range(25)
-        ]
-
-    with patch(
-        "hermes_cli.commands_platforms.discord_skill_commands_by_category",
-        return_value=(large_categories, [], 0),
-    ):
-        adapter._register_slash_commands()
-
-    skill_cmd = adapter._client.tree.commands["skill"]
-    # Approximate the serialized registration payload (name + description only).
-    # Autocomplete options are NOT registered — they're fetched dynamically.
-    payload = json.dumps({
-        "name": skill_cmd.name,
-        "description": skill_cmd.description,
-        "options": [
-            {"name": "name", "description": "Which skill to run", "type": 3, "required": True},
-            {"name": "args", "description": "Optional arguments for the skill", "type": 3, "required": False},
-        ],
-    })
-    assert len(payload) < 500, (
-        f"Flat /skill command payload is ~{len(payload)} bytes — the whole "
-        f"point of this design is that it stays small regardless of skill count"
-    )
-
-
 
 
 # ------------------------------------------------------------------

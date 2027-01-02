@@ -1,13 +1,15 @@
+// @vitest-environment jsdom
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { group } from '@/components/pane-shell/tree/model'
-import { $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
 import { $pinnedSessionIds } from '@/store/layout'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { startSessionDrag } from './session-drag'
@@ -23,7 +25,12 @@ import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
 vi.mock('@/store/session-states', async () => {
   const { atom } = await import('nanostores')
 
-  return { $sessionTiles: atom([]), nextSessionTileForWorkspace: vi.fn(() => null), openSessionTile: vi.fn() }
+  return {
+    $botChatScopes: atom({}),
+    $sessionTiles: atom([]),
+    nextSessionTileForWorkspace: vi.fn(() => null),
+    openSessionTile: vi.fn()
+  }
 })
 vi.mock('@/store/profile', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -83,14 +90,18 @@ function mountStackedTabs() {
 
 /** Press on `source`, drag to (x, y), release. The drag session flushes its
  *  pending move synchronously on release, so no frame wait is needed. */
-function dragTo(source: HTMLElement, x: number, y: number) {
-  startSessionDrag({ id: 'dragged', profile: 'default', title: 'Dragged chat' }, {
-    button: 0,
-    clientX: 0,
-    clientY: 0,
-    currentTarget: source,
-    pointerId: 1
-  } as unknown as ReactPointerEvent<HTMLElement>)
+function dragTo(source: HTMLElement, x: number, y: number, opts?: Parameters<typeof startSessionDrag>[2]) {
+  startSessionDrag(
+    { id: 'dragged', profile: 'default', title: 'Dragged chat' },
+    {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+      currentTarget: source,
+      pointerId: 1
+    } as unknown as ReactPointerEvent<HTMLElement>,
+    opts
+  )
 
   window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y }))
   window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: x, clientY: y }))
@@ -103,6 +114,8 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = ''
   $layoutTree.set(null)
+  $activeTreeGroup.set(null)
+  $shellChoice.set(null)
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $sessions.set([])
@@ -110,6 +123,55 @@ afterEach(() => {
 })
 
 describe('session drop targeting across stacked tabs', () => {
+  it.each([
+    { active: 'workspace', dropX: 980, expected: ['session-tile:visible', 'workspace'] },
+    { active: 'session-tile:visible', dropX: 980, expected: ['session-tile:visible', 'workspace'] },
+    { active: 'workspace', dropX: 20, expected: ['workspace', 'session-tile:visible'] },
+    { active: 'session-tile:visible', dropX: 20, expected: ['workspace', 'session-tile:visible'] }
+  ])('places the main tab at $dropX with $active active', ({ active, dropX, expected }) => {
+    const row = mountStackedTabs()
+    const panes = ['workspace', 'session-tile:visible']
+    const zone = document.querySelector<HTMLElement>('[data-tree-group]')!
+    const strip = document.createElement('div')
+    strip.dataset.zoneTabstrip = 'g1'
+    strip.innerHTML = panes.map(id => `<div data-tree-tab="${id}"></div>`).join('')
+    zone.appendChild(strip)
+    stubRect(strip, { left: 0, top: 0, right: 1000, bottom: 40 })
+    for (const [index, tab] of [...strip.children].entries()) {
+      stubRect(tab, { left: index * 160, top: 0, right: (index + 1) * 160, bottom: 40 })
+    }
+    for (const surface of zone.querySelectorAll<HTMLElement>('[data-session-anchor]')) {
+      surface.parentElement!.toggleAttribute('data-pane-hidden', surface.dataset.sessionAnchor !== active)
+    }
+    $layoutTree.set(group(panes, { id: 'g1', active }))
+    $selectedStoredSessionId.set('dragged')
+
+    const opts = { onTap: vi.fn(), sourcePane: 'workspace' as const }
+    dragTo(row, dropX, 20, opts)
+
+    expect($layoutTree.get()).toMatchObject({ panes: expected })
+    expect($selectedStoredSessionId.get()).toBe('dragged')
+    expect(openSessionTile).not.toHaveBeenCalled()
+    expect(requestFreshSession).not.toHaveBeenCalled()
+    expect(closeTreePane).not.toHaveBeenCalled()
+    expect(requestComposerInsertRefs).not.toHaveBeenCalled()
+  })
+
+  it('splits the main tab out when it is dropped on an edge', () => {
+    const row = mountStackedTabs()
+    $layoutTree.set(group(['workspace', 'session-tile:visible'], { id: 'g1', active: 'session-tile:visible' }))
+    $selectedStoredSessionId.set('dragged')
+
+    dragTo(row, 980, 400, { sourcePane: 'workspace' })
+
+    expect($layoutTree.get()).toMatchObject({
+      children: [{ panes: ['session-tile:visible'] }, { panes: ['workspace'] }],
+      orientation: 'row'
+    })
+    expect($selectedStoredSessionId.get()).toBe('dragged')
+    expect(openSessionTile).not.toHaveBeenCalled()
+  })
+
   it('links into the visible tab’s composer, not the tab kept alive behind it', () => {
     const row = mountStackedTabs()
 
@@ -125,6 +187,65 @@ describe('session drop targeting across stacked tabs', () => {
 
     expect(openSessionTile).toHaveBeenCalledWith('dragged', 'right', 'session-tile:visible', undefined)
     expect(requestComposerInsertRefs).not.toHaveBeenCalled()
+  })
+
+  it('targets a newly dropped Portal split instead of the drag source', () => {
+    const row = mountStackedTabs()
+    $shellChoice.set(true)
+    $activeTreeGroup.set('g1')
+    vi.mocked(openSessionTile).mockImplementationOnce(id => {
+      $layoutTree.set(split('row', [$layoutTree.get()!, group([`session-tile:${id}`], { id: 'destination' })]))
+    })
+
+    dragTo(row, 980, 400)
+
+    expect($activeTreeGroup.get()).toBe('destination')
+  })
+
+  it('targets the destination stack when dropping a tab onto another Portal group strip', () => {
+    document.body.innerHTML = `
+      <div data-tree-group="left">
+        <div data-zone-tabstrip="left">
+          <div data-tree-tab="workspace"></div>
+        </div>
+        <div data-session-anchor="workspace" data-composer-target="main">
+          <div data-slot="composer-root"></div>
+        </div>
+      </div>
+      <div data-tree-group="right">
+        <div data-session-anchor="session-tile:stay" data-composer-target="tile:stay">
+          <div data-slot="composer-root"></div>
+        </div>
+      </div>
+      <div id="row"></div>
+    `
+    stubRect(document.querySelector('[data-tree-group="left"]')!, { bottom: 800, left: 0, right: 500, top: 0 })
+    stubRect(document.querySelector('[data-zone-tabstrip="left"]')!, { bottom: 40, left: 0, right: 500, top: 0 })
+    stubRect(document.querySelector('[data-tree-tab="workspace"]')!, { bottom: 40, left: 0, right: 160, top: 0 })
+    stubRect(document.querySelector('[data-session-anchor="workspace"]')!, { bottom: 800, left: 0, right: 500, top: 40 })
+    stubRect(document.querySelector('[data-tree-group="right"]')!, { bottom: 800, left: 500, right: 1000, top: 0 })
+    stubRect(document.querySelector('[data-session-anchor="session-tile:stay"]')!, { bottom: 800, left: 500, right: 1000, top: 40 })
+    $shellChoice.set(true)
+    $activeTreeGroup.set('right')
+    $layoutTree.set(
+      split('row', [
+        group(['workspace'], { id: 'left' }),
+        group(['session-tile:dragged', 'session-tile:stay'], { id: 'right' })
+      ])
+    )
+    vi.mocked(openSessionTile).mockImplementationOnce(id => {
+      $layoutTree.set(
+        split('row', [
+          group(['workspace', `session-tile:${id}`], { active: `session-tile:${id}`, id: 'left' }),
+          group(['session-tile:stay'], { id: 'right' })
+        ])
+      )
+    })
+
+    dragTo(document.getElementById('row')!, 220, 20)
+
+    expect(openSessionTile).toHaveBeenCalledWith('dragged', 'center', 'workspace', null)
+    expect($activeTreeGroup.get()).toBe('left')
   })
 
   it('commits nothing over a zone that hosts no chat surface', () => {

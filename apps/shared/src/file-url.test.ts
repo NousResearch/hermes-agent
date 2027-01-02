@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fileUrlToNativePath } from './file-url'
+import { fileUrlToNativePath, pathToFileUrl } from './file-url'
 
 describe('fileUrlToNativePath', () => {
   it.each([
@@ -87,4 +87,16 @@ describe('fileUrlToNativePath', () => {
       expect(fileUrlToNativePath(value)).toBeNull()
     }
   )
+})
+
+describe('pathToFileUrl', () => {
+  it.each([
+    ['/srv/report #1?.html', 'file:///srv/report%20%231%3F.html'],
+    ['C:\\work tree\\report.html', 'file:///C%3A/work%20tree/report.html'],
+    ['\\\\server\\share\\report.html', 'file://server/share/report.html'],
+    ['https://example.com/page.html', 'https://example.com/page.html'],
+    ['data:text/html;base64,PGgxPg==', 'data:text/html;base64,PGgxPg==']
+  ])('converts %s to %s', (input, expected) => {
+    expect(pathToFileUrl(input)).toBe(expected)
+  })
 })

@@ -8,13 +8,14 @@ from types import SimpleNamespace
 
 async def fences(runner, authority, adapter, guild, event, peer, mode):
     from gateway.config import Platform
+    from gateway.session_authority import admission_row
     from gateway.session_ingress_context import native_callback
-    from hermes_state_runtime import RuntimeStoreError, cancel_session_input, list_session_admissions
+    from persistence.core.errors import AuthorityRefusal
 
     state = Path(os.environ['HERMES_HOME'])
 
     def rows(sid):
-        return list_session_admissions(authority.db, session_id=sid, pending_only=False)
+        return [admission_row(record) for record in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
 
     async def accept(ev):
         with native_callback(runner, ev, state):
@@ -37,7 +38,7 @@ async def fences(runner, authority, adapter, guild, event, peer, mode):
         # must receive its own current membership check, not inherit the old verdict.
         def cancel_first():
             guild.hook = None
-            cancel_session_input(authority.db, epoch=authority.epoch, admission_id=receipt.admission_id)
+            authority.persistence.admissions.cancel(epoch=authority.epoch, admission_id=receipt.admission_id)
             guild.roles = []
         guild.hook = cancel_first
         await authority._drain(receipt.ref)
@@ -53,19 +54,57 @@ async def fences(runner, authority, adapter, guild, event, peer, mode):
         guild.hook = lambda: runner.adapters.__setitem__(Platform.DISCORD, other)
         try:
             await accept(event('wrong-connector'))
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             assert exc.reason == 'not_found', exc.reason
         else:
             raise AssertionError('connector replaced during fetch was accepted')
         finally:
             guild.hook = None
             runner.adapters[Platform.DISCORD] = adapter
+        # Nor one installed while validation re-reads its profile scopes after the check returned,
+        # whether the old connector is dropped or stays registered in another profile's slot.
+        import gateway.run_profile_scope as scope_reads
+        read_scope, slots = scope_reads.prepare_profile_runtime_scope, runner._profile_adapters
+        loop = asyncio.get_running_loop()
+
+        def replace():
+            runner.adapters[Platform.DISCORD] = other
+
+        def replace_keeping_old():
+            replace()
+            runner._profile_adapters = {**slots, 'elsewhere': {Platform.DISCORD: adapter}}
+
+        async def install_on_refresh(install):
+            fetched, installed = [], []
+
+            def read(*args):
+                if fetched and not installed:  # the first scope read after the fetch is validation's
+                    installed.append(True)
+                    loop.call_soon_threadsafe(install)
+                return read_scope(*args)
+            scope_reads.prepare_profile_runtime_scope = read
+            guild.hook = lambda: fetched.append(True)
+            try:
+                await accept(event('connector-' + install.__name__))
+            except AuthorityRefusal as exc:
+                assert exc.reason == 'not_found', (install.__name__, exc.reason)
+            else:
+                raise AssertionError(f'{install.__name__}: connector replaced after the role check was accepted'
+                                     if installed else 'validation never re-read its scopes after the role check')
+            finally:
+                scope_reads.prepare_profile_runtime_scope = read_scope
+                guild.hook = None
+                runner.adapters[Platform.DISCORD] = adapter
+                runner._profile_adapters = slots
+            assert installed, 'validation never re-read its scopes after the role check'
+        await install_on_refresh(replace)
+        await install_on_refresh(replace_keeping_old)
         before_drain = rows(second.ref.session_id)
         guild.hook = lambda: setattr(runner, '_draining', True)
         try:
             try:
                 await accept(event('shutdown-during-auth'))
-            except RuntimeStoreError as exc:
+            except AuthorityRefusal as exc:
                 assert exc.reason == 'runtime_draining', exc.reason
             else:
                 failures.append('new input accepted after shutdown began during lookup')
@@ -78,6 +117,33 @@ async def fences(runner, authority, adapter, guild, event, peer, mode):
             runner._draining = False
         assert not failures, failures
         assert len(rows(second.ref.session_id)) == 2
+        # A direct grant asks no connector: validation follows its check with no await, so a grant
+        # revoked on a profile scope read in between can never pass on the unchecked role flag.
+        authorize, granted, revoked = runner._is_user_authorized_for_source, [], []
+
+        def watch_grant(source, **kwargs):
+            allowed = authorize(source, **kwargs)
+            if allowed and kwargs.get('allow_adapter_delegation') is False:
+                granted.append(True)
+            return allowed
+
+        def revoke_on_read(*args):
+            if granted and not revoked:
+                revoked.append(os.environ.pop('DISCORD_ALLOWED_USERS'))
+            return read_scope(*args)
+        guild.roles = []  # only the direct grant can admit
+        os.environ['DISCORD_ALLOWED_USERS'] = '200'
+        runner._is_user_authorized_for_source = watch_grant
+        scope_reads.prepare_profile_runtime_scope = revoke_on_read
+        try:
+            await accept(event('direct-grant'))
+        finally:
+            scope_reads.prepare_profile_runtime_scope = read_scope
+            del runner._is_user_authorized_for_source
+            os.environ.pop('DISCORD_ALLOWED_USERS', None)
+            guild.roles = [SimpleNamespace(id=700)]
+        assert granted, 'the direct grant was never checked'
+        assert not revoked, 'a profile scope was re-read between the direct grant and validation'
         print(json.dumps({'mode': mode, 'rows': rows(second.ref.session_id), 'model_calls': 0}), flush=True)
         return
     if mode == 'capture':

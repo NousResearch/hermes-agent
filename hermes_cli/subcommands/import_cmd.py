@@ -25,4 +25,9 @@ def build_import_cmd_parser(subparsers, *, cmd_import: Callable) -> None:
         help="With --keep-host: every messaging bot the backup runs (Telegram, Discord, ...) arrives "
         "switched off, token and settings kept, so the computer it came from keeps answering. Turn "
         "each on on the Messaging page. The Desktop transfer passes it; an undo does not")
+    import_parser.add_argument(
+        "--routines-paused", action="store_true",
+        help="With --keep-host: every scheduled job the backup brings arrives paused, so the computer "
+        "it came from stays the only one running it. Resume each on the Routines page (or hermes cron "
+        "resume). The Desktop transfer passes it; an undo does not")
     import_parser.set_defaults(func=cmd_import)

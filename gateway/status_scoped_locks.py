@@ -19,8 +19,44 @@ def scoped_lock_pid_is_ours(record: dict[str, Any]) -> bool:
     namespace's PID (often 1): from outside, that number is init or nothing, and the live owner
     reads as dead (#123081). A stamp from another namespace is never probed; a record with no
     stamp (written before it existed, or on a platform without namespaces) keeps the pid probe."""
-    from hermes_state_pidns import persistent_record_pidns_checkable
+    from process_identity import persistent_record_pidns_checkable
     return persistent_record_pidns_checkable(record.get("pidns"))
+
+
+def scoped_lock_record_is_own_home(record: Optional[dict[str, Any]]) -> bool:
+    """Whether a live scoped-lock holder's record was written by a process launched on THIS home.
+
+    Writer and reader stamp the same launch home (``_build_pid_record``), so under multiplex a
+    secondary profile's token record carries the host gateway's home on both sides. One gateway
+    runs per home (``gateway.lock``), so a live same-home holder seen at startup is usually the
+    draining predecessor of a supervised restart, or a same-home helper (dashboard WhatsApp
+    pairing). Neither needs the operator to stop a gateway (#131875). This is only a home match:
+    a holder that never exits keeps the platform retrying at the reconnect backoff cap. A record
+    without a usable home stamp (older writer, or a path that cannot be resolved) reads as foreign."""
+    if not isinstance(record, dict):
+        return False
+    home = record.get("hermes_home")
+    if not isinstance(home, str) or not home.strip():
+        return False
+    try:
+        return _status._same_hermes_home(home, _status._get_process_hermes_home())
+    except (OSError, RuntimeError, ValueError):  # symlink loop, NUL byte: proves nothing, so foreign
+        return False
+
+
+def scoped_lock_conflict(existing: Optional[dict[str, Any]], resource_desc: str) -> tuple[str, bool]:
+    """``(message, own_home)`` for a live holder of a scoped lock. A holder on this home gets no
+    stop remedy: ``gateway stop`` for this profile would stop the gateway that is retrying."""
+    owner_pid = existing.get("pid") if isinstance(existing, dict) else None
+    pid_part = f" (PID {owner_pid})" if owner_pid else ""
+    if scoped_lock_record_is_own_home(existing):
+        return (f"{resource_desc} is still held by another process of this Hermes home{pid_part}, "
+                "usually the previous gateway shutting down; retrying until it is released."), True
+    owner_profile = _status.scoped_lock_owner_label(existing)  # machine-global lock: name WHICH gateway
+    holder = f" by the '{owner_profile}' profile gateway{pid_part}" if owner_profile else pid_part
+    remedy = (f" Stop that gateway first (hermes --profile {owner_profile} gateway stop)."
+              if owner_profile else " Stop the other gateway first.")
+    return f"{resource_desc} already in use{holder}.{remedy}", False
 
 
 def _same_owner(existing: dict[str, Any], holder: Any) -> bool:
@@ -81,6 +117,51 @@ def _scoped_lock_record_is_stale(existing: dict[str, Any], existing_pid: Optiona
         if None in (recorded_start, current_start) and not _status._record_looks_like_gateway(existing):
             return True
     return _status._process_is_stopped(existing_pid)
+
+
+def _publish_json_excl(path: Path, record: dict[str, Any]) -> None:
+    """Create ``path`` already holding ``record`` (FileExistsError if it exists): dump to a private
+    temp name, then hard-link it into place. A bare O_EXCL create is visible EMPTY until its dump
+    lands, and ``acquire_scoped_lock`` deletes an empty lock as a crashed writer's leftover, so a
+    contender reading in that window (or holding an earlier empty read) took the lock from under a
+    live creator and both reported ownership."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}")
+    _status._write_json_excl(temporary, record)
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        raise
+    except OSError:
+        # A mount without hard links (some FUSE/SMB shares): the bare create still arbitrates via
+        # O_EXCL, only the empty-file window comes back.
+        _status._write_json_excl(path, record)
+    finally:
+        _status._unlink_quietly(temporary)
+
+
+def _remove_dead_scoped_lock(path: Path) -> None:
+    """Remove a dead owner's leftover, never the live lock a racing starter put in its place since
+    the caller read it. The flock is on the leftover's own inode, so of N starters taking over the
+    same one, the first removes it and the rest find it taken, or the path naming another file, and
+    leave it. Never waits: adapters call this on the event loop."""
+    try:
+        import fcntl
+        with open(path, "rb") as leftover:
+            fcntl.flock(leftover, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record = _status._read_json_file(path)
+            if (record is None or _scoped_lock_record_is_stale(record, _status._pid_from_record(record))) \
+                    and os.path.samestat(os.fstat(leftover.fileno()), os.stat(path)):
+                os.unlink(path)
+        return
+    except (FileNotFoundError, BlockingIOError):
+        return  # another starter removed it or is removing it; the exclusive create decides
+    except (ImportError, OSError):
+        pass
+    # Windows, or a mount without flock: one rename wins, but a live lock published since can go with it.
+    with contextlib.suppress(OSError):
+        tombstone = path.with_name(path.name + ".stale")
+        os.replace(path, tombstone)
+        _status._unlink_quietly(tombstone)
 
 
 def release_scoped_lock(scope: str, identity: str) -> None:

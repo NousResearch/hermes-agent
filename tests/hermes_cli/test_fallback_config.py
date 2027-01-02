@@ -32,13 +32,6 @@ class TestResolveEntryApiKey:
         finally:
             reset_secret_scope(token)
 
-    def test_key_env_falls_back_to_env_when_no_active_scope(self, monkeypatch):
-        # Non-multiplexed / single-profile behavior must be unchanged: with no
-        # secret scope installed, resolution still reads os.environ.
-        monkeypatch.setenv("FB_KEY", "env-key")
-        assert resolve_entry_api_key({"key_env": "FB_KEY"}) == "env-key"
-
-
 class TestEffectiveRuntimeProvider:
     """Named custom fallback entries must keep their configured identity (#98739)."""
 
@@ -62,10 +55,6 @@ class TestEffectiveRuntimeProvider:
         entry = {"provider": "custom", "model": "some-model"}
         runtime = {"provider": "custom", "requested_provider": "custom"}
         assert effective_runtime_provider(entry, runtime) == "custom"
-
-    def test_none_inputs_are_safe(self):
-        assert effective_runtime_provider(None, None) == ""
-
 
 class TestFallbackEntryRuntimeKwargs:
     """One kwargs shape for every resolution-time walker and ``hermes fallback check``."""

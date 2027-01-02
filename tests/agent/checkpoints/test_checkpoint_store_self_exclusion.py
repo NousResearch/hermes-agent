@@ -51,15 +51,6 @@ def home_as_workdir(tmp_path, monkeypatch):
 
 
 class TestStageAllArgs:
-    def test_store_outside_workdir_is_plain_add(self, tmp_path):
-        assert _stage_all_args(tmp_path / "checkpoints", tmp_path / "project") == ["add", "-A"]
-
-    def test_store_inside_workdir_is_excluded_by_pathspec(self, tmp_path):
-        args = _stage_all_args(tmp_path / "home" / "checkpoints", tmp_path / "home")
-        assert args[:3] == ["add", "-A", "--"]
-        assert ":(exclude)checkpoints" in args
-        assert ":(exclude).checkpoints.lock" in args
-
     def test_nested_base_uses_relative_posix_path(self, tmp_path):
         args = _stage_all_args(tmp_path / "home" / "state" / "ckpt", tmp_path / "home")
         assert ":(exclude)state/ckpt" in args

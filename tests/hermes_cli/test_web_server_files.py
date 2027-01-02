@@ -2,14 +2,18 @@
 
 import asyncio
 import base64
+import contextlib
+import importlib
 import json
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
 from hermes_cli import web_server, web_server_files
+import hermes_cli.web_routers.chat_image_decode as _rt_chat_image_decode
 import hermes_cli.web_routers.files as _rt_files
 
 
@@ -102,11 +106,11 @@ def test_atomic_write_failure_preserves_original(forced_files_client, monkeypatc
     previous = target.read_bytes()
     original_replace = utils.files.os.replace
 
-    def fail_target_replace(source, destination):
-        if str(destination) == str(target):
+    def fail_target_replace(source, destination, **options):
+        if Path(destination).name == target.name:  # its full path, or its name inside the open folder
             assert target.read_bytes() == previous
             raise OSError("simulated write failure")
-        return original_replace(source, destination)
+        return original_replace(source, destination, **options)
 
     with monkeypatch.context() as patcher:
         patcher.setattr(utils.files.os, "replace", fail_target_replace)
@@ -238,7 +242,8 @@ def test_download_resolves_paths_in_the_originating_profile_session(
     local_files_client, monkeypatch, route,
 ):
     from pathlib import Path
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     client, home = local_files_client
     monkeypatch.setattr(Path, "home", lambda: home)
@@ -257,11 +262,8 @@ def test_download_resolves_paths_in_the_originating_profile_session(
         db_home = hermes_home if profile == "default" else hermes_home / "profiles" / profile
         db_home.mkdir(parents=True, exist_ok=True)
         (db_home / "config.yaml").write_text("{}", encoding="utf-8")
-        db = SessionDB(db_path=db_home / "state.db")
-        try:
-            db.create_session(sid, source="gui", cwd=cwd)
-        finally:
-            db.close()
+        with open_persistence(profile_scope(home=db_home)) as db:
+            seed_session(db, sid, "gui", cwd=cwd)
     for path in ("./report.txt", "../project/report.txt", str(artifact), artifact.as_uri()):
         response = client.get(route, params={
             "path": path, "profile": "default", "session_id": "origin-session",
@@ -438,7 +440,7 @@ def test_stream_windows_file_uri_reaches_policy_with_absolute_host_path(
     client, _home = local_files_client
     paths = []
 
-    async def capture_response(request, path, *, content_disposition_type, media_only):
+    async def capture_response(request, path, *, content_disposition_type, media_only, **_owner):
         paths.append(Path(path))
         assert content_disposition_type == "inline"
         assert media_only is True
@@ -475,6 +477,140 @@ def test_managed_reads_resolve_docker_mount_inside_locked_root(
     assert download.content == b"container report"
     # media_only: non-streamable extension 415s — proves resolution reached the file
     assert stream.status_code == 415
+
+
+def _profile_with_own_workspace(home: Path, profile: str, workspace: Path) -> Path:
+    """A named profile whose own policy mounts *workspace* at /workspace."""
+    profile_home = home / "profiles" / profile
+    profile_home.mkdir(parents=True, exist_ok=True)
+    (profile_home / ".env").write_text(
+        "TERMINAL_ENV=docker\n"
+        f"TERMINAL_DOCKER_VOLUMES={json.dumps([f'{workspace}:/workspace'])}\n",
+        encoding="utf-8",
+    )
+    return profile_home
+
+
+@pytest.mark.platforms("posix")
+def test_managed_reads_resolve_a_container_path_in_the_requested_profile_scope(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """#85238: an agent's container path names the sandbox of the profile that owns
+    the session. A managed read that names another profile resolves it THERE, not in
+    the backend's own profile, whose sandbox holds a different file."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    default_workspace = tmp_path / "default-workspace"
+    other_workspace = tmp_path / "other-workspace"
+    for workspace, body in ((default_workspace, b"default report"), (other_workspace, b"other report")):
+        workspace.mkdir()
+        (workspace / "report.txt").write_bytes(body)
+    # The backend's own profile mounts its workspace from the process env.
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{default_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    # Another profile mounts its own workspace, from its own policy.
+    _profile_with_own_workspace(hermes_home, "other", other_workspace)
+
+    own = client.get("/api/files/download", params={"path": "/workspace/report.txt"})
+    assert own.status_code == 200, own.text
+    assert own.content == b"default report"
+
+    scoped = client.get("/api/files/download", params={"path": "/workspace/report.txt", "profile": "other"})
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.content == b"other report"
+
+    read = client.get("/api/files/read", params={"path": "/workspace/report.txt", "profile": "other"})
+    assert read.status_code == 200, read.text
+    assert base64.b64decode(read.json()["data_url"].split(",", 1)[1]) == b"other report"
+
+
+@pytest.mark.platforms("posix")
+def test_a_stream_ticket_resolves_a_container_path_in_the_requested_profile(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """The Webapp mints a stream ticket for a clip whose session is unknown: the
+    ticket pins the file it names, so it must pin the REQUESTED profile's file,
+    not the backend's own (#85238)."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(b"other clip")
+    # The backend's own profile mounts a different clip: a ticket that pins the
+    # launch profile's file answers with the wrong bytes.
+    launch_workspace = tmp_path / "launch-workspace"
+    launch_workspace.mkdir()
+    (launch_workspace / "clip.mp4").write_bytes(b"launch clip")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{launch_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    _profile_with_own_workspace(hermes_home, "other", workspace)
+    # The Webapp mints file tickets.
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+
+    minted = client.post("/api/files/ticket", json={
+        "route": "stream", "path": "/workspace/clip.mp4", "profile": "other",
+    })
+    assert minted.status_code == 200, minted.text
+    # The ticket is the only credential now: it pins the file it names.
+    del client.headers[web_server._SESSION_HEADER_NAME]
+
+    response = client.get("/api/files/stream", params={
+        "path": "/workspace/clip.mp4", "profile": "other", "ticket": minted.json()["ticket"],
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.content == b"other clip"
+
+
+@pytest.mark.platforms("posix")
+def test_managed_download_resolves_a_session_in_the_profile_that_owns_it(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """A session id is looked up in the profile the request names: the file it
+    names resolves in that profile's sandbox, and a session the profile does not
+    own is refused."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "report.txt").write_bytes(b"other report")
+    session_cwd = tmp_path / "project"
+    session_cwd.mkdir()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    profile_home = _profile_with_own_workspace(hermes_home, "other", workspace)
+    for db_home in (hermes_home, profile_home):
+        db_home.mkdir(parents=True, exist_ok=True)
+        (db_home / "config.yaml").write_text("{}", encoding="utf-8")
+    for db_home, sid in ((hermes_home, "own-session"), (profile_home, "other-session")):
+        with open_persistence(profile_scope(home=db_home)) as db:
+            seed_session(db, sid, "gui", cwd=str(session_cwd))
+
+    owned = client.get("/api/files/download", params={
+        "path": "/workspace/report.txt", "profile": "other", "session_id": "other-session",
+    })
+    assert owned.status_code == 200, owned.text
+    assert owned.content == b"other report"
+
+    foreign = client.get("/api/files/download", params={
+        "path": "/workspace/report.txt", "profile": "other", "session_id": "own-session",
+    })
+    assert foreign.status_code == 404, foreign.text
 
 
 def test_managed_read_still_refuses_dotdot_in_container_path(forced_files_client, monkeypatch):
@@ -822,6 +958,7 @@ def test_home_credential_stores_hidden_and_unreadable(local_files_client):
         ".ssh/id_custom", ".aws/config", ".gnupg/private-keys-v1.d/k.key",
         ".kube/config", ".docker/config.json", ".azure/msal_token_cache.json",
         ".config/gh/hosts.yml", ".config/gcloud/credentials.db", ".Config/GH/hosts.yml",
+        "AppData/Roaming/gcloud/credentials.db", "AppData/Roaming/GitHub CLI/hosts.yml",
     ]
     for rel in stores:
         path = home / rel
@@ -927,6 +1064,75 @@ def test_credential_dir_trees_blocked_on_subdir_descent(forced_files_client):
     # is filtered because the parent component is a credential dir.
     mcp_listing = client.get("/api/files", params={"path": str(mcp_dir)})
     assert [e["name"] for e in mcp_listing.json()["entries"]] == []
+
+
+_MIGRATION_BACKUPS = ("env.bak", "config.yaml.bak", "launcher-env.json", "launcher-argv.json")
+
+
+def _route_codes(client, path):
+    return [client.get(f"/api/files/{route}", params={"path": str(path)}).status_code
+            for route in ("read", "download", "stream")]
+
+
+def _names(client, folder):
+    return [e["name"] for e in client.get("/api/files", params={"path": str(folder)}).json().get("entries", [])]
+
+
+def test_the_migration_backups_and_record_are_refused_like_env(forced_files_client, monkeypatch):
+    """A backend migration's backups (the copy of .env, a hand-started backend's environment and command line)
+    and its record, directly under a Hermes home or a profile home, are refused exactly as .env is: never
+    listed, read, streamed, downloaded or written. Matched without regard to case."""
+    client, root = forced_files_client
+    home = root / "hermes-home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    profile = home / "profiles" / "work"
+    (home / ".env").parent.mkdir(parents=True)
+    (home / ".env").write_text("OPENAI_API_KEY=fixture-only\n", encoding="utf-8")
+    (home / "notes.txt").write_text("ordinary\n", encoding="utf-8")
+    env = _route_codes(client, home / ".env")
+    assert env == [403, 403, 403]
+    for base, folder_name, record_name in ((home, "backend_migration", "backend_migration.json"),
+                                           (profile, "backend_migration", "backend_migration.json"),
+                                           (home / "profiles" / "case", "Backend_Migration", "BACKEND_MIGRATION.json")):
+        folder = base / folder_name
+        folder.mkdir(parents=True)
+        (base / record_name).write_text('{"state": "done"}\n', encoding="utf-8")
+        for name in _MIGRATION_BACKUPS:
+            (folder / name).write_text("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=fixture-only\n", encoding="utf-8")
+
+        assert folder_name not in _names(client, base) and record_name not in _names(client, base), base
+        assert _names(client, folder) == []
+        for path in (base / record_name, *(folder / n for n in _MIGRATION_BACKUPS)):
+            assert _route_codes(client, path) == env, path
+            written = client.post("/api/fs/write-text", json={"path": str(path), "content": "x"})
+            assert written.status_code == 403, (path, written.text)
+    assert "notes.txt" in _names(client, home)
+    assert client.get("/api/files/read", params={"path": str(home / "notes.txt")}).status_code == 200
+
+
+def test_an_unrelated_projects_backend_migration_names_are_ordinary_files(forced_files_client, monkeypatch):
+    """Outside a Hermes home the two names are a project's own: listed, read, downloaded and written as any file
+    (nothing changes for a user who never migrated)."""
+    client, root = forced_files_client
+    monkeypatch.setenv("HERMES_HOME", str(root / "hermes-home"))
+    project = root / "work" / "some-project"
+    (project / "backend_migration").mkdir(parents=True)
+    readme = project / "backend_migration" / "README.md"
+    record = project / "backend_migration.json"
+    readme.write_text("# how we migrated our backend\n", encoding="utf-8")
+    record.write_text('{"steps": []}\n', encoding="utf-8")
+
+    (project / "OTHER.md").write_text("# ordinary\n", encoding="utf-8")
+    (project / "other.json").write_text("{}\n", encoding="utf-8")
+
+    assert {"backend_migration", "backend_migration.json"} <= set(_names(client, project))
+    assert _names(client, project / "backend_migration") == ["README.md"]
+    for path, ordinary in ((readme, project / "OTHER.md"), (record, project / "other.json")):
+        assert _route_codes(client, path) == _route_codes(client, ordinary), path
+        assert _route_codes(client, path)[:2] == [200, 200], path
+        written = client.post("/api/fs/write-text", json={"path": str(path), "content": "edited\n"})
+        assert written.status_code == 200, written.text
+        assert path.read_text(encoding="utf-8") == "edited\n"
 
 
 def test_git_branch_decodes_utf8_under_a_gbk_default_codec(tmp_path, monkeypatch):
@@ -1219,3 +1425,167 @@ def test_managed_writes_allow_a_plain_chain_of_exactly_the_hop_bound(forced_file
         previous = link
 
     assert _refused_writes(client, previous) == (200, 200)
+
+
+@pytest.mark.require_symlinks
+def test_managed_writes_refuse_a_dangling_symlink_whose_target_is_outside_the_root(forced_files_client, tmp_path):
+    """A dangling link does not exist, so containment must use the path a write would publish."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside-secret.txt"
+    link = root / "draft.txt"
+    link.symlink_to(outside)
+
+    assert _refused_writes(client, link) == (403, 403)
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    saved = client.post("/api/fs/write-text", json={"path": str(link), "content": "EVIL"})
+    assert saved.status_code == 403
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    inside = root / "created.txt"
+    alias = root / "alias.txt"
+    alias.symlink_to(inside)
+    created = client.post("/api/files/upload", json={
+        "path": str(alias), "data_url": "data:text/plain;base64,aGVsbG8=", "overwrite": True,
+    })
+    assert created.status_code == 200
+    assert inside.read_text() == "hello"
+    assert alias.is_symlink()
+
+
+@contextlib.contextmanager
+def _without_files_router():
+    from hermes_cli import web_routers
+
+    saved_mod = sys.modules.pop("hermes_cli.web_routers.files", None)
+    had_attr = hasattr(web_routers, "files")
+    saved_attr = getattr(web_routers, "files", None)
+    if had_attr:
+        del web_routers.files
+    try:
+        yield
+    finally:
+        if saved_mod is not None:
+            sys.modules["hermes_cli.web_routers.files"] = saved_mod
+        else:
+            sys.modules.pop("hermes_cli.web_routers.files", None)
+        if had_attr:
+            web_routers.files = saved_attr
+        elif hasattr(web_routers, "files"):
+            del web_routers.files
+
+
+def test_files_router_loads_and_guards_migration_stores_against_n1_file_safety(tmp_path, monkeypatch):
+    import agent
+    import agent.file_safety as real_file_safety
+
+    home = tmp_path / ".hermes"
+    (home / "backend_migration").mkdir(parents=True)
+    backup = home / "backend_migration" / "config.yaml"
+    backup.write_text("backup\n", encoding="utf-8")
+    record = home / "backend_migration.json"
+    record.write_text('{"state": "done"}\n', encoding="utf-8")
+
+    project = tmp_path / "work" / "project"
+    (project / "backend_migration").mkdir(parents=True)
+    readme = project / "backend_migration" / "README.md"
+    readme.write_text("# docs\n", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    legacy_safety = ModuleType("agent.file_safety")
+    for attr, val in vars(real_file_safety).items():
+        if attr != "hermes_credential_homes":
+            setattr(legacy_safety, attr, val)
+    monkeypatch.setitem(sys.modules, "agent.file_safety", legacy_safety)
+    monkeypatch.setattr(agent, "file_safety", legacy_safety, raising=False)
+
+    with _without_files_router():
+        files_mod = importlib.import_module("hermes_cli.web_routers.files")
+        assert files_mod._is_local_sensitive_path(backup) is True
+        assert files_mod._is_local_sensitive_path(record) is True
+        assert files_mod._is_local_sensitive_path(readme) is False
+
+
+def test_a_listing_checks_every_store_when_file_safety_was_loaded_before_an_update(tmp_path, monkeypatch):
+    """A gateway updated in place mounts the new router on the ``agent.file_safety`` it loaded at boot."""
+    import agent
+    import agent.file_safety as real_file_safety
+
+    home = tmp_path / ".hermes"
+    (home / "backend_migration").mkdir(parents=True)
+    (home / "notes.txt").write_text("x", encoding="utf-8")
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "id").write_text("x", encoding="utf-8")
+    (tmp_path / ".ssh").symlink_to(keys)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    booted = ModuleType("agent.file_safety")
+    vars(booted).update({k: v for k, v in vars(real_file_safety).items() if k != "stores_near"})
+    monkeypatch.setitem(sys.modules, "agent.file_safety", booted)
+    monkeypatch.setattr(agent, "file_safety", booted)
+
+    with _without_files_router():
+        router = importlib.import_module("hermes_cli.web_routers.files")
+        assert [e["name"] for e in router._fs_list_entries(home)] == ["notes.txt"]
+        assert router._fs_list_entries(keys) == []
+
+
+def test_files_router_does_not_swallow_missing_file_safety_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent.file_safety", None)
+    with _without_files_router(), pytest.raises(ModuleNotFoundError):
+        importlib.import_module("hermes_cli.web_routers.files")
+
+
+@pytest.mark.parametrize(("size", "expected"), [((300, 200), (300, 200)), ((4000, 3000), (2048, 1536))])
+def test_a_pasted_heic_photo_is_stored_as_png(size, expected):
+    """An iPhone photo pasted on macOS arrives as HEIC bytes behind an ``image/png`` data URL; it is
+    transcoded to PNG instead of 400 "Unsupported image type", and only camera-sized shots shrink."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", size, (120, 90, 40)).save(heic, format="HEIF")
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    data, mime, ext = _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+
+    assert (mime, ext, data[:8]) == ("image/png", ".png", b"\x89PNG\r\n\x1a\n")
+    with Image.open(BytesIO(data)) as image:
+        assert image.size == expected
+
+
+def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch):
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from fastapi import HTTPException
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", (64, 64)).save(heic, format="HEIF")
+    monkeypatch.setattr(_rt_chat_image_decode, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    load_calls = []
+    monkeypatch.setattr(pillow_heif.HeifImageFile, "load", lambda self: load_calls.append(self.size))
+    monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 400
+    assert load_calls == []

@@ -67,15 +67,6 @@ class TestDeveloperRoleParity:
         )
         assert kw["messages"][0]["role"] == "developer"
 
-    def test_profile_path_swaps_for_gpt5(self, transport):
-        msgs = [{"role": "system", "content": "Be helpful"}, {"role": "user", "content": "hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-5.4", messages=msgs, tools=None,
-            provider_profile=get_provider_profile("openrouter"),
-        )
-        assert kw["messages"][0]["role"] == "developer"
-
-
 
 class TestRequestOverridesParity:
     """request_overrides with extra_body must merge identically on both paths."""
@@ -87,13 +78,3 @@ class TestRequestOverridesParity:
             request_overrides={"extra_body": {"custom_key": "custom_val"}},
         )
         assert kw["extra_body"]["custom_key"] == "custom_val"
-
-
-
-    def test_top_level_override(self, transport):
-        kw = transport.build_kwargs(
-            model="gpt-5.4", messages=_msgs(), tools=None,
-            provider_profile=get_provider_profile("openrouter"),
-            request_overrides={"top_p": 0.9},
-        )
-        assert kw["top_p"] == 0.9

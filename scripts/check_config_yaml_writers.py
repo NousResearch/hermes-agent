@@ -26,19 +26,28 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT))
 from hermes_agent.compat.paths import current_path, original_path
-DEFAULT_TREES = ("hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "tools", "cli.py", "utils")
+DEFAULT_TREES = ("hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "cli.py", "utils")
 # The config writer module and the on-disk primitive it wraps.
 ALLOWED_FILES = {ROOT / current_path("utils/files.py")}
 DUMPERS = {"atomic_yaml_write", "safe_dump", "dump"}
 CONFIG_PATH_RE = re.compile(
     r"config_path|cfg_path|config\.yaml|get_config_path\(\)|_active_config_path\(\)|\blive_path\b")
+_CONFIG_PATH_NEEDLES = ("config_path", "cfg_path", "config.yaml", "live_path")
 CONFIG_MODULE_RE = re.compile(r"^hermes_cli/config(_[a-z_]+)?\.py$")
 SUPPRESS = "# config-writer: ok"
+
+
+def _may_contain_config_write(src: str, in_config_module: bool) -> bool:
+    haystack = src if src.isascii() else unicodedata.normalize("NFKD", src)
+    if "dump" not in haystack and "atomic_yaml_write" not in haystack:
+        return False
+    return in_config_module or any(needle in haystack for needle in _CONFIG_PATH_NEEDLES)
 
 
 def _func_name(node: ast.AST) -> str | None:
@@ -60,15 +69,19 @@ def _is_yaml_dump(call: ast.Call, src: str) -> bool:
     return False
 
 
-def scan_file(path: Path) -> list[str]:
-    src = path.read_text(encoding="utf-8-sig")
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
-        return []
-    lines = src.splitlines()
+def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
+    if src is None:
+        src = path.read_text(encoding="utf-8-sig")
     rel = path.relative_to(ROOT).as_posix()
     in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))
+    if not _may_contain_config_write(src, in_config_module):
+        return []
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            return []
+    lines = src.splitlines()
     problems: list[str] = []
 
     def flag(node: ast.Call, why: str) -> None:
@@ -96,8 +109,13 @@ def scan_file(path: Path) -> list[str]:
     return problems
 
 
-def main(argv: list[str]) -> int:
-    targets = [ROOT / a for a in argv] or [ROOT / current_path(t) for t in DEFAULT_TREES]
+def run_check(
+    argv: list[str] | None = None,
+    *,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    targets = [ROOT / a for a in (argv or [])] or [ROOT / current_path(t) for t in DEFAULT_TREES]
     files: list[Path] = []
     for t in targets:
         if t.is_dir():
@@ -105,20 +123,28 @@ def main(argv: list[str]) -> int:
         elif t.suffix == ".py" and t.exists():
             files.append(t)
         elif not t.exists():
-            print(f"{t} does not exist: a scan target that moved would be skipped in silence", file=sys.stderr)
-            return 2
+            return 2, f"{t} does not exist: a scan target that moved would be skipped in silence"
     problems: list[str] = []
     for f in sorted(set(files)):
         if f.resolve() in ALLOWED_FILES:
             continue
-        problems.extend(scan_file(f))
+        src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
+        rel = f.relative_to(ROOT).as_posix()
+        in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))
+        if not _may_contain_config_write(src, in_config_module):
+            continue
+        tree = parse_ast(f) if parse_ast is not None else None
+        problems.extend(scan_file(f, src=src, tree=tree))
     if problems:
-        print("config.yaml must only be written through the comment-preserving writer:", file=sys.stderr)
-        for p in problems:
-            print(f"  {p}", file=sys.stderr)
-        return 1
-    print(f"check_config_yaml_writers: OK ({len(files)} files)")
-    return 0
+        lines = ["config.yaml must only be written through the comment-preserving writer:", *(f"  {p}" for p in problems)]
+        return 1, "\n".join(lines)
+    return 0, f"check_config_yaml_writers: OK ({len(files)} files)"
+
+
+def main(argv: list[str]) -> int:
+    rc, output = run_check(argv)
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

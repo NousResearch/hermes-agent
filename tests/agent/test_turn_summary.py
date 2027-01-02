@@ -13,7 +13,6 @@ from agent.turn_summary import (
     TurnSummaryCollector,
     TurnTally,
     format_elapsed,
-    format_token_flow,
     format_turn_summary,
 )
 
@@ -27,6 +26,7 @@ from agent.turn_summary import (
         (0.0, "0.0s"),
         (12.44, "12.4s"),
         (59.9, "59.9s"),
+        (59.97, "1m00s"),
         (60.0, "1m00s"),
         (125.0, "2m05s"),
         (-3.0, "0.0s"),
@@ -113,13 +113,6 @@ def test_begin_resets_previous_turn():
 
 
 # ── spinner token flow (PART B) ────────────────────────────────────────────
-
-
-
-
-def test_format_token_flow_bad_input_is_empty():
-    assert format_token_flow(None) == ""
-    assert format_token_flow("lots") == ""
 
 
 # ── gating: quiet mode / config false / non-interactive ────────────────────

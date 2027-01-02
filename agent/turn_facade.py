@@ -7,17 +7,65 @@ MRO unchanged.
 """
 import logging
 import uuid
-from contextlib import suppress
-from typing import Any, Dict, Generator, List, Optional
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from typing import Any, Generator, Iterator, List, Optional
 
+from agent.activity_tracking import reset_local_activity_labels
+from agent.interrupt_control import unbind_execution_thread
 from agent.lazy_forward import forward as _forward
+from terminal_backends.terminal_scope import bind_terminal_task
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
+_FORK_ORIGIN: ContextVar[str] = ContextVar("hermes_detached_fork_origin", default="")
+
+
+def detached_fork_origin() -> str:
+    return _FORK_ORIGIN.get()
+
+
+@contextmanager
+def bind_detached_fork_origin(origin: str) -> Iterator[None]:
+    """Scope the fork label without replacing a worker's binding for the same fork."""
+    if origin == detached_fork_origin():
+        yield
+        return
+    token = _FORK_ORIGIN.set(origin)
+    try:
+        yield
+    finally:
+        _FORK_ORIGIN.reset(token)
+
+
+def _close_turn(agent: Any, lease: Any, *, admitted: bool) -> None:
+    """Clear the turn's activity labels and clock, then release its lease, on every exit (including interrupted
+    early returns that skip finalize_turn). The durable clear is by session id: it runs only for an admitted turn,
+    and while the lease still keeps a successor from stamping the same row."""
+    try:
+        if lease is not None:
+            lease.stop_refresher()
+            lease.join_threads()
+            lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
+    finally:
+        with suppress(Exception):
+            unbind_execution_thread(agent)
+        try:
+            with suppress(Exception):
+                if admitted:
+                    agent._reset_activity_labels_after_turn()
+                else:
+                    reset_local_activity_labels(agent)
+        finally:
+            if lease is not None:
+                lease.release()
 
 
 class TurnFacadeMixin:
     """run_conversation()/chat() (see module docstring)."""
+
+    _adopted_turn: list[dict] | None = None
+    _turn_origin: str | None = None  # Review forks set this before starting their turn.
 
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
@@ -25,13 +73,19 @@ class TurnFacadeMixin:
         stream_callback: Optional[callable]=None, persist_user_message: Optional[Any]=None,
         persist_user_timestamp: Optional[float]=None, persist_user_display_kind: Optional[str]=None,
         persist_user_display_metadata: Optional[dict[str, Any]]=None,
-        persist_user_platform_id: Optional[str]=None, moa_config: Optional[dict[str, Any]]=None,
+        persist_user_platform_id: Optional[str]=None,
+        persist_user_message_uid: Optional[str]=None,
         turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
         prelude: Optional[Generator]=None,
+        *, hold_silence_reply: bool = False,
     ) -> dict[str, Any]:
         """Forwarder — see ``agent.conversation_loop.run_conversation``."""
+        # An agent built before a plugin began running its profile elsewhere (a cached gateway or
+        # dashboard session agent) runs no further turn on this host: same refusal as ``__init__``.
+        from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+        require_home_runs_here()
         # A review shares this session_id for cache parity: fence review startup or interrupt
         # an admitted request and await its exit before opening live-turn instrumentation.
         # Foreground priority is retained if the review does not acknowledge within the bounded deadline
@@ -41,9 +95,11 @@ class TurnFacadeMixin:
         cancel_background_review_for_live_turn(self)
 
         from agent import relay_runtime
+        from agent.agent_init_session import agent_interface
         from agent.aux_accounting import reset_accounting_context, set_accounting_context
         from agent.auxiliary_client import scoped_runtime_main
         from agent.conversation_loop import run_conversation
+        from agent.message_metadata import data_use_requirement
         from agent.portal_tags import (
             reset_affinity_scope, reset_conversation_context, set_affinity_scope,
             set_conversation_context,
@@ -51,10 +107,14 @@ class TurnFacadeMixin:
         from agent.prompt_cache_scope import declared_conversation_scope_safe
         from agent.relay_cwd import resolve_relay_scope_cwds
         from agent.review_idle_queue import QUEUE as _review_queue
+        from agent.session_activity import start_turn_clock
         from agent.subagent_lifecycle import bind_subagent_parent
         from agent.interrupt_scope import track_in_interrupt_scope
         from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
-        from hermes_cli.observability.relay_shared_metrics import finish_task_run, start_task_run
+        from hermes_cli.observability.relay_shared_metrics import (
+            finish_task_run, relay_turn_outcome, start_task_run,
+        )
+        from tools.connectors.data_use import bind_session_data_use
 
         effective_task_id = task_id or str(uuid.uuid4())
         session_id = str(getattr(self, "session_id", None) or "")
@@ -74,7 +134,7 @@ class TurnFacadeMixin:
         # Scope tokens start None: early returns leave the try before the set_*() calls and
         # the finally resets each one unconditionally.
         token = affinity_token = acct_token = None
-        task_started = task_finished = False
+        admitted = task_started = task_finished = False
         relay_outcome = "failed"
 
         try:
@@ -86,7 +146,7 @@ class TurnFacadeMixin:
             )
             if admission.early_result is not None:
                 carry_unadmitted_user_message(
-                    admission.early_result, user_message, persist_user_message,
+                    admission.early_result, None if admission.input_already_stored else user_message, persist_user_message,
                     timestamp=persist_user_timestamp, display_kind=persist_user_display_kind,
                     display_metadata=persist_user_display_metadata, platform_id=persist_user_platform_id,
                 )
@@ -94,7 +154,7 @@ class TurnFacadeMixin:
                     "cancelled" if admission.early_result.get("interrupted") else "timed_out"
                 )
                 return admission.early_result
-            lease = admission.lease
+            admitted, lease = True, admission.lease
             conversation_history = admission.conversation_history
 
             relay_session_cwd, relay_turn_cwd = resolve_relay_scope_cwds(
@@ -125,6 +185,11 @@ class TurnFacadeMixin:
                 start_task_run(
                     **task_context,
                     parent_session_id=getattr(self, "_parent_session_id", None) or "",
+                    # A review fork shares the user's session and platform: name its work kind.
+                    entrypoint=(
+                        "background_review"
+                        if isinstance(self, TurnFacadeMixin) and self._turn_origin == "background_review" else ""
+                    ),
                 )
                 task_started = True
             # Ambient Nous Portal tagging: every LLM call in this turn (loop, compression,
@@ -136,14 +201,19 @@ class TurnFacadeMixin:
             # usage into session_model_usage (task dimension) — the fix for aux spend being invisible in
             # analytics (issue #23270).
             acct_token = set_accounting_context(
-                getattr(self, "_session_db", None), getattr(self, "session_id", None)
+                getattr(self, "_session_db", None), getattr(self, "session_id", None),
+                persistence=agent_interface(self),
             )
 
-            # Keep the ContextVar scope local (agent tokens may be observed from another thread).
-            # A host that owns this thread (Hermes Console) may cancel the turn cross-thread.
-            with bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self):
+            # Use the builder's turn label, not skill/memory write provenance. An ordinary turn
+            # masks any inherited fork context, while a fork worker already owns its binding.
+            with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
+                  bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
+                  bind_session_data_use(data_use_requirement(conversation_history)),
+                  bind_terminal_task(effective_task_id)):
                 try:
                     if lease is not None:
+                        start_turn_clock(self)
                         lease.start()
                     result = run_conversation(
                         self, user_message, system_message, conversation_history, effective_task_id,
@@ -151,34 +221,28 @@ class TurnFacadeMixin:
                         persist_user_timestamp=persist_user_timestamp,
                         persist_user_display_kind=persist_user_display_kind,
                         persist_user_display_metadata=persist_user_display_metadata,
-                        persist_user_platform_id=persist_user_platform_id, moa_config=moa_config,
+                        persist_user_platform_id=persist_user_platform_id,
+                        persist_user_message_uid=persist_user_message_uid,
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,
+                        hold_silence_reply=hold_silence_reply,
                     )
                 finally:
                     # Post-loop relay/task finalization must not receive a late refresh interrupt;
                     # the interrupt clear itself waits for the thread join in the outer finally.
                     if lease is not None:
                         lease.stop_refresher()
-            terminal = result if isinstance(result, dict) else {}
-            relay_outcome = (
-                "cancelled" if terminal.get("interrupted") is True
-                else "failed" if terminal.get("failed") is True
-                else "success"
-            )
+            relay_outcome = relay_turn_outcome(result)
             relay_runtime.SESSION_COORDINATOR.finish_logical_calls(relay_turn, outcome=relay_outcome)
             if task_started:
                 task_finished = True
                 finish_task_run(**task_context, result=result)
             return result
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, InterruptedError)) or (
-                type(exc).__name__ == "CancelledError"
-            ):
-                relay_outcome = "cancelled"
-            elif isinstance(exc, TimeoutError):
-                relay_outcome = "timed_out"
+            # Only a cancel or timeout overrides: a later failure keeps the outcome already classified.
+            if (raised_outcome := relay_turn_outcome(error=exc)) != "failed":
+                relay_outcome = raised_outcome
             if relay_turn is not None:
                 relay_runtime.SESSION_COORDINATOR.finish_logical_calls(
                     relay_turn, outcome=relay_outcome
@@ -196,15 +260,7 @@ class TurnFacadeMixin:
                     if relay_lease is not None:
                         relay_runtime.SESSION_COORDINATOR.release_conversation(relay_lease)
                 finally:
-                    if lease is not None:
-                        lease.stop_refresher()
-                        lease.join_threads()
-                        lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
-                        lease.release()
-                    # Always clear mid-turn labels on exit — including interrupted early returns
-                    # that skip finalize_turn. Keep ts.
-                    with suppress(Exception):
-                        self._reset_activity_labels_after_turn()
+                    _close_turn(self, lease, admitted=admitted)
                     if getattr(self, "_relay_pending_turn_id", None) == relay_turn_id:
                         self._relay_pending_turn_id = None
                     if acct_token is not None:

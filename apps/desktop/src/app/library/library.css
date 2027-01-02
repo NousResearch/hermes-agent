@@ -1,0 +1,1237 @@
+/* The redesigned Library (Figma 1163:17584). Only the redesign renders these classes (LibraryPage),
+   so no root gate; every value reads a token. Body text keeps the build's 14px step where Figma
+   draws 13. */
+
+/* ── Page frame: the panel at the stage's leading edge, the stage past it ── */
+
+.library-page {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+@media (min-width: 1024px) {
+  /* Wide (breakpoints.ts): below it the panel is the band menu's sheet, not a column. */
+  .library-page:has(> .page-sidebar-panel) {
+    padding-inline-start: var(--portal-panel-width);
+  }
+}
+
+/* Its column is the page stage contract's (portal-pages.css). The header keeps the page rhythm under
+   it, as on every page; what follows it stacks 20 apart. */
+.library-stage {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding-block: var(--portal-page-top) var(--portal-page-end-space);
+}
+
+/* Compact Library follows the zone's 48px navigation row: 8 to the title, not the page top. */
+@media (max-width: 639.98px) {
+  .library-stage {
+    padding-block-start: 0.5rem;
+  }
+}
+
+/* The tab bar takes the header's own 24 with no extra top margin (HADESK-387); the first row under
+   the bar, and every row after another, stacks 20 apart. */
+.library-stage > .portal-page-sticky-bar + * {
+  margin-top: 1.25rem;
+}
+
+.library-stage
+  > :not(.portal-page-header, .portal-page-header-sentinel, .portal-page-sticky-bar)
+  + :not(.portal-page-header-sentinel, .portal-page-sticky-bar) {
+  margin-top: 1.25rem;
+}
+
+.library-search {
+  width: 16.25rem;
+  max-width: 100%;
+}
+
+.library-refresh[data-busy] svg {
+  /* token-exempt: a spinner's turn is a loop period, not a transition; the motion scale has no loop */
+  animation: library-spin 1s linear infinite;
+}
+
+@keyframes library-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-refresh[data-busy] svg {
+    animation: none;
+  }
+}
+
+.library-panel-search {
+  flex-shrink: 0;
+}
+
+.library-nav-label {
+  min-width: 0;
+  flex: 1;
+  font-weight: var(--portal-weight-semibold);
+}
+
+/* ── Sections (HADESK-379: shared PageSection & PageSectionHeader) ── */
+
+.library-section {
+  gap: 0.75rem;
+}
+
+.library-section-count {
+  margin-inline-start: 0.5rem;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Image cards (1163:18113): 120px cover thumbnail, name, chat · date ── */
+
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 1rem;
+}
+
+.library-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.5rem 0.5rem 0.75rem;
+  border: 0;
+  border-radius: var(--portal-radius-tile);
+  background: var(--portal-surface-card);
+  text-align: start;
+}
+
+.library-card:hover {
+  background:
+    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)), var(--portal-surface-card);
+}
+
+.library-card:focus-visible,
+.library-row-open:focus-visible,
+.library-chat-cell:focus-visible,
+.library-text-hit:focus-visible,
+.library-filmstrip button:focus-visible,
+.library-preview-image:focus-visible,
+.library-pager button:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+[data-slot='library-thumb'] {
+  display: grid;
+  overflow: hidden;
+  place-items: center;
+  border-radius: var(--portal-radius-floating);
+  background: var(--portal-surface-control);
+}
+
+[data-slot='library-thumb'] img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.library-card-thumb {
+  width: 100%;
+  height: 7.5rem;
+}
+
+.library-thumb-missing {
+  color: var(--portal-text-quaternary);
+}
+
+.library-card-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.1875rem;
+  padding-inline: 0.25rem;
+}
+
+.library-card-name,
+.library-card-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-card-name {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.library-card-sub {
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+}
+
+/* ── Selection: a box per item, and what to do with the selected ones ── */
+
+.library-card-slot {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.library-select {
+  margin-inline-end: 0.5rem;
+  vertical-align: middle;
+}
+
+.library-card-slot > .library-select {
+  position: absolute;
+  inset-block-start: 1rem;
+  inset-inline-start: 1rem;
+  margin: 0;
+}
+
+/* Opaque over a picture; outranks the shell's translucent checkbox fill. */
+.library-page .library-card-slot > .library-select[data-state='unchecked'] {
+  background: var(--portal-surface-elevated);
+}
+
+.library-selection-bar {
+  position: sticky;
+  z-index: 1;
+  inset-block-end: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--portal-stroke-divider);
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-elevated);
+}
+
+/* The actions follow the count from the start edge: notices open over the bar's end. */
+.library-selection-count {
+  margin-inline-end: 0.5rem;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.library-selection-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+}
+
+/* ── Files & links table (HADESK-379: inherits shared borderless PageCard bleed & inset) ── */
+
+.library-table-card {
+  overflow-x: auto;
+}
+
+.library-table {
+  width: 100%;
+  min-width: 36rem;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.library-table th {
+  padding: 0.75rem 0.375rem 0.5rem;
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: var(--portal-tracking-caption);
+  text-align: start;
+  text-transform: uppercase;
+}
+
+.library-table td {
+  padding: var(--portal-settings-row-pad) 0.375rem;
+  border-top: 1px solid var(--portal-stroke-divider);
+  vertical-align: middle;
+}
+
+.library-table :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.library-table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.library-table td.library-col-tag {
+  white-space: nowrap;
+}
+
+.library-col-tag {
+  /* 64px: the 12px of cell padding leaves 52px for the pill, and a five-letter tag
+     like IMAGE (Mona Sans 12px + caption tracking, 4px inline padding) is 50.3px,
+     so no tag spills into the name track. The selection box and its gap add 24. */
+  width: 5.5rem;
+}
+
+.library-col-name {
+  width: 30%;
+}
+
+.library-col-location {
+  width: 38%;
+}
+
+.library-tag {
+  display: inline-block;
+  padding: 0.1875rem 0.25rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-control-pressed);
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-chip-size);
+  letter-spacing: var(--portal-tracking-caption);
+  text-transform: uppercase;
+}
+
+.library-row-open {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  text-align: start;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-row-open:hover {
+  text-decoration: underline;
+}
+
+.library-col-location {
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
+}
+
+.library-col-location [data-slot='path-text'] {
+  max-width: 100%;
+}
+
+.library-url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-chat-cell {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  flex-direction: column;
+  gap: 0.125rem;
+  text-align: start;
+}
+
+.library-chat-title,
+.library-chat-date {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-chat-title {
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-body-size);
+}
+
+.library-chat-cell:hover .library-chat-title {
+  color: var(--portal-text-primary);
+  text-decoration: underline;
+}
+
+.library-chat-date {
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+}
+
+/* ── A compact row's menu (library-row-menu.tsx): headed by the whole path or URL ── */
+
+.library-row-menu {
+  width: 18rem;
+}
+
+/* Its own element: the shell sets menu labels in capitals, and a path is case-sensitive. */
+.library-row-menu-location {
+  display: block;
+  max-height: 8rem;
+  overflow-y: auto;
+  font-family: var(--portal-font-mono);
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  text-transform: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .library-row-menu [role='menuitem'] {
+    min-height: 2.75rem;
+  }
+}
+
+/* ── Search inside files: the offer, the progress line, the found excerpts ── */
+
+.library-text-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-text-hits li + li {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.library-text-hit {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-block: var(--portal-settings-row-pad);
+  text-align: start;
+}
+
+.library-text-hit-name {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  overflow-wrap: anywhere;
+}
+
+.library-text-hit:hover .library-text-hit-name {
+  text-decoration: underline;
+}
+
+.library-text-hit-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  overflow-wrap: anywhere;
+}
+
+.library-text-hit-excerpt mark {
+  background: none;
+  color: var(--portal-text-primary);
+  font-weight: var(--portal-weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.library-text-hit-source {
+  display: flex;
+  min-width: 0;
+  gap: 0.375rem;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+  white-space: nowrap;
+}
+
+.library-text-hit-chat {
+  max-width: 50%;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-text-problems {
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-text-problems li {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  padding-block-start: 0.375rem;
+}
+
+.library-text-problems [data-slot='path-text'] {
+  max-width: 100%;
+}
+
+/* ── Favorites, collections, saved searches (library-keep.tsx) ── */
+
+.library-keep-menu {
+  min-width: 13rem;
+  max-width: min(20rem, calc(100vw - 1rem));
+}
+
+.library-col-keep {
+  width: 3.5rem;
+}
+
+.library-keep-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  color: var(--portal-text-tertiary);
+}
+
+.library-keep-star {
+  display: grid;
+  color: var(--portal-text-secondary);
+}
+
+.library-keep-star svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.library-card-frame {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+/* Over the thumbnail, on its own surface so it reads on any image. */
+.library-card-frame > .library-keep-item {
+  position: absolute;
+  inset-block-start: 0.75rem;
+  inset-inline-end: 0.75rem;
+  padding-inline: 0.125rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+}
+
+.library-card-frame .library-keep-star {
+  margin-inline-start: 0.25rem;
+}
+
+.library-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+[data-page-surface].library-page .library-view-bar > h2 {
+  min-width: 0;
+  margin: 0;
+  margin-inline-end: auto;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-section-size);
+  font-weight: var(--portal-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-view-bar > p {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-view-bar > .library-view-missing {
+  flex-basis: 100%;
+}
+
+/* ── Pager (1163:18242): "1–24 of 161 images ‹ 1 2 3 … 7 ›" at the end ── */
+
+.library-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+}
+
+.library-pager-range {
+  margin-inline-end: 0.75rem;
+}
+
+.library-pager button {
+  display: grid;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  place-items: center;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-secondary);
+}
+
+.library-pager button svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.library-pager button:hover:not(:disabled) {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+.library-pager button[aria-current] {
+  background: var(--portal-surface-control);
+  color: var(--portal-text-primary);
+}
+
+.library-pager button:disabled {
+  opacity: var(--portal-opacity-disabled);
+}
+
+/* ── States ── */
+
+.library-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.library-skeleton-card {
+  height: 10.5rem;
+  border-radius: var(--portal-radius-tile);
+}
+
+.library-skeleton-row {
+  display: flex;
+  height: 2.75rem;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* ── Image preview (1170:8636) ── */
+
+.library-preview {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 1rem;
+  outline: none;
+}
+
+.library-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.library-preview-title {
+  min-width: 0;
+  flex: 1;
+}
+
+/* Above the page H1 rule (portal-typography.css): the open image is named, not titled. */
+[data-page-surface].library-page .library-preview-title > h1.library-preview-name {
+  margin: 0;
+  font-family: var(--portal-font-body);
+  letter-spacing: normal;
+  line-height: 1.4;
+  text-transform: none;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-section-size);
+  font-weight: var(--portal-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-preview-title p {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+}
+
+.library-preview-steps {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.library-preview-stage {
+  position: relative;
+  display: grid;
+  min-height: 18rem;
+  height: 26rem;
+  max-height: 60vh;
+  overflow: auto;
+  /* Media is sized by its stage, here and below: an auto row would grow to a tall image's own height. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 0.75rem;
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-preview-image {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  /* `safe`: a zoomed image starts at the edge, where scrolling can reach it. */
+  place-items: safe center;
+  cursor: zoom-in;
+}
+
+.library-preview-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.library-preview-missing {
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-body-size);
+}
+
+.library-zoom {
+  position: absolute;
+  inset-inline-end: 0.75rem;
+  inset-block-end: 0.75rem;
+  display: flex;
+  align-items: center;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+}
+
+.library-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 2rem;
+  padding: 0.75rem 1rem;
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-preview-meta dl {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 0;
+}
+
+.library-preview-meta dl > div {
+  min-width: 0;
+}
+
+.library-preview-path {
+  flex: 1;
+}
+
+.library-preview-meta dt {
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-caption-size);
+  letter-spacing: var(--portal-tracking-caption);
+  text-transform: uppercase;
+}
+
+/* Every value is one line that truncates, so a long chat title or path can never
+   widen the row past the actions and push the copy control onto its own line. */
+.library-preview-meta dd {
+  min-width: 0;
+  margin: 0.25rem 0 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The path keeps PathText's own middle elision instead of end-clipping. */
+.library-preview-path dd {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  overflow: hidden;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  white-space: normal;
+}
+
+.library-preview-path dd [data-slot='path-text'] {
+  min-width: 0;
+}
+
+.library-preview-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  /* Stays on the path's row; if a very narrow stage must wrap it, it hangs at the
+     inline end rather than dropping into the card's left padding. */
+  margin-inline-start: auto;
+  gap: 0.375rem;
+}
+
+.library-filmstrip {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  /* HADESK-299: reserve 4px on all sides so the 2px active ring is never clipped top or bottom. */
+  padding: 0.25rem;
+}
+.library-filmstrip button {
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-floating);
+  opacity: 0.6;
+}
+
+.library-filmstrip button:hover,
+.library-filmstrip button[aria-current] {
+  opacity: 1;
+}
+
+.library-filmstrip button[aria-current] {
+  box-shadow: 0 0 0 2px var(--portal-surface-brand);
+}
+
+.library-filmstrip-thumb {
+  width: 4.5rem;
+  height: 3rem;
+}
+
+/* ── Image open (1192:8764): the whole window ── */
+
+.library-lightbox-scrim {
+  position: fixed;
+  z-index: var(--z-modal-backdrop);
+  inset: 0;
+  background-color: color-mix(in srgb, var(--portal-raw-black) 70%, transparent);
+  backdrop-filter: none;
+}
+
+.library-lightbox {
+  position: fixed;
+  z-index: var(--z-modal);
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--titlebar-band-height) + 0.5rem) 1.5rem 1rem;
+  /* Always sits over the 70% black scrim, so light-theme dark inks must never bleed onto it. */
+  color: var(--portal-raw-pure-white);
+  --portal-text-primary: var(--portal-raw-pure-white);
+  --portal-text-tertiary: color-mix(in srgb, var(--portal-raw-pure-white) 72%, transparent);
+  outline: none;
+}
+
+/* The self-drawn - □ × (Windows/Linux/WSLg) paints over the lightbox: start its header below the
+   34px bar, or the 54px cluster in Portal desktop (portal-shell.css), so Close never sits under it. */
+:root[data-window-controls-end] .library-lightbox {
+  padding-block-start: calc(2.125rem + 0.5rem);
+}
+
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end] .library-lightbox {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.5rem);
+  }
+}
+
+.library-lightbox-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.library-lightbox-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.library-lightbox-title h2 {
+  margin: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-lightbox-title p {
+  margin: 0;
+  overflow: hidden;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-lightbox-body {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  padding-block: 1.5rem;
+}
+
+.library-lightbox-body > img,
+.library-lightbox-body > p {
+  justify-self: center;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.library-lightbox-step button {
+  border-radius: var(--portal-radius-round);
+}
+
+.library-lightbox-position {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  text-align: center;
+}
+
+@media (max-width: 639.98px) {
+  /* Compact (breakpoints.ts): search and refresh share one row; the table keeps tag, name and chat,
+     its location and that column's actions in each row's menu; previews stack. */
+  .library-stage .portal-page-header-actions {
+    flex-wrap: nowrap;
+  }
+
+  /* Let the row reserve room for the overflow menu on phone-width pages. */
+  .library-stage .portal-page-tabs {
+    max-width: 100%;
+    gap: 0.5rem;
+  }
+
+  .library-stage .portal-page-tabs-list {
+    gap: 0.5rem;
+  }
+
+  .library-stage .library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(9rem, 100%), 1fr));
+    gap: 0.625rem;
+  }
+
+  .library-search {
+    width: auto;
+    min-width: 0;
+    flex: 1;
+  }
+
+  /* Room for the search text: the Saved button keeps its icon and accessible name. */
+  .library-saved-label {
+    display: none;
+  }
+
+  .library-table {
+    min-width: 0;
+  }
+
+  .library-table .library-col-location {
+    display: none;
+  }
+
+  .library-table .library-col-name {
+    width: auto;
+  }
+
+  .library-table .library-col-chat {
+    width: 30%;
+  }
+
+  .library-table .library-col-menu {
+    width: 2rem;
+    padding-inline: 0;
+  }
+
+  /* No hover names a cut-off label on a phone: names and chat titles wrap in full. */
+  .library-row-open,
+  .library-chat-title {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  /* A 32px button with a 44px touch target around it. */
+  .library-row-menu-trigger {
+    position: relative;
+  }
+
+  .library-row-menu-trigger::after {
+    position: absolute;
+    inset: -0.375rem;
+    content: '';
+  }
+
+  .library-preview-head {
+    flex-wrap: wrap;
+  }
+
+  .library-lightbox {
+    padding-inline: 0.75rem;
+  }
+
+  .library-lightbox-head {
+    flex-wrap: wrap;
+  }
+
+  .library-lightbox-body {
+    gap: 0.25rem;
+  }
+}
+
+/* ── Markdown preview (HADESK-96) ──────────────────────────────────────────────────────────── */
+
+.library-markdown-stage {
+  min-height: 18rem;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 1.5rem;
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-markdown-skeleton {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.library-markdown-error {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.library-markdown-error p {
+  margin: 0;
+}
+
+.library-markdown-body {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  line-height: 1.6;
+}
+
+.library-markdown-source {
+  margin: 0;
+  overflow-x: auto;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── File previews: source, table, page and media stages ── */
+
+.library-source-stage,
+.library-data-stage,
+.library-media-stage,
+.library-file-frame {
+  width: 100%;
+  height: 60vh;
+  min-height: 18rem;
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-source-stage {
+  overflow: hidden;
+  padding-block: 0.75rem;
+}
+
+.library-data-stage {
+  overflow: auto;
+  outline: none;
+}
+
+/* A PDF or web page brings its own paper. */
+.library-file-frame {
+  background: var(--portal-raw-pure-white);
+}
+
+.library-data-table {
+  min-width: 100%;
+  border-collapse: collapse;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-data-table :is(th, td) {
+  max-width: 20rem;
+  overflow: hidden;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--portal-stroke-divider);
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-data-table th {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--portal-surface-card);
+  color: var(--portal-text-tertiary);
+  font-weight: var(--portal-weight-medium);
+}
+
+.library-file-note {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-media-stage {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: 0.75rem;
+  place-items: center;
+}
+
+.library-media-stage :is(audio, video) {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.library-media-stage audio {
+  width: min(100%, 32rem);
+}
+
+/* ── Two images compared: side by side, or stacked where they do not fit ── */
+
+.library-compare {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+
+.library-compare figure {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.library-compare figcaption {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.library-compare-pane {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  height: 60vh;
+  min-height: 14rem;
+  overflow: auto;
+  place-items: safe center;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-compare-pane img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* ── The preview beside the list (wide windows only: breakpoints.ts) ── */
+
+.library-page[data-preview-beside] {
+  flex-direction: row;
+}
+
+.library-page[data-preview-beside] > .library-stage {
+  width: auto;
+  flex: 1 1 0;
+}
+
+.library-pane {
+  display: flex;
+  width: 46%;
+  min-width: 24rem;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: var(--portal-page-top) 1rem 1rem;
+  border-inline-start: 1px solid var(--portal-stroke-divider);
+}
+
+.library-pane > .library-preview {
+  width: 100%;
+  min-width: 0;
+}
+
+/* A narrow preview gives the name its own row under the buttons, and the path one over the actions. */
+.library-pane .library-preview-head {
+  flex-wrap: wrap;
+}
+
+.library-pane .library-preview-title {
+  flex-basis: 100%;
+  order: 1;
+}
+
+.library-pane .library-preview-steps {
+  margin-inline-start: auto;
+}
+
+.library-pane :is(.library-preview-meta dl, .library-preview-path) {
+  flex-basis: 100%;
+}
+
+@media (max-width: 639.98px) {
+  /* Compact (breakpoints.ts): the same, and two stacked images fit one screen. */
+  .library-preview-title {
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .library-preview-steps {
+    margin-inline-start: auto;
+  }
+
+  .library-compare-pane {
+    height: 28vh;
+  }
+}

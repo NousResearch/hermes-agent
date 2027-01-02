@@ -20,10 +20,11 @@ import functools
 import os
 from typing import Any, Optional
 
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_batching import adopt_routing
-from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, tracking_album_items
+from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, is_forwarded, tracking_album_items
+from plugins.platforms.telegram.telegram_media_fetch import sender_text
 
 # Upper bound on how long a due text flush waits for a claiming image's download.
 CLAIM_MAX_WAIT_SECONDS = 8.0
@@ -46,7 +47,9 @@ def is_image_document(doc: Any) -> bool:
 def _carries_media(msg: Any) -> bool:
     """Any attachment the media handler downloads into the turn: images, and also video, voice,
     audio and documents (a forwarded clip with a comment arrives as TEXT, then the media; #105050)."""
-    return any(getattr(msg, attr, None) for attr in ("photo", "document", "video", "video_note", "voice", "audio"))
+    from plugins.platforms.telegram.telegram_rich_media import rich_media_items
+    return (any(getattr(msg, attr, None) for attr in ("photo", "document", "video", "video_note", "voice", "audio"))
+            or bool(rich_media_items(msg)))  # a photo/file inside rich_message blocks (#155902)
 
 
 def claim_pending_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
@@ -83,8 +86,11 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     Only when the image lands in the same session/topic lane as the text: the key is recomputed on a
     copy because ``_text_batch_key`` applies topic recovery in place. The image then takes that
     lane's routing (the topic the question was already recovered into), so the merged turn cannot
-    move to a topic bound later while the photo debounces.
+    move to a topic bound later while the photo debounces. Every downloaded attachment passes here,
+    so this is also where a forwarded one is marked.
     """
+    if is_forwarded(msg):
+        event.media_origin = {**dict.fromkeys(event.media_urls, "forwarded"), **event.media_origin}
     claim = _claims(adapter).get(id(msg))
     if claim is None:
         return
@@ -97,6 +103,8 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     task = adapter._pending_text_batch_tasks.pop(key, None)
     if task is not None and not task.done():
         task.cancel()
+    if event.typed_text is not None or pending.typed_text is not None:
+        event.typed_text = with_comment(adapter, sender_text(pending), sender_text(event))
     event.text = with_comment(adapter, pending.text, event.text)
     if CAPTION_TEXT_ATTR in event.__dict__:  # a document inlined its text: an album merge rebuilds from the caption
         event.__dict__[CAPTION_TEXT_ATTR] = with_comment(adapter, pending.text, event.__dict__[CAPTION_TEXT_ATTR])
@@ -115,13 +123,18 @@ def tracking_media_items(handler):
         try:
             return await handler(adapter, update, context)
         finally:
-            claim = _claims(adapter).pop(id(msg), None) if msg is not None else None
-            if claim is not None:
-                claim[2].set()
+            release_text_claim(adapter, msg)
     return tracking_album_items(wrapper)
 
 
-async def wait_text_flush(adapter: Any, key: str, delay: float) -> None:
+def release_text_claim(adapter: Any, msg: Any) -> None:
+    """Let a text flush the media handler for ``msg`` claimed proceed (no-op without a claim)."""
+    claim = _claims(adapter).pop(id(msg), None) if msg is not None else None
+    if claim is not None:
+        claim[2].set()
+
+
+async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
     """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
     await asyncio.sleep(delay)
     pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)

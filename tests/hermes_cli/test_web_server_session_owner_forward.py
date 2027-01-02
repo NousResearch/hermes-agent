@@ -6,6 +6,7 @@ revision-fenced ``session.mutate`` verb to the owner over the control socket ins
 keep the offline store only for an owner-less home.
 """
 from contextlib import asynccontextmanager
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ from fastapi import HTTPException
 
 def _standalone_request(monkeypatch, tmp_path):
     """An authenticated principal on a standalone dashboard (no composed gateway)."""
-    monkeypatch.setattr('hermes_state._default_db_path', lambda: str(tmp_path / 'state.db'))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     return SimpleNamespace(
         state=SimpleNamespace(native_http_principal=None,
                               session=SimpleNamespace(user_id='user-a', provider='oidc',
@@ -204,6 +205,39 @@ async def test_owner_refusal_maps_to_the_matching_http_status(tmp_path, monkeypa
             operation='delete', payload={}, expected_generation=0)
     assert exc.value.status_code == 403
     assert exc.value.detail == 'permission_denied'
+
+
+@pytest.mark.asyncio
+async def test_a_refused_session_mutation_is_logged_with_id_profile_and_code(tmp_path, monkeypatch, caplog):
+    """A rejected pin/unpin must leave a server-side trace: the client only renders a toast."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    from hermes_cli import web_server_sessions
+
+    request = _standalone_request(monkeypatch, tmp_path)
+    _discover(monkeypatch, 'owner-endpoint')
+
+    @asynccontextmanager
+    async def refusing_connect(endpoint=None, subject=None):
+        class Refuser:
+            async def rpc(self, method, **params):
+                raise GatewayRPCError('permission_denied')
+        yield Refuser()
+
+    monkeypatch.setattr('hermes_cli.gateway_client.connect_gateway', refusing_connect)
+
+    with caplog.at_level(logging.WARNING, logger='hermes_cli.web_server'):
+        with pytest.raises(HTTPException) as exc:
+            await web_server_sessions._mutate_session_request(
+                request, None, 'session-logged', request_id='req-log', expected_revision=0,
+                expected_generation=0, operation='sidebar', payload={'pinned': False})
+
+    assert exc.value.status_code == 403
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        'session-logged' in message and 'default' in message
+        and 'permission_denied' in message and '403' in message
+        for message in messages
+    ), messages
 
 
 @pytest.mark.asyncio

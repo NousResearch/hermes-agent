@@ -6,11 +6,20 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import logging
 import re
 import threading
+from collections.abc import Callable
 from typing import Any, Dict, List
 
-from agent.memory_context import fence_recalled_context, sanitize_context
-from agent.message_content import flatten_message_text
+from agent.memory_context import fence_recalled_context
+from session_rules.turns import (
+    _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
+)
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.reply_delivery import reply_held
+from agent.stream_diag import note_first_output
+from hermes_cli.gc_pace import note_streaming
+
+# Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
+ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -27,11 +36,18 @@ def withhold_held_row(agent: Any, assistant_msg: dict[str, Any]) -> dict[str, An
 
     The test is on the stored text before the memory-context fence: the fence decides what interim
     delivery shows, and a row whose commentary fences to nothing can still hold a partial answer."""
-    if getattr(agent, "_hold_stream", False) is not True or assistant_msg.get("display_kind"):
+    metadata = assistant_msg.get('display_metadata') or {}
+    silence_owned = assistant_msg.get('display_kind') == 'hidden' and metadata.get('pending_silence_turn')
+    if (getattr(agent, "_hold_stream", False) is not True
+            or assistant_msg.get("display_kind") and not silence_owned):
         return assistant_msg
     texts = [*_codex_commentary_texts(agent, assistant_msg), flatten_message_text(assistant_msg.get("content"))]
     if any(agent._strip_think_blocks(text).strip() for text in texts):
         assistant_msg["display_kind"] = "hidden"
+        if silence_owned:
+            # The security hold supersedes the presentation hold, never vice versa.
+            metadata.pop('pending_silence_turn', None)
+            metadata.pop('silence_admission_id', None)
     return assistant_msg
 
 
@@ -48,6 +64,62 @@ def publish_held_final_row(agent: Any, final_msg: dict[str, Any], final_response
     if joined and final_msg.get("content") and final_msg["content"] != final_response:
         final_msg.setdefault("api_content", final_msg["content"])  # the model keeps the piece it wrote
         final_msg["content"] = final_response
+
+
+class HandoffStreamHold:
+    """Hold a response's visible text while it may be a compaction frame the model echoed: the
+    handoff (#132934) or the merged carrier's prior-context header (#131104).
+
+    Text is held only while the response so far is a prefix of one of those frames or opens with it;
+    anything else passes straight through. The held text waits for the completed reply's
+    classification (``release`` delivers it, ``reset`` drops it). One hold per model response."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._held = ""
+        self._passing = False
+
+    def feed(self, text: str) -> str:
+        if self._passing:
+            return text
+        self._held += text
+        head = self._held.lstrip()
+        if not head or any(frame.startswith(head) or head.startswith(frame) for frame in ECHOED_FRAMES):
+            return ""
+        return self.release()
+
+    def release(self) -> str:
+        """The held text; everything after it in this response passes through."""
+        held, self._held, self._passing = self._held, "", True
+        return held
+
+
+def _handoff_hold(agent: Any) -> HandoffStreamHold | None:
+    """The agent's hold, made on first use (per-response state like the stream scrubbers)."""
+    hold = getattr(agent, "_stream_handoff_hold", None)
+    if hold is None:
+        hold = agent._stream_handoff_hold = HandoffStreamHold()
+    return hold if isinstance(hold, HandoffStreamHold) else None
+
+
+def _feed_handoff_hold(agent: Any, text: str) -> str:
+    hold = _handoff_hold(agent)
+    return hold.feed(text) if hold is not None and text else text
+
+
+def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
+    """Deliver (a real reply) or drop (an echoed handoff) the text the hold kept back."""
+    hold = _handoff_hold(agent)
+    text = hold.release() if hold is not None else ""
+    if not (deliver and text) or agent._stream_writer_superseded():
+        return
+    if not getattr(agent, "_streamed_assistant_text_parts", None):
+        text = text.lstrip("\n")
+    if agent._deliver_to_stream_callbacks(text):
+        agent._record_streamed_assistant_text(text)
+    agent._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
 
 
 def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
@@ -74,6 +146,20 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
 class StreamDeliveryMixin:
     """Stream ownership, delta/reasoning hook fan-out and interim-text dedup (see module docstring)."""
 
+    _shown_before_retry: tuple[Any, str] = (None, "")  # (turn, call) and text: _carry_shown_text
+
+    def _carry_shown_text(self, restore: bool = False) -> None:
+        """Remember the text this reply already showed before a retry starts it over. ``restore`` (the reply ends
+        here) makes it the reply's text again when the retry showed less, so what the user read is saved."""
+        key = (getattr(self, "_current_turn_id", ""), getattr(self, "_api_call_count", 0))
+        text = getattr(self, "_current_streamed_assistant_text", "")
+        kept_key, kept = self._shown_before_retry
+        if kept_key == key and len(kept) > len(text):
+            text = kept
+            if restore:
+                self._current_streamed_assistant_text = kept
+        self._shown_before_retry = (None, "") if restore else (key, text)
+
     @staticmethod
     def _call_quietly(cb, *args) -> bool:
         """Call ``cb(*args)`` if set, swallowing errors; True when it ran without raising."""
@@ -88,7 +174,7 @@ class StreamDeliveryMixin:
     def _deliver_to_stream_callbacks(self, text: str) -> bool:
         """Send ``text`` to the display + TTS delta callbacks; True if at least one accepted it.
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
-        if getattr(self, "_hold_stream", False):
+        if getattr(self, "_hold_stream", False) or getattr(self, "_hold_silence_reply", False) is True:
             return False
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
@@ -109,6 +195,7 @@ class StreamDeliveryMixin:
         straddling the boundary must still be caught), then the context scrubber's own tail.
         """
         think_scrubber = getattr(self, "_stream_think_scrubber", None)
+        dsml_scrubber = getattr(self, "_stream_dsml_scrubber", None)
         ctx_scrubber = getattr(self, "_stream_context_scrubber", None)
         # Inline <think> text is forwarded to the reasoning pane only while no native reasoning delta
         # arrived for this model response (#89647).
@@ -118,7 +205,8 @@ class StreamDeliveryMixin:
 
         def deliver(tail: str) -> None:
             # Recorded only once shown (as ``_fire_stream_delta``): a held tail must not become an
-            # interrupted turn's untransformed partial final.
+            # interrupted turn's untransformed partial final. A still-held handoff head keeps its tail.
+            tail = _feed_handoff_hold(self, tail)
             if tail and self._deliver_to_stream_callbacks(tail):
                 self._record_streamed_assistant_text(tail)
 
@@ -133,9 +221,16 @@ class StreamDeliveryMixin:
         # reasoning content as regular response text).
         if think_scrubber is not None:
             think_tail = think_scrubber.flush()
+            if dsml_scrubber is not None:
+                think_tail = dsml_scrubber.feed(think_tail) + dsml_scrubber.flush()
             deliver(ctx_scrubber.feed(think_tail) if think_tail and ctx_scrubber is not None else think_tail)
         if ctx_scrubber is not None:
             deliver(ctx_scrubber.flush())
+        # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
+        # the display as that response's interim message instead.
+        if (hold := _handoff_hold(self)) is not None:
+            hold.reset()
+        self._retire_unshown_answer()
         self._current_streamed_assistant_text = ""
 
     @property
@@ -224,6 +319,8 @@ class StreamDeliveryMixin:
         ``clarify_context_callback``: it is what the user is asked to decide on."""
         if getattr(self, "_hold_stream", False):
             return
+        if getattr(self, "_hold_silence_reply", False) is True and not asks_clarify:
+            return
         cb = getattr(self, "interim_assistant_callback", None)
         if cb is None and asks_clarify:
             cb = getattr(self, "clarify_context_callback", None)
@@ -238,12 +335,16 @@ class StreamDeliveryMixin:
 
     def _fire_streamed_codex_commentary(self, text: str) -> None:
         """Deliver a completed live Codex commentary message immediately."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_streamed_codex_commentary")
+            return
         if getattr(self, "interim_assistant_callback", None) is None or not isinstance(text, str):
             return
         visible = self._visible_commentary(text)
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
         self._deliver_interim(visible, already_streamed=False, record=[visible])
+        note_first_output(self, "commentary")
 
     def _emit_interim_assistant_message(self, assistant_msg: dict[str, Any]) -> None:
         """Surface a real mid-turn assistant commentary message to the UI layer. Does NOT set
@@ -305,10 +406,21 @@ class StreamDeliveryMixin:
         See #65991.
         """
         self._ensure_stream_writer_state()
+        # A new attempt replaces the old one's response: text the old attempt's hold kept back dies with it.
+        # So does a DSML call it was cut in, which would swallow the new attempt's text.
+        for stale in (_handoff_hold(self), getattr(self, "_stream_dsml_scrubber", None)):
+            if stale is not None:
+                stale.reset()
         with self._stream_writer_lock:
             self._stream_writer_token = token = self._stream_writer_token + 1
         self._stream_writer_tls.token = token
         return token
+
+    def _refuse_stream_writer(self) -> int:
+        """Fence this thread for good: its request ended before it could claim. Nothing shared changes."""
+        self._ensure_stream_writer_state()
+        self._stream_writer_tls.token = -1
+        return -1
 
     def _stream_writer_is_current(self, token: int) -> bool:
         """True when ``token`` is still the active writer, so a stream loop can bail the instant it is superseded.
@@ -379,35 +491,63 @@ class StreamDeliveryMixin:
             # See #5719.
             scrubber = getattr(self, "_stream_context_scrubber", None)
             text = think_scrubber.feed(text) if think_scrubber is not None else self._strip_think_blocks(text)
+            if (dsml_scrubber := getattr(self, "_stream_dsml_scrubber", None)) is not None:
+                text = dsml_scrubber.feed(text)
             # Providers that inline reasoning (MiniMax-M3 <think>…</think>) send no reasoning delta, so the
             # live reasoning pane would stay empty; forward what the scrubber stripped instead (#89647).
             hidden = think_scrubber.last_hidden if think_scrubber is not None else ""
             if hidden and not getattr(self, "_native_reasoning_streamed", False):
                 self._fire_reasoning_delta(hidden, inline=True)
-            text = scrubber.feed(text) if scrubber is not None else sanitize_context(text)
+            text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
             # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
             # Check the parts list, not the joined property (joining per token copies the whole reply).
-            if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):
+            if (not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None)
+                    and not getattr(self, "_unshown_answer_parts", None)):
                 text = text.lstrip("\n")
         if not text:
             return
+        note_first_output(self, "text")  # after the think/context scrubbers: hidden text never counts
         delivered = self._deliver_to_stream_callbacks(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
+            note_streaming()
             self._record_streamed_assistant_text(text)
+        elif not reply_held(self):  # a held reply is withheld on purpose, until its transform
+            if not getattr(self, "_unshown_answer_parts", None):
+                self._unshown_answer_parts = []
+            self._unshown_answer_parts.append(text)
+
+    def _retire_unshown_answer(self) -> None:
+        """An attempt ended: keep the longest answer text of this turn's attempts that no display showed (a
+        webhook run has none), so a turn whose retries then fail can still post what the model wrote."""
+        text = "".join(getattr(self, "_unshown_answer_parts", None) or ())
+        turn_id = getattr(self, "_current_turn_id", "") or ""
+        if len(text) > len(self._dropped_answer_text()):
+            self._dropped_answer = (turn_id, text)
+        self._unshown_answer_parts = []
+
+    def _dropped_answer_text(self) -> str:
+        """This turn's retired answer text; an earlier turn's never counts."""
+        turn_id, text = getattr(self, "_dropped_answer", None) or ("", "")
+        return text if turn_id == (getattr(self, "_current_turn_id", "") or "") else ""
 
     def _fire_reasoning_delta(self, text: str, *, inline: bool = False) -> None:
         """Fire reasoning callback if registered; superseded writers are fenced like content deltas.
 
         ``inline`` marks text recovered from ``<think>`` blocks in content; any other call is a native
         provider reasoning delta and stops inline forwarding for the rest of this model response."""
-        if not inline:
-            self._native_reasoning_streamed = True
         if self._stream_writer_superseded():
-            # Single-writer guard (#65991): fence out a superseded stream's reasoning deltas the same way as
-            # content deltas.
+            # Single-writer guard (#65991): fence out a superseded stream's reasoning deltas BEFORE
+            # mutating ``_native_reasoning_streamed`` so a late attempt cannot silence active inline
+            # ``<think>`` forwarding.
             self._note_dropped_stream_writer("_fire_reasoning_delta")
             return
+        if not inline:
+            self._native_reasoning_streamed = True
+        if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
+            note_first_output(self, "reasoning")
+        if getattr(self, "reasoning_callback", None) is not None:
+            note_streaming()
         self._call_quietly(self.reasoning_callback, text)
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.
@@ -424,12 +564,44 @@ class StreamDeliveryMixin:
         if enabled:
             self._enqueue_stream_hook("on_stream_delta", label="reasoning on_stream_delta", delta=text, kind="reasoning")
 
+    reasoning_started_callback: Callable[[], object] | None = None
+
+    def _fire_reasoning_started(self) -> None:
+        """The provider opened a thinking block. Its text can come seconds later in one piece (Claude's summaries)
+        or never, so this is the only live proof that the model is working. Not output: no first-token stamp."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_reasoning_started")
+            return
+        self._call_quietly(self.reasoning_started_callback)
+
+    turn_finishing_callback: Callable[[], object] | None = None
+
+    def _fire_turn_finishing(self) -> None:
+        """The model loop is over and its answer is final; hooks and saving may still take seconds."""
+        self._call_quietly(self.turn_finishing_callback)
+
+    def _note_reasoning_start(self, chunk) -> None:
+        """Announce the thinking block ``chunk`` opens: a Messages API event, or a chat chunk carrying a process
+        provider's ``reasoning_started`` mark (the chat wire has no block events of its own)."""
+        if getattr(chunk, "type", None) == "content_block_start":
+            opened = getattr(getattr(chunk, "content_block", None), "type", None) in ("thinking", "redacted_thinking")
+        else:
+            choices = getattr(chunk, "choices", None)
+            opened = bool(choices) and getattr(choices[0].delta, "reasoning_started", None) is True
+        if opened:
+            self._fire_reasoning_started()
+
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_tool_gen_started")
+            return
+        note_first_output(self, "tool")
         self._call_quietly(self.tool_gen_callback, tool_name)
 
     def _has_stream_consumers(self) -> bool:
-        """Return True if any streaming consumer is registered."""
+        """Return True if any streaming consumer is registered. An ``onlooker`` display (a viewer of a scheduled
+        run) is not one: it sees the text as it arrives and must not change how the request is made."""
         try:
             from agent.plugin_stream_hooks import has_stream_observer_hooks
 
@@ -437,4 +609,5 @@ class StreamDeliveryMixin:
                 return True
         except Exception:
             logger.debug("plugin stream hook consumer check failed", exc_info=True)
-        return self.stream_delta_callback is not None or getattr(self, "_stream_callback", None) is not None
+        display = self.stream_delta_callback
+        return (display is not None and getattr(display, "onlooker", False) is not True) or getattr(self, "_stream_callback", None) is not None

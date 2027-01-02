@@ -1,0 +1,9 @@
+{
+  "title": "Tools & Skills Reference",
+  "pages": [
+    "../tools-reference",
+    "../toolsets-reference",
+    "[Bundled Skills Catalog](/reference/skills-catalog)",
+    "[Optional Skills Catalog](/reference/optional-skills-catalog)"
+  ]
+}

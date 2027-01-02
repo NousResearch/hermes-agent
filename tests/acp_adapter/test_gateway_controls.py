@@ -1,14 +1,15 @@
 """ACP controls retain generation fences and reject unavailable mutations."""
 import pytest
 
-from acp_adapter.server import HermesACPAgent
+from acp_adapter.gateway_server import GatewayACPAgent
 from hermes_cli.gateway_client import GatewayClientError
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.mark.asyncio
 async def test_cancel_uses_observed_generation_and_mutations_fail_explicitly(tmp_path):
-    agent = HermesACPAgent()
+    agent = GatewayACPAgent()
     calls = []
 
     class RPC:
@@ -21,13 +22,11 @@ async def test_cancel_uses_observed_generation_and_mutations_fail_explicitly(tmp
     # No ACP prompt in flight: another surface's running turn is not ours to interrupt.
     await agent.cancel("shared")
     assert calls == []
-    # Our own queued admission is cancelled by identity; a stale answer propagates verbatim
-    # (the receipt lookup is the next call, which this authority also refuses).
+    # Our own queued admission is cancelled by identity; a stale answer propagates verbatim.
     agent._admissions["shared"] = "adm-1"
     with pytest.raises(GatewayClientError, match="stale_generation"):
         await agent.cancel("shared")
-    assert calls[0] == ("prompt.cancel", {"session_id": "shared", "admission_id": "adm-1"})
-    assert calls[1][0] == "prompt.receipt"
+    assert calls[0] == ("prompt.cancel", {"session_id": "shared", "admission_ids": ["adm-1"]})
     calls.clear()
     # Model changes are prepared canonical mutations: a stale authority answer propagates
     # verbatim instead of being retried through any alternate writer.
@@ -46,12 +45,12 @@ async def test_cancel_uses_observed_generation_and_mutations_fail_explicitly(tmp
 @pytest.mark.asyncio
 async def test_gateway_acp_catalog_does_not_boot_a_runtime(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    agent = HermesACPAgent()
+    agent = GatewayACPAgent()
     assert (await agent.list_sessions()).sessions == []
     assert not (tmp_path / "state.db").exists()
-    with SessionDB(tmp_path / "state.db") as db:
-        db.create_session(session_id="persisted-acp", source="acp", model="fixture", model_config={"cwd": str(tmp_path)})
-        db.append_message("persisted-acp", "user", "picker history")
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "persisted-acp", "acp", model="fixture", model_config={"cwd": str(tmp_path)})
+        seed_messages(db, "persisted-acp", {"role": "user", "content": "picker history"})
     assert [row.session_id for row in (await agent.list_sessions(cwd=str(tmp_path))).sessions] == ["persisted-acp"]
     assert agent._gateway is None
 
@@ -59,12 +58,9 @@ async def test_gateway_acp_catalog_does_not_boot_a_runtime(tmp_path, monkeypatch
 @pytest.mark.asyncio
 async def test_gateway_acp_advertises_every_session_capability_it_implements(tmp_path, monkeypatch):
     """Editors gate fork/list/resume UI on initialize; the gateway projection implements all three."""
-    from acp_adapter.session import SessionManager
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    gateway = HermesACPAgent()
-    in_process = HermesACPAgent(session_manager=SessionManager(agent_factory=object))
+    gateway = GatewayACPAgent()
     advertised = (await gateway.initialize(protocol_version=1)).agent_capabilities.session_capabilities
-    expected = (await in_process.initialize(protocol_version=1)).agent_capabilities.session_capabilities
-    assert advertised.model_dump(exclude_none=True) == expected.model_dump(exclude_none=True)
+    assert advertised.model_dump(exclude_none=True).keys() == {"close", "fork", "list", "resume"}
     for capability in advertised.model_dump(exclude_none=True):
         assert callable(getattr(gateway, f"{capability}_session" if capability != "list" else "list_sessions"))

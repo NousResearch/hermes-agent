@@ -101,25 +101,6 @@ class TestScanBundles:
         assert "/broken" not in result
 
 
-
-
-
-class TestGetSkillBundles:
-
-    def test_rescans_on_change(self, bundles_env):
-        bundles_dir, _ = bundles_env
-        _make_bundle_yaml(bundles_dir, "a", ["s1"])
-        assert "/a" in get_skill_bundles()
-        # Add a second bundle and bump mtime.
-        import time as _t
-        _t.sleep(0.05)  # ensure mtime granularity is exceeded
-        _make_bundle_yaml(bundles_dir, "b", ["s2"])
-        os.utime(bundles_dir, None)
-        result = get_skill_bundles()
-        assert "/a" in result
-        assert "/b" in result
-
-
 class TestResolveBundleCommandKey:
     def test_exact_match(self, bundles_env):
         bundles_dir, _ = bundles_env

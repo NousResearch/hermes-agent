@@ -6,7 +6,7 @@ import hermes_yaml as yaml
 from gateway.config import ChannelOverride, GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
-from gateway.session import SessionSource
+from gateway.session import SessionSource, SessionStore
 
 
 def _runner():
@@ -47,6 +47,44 @@ async def test_model_header_reports_channel_override(home, monkeypatch, thread_i
     reply = await _runner()._handle_model_command(_event("/model", thread_id))
     header = reply.splitlines()[0]
     assert expected in header and absent not in header
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved, model, current", [
+    (None, "alpha-model", "custom:alpha"),
+    ({"model": "beta-model", "provider": "custom:beta", "base_url": "http://127.0.0.1:9/beta"}, "beta-model", "custom:beta"),
+    # Its provider was removed since: the next reply runs on the default, so that is what /model names.
+    ({"model": "gone-model", "provider": "custom:gone", "base_url": "http://127.0.0.1:9/gone"}, "alpha-model", "custom:alpha"),
+])
+async def test_model_after_a_restart_names_the_model_of_the_next_reply(home, monkeypatch, saved, model, current):
+    """#173476: the header and the current marker follow the turn's own route, and reading them saves nothing."""
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "model": {"default": "alpha-model", "provider": "custom:alpha"},
+        "custom_providers": [{"name": name, "base_url": f"http://127.0.0.1:9/{name}", "api_key": "k", "model": f"{name}-model"}
+                             for name in ("alpha", "beta")]}), encoding="utf-8")
+    from hermes_cli import model_switch
+    rows, real = [], model_switch.list_authenticated_providers
+    monkeypatch.setattr(model_switch, "list_authenticated_providers", lambda **kw: rows.extend(real(**kw)) or rows)
+    event = _event("/model", "888")
+
+    def started():
+        runner = _runner()
+        runner.session_store = SessionStore(home / "sessions", runner.config)
+        return runner
+
+    before = started()
+    key = before.session_store.get_or_create_session(event.source).session_key
+    before.session_store.set_model_override(key, saved)
+    before.session_store.close_all_db_handles()
+    restarted = started()
+    try:
+        header = (await restarted._handle_model_command(event)).splitlines()[0]
+        next_model, _runtime = restarted._resolve_session_agent_runtime(source=event.source, session_key=key)
+        assert model in header and next_model == model
+        assert [row["slug"] for row in rows if row["is_current"]] == [current]
+        assert restarted.session_store.get_model_override(key) == saved
+    finally:
+        restarted.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio

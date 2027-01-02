@@ -125,6 +125,58 @@ export function allPaneIds(node: LayoutNode): string[] {
   return node.type === 'group' ? [...node.panes] : node.children.flatMap(allPaneIds)
 }
 
+/** Every group in the tree, pre-order — a row reads left→right and a column top→bottom, which
+ *  is the order the zones are painted in. */
+export function collectGroups(node: LayoutNode | null): GroupNode[] {
+  if (!node) {
+    return []
+  }
+
+  return node.type === 'group' ? [node] : node.children.flatMap(collectGroups)
+}
+
+/**
+ * The two matching groups that own the window's top-LEFT and top-RIGHT corners.
+ *
+ * The corners are not "first and last in reading order": in a `column` split the
+ * TOP child reaches both corners — the bar at the top-right of the window sits
+ * on that child, not down at the bottom of the stack. So a row takes its first
+ * child for leading and its last for trailing, while a column takes its first
+ * child for BOTH. Recursing with that rule keeps nested row-of-column (and
+ * column-of-row) layouts geometrically exact.
+ */
+export function edgeGroupIds(
+  node: LayoutNode | null,
+  match: (group: GroupNode) => boolean
+): { leadingId: string; trailingId: string } | null {
+  if (!node) {
+    return null
+  }
+
+  const walk = (child: LayoutNode, trailing: boolean): GroupNode | null => {
+    if (child.type === 'group') {
+      return match(child) ? child : null
+    }
+
+    const ordered = trailing && child.orientation === 'row' ? [...child.children].reverse() : child.children
+
+    for (const grandchild of ordered) {
+      const hit = walk(grandchild, trailing)
+
+      if (hit) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  const leading = walk(node, false)
+  const trailing = walk(node, true)
+
+  return leading && trailing ? { leadingId: leading.id, trailingId: trailing.id } : null
+}
+
 /** The split whose DIRECT child carries `childId`, or null. */
 export function findParentSplit(node: LayoutNode, childId: string): SplitNode | null {
   if (node.type !== 'split') {
@@ -144,6 +196,42 @@ export function findParentSplit(node: LayoutNode, childId: string): SplitNode | 
   }
 
   return null
+}
+
+/** The row split holding the primary `'workspace'` pane, or null when none exists. */
+export function rowHoldingChat(node: LayoutNode): SplitNode | null {
+  if (node.type !== 'split') {
+    return null
+  }
+
+  if (node.orientation === 'row' && node.children.some(child => allPaneIds(child).includes('workspace'))) {
+    return node
+  }
+
+  for (const child of node.children) {
+    const hit = rowHoldingChat(child)
+
+    if (hit) {
+      return hit
+    }
+  }
+
+  return null
+}
+
+/** True when `paneId` lives in a dedicated horizontal band outside the row holding `'workspace'`. */
+export function isOutsideChatRow(tree: LayoutNode | null, paneId: string): boolean {
+  if (!tree || tree.type !== 'split' || tree.orientation !== 'column') {
+    return false
+  }
+
+  const row = rowHoldingChat(tree)
+
+  if (!row) {
+    return false
+  }
+
+  return Boolean(findGroupOfPane(tree, paneId)) && !allPaneIds(row).includes(paneId)
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +302,13 @@ export function normalize(node: LayoutNode): LayoutNode | null {
   }
 
   return { ...node, children, weights }
+}
+
+/** Give a pane a new id in place: same group, same slot, same active state. */
+export function renamePane(node: LayoutNode, from: string, to: string): LayoutNode {
+  const rename = (id: string) => (id === from ? to : id)
+
+  return mapGroups(node, g => (g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g))
 }
 
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on
@@ -313,6 +408,44 @@ export function insertAtGroup(
   return normalize(walk(node))
 }
 
+/** What a pane stood beside: a zone or a whole split, by its node and, for when that is gone, its panes. */
+export interface Neighbour {
+  /** The pane stands right of or below it. */
+  after: boolean
+  id: string
+  orientation: Orientation
+  panes: string[]
+  /** The pane's size, the neighbour's being 1. */
+  share: number
+}
+
+/** Insert `paneId` beside the whole neighbour. Without the pane between them, a split may have merged into
+ *  the row or column around it: its zones that still stand together there are taken as one. */
+export function insertBeside(root: LayoutNode, neighbour: Neighbour, paneId: string): LayoutNode | null {
+  const { after, id, orientation, panes, share } = neighbour
+  const added = group([paneId])
+  const inside = (n: LayoutNode) => allPaneIds(n).every(pane => panes.includes(pane))
+
+  const walk = (n: LayoutNode): LayoutNode => {
+    if (n.type === 'group' || n.id === id || inside(n)) {
+      return split(orientation, after ? [n, added] : [added, n], after ? [1, share] : [share, 1])
+    }
+
+    const from = n.children.findIndex(child => allPaneIds(child).some(pane => panes.includes(pane)))
+    const run = inside(n.children[from]!) ? n.children.slice(from).findIndex(child => !inside(child)) : 1
+    const count = run < 0 ? n.children.length - from : run
+    const weights = n.weights.slice(from, from + count)
+    const next = walk(count > 1 ? split(n.orientation, n.children.slice(from, from + count), weights) : n.children[from]!)
+    // Joining this very row or column, the pane adds its own size; the others keep theirs.
+    const joins = next.type === 'split' && next.children.includes(added) && orientation === n.orientation
+    const weight = weights.reduce((a, b) => a + b, 0) * (joins ? 1 + share : 1)
+
+    return { ...n, children: n.children.toSpliced(from, count, next), weights: n.weights.toSpliced(from, count, weight) }
+  }
+
+  return normalize(walk(root))
+}
+
 /**
  * The tree's VISIBLE shape: pane stacks + split orientations, with empty
  * groups skipped (editor-session trees may still hold them) and single-child
@@ -381,8 +514,13 @@ export function movePanes(
   target: { groupId: string; pos: DropPosition; before?: null | string },
   activeId: string = paneIds[0] ?? ''
 ): LayoutNode {
-  if (paneIds.length <= 1) {
-    return paneIds.length === 1 ? movePane(root, paneIds[0], target) : root
+  if (!paneIds.length) {
+    return root
+  }
+
+  // Closing a split keeps the destination's active tab, even for a one-tab source.
+  if (paneIds.length === 1 && activeId === paneIds[0]) {
+    return movePane(root, paneIds[0], target)
   }
 
   let without: LayoutNode | null = root

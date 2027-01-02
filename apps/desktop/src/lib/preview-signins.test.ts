@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PreviewSigninsResult } from '@/global'
@@ -10,9 +11,11 @@ async function load() {
 }
 
 function setBridge(bridge: unknown) {
-  ;(globalThis as { window: { hermesDesktop?: unknown } }).window = bridge
-    ? { hermesDesktop: { syncPreviewSignins: bridge } }
-    : {}
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: bridge ? { syncPreviewSignins: bridge } : undefined,
+    writable: true
+  })
 }
 
 const ok = (status: PreviewSigninsResult['status']): PreviewSigninsResult => ({
@@ -29,7 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  delete (globalThis as { window?: unknown }).window
+  setBridge(null)
 })
 
 describe('syncPreviewSignins lastSynced (P2-8 renderer)', () => {
@@ -80,6 +83,40 @@ describe('syncPreviewSignins lastSynced (P2-8 renderer)', () => {
     await mod.syncPreviewSignins(false, scope)
 
     expect(mod.syncPreviewSigninsIfChanged(false, scope)).toBeNull()
+  })
+
+  it('a failed sync after a claim, or after an earlier success, is retried', async () => {
+    const bridge = vi
+      .fn<(r: unknown) => Promise<PreviewSigninsResult>>()
+      .mockResolvedValueOnce(ok('imported'))
+      .mockResolvedValueOnce(ok('error'))
+      .mockRejectedValueOnce(new Error('gone'))
+      .mockResolvedValue(ok('imported'))
+
+    setBridge(bridge)
+
+    const mod = await load()
+    const scope = { connectionId: null, profile: 'work' }
+
+    await mod.syncPreviewSignins(true, scope)
+    mod.claimPreviewSigninsSync(true, scope)
+    await mod.syncPreviewSignins(true, scope)
+    await expect(mod.syncPreviewSigninsIfChanged(true, scope)).rejects.toThrow('gone')
+    await mod.syncPreviewSigninsIfChanged(true, scope)
+    expect(bridge).toHaveBeenCalledTimes(4)
+  })
+
+  it('releasing a claim whose save failed restores what was synced before', async () => {
+    const bridge = vi.fn<(r: unknown) => Promise<PreviewSigninsResult>>().mockResolvedValue(ok('imported'))
+
+    setBridge(bridge)
+
+    const mod = await load()
+    const scope = { connectionId: null, profile: 'work' }
+
+    await mod.syncPreviewSignins(true, scope)
+    mod.claimPreviewSigninsSync(false, scope)()
+    expect(mod.syncPreviewSigninsIfChanged(true, scope)).toBeNull()
   })
 
   it('off-Desktop (no bridge) returns null and marks nothing', async () => {

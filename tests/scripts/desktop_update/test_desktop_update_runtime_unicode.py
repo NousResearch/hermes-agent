@@ -63,9 +63,14 @@ def _run_helper(script: str, home: Path, env_extra: dict[str, str], out: Path) -
     The answer goes through a file, not stdout: under code page 437 or 936 the console cannot
     represent ``ł``, so stdout would lose the very characters under test.
     """
+    # Give PowerShell its own hidden console so mutating [Console]::OutputEncoding
+    # (SetConsoleOutputCP) cannot leak across the shared runner console to sibling
+    # parallel workers (for example turning schtasks CP437 bytes into CP936 mojibake
+    # in test_gateway_windows.py).
     result = subprocess.run(['powershell', '-NoProfile', '-Command', f"$out = '{out}'; " + script],
                             env={**os.environ, 'HERMES_HOME': str(home), **env_extra},
-                            capture_output=True, timeout=120, check=False)
+                            capture_output=True, timeout=120, check=False,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     assert result.returncode == 0, (result.stdout + result.stderr).decode('utf-8', 'replace')
     return out.read_text(encoding='utf-8-sig').splitlines()
 

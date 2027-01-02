@@ -1,0 +1,22 @@
+name: cysuo
+title: "Cysuo (词元所)"
+repo: https://github.com/juggleLee1/hermes-provider-cysuo
+sha: e54c3bf36946ecb1bd6922bd2ac359f829f3ff88
+description: >-
+  Cysuo model provider for OpenAI-compatible chat. Hermes sends conversation
+  content, tool definitions and results, and CYSUO_API_KEY to
+  https://api.cysuo.com/v1. Cysuo routes requests to the supplier resources
+  configured for the key. The plugin stores no credentials and makes no
+  other network requests.
+maintainer: juggleLee1
+tier: community
+category: models
+docs_url: https://github.com/juggleLee1/hermes-provider-cysuo#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CYSUO_API_KEY
+requires_hermes: ">=0.23.0"

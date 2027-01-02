@@ -18,10 +18,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import zipfile
 
 from docx import Document
+
+from docx_common import PIECE_BYTES, check_package
 
 
 def cell_text(cell) -> str:
@@ -113,10 +116,20 @@ def extract_images(path: str, outdir: str) -> list:
         for name in zf.namelist():
             if name.startswith("word/media/"):
                 target = os.path.join(outdir, os.path.basename(name))
-                with open(target, "wb") as f:
-                    f.write(zf.read(name))
+                with zf.open(name) as part, open(target, "wb") as f:
+                    shutil.copyfileobj(part, f, PIECE_BYTES)
                 written.append(target)
     return written
+
+
+def _pieces(zf: zipfile.ZipFile, name: str, overlap: int):
+    """Yield a part in pieces, each starting with the end of the one before
+    so that a marker across two pieces is seen."""
+    data = b""
+    with zf.open(name) as part:
+        while piece := part.read(PIECE_BYTES):
+            data = data[-overlap:] + piece
+            yield data
 
 
 def detect_revisions(path: str) -> dict:
@@ -125,15 +138,16 @@ def detect_revisions(path: str) -> dict:
                "format_changes": b"<w:rPrChange"}
     result = {k: False for k in markers}
     result["comments"] = False
+    overlap = max(map(len, markers.values()))
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
         result["comments"] = any(n.startswith("word/comments") for n in names)
         for name in names:
             if name.startswith("word/") and name.endswith(".xml"):
-                data = zf.read(name)
-                for key, marker in markers.items():
-                    if marker in data:
-                        result[key] = True
+                for data in _pieces(zf, name, overlap):
+                    for key, marker in markers.items():
+                        if marker in data:
+                            result[key] = True
     result["has_tracked_changes"] = any(
         result[k] for k in ("insertions", "deletions", "format_changes"))
     return result
@@ -150,6 +164,7 @@ def main() -> int:
     g.add_argument("--revisions", action="store_true",
                    help="detect tracked changes / comments")
     args = ap.parse_args()
+    check_package(args.path)
 
     if args.images:
         print(json.dumps({"images": extract_images(args.path, args.images)},

@@ -23,6 +23,7 @@ import ntpath
 import os
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -166,3 +167,32 @@ def test_store_lifecycle_beyond_max_path_with_long_paths_disabled(tmp_path):
 
     _remove_entry(store, entry_name)
     assert not _verbatim(store_root / entry_name).exists(), "removal left bytes beyond MAX_PATH"
+
+
+def test_payload_cache_reads_venv_files_beyond_max_path_with_long_paths_disabled(tmp_path):
+    """An installed MSIX already puts venv files at the limit; the offline uv cache is read back from them."""
+    assert not _long_paths_enabled()
+    from pm.uv_cache_archive import borrow_from_venv, verify_archive, VENV_FILES_NAME
+
+    payload = tmp_path / ("p" * 60) / ("q" * 60)
+    module, packed_sdk = b"value = 1\n" * 50, b"class Client: ...\n" * 50
+    deep = _verbatim(payload) / "venv" / ("s" * 60) / ("t" * 60)
+    deep.mkdir(parents=True)
+    (deep / "module.py").write_bytes(module)
+    with zipfile.ZipFile(deep / "sdk.hpkg", "w") as package:
+        package.writestr("sdk/client.py", packed_sdk)
+    with pytest.raises(OSError):
+        os.stat(_plain(deep / "module.py"))
+    cache = tmp_path / "cache" / "archive-v0"
+    cache.mkdir(parents=True)
+    entries = []
+    for name, data in (("module.py", module), ("client.py", packed_sdk)):
+        (cache / name).write_bytes(data)
+        entries.append((f"archive-v0/{name}", cache / name))
+
+    packed, manifest = borrow_from_venv(entries, payload, payload / "venv")
+    assert not packed
+    with zipfile.ZipFile(_verbatim(payload) / "uv-cache.hpkg", "w") as archive:
+        archive.writestr(VENV_FILES_NAME, manifest)
+
+    assert verify_archive(payload / "uv-cache.hpkg") == len(entries)

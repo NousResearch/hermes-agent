@@ -138,7 +138,7 @@ def test_explicit_foundry_base_url_uses_the_azure_env_key_under_every_alias(home
 
 def test_delegation_with_a_claude_alias_and_a_foundry_base_url_never_gets_the_oauth_token(home, monkeypatch):
     """``delegation.provider: claude`` + ``delegation.base_url: <foundry>`` reaches the same resolver."""
-    from tools.delegate_tool_config import _runtime_provider_credentials
+    from agent.subagents.config import _runtime_provider_credentials
     write_home(home)
     with pytest.raises(ValueError, match="Azure Anthropic API key"):
         _runtime_provider_credentials({"provider": "claude", "model": "claude-x", "base_url": FOUNDRY_URL}, None, FOUNDRY_URL)

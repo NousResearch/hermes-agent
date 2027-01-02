@@ -21,9 +21,11 @@ import type {
   TerminalResizeResponse
 } from '@hermes/shared/gateway-types'
 import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
+import { finishSaving, hasUnsaved, saveUnsavedLocally } from '@hermes/shared/prompt-history'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import type { TextInputGhostApi } from '../components/textInput.js'
 import { DASHBOARD_TUI_MODE, NATIVE_MODE, STARTUP_RESUME_ID } from '../config/env.js'
 import { WHEEL_SCROLL_STEP } from '../config/limits.js'
 import { RESIZE_COALESCE_MS } from '../config/timing.js'
@@ -39,6 +41,7 @@ import { useT } from '../i18n/useT.js'
 import { composerPromptWidth } from '../lib/inputMetrics.js'
 import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_VOICE_RECORD_KEY, isMac, type ParsedVoiceRecordKey } from '../lib/platform.js'
+import { markProgramResumeUserQuit } from '../lib/programResume.js'
 import { createResizeCoalescer } from '../lib/resizeCoalescer.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { terminalParityHints } from '../lib/terminalParity.js'
@@ -73,8 +76,10 @@ import { useApprovalAnswers } from './useApprovalAnswers.js'
 import { useBatteryPoll } from './useBatteryPoll.js'
 import { useComposerState } from './useComposerState.js'
 import { useConfigSync } from './useConfigSync.js'
+import { useDrainQueueOnSettle } from './useDrainQueueOnSettle.js'
 import { shouldDetachEditedHistoryInput, useInputHandlers } from './useInputHandlers.js'
 import { useLongRunToolCharms } from './useLongRunToolCharms.js'
+import { usePromptSuggestion } from './usePromptSuggestion.js'
 import {
   backendGaveUp,
   backendGaveUpActivity,
@@ -86,6 +91,7 @@ import {
 } from './userMessages.js'
 import { useSessionLifecycle } from './useSessionLifecycle.js'
 import { useSubmission } from './useSubmission.js'
+import { $voiceOutput, setVoiceEnabled, setVoiceTts } from './voiceReadAloud.js'
 
 const BRACKET_PASTE_ON = '\x1b[?2004h'
 const BRACKET_PASTE_OFF = '\x1b[?2004l'
@@ -110,6 +116,7 @@ function useDie(gw: GatewayClient, exit: () => void) {
         return
       }
 
+      void saveUnsavedLocally() // a second Ctrl+C during that wait
       gw.kill(reason)
       exit()
       process.exit(code)
@@ -117,20 +124,29 @@ function useDie(gw: GatewayClient, exit: () => void) {
     [exit, exitClose, gw]
   )
 
-  const die = useCallback(() => dieWithCode(0, 'app.die'), [dieWithCode])
+  const die = useCallback(() => {
+    markProgramResumeUserQuit()
+    dieWithCode(0, 'app.die')
+  }, [dieWithCode])
 
   return { die, dieWithCode, exitClose }
 }
 
-/** On a canonical gateway, close this view's sessions (bounded so a dead socket never holds the
- *  terminal) and then re-run the exit; true when the exit was deferred. */
-function deferExitForClose(gw: GatewayClient, state: ExitClose, again: () => void): boolean {
-  if (!gw.isCanonical || state.flight) {
+// Leaves half of the exit limit for the local save to take over from a gateway that hangs.
+const HISTORY_GRACE_MS = 750
+
+/** Finish saving prompt history and, on a canonical gateway, close this view's sessions (bounded so a dead
+ *  socket never holds the terminal), then re-run the exit; true when the exit was deferred. */
+export function deferExitForClose(gw: Pick<GatewayClient, 'isCanonical'>, state: ExitClose, again: () => void): boolean {
+  if (state.flight || (!gw.isCanonical && !hasUnsaved())) {
     return false
   }
 
   state.flight = true
-  void Promise.race([state.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1500))]).then(again)
+  void Promise.race([
+    Promise.allSettled([gw.isCanonical ? state.close() : undefined, finishSaving(HISTORY_GRACE_MS)]),
+    new Promise(resolve => setTimeout(resolve, 1500))
+  ]).then(again)
 
   return true
 }
@@ -224,9 +240,7 @@ export async function startPromptLiveSession({
             danger: true,
             detail: refusal.confirm_message || t('slashCmd.session.model.expensiveDetail'),
             onConfirm: () =>
-              void applyModel(refusal.confirm).catch((error: unknown) =>
-                sys(`error: ${error instanceof Error ? error.message : String(error)}`)
-              ),
+              void applyModel(refusal.confirm).catch((error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)),
             title: t('slashCmd.session.model.confirmTitle', refusal.target_model ?? requestedModel)
           }
         })
@@ -287,6 +301,11 @@ function copyMeasuredHeights(
   }
 }
 
+const usePromptGhostRefs = (initial: string) => ({
+  ghostApiRef: useRef<null | TextInputGhostApi>(null),
+  liveInputRef: useRef(initial)
+})
+
 export function useMainApp(gw: GatewayClient) {
   const { exit } = useApp()
   const { stdout } = useStdout()
@@ -336,8 +355,7 @@ export function useMainApp(gw: GatewayClient) {
 
   const [lastUserMsg, setLastUserMsg] = useState('')
   const [stickyPrompt, setStickyPrompt] = useState('')
-  const [voiceEnabled, setVoiceEnabled] = useState(false)
-  const [voiceTts, setVoiceTts] = useState(false)
+  const { enabled: voiceEnabled, tts: voiceTts } = useStore($voiceOutput)
   const [voiceRecording, setVoiceRecording] = useState(false)
   const [voiceProcessing, setVoiceProcessing] = useState(false)
   const [voiceRecordKey, setVoiceRecordKey] = useState<ParsedVoiceRecordKey>(DEFAULT_VOICE_RECORD_KEY)
@@ -915,7 +933,7 @@ export function useMainApp(gw: GatewayClient) {
             patchTurnState({ turnTrail: turnController.turnTools })
             turnController.persistedToolLabels.add(label)
             appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-            appendMessage({ role: 'user', text: settled.userText })
+            appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
             patchUiState({ status: 'running…' })
             patchOverlayState({ clarify: null })
           }
@@ -955,7 +973,7 @@ export function useMainApp(gw: GatewayClient) {
         patchTurnState({ turnTrail: turnController.turnTools })
         turnController.persistedToolLabels.add(label)
         appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-        appendMessage({ role: 'user', text: settled.userText })
+        appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
         patchUiState({ status: 'running…' })
         patchOverlayState({ clarify: null })
       })
@@ -979,29 +997,9 @@ export function useMainApp(gw: GatewayClient) {
 
   submitLiteralRef.current = submitLiteral
 
-  // Drain one queued message whenever the session settles (busy → false):
-  // agent turn ends, interrupt, shell.exec finishes, error recovered, or the
-  // session first comes up with pre-queued messages. Without this, shell.exec
-  // and error paths never emit message.complete, so anything enqueued while
-  // `!sleep` / a failed turn was running would stay stuck forever.
-  useEffect(() => {
-    if (
-      !ui.sid ||
-      ui.gatewayConnected === false ||
-      ui.busy ||
-      composerRefs.queueEditRef.current !== null ||
-      composerRefs.queueRef.current.length === 0
-    ) {
-      return
-    }
-
-    const next = composerActions.dequeue()
-
-    if (next) {
-      patchUiState({ busy: true, status: 'running…' })
-      sendQueued(next)
-    }
-  }, [ui.sid, ui.busy, ui.gatewayConnected, composerActions, composerRefs, sendQueued])
+  useDrainQueueOnSettle(ui, composerActions, composerRefs, sendQueued)
+  const promptSuggestion = usePromptSuggestion(ui, composerState, voiceRecording || voiceProcessing)
+  const { ghostApiRef, liveInputRef } = usePromptGhostRefs(composerState.input)
 
   const { pagerPageSize } = useInputHandlers({
     actions: {
@@ -1015,7 +1013,7 @@ export function useMainApp(gw: GatewayClient) {
       openBacktrack: () => slashRef.current('/rewind', undefined, false),
       sys
     },
-    composer: { actions: composerActions, refs: composerRefs, state: composerState },
+    composer: { actions: composerActions, ghostApiRef, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
     gateway,
     terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
@@ -1066,7 +1064,6 @@ export function useMainApp(gw: GatewayClient) {
       session.resetSession,
       session.resumeById,
       setHistoryItems,
-      setVoiceEnabled,
       setVoiceProcessing,
       setVoiceRecording,
       stdout,
@@ -1193,6 +1190,7 @@ export function useMainApp(gw: GatewayClient) {
           attachClipboardImage: composerActions.attachClipboardImage,
           attachImagePath: composerActions.attachImagePath,
           appendPaste: composerActions.appendPaste,
+          submitAfterPaste: composerActions.submitAfterPaste,
           appendText: composerActions.appendText,
           attachImagePaths: composerActions.attachImagePaths,
           enqueue: composerActions.enqueue,
@@ -1399,8 +1397,7 @@ export function useMainApp(gw: GatewayClient) {
 
         return result
       } catch (e: unknown) {
-        const message = e instanceof Error ? e.message : String(e)
-        sys(`error: ${message}`)
+        sys(`error: ${rpcErrorMessage(e)}`)
         patchUiState({ status: 'ready' })
 
         throw e
@@ -1501,16 +1498,8 @@ export function useMainApp(gw: GatewayClient) {
       newLiveSession: () => session.newLiveSession(),
       newPromptSession,
       onModelSelect,
-      // Resuming a cold session from the overlay CLOSES the current one, so it
-      // must respect the busy guard just like the `/resume` slash path.
-      // (Switching between live sessions and `+ new` keep the current session
-      // running, so those stay unguarded — that's the orchestrator's purpose.)
       resumeById: (id: string) => {
-        if (session.guardBusySessionSwitch(t('session.lifecycle.switchSessions'))) {
-          return
-        }
-
-        session.resumeById(id)
+        void session.resumeById(id)
       },
       setStickyPrompt
     }),
@@ -1560,9 +1549,11 @@ export function useMainApp(gw: GatewayClient) {
       compIdx: composerState.compIdx,
       completions: composerState.completions,
       empty,
+      ghostApiRef,
       handleTextPaste: composerActions.handleTextPaste,
       input: composerState.input,
       inputBuf: composerState.inputBuf,
+      liveInputRef,
       pagerPageSize,
       pasteHint: composerState.pasteExpanded
         ? ('collapse' as const)
@@ -1572,10 +1563,11 @@ export function useMainApp(gw: GatewayClient) {
       queueEditIdx: composerState.queueEditIdx,
       queuedDisplay: composerState.queuedDisplay,
       submit,
+      suggestion: promptSuggestion,
       updateInput,
       voiceRecordKey
     }),
-    [cols, composerActions, composerState, empty, pagerPageSize, submit, updateInput, voiceRecordKey]
+    [cols, composerActions, composerState, empty, ghostApiRef, liveInputRef, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
   )
 
   // Pass current progress through unfrozen — streaming update throttling

@@ -26,6 +26,7 @@ export interface MigrationDeps {
   isHermesProcess: (pid: number) => boolean
   now: () => number
   writeJson: (path: string, payload: MigrationDecision) => void
+  log?: (message: string) => void
   isValidProfileName: (name: string) => boolean
 }
 
@@ -262,6 +263,22 @@ export function readExistingPreference(
   }
 }
 
+function tryWriteDecision(
+  deps: Pick<MigrationDeps, 'writeJson' | 'log'>,
+  target: string,
+  decision: MigrationDecision
+): boolean {
+  try {
+    deps.writeJson(target, decision)
+
+    return true
+  } catch (error) {
+    deps.log?.(`Active profile migration failed: ${error instanceof Error ? error.message : String(error)}`)
+
+    return false
+  }
+}
+
 /**
  * First-boot seed, plus repair of heuristic-owned files (`_migrated: true`).
  * User-selected files (no `_migrated`) are never overwritten. When a repaired
@@ -292,9 +309,7 @@ export function migrateActiveProfileIfMissing(desktopProfileConfigPath: string, 
   // (legacy sticky / implicit default). Covers a lone default gateway.pid.
   if (!decision || decision.profile === 'default') {
     if (existing?.migrated) {
-      deps.writeJson(desktopProfileConfigPath, { profile: null })
-
-      return true
+      return tryWriteDecision(deps, desktopProfileConfigPath, { profile: null })
     }
 
     return false
@@ -304,7 +319,5 @@ export function migrateActiveProfileIfMissing(desktopProfileConfigPath: string, 
     return false
   }
 
-  deps.writeJson(desktopProfileConfigPath, decision)
-
-  return true
+  return tryWriteDecision(deps, desktopProfileConfigPath, decision)
 }

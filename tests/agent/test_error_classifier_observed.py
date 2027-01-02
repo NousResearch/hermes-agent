@@ -62,6 +62,11 @@ OBSERVED = [
     ("router-no-workers", "custom", _status(openai.InternalServerError, 500, {"error": {
         "message": "No available workers (all circuits open or unhealthy)"}}),
      FailoverReason.server_error, True, False),
+    # llama-server's router, asked for a model whose file is no longer in its models folder (a chat
+    # resumed after the model was removed). The id sits between "model" and "not found".
+    ("llama-router-model-not-installed", "custom", _status(openai.BadRequestError, 400, {"error": {
+        "code": 400, "message": "model 'Inkling-2-Mini-UD-IQ3_XXS' not found", "type": "invalid_request_error"}}),
+     FailoverReason.model_not_found, False, True),
 ]
 
 

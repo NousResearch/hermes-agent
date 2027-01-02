@@ -1,0 +1,26 @@
+name: pinchlight
+repo: https://github.com/siaavush/hermes-pinchlight
+sha: 79114e8af06759c199ec84f1a4accc8b961ca229
+title: Pinchlight
+description: "Talk to your own Hermes agent by voice on Meta Ray-Ban Display smart glasses. No companion app: a gateway platform whose web app runs on the wearable itself. Works with Rayban Meta glasses that have a display. Pinch and ask, read and hear the answer, let the agent look through the camera, and approve actions with a pinch. Speech uses the providers set in Hermes. Unofficial. Disclosure — opens an HTTP listener (default 127.0.0.1:8660, plaintext) that you expose through your own HTTPS tunnel or proxy; any device signed in with a single-use link has full agent chat as the wearer and can approve actions; during a request the wearer started, the agent can take photos, clips of up to 8 seconds and the location without asking again; recordings go to your speech-to-text provider, answers to your text-to-speech provider and photos to your model; runs ffmpeg, if installed, to encode speech; keeps images it showed for 7 days; no telemetry."
+maintainer: siaavush
+tier: community
+category: platform
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/siaavush/hermes-pinchlight#readme
+version: "0.2.1"
+image: https://raw.githubusercontent.com/siaavush/hermes-pinchlight/79114e8af06759c199ec84f1a4accc8b961ca229/docs/media/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/siaavush/hermes-pinchlight/79114e8af06759c199ec84f1a4accc8b961ca229/docs/media/answer.png
+  - https://raw.githubusercontent.com/siaavush/hermes-pinchlight/79114e8af06759c199ec84f1a4accc8b961ca229/docs/media/approval.png
+  - https://raw.githubusercontent.com/siaavush/hermes-pinchlight/79114e8af06759c199ec84f1a4accc8b961ca229/docs/media/choice.png
+  - https://raw.githubusercontent.com/siaavush/hermes-pinchlight/79114e8af06759c199ec84f1a4accc8b961ca229/docs/media/persian.png
+  - https://raw.githubusercontent.com/siaavush/hermes-pinchlight/79114e8af06759c199ec84f1a4accc8b961ca229/docs/media/ready.png
+known_issues:
+  - "Meta requires a verified Wearables developer account and Developer Mode to add a web app that uses the camera or microphone."
+  - "Needs a public HTTPS address that reaches the gateway, such as a Cloudflare Tunnel or Tailscale Funnel."
+capabilities:
+  provides_tools: [pinchlight_capture_photo, pinchlight_confirm, pinchlight_get_location, pinchlight_record_clip, pinchlight_show_card]
+  provides_hooks: [on_human_input_request, on_human_input_resolved, on_stream_delta, on_tool_start, post_tool_call]
+  provides_middleware: []
+  requires_env: []

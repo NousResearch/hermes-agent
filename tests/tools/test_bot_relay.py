@@ -182,6 +182,78 @@ def test_a_desktop_that_starts_naming_itself_keeps_its_targets_addressable(root)
     assert bot_relay.resolve_remote_target("researcher", roster)["connection_id"] == "ssh-vps"
 
 
+@pytest.mark.parametrize("named,local", [(DESKTOP_A, DESKTOP_B), (DESKTOP_B, DESKTOP_A)])
+def test_same_install_different_routes(root, named, local):
+    from bots.roster_probe import _remote_paragraph
+
+    row = {**_local_row("Moxie"), "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], local)
+    bot_relay.write_remote_roster(root, [{**row, "connection_id": "lab", "connection_label": "Lab"}], named)
+    roster = bot_relay.read_remote_roster(root)
+    for name in ("hermes", "default", "moxie", "hermes@lab", "hermes@local"):
+        target = bot_relay.resolve_remote_target(name, roster)
+        route, owner = ("local", local) if name.endswith("@local") else ("lab", named)
+        env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+        assert (env["target_connection"], env["target_desktops"]) == (route, [owner])
+    assert [e["target_connection"] for e in bot_relay.claim_pending_envelopes(root, local)] == ["local"]
+    assert len(bot_relay.claim_pending_envelopes(root, named)) == 4
+    paragraph = _remote_paragraph(root)
+    assert paragraph.count("@moxie") == 1 and "on Lab" in paragraph and "This device" not in paragraph
+
+
+def test_local_route_is_remote_to_the_receiving_gateway(root):
+    from bots.roster_probe import _remote_paragraph
+
+    row = {**_local_row("Moxie"), "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    target = bot_relay.resolve_remote_target("moxie", bot_relay.read_remote_roster(root))
+    assert target["connection_id"] == "local" and target["desktop"] == DESKTOP_A
+    assert "on remote Desktop" in _remote_paragraph(root)
+
+    bot_relay.write_remote_roster(root, [{**row, "connection_id": "lab", "online": False}], DESKTOP_B)
+    roster = bot_relay.read_remote_roster(root)
+    assert bot_relay.resolve_remote_target("moxie", roster)["desktop"] == DESKTOP_A
+    assert bot_relay.resolve_remote_target("moxie@lab", roster)["online"] is False
+
+
+@pytest.mark.parametrize("change", [{"install": ""}, {"install": "e" * 32}, {"profile": "other"}])
+def test_distinct_or_unknown_remote_agents_keep_ambiguous_names(root, change):
+    from bots.roster_probe import _remote_paragraph
+
+    row = {**_local_row("Moxie"), "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [{**row, "connection_id": "lab", **change}], DESKTOP_B)
+    roster = bot_relay.read_remote_roster(root)
+    assert bot_relay.resolve_remote_target("moxie", roster) == "ambiguous"
+    paragraph = _remote_paragraph(root)
+    assert "@hermes@local" in paragraph and "@hermes@lab" in paragraph
+
+
+def test_preferred_forms_keep_only_unique_route_even_when_offline():
+    first = {**_local_row("Moxie"), "install": "c" * 32, "online": True}
+    second = {**first, "install": "e" * 32}
+    named = {**first, "connection_id": "lab", "online": False}
+    roster = [first, second, named]
+
+    assert bot_relay.preferred_remote_forms(roster, {"hermes"}) == [
+        (named, "hermes@lab"), (second, "hermes@local"),
+    ]
+    assert bot_relay.resolve_remote_target("hermes@lab", roster) is named
+    assert bot_relay.resolve_remote_target("hermes@local", roster) == "ambiguous"
+
+
+def test_remote_identity_change_refreshes_bot_roster(root):
+    from bots.roster_probe import capability_fingerprint
+
+    row = {**_local_row("Moxie"), "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    other = {**row, "connection_id": "lab"}
+    bot_relay.write_remote_roster(root, [other], DESKTOP_B)
+    before = capability_fingerprint(root)
+    bot_relay.write_remote_roster(root, [{**other, "install": "e" * 32}], DESKTOP_B)
+    assert capability_fingerprint(root) != before
+
+
 def test_two_desktops_reaching_one_machine_share_the_target(root):
     """One person's laptop and desktop both register the team's cloud box as `cloud-1`. The rows
     carry the same machine hash, so the bots see one agent and either Desktop may deliver to it;
@@ -722,6 +794,19 @@ def test_capability_fingerprint_changes_with_relay_roster(tmp_path):
     ])
     after = bot_mode_probe.capability_fingerprint(home)
     assert before != after  # eternal Bot Chats refresh once on roster change
+
+
+def test_remote_connection_id_change_refreshes_unchanged_paragraph(root):
+    from bots.roster_probe import _remote_paragraph, capability_fingerprint
+
+    row = _rows()[0]
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    paragraph = _remote_paragraph(root)
+    assert "`@moxie`" in paragraph
+    before = capability_fingerprint(root)
+    bot_relay.write_remote_roster(root, [{**row, "connection_id": "cloud-2"}], DESKTOP_A)
+    assert _remote_paragraph(root) == paragraph
+    assert capability_fingerprint(root) != before
 
 
 # ── stale artifact sweep (housekeeping contract) ─────────────────────────────

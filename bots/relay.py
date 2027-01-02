@@ -236,7 +236,7 @@ def _stored_roster(root: Path | str) -> tuple[list[dict], dict[str, float]]:
 
 
 def read_remote_roster(root: Path | str) -> list[dict]:
-    """The remote roster bots address (possibly empty): one row per target. Never raises.
+    """The remote roster bots address (possibly empty): one row per delivery route. Never raises.
 
     Rows several publishers store for one (connection, profile) are folded where they name one
     agent: an identified Desktop's row replaces the unowned copy (the same Desktop before its
@@ -245,6 +245,11 @@ def read_remote_roster(root: Path | str) -> list[dict]:
     (``desktops``). What is left twice is two machines under one name, told apart by title only."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for row in _stored_roster(root)[0]:
+        # The label is relative to the publishing Desktop, not this gateway.
+        if row["connection_label"].casefold() == "this device" or (
+            not row["connection_label"] and row["connection_id"] == "local"
+        ):
+            row["connection_label"] = "remote Desktop"
         groups.setdefault((row["connection_id"], row["profile"]), []).append(row)
     out: list[dict] = []
     for group in groups.values():
@@ -255,6 +260,27 @@ def read_remote_roster(root: Path | str) -> list[dict]:
         out.extend(rows[0] if len(rows) == 1 else {**rows[0], "desktops": [row["desktop"] for row in rows]}
                    for rows in machines.values())
     return out
+
+
+def _agent_key(row: dict) -> tuple:
+    # Only a validated machine hash proves two routes reach the same profile.
+    install = relay_owner(row.get("install"))
+    return (install, row["profile"]) if install else (id(row),)
+
+
+def preferred_remote_targets(rows: list[dict], *, ambiguous_rows: frozenset[int] = frozenset()) -> list[dict]:
+    """One route per agent for display and bare names. Keep each route's couriers intact:
+    a Desktop that calls the machine `local` cannot deliver through another's named id."""
+    def priority(row: dict) -> tuple[bool, bool, bool]:
+        return id(row) in ambiguous_rows, row.get("online") is False, row["connection_id"] == "local"
+
+    chosen: dict[tuple, dict] = {}
+    for row in rows:
+        key = _agent_key(row)
+        prior = chosen.get(key)
+        if prior is None or priority(row) < priority(prior):
+            chosen[key] = row
+    return list(chosen.values())
 
 
 def _target_ids(row: dict) -> set[str]:
@@ -278,7 +304,8 @@ def remote_target_matches(raw_target: str, roster: list[dict]) -> list[dict]:
         return []
     want = want.lower()
     rows = [row for row in roster if not conn or row["connection_id"].lower() == conn.lower()]
-    return [row for row in rows if want in _target_ids(row)] or [row for row in rows if want in _target_aliases(row)]
+    matches = [row for row in rows if want in _target_ids(row)] or [row for row in rows if want in _target_aliases(row)]
+    return matches if conn else preferred_remote_targets(matches)
 
 
 def resolve_remote_target(raw_target: str, roster: list[dict]) -> Any:
@@ -304,23 +331,34 @@ def remote_target_forms(roster: list[dict], local_taken: set[str] | frozenset[st
     ``@cos-bot``, since bare ``@hermes`` is always this gateway's own default); else
     ``handle@connection``. Mirrors ``resolve_remote_target``."""
     taken = {form.lower() for form in local_taken}
-    id_claims: dict[str, int] = {}
-    alias_claims: dict[str, int] = {}
+    id_claims: dict[str, set[tuple]] = {}
+    alias_claims: dict[str, set[tuple]] = {}
     for row in roster:
+        key = _agent_key(row)
         for form in _target_ids(row):
-            id_claims[form] = id_claims.get(form, 0) + 1
+            id_claims.setdefault(form, set()).add(key)
         for form in _target_aliases(row):
-            alias_claims[form] = alias_claims.get(form, 0) + 1
+            alias_claims.setdefault(form, set()).add(key)
 
     def _form(row: dict) -> str:
         # The handle needs only be unique among routing ids (resolution gives it precedence over a
         # colliding title); a title slug must be unique among every alias.
         for candidate, claims in ((row["handle"], id_claims), (_title_slug(row), alias_claims)):
-            if candidate and candidate.lower() not in taken and claims.get(candidate.lower(), 0) == 1:
+            if candidate and candidate.lower() not in taken and len(claims[candidate.lower()]) == 1:
                 return candidate
         return f"{row['handle']}@{row['connection_id']}"
 
     return [_form(row) for row in roster]
+
+
+def preferred_remote_forms(roster: list[dict], local_taken: set[str]) -> list[tuple[dict, str]]:
+    # Hidden aliases still participate in name collisions.
+    forms = dict(zip(map(id, roster), remote_target_forms(roster, local_taken)))
+    # Bare forms are already unique per agent. A qualified fallback can still
+    # collide across Desktops; prefer an addressable route even if offline.
+    ambiguous = frozenset(key for key, form in forms.items()
+                          if "@" in form and resolve_remote_target(form, roster) == "ambiguous")
+    return [(row, forms[id(row)]) for row in preferred_remote_targets(roster, ambiguous_rows=ambiguous)]
 
 
 _SENDER_STAMP_RE = re.compile(r"^(Message from 🤖 .+? \(@)([A-Za-z0-9_-]+)(\): )", re.DOTALL)

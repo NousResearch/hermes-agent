@@ -417,6 +417,32 @@ async def test_completion_after_new_is_noted_on_the_closed_session(tmp_path, mon
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
+# Ends a runtime sends when the client goes away or a reaper collects it: not the user ending the work.
+_RUNTIME_ENDS = ['acp_disconnect', 'idle_timeout', 'lru_evict', 'ws_disconnect', 'ws_orphan_reap']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', _RUNTIME_ENDS)
+async def test_completion_after_a_runtime_end_wakes_the_session(tmp_path, monkeypatch, reason):
+    """An ACP disconnect, an idle end, an evict, a dropped socket or an orphan reap is the runtime going
+    away, not the user: the completion runs as a turn, which reopens the row, instead of a note that
+    waits for someone to come back."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        assert authority.persistence.bindings.end_idle(epoch=authority.epoch, session_id=ref.session_id,
+                                                       target_id=target, reason=reason)
+        evt = _process_event(authority, ref, target, 'proc_after_runtime_end')
+        assert await runner._deliver_completion_notification('[finished] RESULT_proc_after_runtime_end', evt) is True
+        seen = _turns(runner, authority, target)
+        await authority._drain(ref)
+        assert [text.split('\n')[0] for text, _ in seen] == ['[finished] RESULT_proc_after_runtime_end']
+        assert _notes(authority, target) == []
+        assert not session_row(authority.persistence, target)['ended_at'], 'the turn reopens the row it resumes'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def _compress(runner, authority, ref, parent, child):
     """A real compression rotation of the local conversation's physical transcript, route included."""
     from persistence.conversation.lineage import CompressionChild

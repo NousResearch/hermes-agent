@@ -75,13 +75,22 @@ def reopens_at_claim(authority, ref, row):
     return (live is not None and watched(live)) or not _archived_by_user(_session_row(authority, ref.session_id))
 
 
+# The end reasons a local client sends when the user themselves ends the chat: the classic CLI's
+# exit, /new, /resume and /branch; Ink's /new or resume switch, its close and its exit. Anything
+# else a row carries - an ACP disconnect, an idle timeout, an LRU evict, a websocket drop, an
+# orphan reap, an agent close - is the runtime going away, not the user ending the work.
+USER_CLOSE_REASONS = frozenset({'cli_close', 'new_session', 'resumed_other', 'branched',
+                               'tui_close', 'tui_shutdown'})
+
+
 def _closed_by_user(authority, session_id):
     """The user ended this chat's work: exit or /new refused its dispatches (``refuse_for_session``,
     held in memory), its close is still pending in ``pending_closes`` (re-armed from the store after a
-    restart, while its FIFO is busy), or its row ended for a reason recovery does not resume (which
-    outlives a restart). An orphan reap (the last viewer vanished) and an agent close are not the user's.
-    A wake in a closed chat would also run its re-dispatched child inside the wake turn, refused the
-    background."""
+    restart, while its FIFO is busy), or its row ended with a reason only a user's close sends
+    (``USER_CLOSE_REASONS``, which outlives a restart). A runtime end - an ACP disconnect, an idle
+    timeout, an evict, a dropped socket, an orphan reap, an agent close - leaves the work resumable,
+    so a result may still wake it. A wake in a chat the user ended would also run its re-dispatched
+    child inside the wake turn, refused the background."""
     from agent.subagents.background import refused_for_session
     from gateway.session_viewer_close import ORPHAN_REASONS
     # A close still pending (its FIFO was busy) outlives a restart in ``pending_closes``; the refusal does not.
@@ -89,9 +98,8 @@ def _closed_by_user(authority, session_id):
     if refused_for_session((authority.profile_id, session_id)) or (
             pending is not None and pending.reason not in ORPHAN_REASONS):
         return True
-    from persistence.conversation.sessions import RECOVERABLE_END_REASONS
     row = _session_row(authority, session_id)
-    return row is not None and ((bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS)
+    return row is not None and ((bool(row.ended_at) and row.end_reason in USER_CLOSE_REASONS)
                                 or _archived_by_user(row))
 
 

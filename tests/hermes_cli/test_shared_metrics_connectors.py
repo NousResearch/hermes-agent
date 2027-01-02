@@ -217,7 +217,7 @@ def test_the_chain_survives_a_compression_rotation(fake_relay):
 def test_entries_report_their_own_post_even_under_the_executor_suppression(monkeypatch):
     """The sequential executor suppresses the inner post_tool_call for the call it owns; connector
     entries are their own calls and must still report, or each entry's lifecycle never closes."""
-    import model_tools
+    from tools import calls as call_path
     from hermes_cli import lifecycle as lc
     from tools.connectors.gateway import bridge, config
     from tools.registry import invalidate_check_fn_cache
@@ -238,8 +238,8 @@ def test_entries_report_their_own_post_even_under_the_executor_suppression(monke
                         or [] if name == "post_tool_call" else [])
     calls = [{"name": "connectors__gmail__SEND_EMAIL", "arguments": {}},
              {"name": "connectors__slack__POST", "arguments": {}}]
-    with model_tools.suppress_post_tool_call_hook():
-        model_tools.handle_function_call("tool_call", {"calls": calls}, tool_call_id="tc1",
+    with call_path.suppress_post_tool_call_hook():
+        call_path.handle_function_call("tool_call", {"calls": calls}, tool_call_id="tc1",
                                          enabled_toolsets=["connections"])
     # Each entry reports under its own id, so a trace observer never folds entries together.
     assert posts == [("connectors__gmail__SEND_EMAIL", "tc1#0"), ("connectors__slack__POST", "tc1#1")]

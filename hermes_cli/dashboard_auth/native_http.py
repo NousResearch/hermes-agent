@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 HEADER = 'x-hermes-gateway-ticket'
@@ -64,9 +65,11 @@ async def _check_profile_scope(request, profile_id):
     # including repeated query keys, rather than normalizing away a disagreement.
     path = request.url.path.rstrip('/')
     current = not path.startswith(('/api/profiles/', '/api/cron/jobs', '/api/sessions',
-                                   '/api/fs/download', '/api/fs/read-data-url'))
+                                   '/api/fs/download', '/api/fs/read-data-url', '/api/fs/stat',
+                                   '/api/fs/rename'))
     for value in request.query_params.getlist('profile'):
         _own_profile(value, profile_id, current=current)
+    body = None
     content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
     if not content_type or content_type == 'application/json' or (
             content_type.startswith('application/') and content_type.endswith('+json')):
@@ -98,9 +101,19 @@ async def _check_profile_scope(request, profile_id):
             for value in values:
                 # These routes interpret absent/all differently from /api/config.
                 _own_profile(value, profile_id, current=False)
-        elif collection == 'active' and request.method == 'GET':
-            return  # Discovery of sticky defaults does not switch this daemon.
-        elif collection in {'active', 'import'}:
+        elif collection in {'catalog/setup', 'catalog/update'}:
+            # Unlike Add, these are owner reads/writes on the exact installed copy.
+            # Only GET without a name may browse public declarations before Add.
+            names = request.query_params.getlist('name')
+            if request.method == 'POST':
+                if not isinstance(body, dict) or not body.get('name'):
+                    raise PermissionError('profile_scope_mismatch')
+                names.append(body['name'])
+            for name in names:
+                await run_in_threadpool(_own_profile, name, profile_id, current=False)
+        elif collection in {'active', 'catalog'} and request.method == 'GET':
+            return  # Discovery, like the profile list; no profile changes or session access.
+        elif collection in {'active', 'catalog', 'import', 'sessions/locate'}:  # locate reads every profile's store
             raise PermissionError('profile_scope_mismatch')
         else:
             _own_profile(suffix.split('/', 1)[0], profile_id, current=False)
@@ -115,8 +128,11 @@ async def _check_profile_scope(request, profile_id):
 # ``active``/``import``/``sessions``/…: valid profile names (PROFILE_ID_RE, not reserved).
 # Desktop mirror: apps/desktop/electron/profile-routes.ts.
 PROFILE_COLLECTION_ROUTES = {
-    'active': frozenset({'GET', 'POST'}), 'import': frozenset({'POST'}),
+    'active': frozenset({'GET', 'POST'}), 'catalog': frozenset({'GET', 'POST'}),
+    'catalog/setup': frozenset({'GET', 'POST'}), 'catalog/update': frozenset({'POST'}),
+    'import': frozenset({'POST'}),
     'projects/tree': frozenset({'GET'}), 'sessions': frozenset({'GET'}),
+    'sessions/locate': frozenset({'POST'}),  # Webapp only: no profile grant covers it, so not in the mirror
     'sessions/pull-requests': frozenset({'POST'}), 'sessions/sidebar': frozenset({'GET'}),
 }
 
@@ -127,6 +143,10 @@ def profile_collection_route(path, method):
     if suffix == path.rstrip('/'):
         return None
     return suffix if method.upper() in PROFILE_COLLECTION_ROUTES.get(suffix, ()) else None
+
+
+# What ``native-profile-create`` covers: an import or a catalog Add only ever creates (an existing name is refused).
+PROFILE_CREATE_PATHS = frozenset({'/api/profiles', '/api/profiles/catalog', '/api/profiles/import'})
 
 
 def _registry_target(request):
@@ -169,7 +189,7 @@ def _redeem_http_ticket(store, ticket, request):
         # Only these host-management operations accept a dedicated same-user grant.
         # Wrong-purpose redemption does not consume a ticket; ordinary profile grants
         # still reach _check_profile_scope and remain unable to create, move or delete profiles.
-        if request.method == 'POST' and request.url.path.rstrip('/') == '/api/profiles':
+        if request.method == 'POST' and request.url.path.rstrip('/') in PROFILE_CREATE_PATHS:
             grant = store.redeem(ticket, profile_id=None, purpose='native-profile-create')
         elif _registry_target(request) is not None:
             grant = store.redeem(ticket, profile_id=None, purpose='native-profile-registry')
@@ -191,6 +211,7 @@ def _launch_home(runner):
 def _native_store(conn, tickets):
     """The runner's ticket store when *conn* may redeem a private grant here, else None."""
     from gateway.drain_control import restart_wait_read
+    from gateway.early_attach import is_open as early_attach_open
     from gateway.session_authorities import all_authorities
     runner = getattr(conn.app.state, 'gateway_runner', None)
     descriptor = getattr(runner, 'session_runtime_descriptor', {})
@@ -199,7 +220,7 @@ def _native_store(conn, tickets):
     peer = conn.scope.get('hermes.gateway_socket_peer')
     if (len(tickets) != 1 or 'origin' in conn.headers or not peer
             or peer[0] not in {'127.0.0.1', '::1'}
-            or descriptor.get('state') != 'ready'
+            or (descriptor.get('state') != 'ready' and not early_attach_open(runner))
             # A restart's after-turn wait still serves the reads that open a parked prompt (#139041).
             # A websocket scope has no method, so a socket upgrade never matches that GET allowlist.
             or (getattr(runner, '_draining', True)

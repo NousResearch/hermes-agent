@@ -18,6 +18,8 @@ from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
+from session_retention import prune_with_cleanup
+from session_rules.session_files import session_file_stem
 
 
 def get_hermes_home():
@@ -111,7 +113,7 @@ def _print_dry_run_preview(candidates, filters) -> None:
 _FILTER_ARGS = (
     "older_than", "newer_than", "before", "after", "source", "title", "end_reason", "cwd", "min_messages",
     "max_messages", "model", "provider", "user", "chat_id", "chat_type", "branch", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls",
+    "min_tool_calls", "max_tool_calls", "min_cost", "max_cost",  # the cost bounds only reach their refusal
 )
 
 
@@ -333,6 +335,23 @@ def _default_exclude(args):
     return None if getattr(args, "source", None) else ["tool"]
 
 
+# Sources nobody types into: a cron tick writes a row every run (most stay empty), webhook and push
+# deliveries one each. They buried the conversations you resume, so the human list leaves them out.
+_AUTOMATED_SOURCES = ("cron", "webhook", "push", "kanban", "tool", "oneshot")
+
+
+def _listing_scope(args) -> dict:
+    """``list_sessions_rich`` scope of ``sessions list`` / ``browse``: human threads ranked by their
+    last message, one row per compression lineage (the tip you resume). ``--all`` brings back
+    automated (``tool`` included) and empty rows; an explicit ``--source`` does for its own rows."""
+    source = getattr(args, "source", None)
+    show_all = getattr(args, "all", False)
+    unfiltered = show_all or bool(source)
+    exclude = None if show_all else _default_exclude(args) if source else list(_AUTOMATED_SOURCES)
+    return dict(source=source, exclude_sources=exclude, min_message_count=0 if unfiltered else 1,
+                order_by_last_active=True)
+
+
 def _surface_reader(store):
     """``--source cli`` also matches a gateway row stored as ``local`` with that created surface."""
     from hermes_cli.gateway_session_store import SurfaceLabelReader
@@ -343,10 +362,9 @@ def _cmd_list(args, *, persistence=None):
     from persistence.conversation.sessions import workspace_key as _ws_key
     # LIMIT lives in the query, so probe one row past the cap: it is the only way to know the
     # page was cut without a second COUNT query (``--limit 0`` is ``LIMIT 0``: no rows, no probe).
-    limit = args.limit
+    limit = getattr(args, "limit", 20)
     sessions = _surface_reader(persistence).list_sessions_rich(
-        source=args.source, exclude_sources=_default_exclude(args), limit=limit + 1 if limit > 0 else limit,
-    )
+        limit=limit + 1 if limit > 0 else limit, **_listing_scope(args))
     truncated = limit > 0 and len(sessions) > limit
     sessions = sessions[:limit] if truncated else sessions
 
@@ -574,7 +592,7 @@ def _export_trace(store, args, filters):
             if not jsonl:
                 print(f"No transcript to export for session '{ids[0]}'.")
                 return 1
-            args.output = _output_file_in_dir(args.output, f"{ids[0]}.trace.jsonl")
+            args.output = _output_file_in_dir(args.output, f"{session_file_stem(ids[0])}.trace.jsonl")
             _write_output(args.output, jsonl, f"Exported 1 session trace to {args.output}")
         else:
             out_dir = _export_dir(args.output)
@@ -583,7 +601,7 @@ def _export_trace(store, args, filters):
             for sid in ids:
                 jsonl = _render_trace(sid)
                 if jsonl:
-                    (out_dir / f"{sid}.trace.jsonl").write_text(jsonl, encoding="utf-8")
+                    (out_dir / f"{session_file_stem(sid)}.trace.jsonl").write_text(jsonl, encoding="utf-8")
                     exported += 1
             print(f"Exported {exported} session trace(s) to {out_dir}")
     except TraceRedactionError:
@@ -799,7 +817,8 @@ def _note_pinned_skipped(store, filters, action):
     # Count matching pinned rows only: neither the unpinned ancestors a pinned tip spares nor the
     # unpinned continuations a pinned segment protects carry the pin.
     bounds, criteria = _prune_args(filters)
-    skipped = int(store.maintenance.count_prune_matches(**bounds, criteria=criteria, pinned_only=True))
+    skipped = int(store.maintenance.count_prune_matches(**bounds, criteria=criteria, pinned_only=True,
+                                                        stored_rows=action == "prune"))
     if not skipped:
         return
     suffix = "" if skipped == 1 else "s"
@@ -847,10 +866,11 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
         _note_pinned_skipped(persistence, filters, action)
     bounds, criteria = _prune_args(filters)
     # Prune deletes a compression lineage only as a unit; the preview must list the rows it deletes.
-    candidates = persistence.maintenance.list_prune_candidates(**bounds, criteria=criteria, whole_lineages=prune)
+    candidates = persistence.maintenance.list_prune_candidates(**bounds, criteria=criteria, whole_lineages=prune,
+                                                               stored_rows=prune)
     # Archive expands each matched tip to its compression lineage, so a direct-open count would
     # misdescribe its effect.
-    skipped_open = (persistence.maintenance.count_open_prune_matches(**bounds, criteria=criteria)
+    skipped_open = (persistence.maintenance.count_open_prune_matches(**bounds, criteria=criteria, stored_rows=prune)
                     if (prune or not include_open) else 0)
     if skipped_open and prune:
         print(f"Note: {skipped_open} open session{'' if skipped_open == 1 else 's'} also match these filters but "
@@ -894,11 +914,9 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
         except (GatewayClientError, OSError, TimeoutError) as exc:
             return report_owner_failure(exc)
     elif prune:
-        from session_retention import after_sessions_removed
-        outcome = persistence.maintenance.prune_sessions(
-            **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=_media_root())
-        after_sessions_removed(persistence, persistence.scope.profile_dir, outcome.deleted_ids, reason="prune",
-                               sessions_dir=_sessions_dir())
+        outcome = prune_with_cleanup(
+            persistence, persistence.scope.profile_dir, _sessions_dir(), **bounds, criteria=criteria,
+            exclude_active_write_guards=True, media_root=_media_root())
         print(f"Pruned {outcome.count} session(s).")
     else:
         from session_retention import archive_sessions
@@ -1014,9 +1032,7 @@ def _cmd_retitle_skills(args, *, persistence=None):
 
 def _cmd_browse(args, *, persistence=None):
     limit = getattr(args, "limit", 500) or 500
-    sessions = _surface_reader(persistence).list_sessions_rich(
-        source=getattr(args, "source", None), exclude_sources=_default_exclude(args), limit=limit
-    )
+    sessions = _surface_reader(persistence).list_sessions_rich(limit=limit, **_listing_scope(args))
     if not sessions:
         persistence.close()
         print("No sessions found.")
@@ -1255,7 +1271,7 @@ def _repair_prompts_lacks_skill_safety(record) -> bool:
     # Only the skill_manage guidance is a reliable marker: <available_skills> is legitimately absent when no
     # skills are installed, but the guidance is emitted whenever skill_manage is. A prompt stored before the
     # Skill Safety Rule moved to compaction carries that heading, under whichever opening line it was built with.
-    from agent.context_compressor_tail import SKILL_SAFETY_HEADING
+    from agent.compaction.attempt import SKILL_SAFETY_HEADING
     from agent.prompt_builder import SKILLS_GUIDANCE
     prompt = (record.system_prompt or "").strip()
     return bool(prompt and SKILLS_GUIDANCE not in prompt and SKILL_SAFETY_HEADING not in prompt)
@@ -1475,6 +1491,8 @@ _HELD_STORE_ACTIONS = frozenset({"optimize", "optimize-storage", "prune"})
 
 
 def cmd_sessions(args, sessions_parser=None):
+    if args.sessions_action is None:  # bare `hermes sessions`: pick one to resume on a terminal, else the list
+        args.sessions_action = "browse" if sys.stdin.isatty() and sys.stdout.isatty() else "list"
     action = args.sessions_action
     pre = _PRE_DB_HANDLERS.get(action)
     if pre is not None:
@@ -1510,8 +1528,12 @@ def cmd_sessions(args, sessions_parser=None):
         # A reader cannot create the store; a reader on a fresh profile reports empty rather than failing.
         if observational and not path.exists():
             return _print_empty_store(action, args)
-        print("Could not open your session history database. "
-              "Run: hermes sessions repair to fix it (a backup is made first).")
+        from storage_user_copy import disk_full_notice, out_of_space
+        if out_of_space(e):  # repair needs room too, and nothing is damaged
+            print(disk_full_notice("Your session history cannot be opened until there is room."))
+        else:
+            print("Could not open your session history database. "
+                  "Run: hermes sessions repair to fix it (a backup is made first).")
         print(f"Details: {e}")
         return 1
     try:

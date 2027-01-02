@@ -171,6 +171,9 @@ def dump(gw: GatewayProcess, platform: str, chat: str) -> str:
 def assert_exactly_once(gw: GatewayProcess, director: Director, platform: str, chat: str, token: str,
                         aid: str, *, marked_duplicates_allowed: bool = False,
                         first_copy_may_be_marked: bool = False) -> None:
+    # The reply shows a moment before its row is committed; a lost row still times out here.
+    wait_until(lambda: persisted_answers(gw.db_path, aid), f"{token} answer to be saved\n" + dump(gw, platform, chat),
+               proc=gw.proc, log=gw.log)
     ctx = dump(gw, platform, chat)
     msgs = gw.platform_view().visible(platform, chat)
     copies = visible_copies(msgs, aid)

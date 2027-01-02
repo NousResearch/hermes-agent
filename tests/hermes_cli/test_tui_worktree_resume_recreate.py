@@ -128,6 +128,53 @@ def test_resume_reuses_the_surviving_branch(tmp_path, monkeypatch):
                           check=True).stdout.strip() == tip
 
 
+def test_resume_does_not_recreate_a_tree_on_a_full_disk(tmp_path, monkeypatch, capsys):
+    """Recreating writes a whole checkout: the same space gate as ``-w``. Without a terminal it is
+    refused with the commands past it."""
+    import shutil
+    from collections import namedtuple
+
+    from hermes_cli.worktree_ops import _setup_worktree
+    from hermes_constants import get_hermes_home
+
+    repo = _repo(tmp_path)
+    monkeypatch.chdir(repo)
+    tree = Path(_setup_worktree(str(repo), sync_base=False, retain_db=get_hermes_home() / 'state.db')['path'])
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, 'tui-wt', 'tui', cwd=str(tree))
+        seed_messages(store, 'tui-wt', {'role': 'user', 'content': 'hello'})
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'remove', '--force', '--force', str(tree)], check=True)
+    (get_hermes_home() / 'config.yaml').write_text('worktree_min_free_gb: 2\n', encoding='utf-8')
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _p: namedtuple('U', 'total used free')(10 ** 12, 0, 1024))
+    monkeypatch.chdir(tmp_path)
+
+    _resume('tui-wt')
+    assert not tree.exists()
+    err = capsys.readouterr().err
+    assert 'worktree prune --emergency' in err and f'worktree add {tree}' in err
+
+
+def test_low_space_refusal_keeps_a_desktop_tree_recoverable(tmp_path, monkeypatch):
+    """Desktop has no launcher record. Git's registration is the only way to retry after cleanup."""
+    import shutil
+
+    from hermes_cli.tui_worktree_resume import recreate_tui_worktree
+    from hermes_constants import get_hermes_home
+
+    repo = _repo(tmp_path)
+    tree = repo / '.worktrees' / 'desktop'
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-b', 'topic', str(tree)], check=True)
+    shutil.rmtree(tree)
+    (get_hermes_home() / 'config.yaml').write_text('worktree_min_free_gb: 2\n', encoding='utf-8')
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _p: SimpleNamespace(free=1024))
+    assert recreate_tui_worktree(str(tree), 'desktop-wt') is None
+    assert not tree.exists()
+
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _p: SimpleNamespace(free=10 ** 12))
+    assert recreate_tui_worktree(str(tree), 'desktop-wt') == str(tree)
+    assert subprocess.check_output(['git', '-C', str(tree), 'branch', '--show-current'], text=True).strip() == 'topic'
+
+
 def test_resume_never_creates_a_missing_dir_the_launcher_did_not_make(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     foreign = repo / '.worktrees' / 'hermes-deadbeef'  # looks like ours; no launcher record
@@ -185,7 +232,7 @@ async def test_resume_recreates_the_removed_classic_worktree(tmp_path, monkeypat
     repo = _repo(tmp_path)
     monkeypatch.chdir(repo)
     monkeypatch.setitem(cli.CLI_CONFIG, 'worktree_sync', False)
-    monkeypatch.setitem(sys.modules, 'model_tools', SimpleNamespace(get_tool_definitions=lambda **_: []))
+    monkeypatch.setitem(sys.modules, 'tools.schemas', SimpleNamespace(get_tool_definitions=lambda **_: []))
     monkeypatch.setattr(cli.atexit, 'register', lambda *_a, **_k: None)
     monkeypatch.setattr(cli, '_prune_stale_worktrees', lambda *_: None)
     monkeypatch.setattr(cli, '_maintain_pack_health', lambda *_: None)

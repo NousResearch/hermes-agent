@@ -14,7 +14,10 @@ import { persistedTurnsEquivalent } from './pending-turn-identity'
 //   attachmentRefs — composer-side metadata; already reconciled in reconcileResumeMessages
 //   serverRowSpan — backend rows the folded message covers; the older-page offset
 //                   accounting reads it, the transcript never paints it
-//   submissionId — a stored prompt's send id; hydration sets it with the compared rowId
+//   submissionIds — a batched prompt row's send ids; set with submissionId
+//   afterSummary, resumesTurn — read off a freshly loaded page to find where a turn ends; never painted
+//   slashSegments — set once with the row's text, which is compared
+//   resolvedError — paint-only (error-cards.ts derives it at render); never in session state
 //
 // If your new field affects what the user sees in the transcript, add it to
 // COMPARED. If it's metadata that shouldn't trigger a re-render, add it to
@@ -24,12 +27,20 @@ const _chatMessageFieldsExhaustive: {
 } = {}
 
 const COMPARED_FIELDS = [
+  'replyTo',
   'rowId',
+  // A mid-turn bubble learns its send id only from the accepted reply: a refresh must not lose it.
+  'submissionId',
+  'messageUid',
   'persistedTurn',
   'durableComplete',
   'recovered',
+  'scheduledReport',
   'asyncResult',
   'asyncResultKind',
+  'legacyProcessNotice',
+  'processNotice',
+  'pluginCard',
   'id',
   'role',
   'pending',
@@ -40,16 +51,26 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // A voice aside's row continues the voice turn: a refresh that learns the flag must reach the
+  // voice speech and caption selectors that read it.
+  'voiceAside',
+  // The inline resend offer and its payload: a refresh that learns or loses it
+  // changes whether the notice is actionable.
+  'failedTurnRetry',
+  'runtimeFooter',
   'hidden',
   'branchGroupId',
   'interim',
   'interrupted',
   // Hides the stopped mark of a reply the next turn went on with.
   'continued',
+  // Starts a work-fold stretch, so the answer before it stays out of the fold.
+  'afterHiddenPrompt',
   // Not painted, but the view's copy can seed session state again (resume
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',
   'reactions',
+  'reactionRowId',
   'timestamp',
   'completedAt',
   // Turn wall-clock duration — stamps the visible "⏱ 38s" badge, so a change
@@ -57,7 +78,16 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'serverRowSpan', 'submissionId'] as const
+const IGNORED_FIELDS = [
+  'afterSummary',
+  'attachmentRefs',
+  'parts',
+  'resolvedError',
+  'resumesTurn',
+  'serverRowSpan',
+  'slashSegments',
+  'submissionIds'
+] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.
@@ -100,7 +130,7 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
   }
 
   if (aPart.type === 'text' || aPart.type === 'reasoning') {
-    if (aPart.sourceRowId !== bPart.sourceRowId) {
+    if (aPart.sourceRowId !== bPart.sourceRowId || aPart.sourceMessageUid !== bPart.sourceMessageUid) {
       return false
     }
 
@@ -165,10 +195,13 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // flipping it must repaint (e.g. a previewed final settling onto a sealed
 // interim bubble restores the bar); `queuedTurnStarted` must reach the view's
 // copy because resume seeds session state from it; `continued` is set once, at
-// the continuation's start, so a resume waiting meanwhile must keep it.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued'] as const
+// the continuation's start, so a resume waiting meanwhile must keep it;
+// `voiceAside` can reach a row only on a later refresh, and voice speech reads
+// it to keep the unheard answer before that row; `afterHiddenPrompt` moves the work fold.
+const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside', 'afterHiddenPrompt'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.pluginCard?.cardId !== b.pluginCard?.cardId ||
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
 // Structured display descriptors — the error card (errorSurface) and the
@@ -176,18 +209,33 @@ const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
 // resume/replay, so identity comparison would repaint forever; both need a
 // structural compare of their rendered fields. Kept out of the host comparator
 // so its branch count stays within the ratchet.
+const replyTargetsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  (a.replyTo?.author ?? null) !== (b.replyTo?.author ?? null) ||
+  (a.replyTo?.excerpt ?? null) !== (b.replyTo?.excerpt ?? null) ||
+  (a.replyTo?.messageId ?? null) !== (b.replyTo?.messageId ?? null) ||
+  (a.replyTo?.rowId ?? null) !== (b.replyTo?.rowId ?? null)
+
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.runtimeFooter !== b.runtimeFooter ||
+  a.scheduledReport?.title !== b.scheduledReport?.title ||
+  a.scheduledReport?.body !== b.scheduledReport?.body ||
+  a.scheduledReport?.diagnostics !== b.scheduledReport?.diagnostics ||
   (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
   (a.errorSurface?.code ?? null) !== (b.errorSurface?.code ?? null) ||
   (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
-  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null)
+  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
+  // Quote header: hydration hydrates a fresh object per replay, so compare the
+  // rendered fields structurally; a missing rowId matches a missing one.
+  replyTargetsDiffer(a, b)
 
 export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (
     a.id !== b.id ||
     a.rowId !== b.rowId ||
+    a.submissionId !== b.submissionId ||
+    a.messageUid !== b.messageUid ||
     !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
     a.role !== b.role ||
     a.durableComplete !== b.durableComplete ||
@@ -200,6 +248,7 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
     a.timestamp !== b.timestamp ||
     a.completedAt !== b.completedAt ||
     flagsDiffer(a, b) ||
+    a.reactionRowId !== b.reactionRowId ||
     !chatReactionsEquivalent(a.reactions, b.reactions)
   ) {
     return false

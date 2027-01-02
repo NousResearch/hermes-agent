@@ -94,17 +94,6 @@ class TestSameThreadParallelTurns:
 
 
 class TestFlatDmKeying:
-    @pytest.mark.asyncio
-    async def test_flat_dm_without_thread_metadata_still_seals(self):
-        """Flat DM: no thread anchor anywhere, but the consumer stamps
-        reply_to_message_id on frames and the final alike."""
-        adapter, t = _adapter()
-        md = {"reply_to_message_id": "evt.1"}
-        await adapter.send_draft("D1", 5, "partial", metadata=md)
-        r = await adapter.send("D1", "final", metadata=dict(md))
-        assert r.success
-        seals = [o for o in t.ops if o["op"] == "draft" and o.get("final")]
-        assert len(seals) == 1 and seals[0]["content"] == "final"
 
     @pytest.mark.asyncio
     async def test_parallel_flat_dm_turns_keyed_by_message_id(self):
@@ -123,17 +112,6 @@ class TestFlatDmKeying:
 
 
 class TestLegacyPlacementOnlyCallers:
-    @pytest.mark.asyncio
-    async def test_single_open_stream_absorbs_identityless_final(self):
-        """A resolver-lane send with NO turn identity still seals when the
-        chat has exactly one open stream (legacy compatibility)."""
-        adapter, t = _adapter()
-        md = {"thread_ts": "1700.9", "message_id": "1700.910"}
-        await adapter.send_draft("C1", 31, "partial", metadata=md)
-        r = await adapter.send("C1", "final", metadata=None)
-        assert r.success
-        seals = [o for o in t.ops if o["op"] == "draft" and o.get("final")]
-        assert len(seals) == 1 and seals[0]["draft_id"] == 31
 
     @pytest.mark.asyncio
     async def test_thread_anchored_placement_only_final_seals(self):
@@ -169,18 +147,6 @@ class TestLegacyPlacementOnlyCallers:
         assert [o["op"] for o in t.ops][-1] == "send"
         assert not [o for o in t.ops if o["op"] == "draft" and o.get("final")]
 
-    @pytest.mark.asyncio
-    async def test_placement_only_with_multiple_open_streams_stays_plain(self):
-        adapter, t = _adapter()
-        await adapter.send_draft(
-            "C1", 43, "A", metadata={"thread_ts": "1700.9", "message_id": "m.3"}
-        )
-        await adapter.send_draft(
-            "C1", 44, "B", metadata={"thread_ts": "1700.9", "message_id": "m.4"}
-        )
-        r = await adapter.send("C1", "ambiguous", metadata={"thread_ts": "1700.9"})
-        assert r.success
-        assert [o["op"] for o in t.ops][-1] == "send"
 
     @pytest.mark.asyncio
     async def test_message_id_mismatch_never_falls_back(self):

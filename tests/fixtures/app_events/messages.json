@@ -1,0 +1,17 @@
+{
+  "ready": {"type": "ready", "incarnation": "0b0e7a52-6a0f-4b7e-9d0c-0c8a3f1f2b11", "savedThrough": 2, "lastSeq": 18},
+  "triggers": [
+    {"id": "atrg_1", "version": 3, "type": "GITHUB_ISSUE_ADDED_EVENT", "what": "Bugs in the garden planner", "accountId": "acct_1", "triggerId": "trg_1", "app": "github", "account": "garden", "profile": "default", "chat": "c_7Qm", "filter": {}, "status": {"state": "paused", "reason": "account_triggers_off"}}
+  ],
+  "deliver": {"type": "event.deliver", "from": 3, "to": 18, "expired": [{"from": 3, "to": 9}], "items": [
+    {"seq": 10, "kind": "event", "id": "dlv_1", "event_id": "evt_1", "at": "2026-12-30T16:33:00.000Z", "trigger": {"id": "atrg_1", "version": 3, "type": "GITHUB_ISSUE_ADDED_EVENT", "what": "Bugs in the garden planner", "profile": "default"}, "app": "github", "account_id": "acct_1", "account": "garden", "chat": "c_7Qm", "item": "7390232357", "not_checked": [{"field": "issue.type", "why": "missing"}], "event": {"number": 8, "title": "Login button does nothing"}, "left_out": [], "data_use": []},
+    {"seq": 11, "kind": "event", "id": "dlv_2", "event_id": "evt_1", "at": "2026-12-30T16:33:00.000Z", "trigger": {"id": "atrg_2", "version": 1, "type": "GITHUB_ISSUE_ADDED_EVENT", "what": "Every new issue", "profile": "default"}, "app": "github", "account_id": "acct_1", "account": "garden", "chat": "c_7Qm", "item": "7390232357", "not_checked": [], "event": {"number": 8, "title": "Login button does nothing"}, "left_out": [], "data_use": []},
+    {"seq": 12, "kind": "event", "id": "dlv_3", "event_id": "evt_2", "at": "2026-12-30T16:40:00.000Z", "trigger": {"id": "atrg_3", "version": 1, "type": "GMAIL_NEW_GMAIL_MESSAGE", "what": "Invoices from the nursery", "profile": "default"}, "app": "gmail", "account_id": "acct_2", "account": "home", "item": "19b7c1", "not_checked": [], "event": {"subject": "Invoice 41", "sender": "Nursery <bills@example.com>"}, "left_out": ["payload.parts"], "data_use": ["no_training"]},
+    {"seq": 13, "kind": "event", "id": "dlv_4", "event_id": "evt_3", "at": "2026-12-30T17:02:00.000Z", "trigger": {"id": "atrg_4", "version": 2, "type": "GITHUB_ISSUE_ADDED_EVENT", "what": "Issues for the shop", "profile": "work"}, "app": "github", "account_id": "acct_3", "account": "shop", "item": "7390240001", "not_checked": [], "event": {"number": 3, "title": "Till is slow"}, "left_out": [], "data_use": []},
+    {"seq": 14, "kind": "notice", "id": "ntc_1", "at": "2026-12-30T18:00:00.000Z", "app": "github", "account_id": "acct_1", "account": "garden", "notice": "sign_in_expired", "triggers": ["atrg_1"], "chats": ["c_7Qm"]},
+    {"seq": 15, "kind": "notice", "id": "ntc_2", "at": "2026-12-30T18:05:00.000Z", "app": "github", "account_id": "acct_1", "account": "garden", "notice": "sign_in_back", "triggers": ["atrg_1"], "chats": ["c_7Qm"]},
+    {"seq": 16, "kind": "notice", "id": "ntc_3", "at": "2026-12-30T18:10:00.000Z", "app": "github", "account_id": "acct_1", "account": "garden", "notice": "trigger_stopped", "triggers": ["atrg_1"], "chats": ["c_7Qm"], "reason": "The app no longer reports this."},
+    {"seq": 17, "kind": "notice", "id": "ntc_4", "at": "2026-12-30T18:15:00.000Z", "app": "gmail", "account_id": "acct_2", "account": "home", "notice": "access_removed", "triggers": ["atrg_3"], "chats": []},
+    {"seq": 18, "kind": "withdrawn"}
+  ]}
+}

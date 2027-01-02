@@ -14,6 +14,7 @@ import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import daemon, rpc, websocket
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 class Model(BaseHTTPRequestHandler):
@@ -62,7 +63,7 @@ def _run(tmp_path, scenario):
         'model': {'provider': 'custom', 'default': 'flags-model', 'base_url': url},
         'auxiliary': {'title_generation': {'enabled': False}},
         'approvals': {'mode': 'manual', 'single_query_mode': 'deny'}, 'platform_toolsets': {'cli': ['terminal']}}))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
 
@@ -113,6 +114,9 @@ def test_one_shot_managed_turns_never_park_an_approval(tmp_path):
         assert not target.exists()
         # `chat -q`: approvals.single_query_mode (deny here) decides instantly, never a parked prompt.
         assert await turn(ws, sid, 'single-query', finite=True) == 'settled'
+        assert target.exists()
+        # A `-z` a Hermes turn ran: no person or script asked for it, so it follows the same setting.
+        assert await turn(ws, sid, 'launched', finite=True, unattended=True, hermes_launched=True) == 'settled'
         assert target.exists()
     _run(tmp_path, scenario)
 

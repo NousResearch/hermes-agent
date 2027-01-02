@@ -24,7 +24,11 @@ function Harness({ backing, drawer }: { backing: boolean; drawer?: boolean }) {
 
 const frostState = () => setFrost.mock.calls.at(-1)?.[0]
 
-const nextFrame = () => act(() => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))))
+const nextFrame = () =>
+  act(async () => {
+    await Promise.resolve()
+    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+  })
 
 afterEach(() => {
   setFrost.mockClear()

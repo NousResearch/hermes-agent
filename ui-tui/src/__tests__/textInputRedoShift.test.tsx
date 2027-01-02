@@ -85,9 +85,9 @@ describe('TextInput redo chord under extended-key terminals', () => {
 
     const instance = renderSync(React.createElement(Harness), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
+      stderr: streams.stderr as unknown as NodeJS.WriteStream,
       stdin: streams.stdin as unknown as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stdout: streams.stdout as unknown as NodeJS.WriteStream
     })
 
     await settle()

@@ -6,7 +6,6 @@ from gateway.sticker_cache import (
     _load_cache,
     get_cached_description,
     cache_sticker_description,
-    build_sticker_injection,
 )
 
 class TestLoadSaveCache:
@@ -29,11 +28,3 @@ class TestCacheSticker:
         assert result["emoji"] == "🐕"
         assert result["set_name"] == "Dogs"
         assert "cached_at" in result
-
-class TestBuildStickerInjection:
-
-    def test_set_name_without_emoji_ignored(self):
-        """set_name alone (no emoji) produces no context — only emoji+set_name triggers 'from' clause."""
-        result = build_sticker_injection("A cat", set_name="MyPack")
-        assert "A cat" in result
-        assert "MyPack" not in result

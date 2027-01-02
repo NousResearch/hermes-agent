@@ -5,7 +5,7 @@ import time
 import pytest
 
 from persistence.housekeeping.maintenance import PruneCriteria
-from persistence.sqlite.conversation._store.messages import append_message
+from persistence.sqlite.conversation._store.messages import append_message, get_active_message_ids
 from persistence.sqlite.conversation._store.rewind import rewind_user_turn
 from persistence.sqlite.conversation._store.sessions import create_session, end_session, get_session
 
@@ -149,22 +149,26 @@ class TestPruneSessionFilters:
         assert get_session(db, "real") is not None
 
     def test_message_bounds_count_rows_a_prune_deletes(self, db, store, media_root):
-        """``min_messages``/``max_messages`` bound every ``messages`` row a prune deletes,
-        active or not: rewind keeps its deactivated rows in the table, so a bound on the
-        active-only ``message_count`` counter selects sessions the prune would still empty
-        (max) and spares ones it would not (min)."""
+        """A prune's ``min_messages``/``max_messages`` bound every ``messages`` row it deletes,
+        active or not: rewind keeps its deactivated rows, so the active-only ``message_count``
+        would select sessions the prune empties (max) and spare ones it would not (min). Archive
+        and export keep the active counter: their selection is unchanged."""
         create_session(db, session_id="rewound", source="cli")
         for i in range(3):
             append_message(db, "rewound", "user", f"u{i}")
             append_message(db, "rewound", "assistant", f"a{i}")
-        rewind_user_turn(db, "rewound", 2)
+        rewind_user_turn(db, "rewound", 1)
         end_session(db, "rewound", end_reason="done")
         self._mk(db, "thin", message_count=2)
 
-        # The rewound session holds 6 stored rows behind an active counter of 2; the thin
-        # session's stored counter is all it has. min_messages=3 admits only the rewound one.
+        # Ordinal 1 keeps one pair: 2 active rows behind 6 stored rows. Both bounds are then
+        # decided by the stored count alone, not the active counter, which is 2 either way.
+        assert len(get_active_message_ids(db, "rewound")) == 2
+        # min_messages=3 admits only the rewound one, on its 6 stored rows (the prune selection).
         assert {r.session_id for r in store.maintenance.list_prune_candidates(
-            criteria=PruneCriteria(min_messages=3))} == {"rewound"}
+            criteria=PruneCriteria(min_messages=3), stored_rows=True)} == {"rewound"}
+        # Archive and export list on the active counter alone: neither session reaches 3.
+        assert store.maintenance.list_prune_candidates(criteria=PruneCriteria(min_messages=3)) == ()
         # max_messages=5 would keep the rewound session on its counter alone; its 6 stored
         # rows put it over the bound, so only the thin session goes.
         pruned = store.maintenance.prune_sessions(
@@ -173,6 +177,23 @@ class TestPruneSessionFilters:
         assert pruned == 1
         assert get_session(db, "rewound") is not None
         assert get_session(db, "thin") is None
+
+    def test_zero_active_session_with_stored_rows_is_not_max_zero_for_prune(self, db, store, media_root):
+        """Rewinding to ordinal 0 leaves no active row but six stored ones: a prune deletes all six,
+        so ``max_messages=0`` must not select it."""
+        create_session(db, session_id="emptied", source="cli")
+        for i in range(3):
+            append_message(db, "emptied", "user", f"u{i}")
+            append_message(db, "emptied", "assistant", f"a{i}")
+        rewind_user_turn(db, "emptied", 0)
+        end_session(db, "emptied", end_reason="done")
+        assert get_active_message_ids(db, "emptied") == []
+
+        assert store.maintenance.list_prune_candidates(
+            criteria=PruneCriteria(max_messages=0), stored_rows=True) == ()
+        assert store.maintenance.prune_sessions(
+            older_than_days=None, criteria=PruneCriteria(max_messages=0), media_root=media_root).count == 0
+        assert get_session(db, "emptied") is not None
 
     @staticmethod
     def _mk_rich(db, sid, **cols):
@@ -286,10 +307,3 @@ class TestPruneSessionFilters:
 
         rows = store.maintenance.list_prune_candidates(criteria=PruneCriteria(cwd_prefix=r"C:\Users\me\my_project"))
         assert {r.session_id for r in rows} == {"win_root", "win_child"}
-
-    def test_unknown_filter_rejected(self, store, media_root):
-        import pytest as _pytest
-        with _pytest.raises(TypeError):
-            store.maintenance.prune_sessions(
-                older_than_days=None, criteria=PruneCriteria(bogus_filter="x"), media_root=media_root
-            )

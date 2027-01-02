@@ -26,7 +26,7 @@ def _parts(env):
 
 def test_terminal_run_env_starts_from_the_sessions_toolchain(daemon_env):
     from agent.session_client_env import client_env_scope
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     with client_env_scope(CLIENT):
         env = _make_run_env({})
         assert '/client/venv/bin' in _parts(env) and '/daemon/bin' not in _parts(env)
@@ -46,8 +46,8 @@ def test_tool_envs_carry_the_behaviour_values_the_session_uses(daemon_env, monke
     import sys
     from agent.session_client_env import BEHAVIOUR_ENV, client_env_scope
     from tools.code_execution_env import _build_child_env
-    from tools.environments.local import _make_run_env
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.local import _make_run_env
+    from terminal_backends.process_registry import ProcessRegistry
     daemon = {name: f'daemon-{name}' for name in BEHAVIOUR_ENV}
     for name, value in daemon.items():
         monkeypatch.setenv(name, value)
@@ -65,9 +65,47 @@ def test_tool_envs_carry_the_behaviour_values_the_session_uses(daemon_env, monke
     assert envs()[0]['HERMES_EPHEMERAL_SYSTEM_PROMPT'] == daemon['HERMES_EPHEMERAL_SYSTEM_PROMPT']
 
 
+def test_a_job_scripts_mark_follows_its_chat_into_every_child_and_no_other_session(daemon_env, monkeypatch, tmp_path):
+    """`hermes chat -q` in a scheduled script, and a scheduled agent, keep the mark in terminal, background,
+    execute_code and shell-hook children, without the marker approvals read; other sessions get none."""
+    import sys
+    from agent.session_client_env import client_env_rules, client_env_scope, collect_client_env, normalise_client_env
+    from agent.shell_hooks.spawn import spawn_hook
+    from agent.shell_hooks.spec import ShellHookSpec
+    from gateway.session_context import _VAR_MAP
+    from terminal_backends.local import _make_run_env
+    from terminal_backends.process_registry import ProcessRegistry
+    from tools.code_execution_env import _build_child_env
+    monkeypatch.delenv('HERMES_CRON_SESSION', raising=False)
+    monkeypatch.delenv('HERMES_CRON_SCRIPT', raising=False)
+    show = tmp_path / 'show.py'
+    show.write_text("import os; print(os.environ.get('HERMES_CRON_SCRIPT'))")
+
+    def marks():
+        envs = (_make_run_env({}), ProcessRegistry._spawn_env({}),
+                _build_child_env(rpc_endpoint='sock', rpc_token='t', tmpdir=str(tmp_path), child_python=sys.executable))
+        hook = spawn_hook(ShellHookSpec(event='pre_tool_call', command=f'"{sys.executable}" "{show}"'), '{}')
+        assert all('HERMES_CRON_SESSION' not in env for env in envs) or cron
+        return {*(env.get('HERMES_CRON_SCRIPT') for env in envs), {'None': None}.get(hook['stdout'].strip(), '1')}
+    cron = False
+    for local in (True, False):
+        sent = normalise_client_env(collect_client_env({**CLIENT, 'HERMES_CRON_SCRIPT': '1'}), client_env_rules({}, local=local))
+        with client_env_scope(sent, local=local):
+            assert marks() == {'1'}
+    with client_env_scope(CLIENT):
+        assert marks() == {None}
+    assert marks() == {None}
+    cron = True
+    token = _VAR_MAP['HERMES_CRON_SESSION'].set('1')
+    try:
+        assert marks() == {'1'}
+    finally:
+        _VAR_MAP['HERMES_CRON_SESSION'].reset(token)
+
+
 def test_background_process_env_starts_from_the_sessions_toolchain(daemon_env):
     from agent.session_client_env import client_env_scope
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     with client_env_scope(CLIENT):
         env = ProcessRegistry._spawn_env({})
     assert '/client/venv/bin' in _parts(env) and env['NVM_DIR'] == '/client/.nvm'
@@ -189,7 +227,7 @@ async def test_a_sessions_terminal_runs_with_its_clients_path(tmp_path, monkeypa
                 assert str(bins[name]) in path.split(os.pathsep) and '/daemon/bin' not in path.split(os.pathsep)
                 assert nvm == str(bins[name].parent) and toolchain == f'/opt/{name}'
     finally:
-        from tools.terminal_tool_lifecycle import cleanup_all_environments
+        from terminal_backends.lifecycle import cleanup_all_environments
         cleanup_all_environments()
         await connection.close()
         owner.persistence.close()

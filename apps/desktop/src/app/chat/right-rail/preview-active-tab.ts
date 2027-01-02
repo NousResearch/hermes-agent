@@ -12,9 +12,10 @@
 import { findGroup } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { $rightRailActiveTabId } from '@/store/layout'
-import { type PreviewTab, previewTabsFor } from '@/store/preview'
+import { offscreenFrontTabId, type PreviewTab, previewTabsFor } from '@/store/preview'
+import { agentTabAmong, keepAgentTab, turnAgent } from '@/store/preview-agent-tab'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import type { PreviewOwner } from '@/store/preview-ownership'
+import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
 
 function tabIdFromPreviewPane(paneId: string | undefined): null | string {
   if (!paneId?.startsWith(`${PREVIEW_TILE_PREFIX}:`)) {
@@ -70,7 +71,26 @@ export function resolveActivePreviewTab(tabs: readonly PreviewTab[] = previewTab
 }
 
 /** The active preview among the tabs `owner` (a stored id; null = a session
- *  with none yet; omitted = the focused session) may see. */
+ *  with none yet; omitted = the focused session) may see. A session off screen
+ *  stays on the tab it last had in front: hover, focus and the rail's selection
+ *  all describe the chat the user moved to. An agent (an owner that names its
+ *  runtime) stays on the page it started with, whatever the user looks at. */
 export function activePreviewTabFor(owner?: PreviewOwner): null | PreviewTab {
-  return resolveActivePreviewTab(previewTabsFor(owner))
+  const tabs = previewTabsFor(owner)
+  const who = owner === undefined ? null : ownerIdentity(owner)
+  const runtimeId = who && turnAgent(who.runtimeId, who)
+  const own = agentTabAmong(runtimeId, tabs)
+
+  if (own !== undefined) {
+    return own
+  }
+
+  const front = owner === undefined ? null : offscreenFrontTabId(owner)
+  const tab = tabs.find(item => item.id === front) ?? resolveActivePreviewTab(tabs)
+
+  if (tab) {
+    keepAgentTab(runtimeId, tab)
+  }
+
+  return tab
 }

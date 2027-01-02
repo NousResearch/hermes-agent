@@ -1,6 +1,6 @@
 """Mount a cold messaging-platform session into the authority for a local viewer (TUI-8).
 
-A messaging session (Telegram, Weixin, Discord, ...) is published into the authority only when its
+A messaging session (Telegram, Discord, ...) is published into the authority only when its
 lane's first post-restart inbound runs ``_publish_route``, so ``session.resume`` of its row answered
 ``not_found`` until someone wrote to the lane again, on every gateway restart. Before the canonical
 authority (#106742) a viewer opened any such row straight from ``state.db``; this restores that for
@@ -26,6 +26,7 @@ from. LOCAL rows (cron, CLI, TUI) restore from their private receipt and API row
 from datetime import datetime
 
 from gateway.config import Platform
+from gateway.user_device_bridge import release_if_not_local
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 
@@ -43,8 +44,9 @@ def _messaging_platform(label):
 def _routed_entry(authority, sid, route):
     """The routing entry that still names *sid* under *route*, else None."""
     store = authority.runner.session_store
+    store._ensure_loaded()
     with store._lock:
-        entry = store._entry_locked(route)
+        entry = store._entries.get(route)
     if (entry is None or entry.origin is None or entry.session_key != route
             or authority.logical_owner(entry.session_id) != sid):
         return None
@@ -72,8 +74,9 @@ def _row_source(row, platform, profile):
 def _names_another_conversation(authority, sid, route):
     """The lane's current routing entry names a conversation other than *sid* (``/new``, reset)."""
     store = authority.runner.session_store
+    store._ensure_loaded()
     with store._lock:
-        entry = store._entry_locked(route)
+        entry = store._entries.get(route)
     return entry is not None and authority.logical_owner(entry.session_id) != sid
 
 
@@ -125,6 +128,9 @@ def restore_routed_session(authority, sid):
         if routed is None and _names_another_conversation(authority, sid, route):
             from gateway.session_detached import detach
             detach(authority, live, sid)  # the lane moved past it: its turns stay off the chat
+    if sid in getattr(authority, 'detached_resume_slots', ()):
+        from gateway.run_runtime import _start_detached_resumes
+        _start_detached_resumes(authority.runner, authority)
     return SessionRef(authority.profile_id, sid)
 
 
@@ -202,5 +208,6 @@ def follow_hand_off(authority, source, route, owner, local_owner):
         held = None
     elif local_owner != owner:
         held.source, held.route = source, route
+        release_if_not_local(authority, local_owner, source)
     if held is not None or owner in authority.sessions:
         authority._publish_route(source, owner, route)

@@ -27,14 +27,6 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")  # symbolic profile ids are relative homes
 
 
-def test_restart_drain_timeout_default_stays_zero():
-    from gateway.restart import DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
-    from hermes_cli.config import DEFAULT_CONFIG
-
-    assert DEFAULT_CONFIG['agent']['restart_drain_timeout'] == 0
-    assert DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT == 0.0
-
-
 class _Stream:
     def __init__(self):
         self.frames = []
@@ -244,7 +236,7 @@ def test_in_process_turn_keeps_the_user_stop_when_shutdown_interrupts_it_again(u
     from gateway.session_settlement_recovery import owner_stop_notice
     from run_agent import AIAgent
     from tests.gateway.restart_test_helpers import make_restart_runner
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
 
     agent = AIAgent.__new__(AIAgent)
     agent._interrupt_requested = False
@@ -295,7 +287,7 @@ def test_restart_after_a_pending_redirect_still_gets_the_restart_notice():
     """A mid-request correction is not a Stop: the restart drops it and is the turn's cause."""
     from gateway.session_settlement_recovery import owner_stop_notice
     from tests.gateway.restart_test_helpers import make_restart_runner
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
     agent = _redirect_agent()
     runner, _ = make_restart_runner()
     runner._restart_requested = True

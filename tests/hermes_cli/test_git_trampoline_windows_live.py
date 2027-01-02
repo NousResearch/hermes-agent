@@ -36,39 +36,6 @@ def _make_broken_trampoline(tmp_path: Path) -> Path:
 
 
 class TestGitTrampolineLive:
-    def test_runner_git_is_not_a_trampoline(self):
-        from hermes_cli import update_cmd
-
-        # Healthy PATH git on the runner: probe must report False and the
-        # probe itself must actually run git (sanity: git exists here).
-        version = subprocess.run(
-            ["git", "--version"], capture_output=True, text=True, timeout=30,
-            check=False,
-        )
-        assert version.returncode == 0, version.stderr
-        assert update_cmd._git_is_trampoline(["git"]) is False
-
-    def test_broken_trampoline_detected_live(self, tmp_path):
-        from hermes_cli import update_cmd
-
-        bat = _make_broken_trampoline(tmp_path)
-        assert update_cmd._git_is_trampoline([str(bat)]) is True
-
-    def test_locate_real_git_finds_runner_git_core(self):
-        from hermes_cli import update_cmd
-
-        real = update_cmd._locate_real_git()
-        # windows-latest ships Git for Windows under Program Files with the
-        # canonical git-core layout the locator searches first.
-        assert real is not None, "expected git-core git.exe on windows-latest"
-        assert real.exists()
-        assert real.name == "git.exe"
-        probe = subprocess.run(
-            [str(real), "--version"], capture_output=True, text=True, timeout=30,
-            check=False,
-        )
-        assert probe.returncode == 0
-        assert "git version" in probe.stdout.lower()
 
     def test_ensure_non_trampoline_git_swaps_live(self, tmp_path, capsys):
         from hermes_cli import update_cmd

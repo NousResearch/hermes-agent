@@ -22,6 +22,7 @@ statements about one endpoint, not an ambient guess about the machine.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import os
 import ssl
@@ -374,6 +375,252 @@ def _default_verify() -> bool | ssl.SSLContext:
     return True if certifi_bundle_path() else _shared_context(None)
 
 
+# ---------------------------------------------------------------------------
+# Mutual TLS — client certificates (``agent.mtls``)
+# ---------------------------------------------------------------------------
+
+ClientCert = tuple[str, Optional[str], Optional[str]]  # (cert path, key path, password)
+
+
+class MtlsConfigError(RuntimeError):
+    """``agent.mtls`` is configured but cannot be honoured."""
+
+
+_MTLS_CONTEXTS: dict[tuple, ssl.SSLContext] = {}
+_MTLS_WARNED: set[str] = set()
+
+
+def _warn_once(message: str, detail: Any) -> None:
+    """Once per distinct problem: another profile's broken block is its own warning."""
+    if str(detail) not in _MTLS_WARNED:
+        _MTLS_WARNED.add(str(detail))
+        logger.warning(message, detail)
+
+
+def mtls_settings() -> dict[str, Any]:
+    """The ``agent.mtls`` block; ``{}`` when absent or unreadable.
+
+    Read through the config cache (no disk hit after the first load), so a config
+    edit needs a restart to take effect — same contract as every other TLS setting.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        block = (load_config_readonly().get("agent") or {}).get("mtls")
+    except Exception:
+        logger.debug("agent.mtls settings unreadable", exc_info=True)
+        return {}
+    return block if isinstance(block, dict) else {}
+
+
+def _expand_mtls_path(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return str(Path(value.strip()).expanduser().resolve())
+
+
+def _mtls_password(block: dict[str, Any]) -> Optional[str]:
+    """The passphrase, read from the env var named by ``password_env``.
+
+    Never from a config value: config.yaml is copied into backups and bug reports.
+    """
+    env_name = block.get("password_env")
+    if not isinstance(env_name, str) or not env_name.strip():
+        return None
+    from agent.secret_scope import UnscopedSecretError, get_secret  # health: allow PLC0415 -- only when a passphrase is configured
+
+    try:
+        return get_secret(env_name.strip()) or None
+    except UnscopedSecretError as exc:
+        raise MtlsConfigError(f"agent.mtls.password_env is not readable here: {exc}") from exc
+
+
+def _is_pkcs12(path: str) -> bool:
+    return Path(path).suffix.lower() in {".p12", ".pfx", ".pkcs12"}
+
+
+def _pkcs12_pem_paths(p12_path: str, password: Optional[str]) -> tuple[str, str]:
+    """Unwrap a PKCS#12 bundle into a private PEM pair and return their paths.
+
+    ``ssl.SSLContext.load_cert_chain`` reads files only, so a bundle has to touch
+    disk. The pair lands under ``HERMES_HOME/cache/mtls`` (dir 0700, files 0600),
+    keyed by the bundle's path/size/mtime, so rotating the bundle re-extracts it.
+    """
+    bundle = Path(p12_path)
+    try:
+        stat = bundle.stat()
+    except OSError as exc:
+        raise MtlsConfigError(f"agent.mtls.cert_file is not readable: {p12_path!r} ({exc})") from exc
+    stamp = f"{p12_path}:{stat.st_size}:{stat.st_mtime_ns}:{bool(password)}"
+    digest = hashlib.sha256(stamp.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    from hermes_constants import get_hermes_home  # health: allow PLC0415 -- leaf module, PKCS#12 only
+    from utils import atomic_write_bytes  # health: allow PLC0415 -- leaf module, PKCS#12 only
+
+    out_dir = Path(get_hermes_home()) / "cache" / "mtls"
+    cert_out, key_out = out_dir / f"{digest}-cert.pem", out_dir / f"{digest}-key.pem"
+    if cert_out.is_file() and key_out.is_file():
+        return str(cert_out), str(key_out)
+
+    try:
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, NoEncryption, PrivateFormat, pkcs12,
+        )
+    except ImportError as exc:  # cryptography is a core pin; a stripped install may lack it
+        raise MtlsConfigError(
+            f"PKCS#12 client certificate {p12_path!r} needs the 'cryptography' package: {exc}"
+        ) from exc
+    try:
+        key, cert, extra = pkcs12.load_key_and_certificates(
+            bundle.read_bytes(), password.encode("utf-8") if password else None
+        )
+    except Exception as exc:
+        raise MtlsConfigError(
+            f"PKCS#12 bundle {p12_path!r} could not be opened ({exc}); set the passphrase "
+            "env var named by agent.mtls.password_env"
+        ) from exc
+    if key is None or cert is None:
+        raise MtlsConfigError(
+            f"PKCS#12 bundle {p12_path!r} holds no client certificate + private key pair"
+        )
+    chain = [cert, *(extra or ())]
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(out_dir, 0o700)
+        # Atomic: another Hermes process may be reading the same pair.
+        atomic_write_bytes(key_out, key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()), mode=0o600)
+        atomic_write_bytes(cert_out, b"".join(item.public_bytes(Encoding.PEM) for item in chain), mode=0o600)
+    except OSError as exc:
+        raise MtlsConfigError(f"PKCS#12 bundle {p12_path!r} could not be unwrapped into {out_dir} ({exc})") from exc
+    return str(cert_out), str(key_out)
+
+
+def client_cert_spec(block: Optional[dict[str, Any]] = None) -> Optional[ClientCert]:
+    """Resolve ``agent.mtls`` into ``(cert, key, password)``; None when unconfigured.
+
+    PEM, combined PEM (cert + key in one file) and PKCS#12 bundles are all accepted.
+    Raises :class:`MtlsConfigError` when the block IS configured but unusable — the
+    caller decides whether that is fatal (MCP per-server) or a warning (global).
+    """
+    settings = mtls_settings() if block is None else block
+    cert = _expand_mtls_path(settings.get("cert_file"))
+    if not cert:
+        return None
+    if not Path(cert).is_file():
+        raise MtlsConfigError(f"agent.mtls.cert_file does not exist: {cert!r}")
+    password = _mtls_password(settings)
+    if _is_pkcs12(cert):
+        cert_pem, key_pem = _pkcs12_pem_paths(cert, password)
+        return _loadable((cert_pem, key_pem, None), cert)
+    key = _expand_mtls_path(settings.get("key_file"))
+    if key and not Path(key).is_file():
+        raise MtlsConfigError(f"agent.mtls.key_file does not exist: {key!r}")
+    return _loadable((cert, key or None, password), cert)
+
+
+def _loadable(spec: ClientCert, source: str) -> ClientCert:
+    """*spec* once OpenSSL accepts it, so a malformed PEM, a mismatched key or a wrong passphrase is a
+    config problem here, not a crash in whichever client is built first. An empty passphrase (never
+    None) keeps OpenSSL from prompting on the terminal."""
+    cert, key, password = spec[0], spec[1], spec[2] or ""
+    try:
+        _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(cert, key, password)
+    except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError
+        raise MtlsConfigError(f"client certificate {source!r} could not be loaded ({exc})") from exc
+    return (cert, key, password)
+
+
+def _global_cert_spec() -> Optional[ClientCert]:
+    """Global ``agent.mtls`` certificate, warned-and-skipped when unusable: a broken global identity
+    must not stop every provider from building a client."""
+    try:
+        return client_cert_spec()
+    except MtlsConfigError as exc:
+        _warn_once("mTLS client certificate unusable (%s) — connecting WITHOUT a client certificate. "
+                   "Fix agent.mtls; `hermes doctor` checks it.", exc)
+        return None
+
+
+def _global_ca_path() -> Optional[str]:
+    """``agent.mtls.ca_cert``: a private signer trusted on top of the platform store, or None."""
+    ca = _expand_mtls_path(mtls_settings().get("ca_cert"))
+    if not ca:
+        return None
+    try:
+        _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=ca)
+    except OSError as exc:
+        _warn_once("agent.mtls.ca_cert could not be loaded: %s — trusting the OS store only", f"{ca} ({exc})")
+        return None
+    return ca
+
+
+def mtls_identity() -> list[str]:
+    """The paths ``agent.mtls`` names, ``[]`` when unset: what tells one profile's TLS identity from
+    another's without reading a key."""
+    block = mtls_settings()
+    paths = [_expand_mtls_path(block.get(field)) for field in ("cert_file", "key_file", "ca_cert")]
+    return paths if any(paths) else []
+
+
+def _explicit_ca_path(ca_bundle: Optional[str]) -> Optional[str]:
+    """An endpoint's own ``ssl_ca_cert``, or None when unset or missing (which warns)."""
+    effective = (ca_bundle or "").strip()
+    if not effective:
+        return None
+    path = Path(effective).expanduser()
+    if path.is_file():
+        return str(path.resolve())
+    logger.warning(
+        "ssl_ca_cert path does not exist: %s — using the OS trust store instead",
+        effective,
+    )
+    return None
+
+
+def _client_context(ca_path: Optional[str], *, insecure: bool = False,
+                    private_ca: Optional[str] = None) -> ssl.SSLContext:
+    """A FRESH context for a client certificate, never a shared one: loading a chain onto a shared
+    context would present this identity on every connection that already holds it. ``ca_path`` replaces
+    the platform store (an endpoint's own bundle); ``private_ca`` only adds to it."""
+    if insecure:
+        ctx = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if ca_path:
+        return _build_fresh_context(ca_path, union=False)
+    ca_env = os.environ.get("SSL_CERT_FILE", "").strip()
+    if ca_env and Path(ca_env).is_file():
+        ctx = _build_fresh_context(str(Path(ca_env).resolve()), union=True)
+    else:
+        ctx = _build_fresh_context(None)
+    if private_ca:
+        ctx.load_verify_locations(cafile=private_ca)
+    return ctx
+
+
+def _global_mtls_context(ca_path: Optional[str]) -> Optional[ssl.SSLContext]:
+    """The context ``agent.mtls`` asks for (its certificate, its private signer), or None when it adds
+    nothing to this endpoint. Cached by identity so transport pools stay stable; file stats are part of
+    it so a rotated certificate is picked up."""
+    if not mtls_settings():
+        return None
+    spec = _global_cert_spec()
+    private_ca = None if ca_path else _global_ca_path()
+    if spec is None and private_ca is None:
+        return None
+    files = (ca_path, private_ca, os.environ.get("SSL_CERT_FILE"), *(spec[:2] if spec else ()))
+    key = (spec, files, tuple(_stat_identity(path) for path in files))
+    with _CA_CONTEXTS_LOCK:
+        ctx = _MTLS_CONTEXTS.get(key)
+        if ctx is None:
+            ctx = _client_context(ca_path, private_ca=private_ca)
+            if spec is not None:
+                ctx.load_cert_chain(*spec)
+            _MTLS_CONTEXTS[key] = ctx
+        return ctx
+
+
 def resolve_httpx_verify(
     *,
     ca_bundle: Optional[str] = None,
@@ -393,11 +640,14 @@ def resolve_httpx_verify(
        platform context when the certifi bundle this process resolved at
        import no longer exists (a replaced install environment)
 
+    With a global client certificate (``agent.mtls``) the returned context also presents it:
+    ``verify`` is the one TLS object every client stack here agrees on.
+
     ``base_url`` is accepted for compatibility but may contain credentials, so it is never logged.
     """
     install_truststore()
 
-    if _coerce_insecure(ssl_verify):
+    if _coerce_insecure(ssl_verify):  # before agent.mtls: an unverified server never gets the global identity
         logger.warning(
             "TLS certificate verification DISABLED (ssl_verify: false) for a custom provider endpoint — "
             "this is intended for local development only and is unsafe on any "
@@ -405,15 +655,12 @@ def resolve_httpx_verify(
         )
         return False
 
-    effective_ca = (ca_bundle or "").strip()
-    if effective_ca:
-        path = Path(effective_ca).expanduser()
-        if path.is_file():
-            return _shared_context(str(path.resolve()))
-        logger.warning(
-            "ssl_ca_cert path does not exist: %s — using the OS trust store instead",
-            effective_ca,
-        )
+    ca_path = _explicit_ca_path(ca_bundle)
+    mtls = _global_mtls_context(ca_path)
+    if mtls is not None:
+        return mtls
+    if ca_path:
+        return _shared_context(ca_path)
     # HTTPX reads CA env vars before the injected verifier gets control. Pass
     # the platform context directly so stale paths cannot break construction;
     # proxy environment handling remains enabled. The exported bundle rides that
@@ -465,17 +712,9 @@ def build_client_ssl_context(
             "network you do not fully control.",
             base_url or "a custom client endpoint",
         )
-        ctx = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-    elif ca_bundle:
-        ctx = _build_fresh_context(ca_bundle, union=False)
-    else:
-        ca_env = os.environ.get("SSL_CERT_FILE", "").strip()
-        if ca_env and Path(ca_env).is_file():
-            ctx = _build_fresh_context(str(Path(ca_env).resolve()), union=True)
-        else:
-            ctx = _build_fresh_context(None)
+    insecure = _coerce_insecure(ssl_verify)
+    ctx = _client_context(ca_bundle, insecure=insecure,
+                          private_ca=None if ca_bundle or insecure else _global_ca_path())
 
     if isinstance(client_cert, tuple):
         ctx.load_cert_chain(*client_cert)

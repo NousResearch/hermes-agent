@@ -291,6 +291,8 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
             d.action, d.reason = "skip-live-lock", "lock owner still running"
         elif verdict == "in-use":
             d.action, d.reason = "skip-young", "an ignored file was written within its age tier"
+        elif verdict == "unchecked":
+            d.action, d.reason = "keep-unchecked", ops.IGNORED_UNCHECKED
         elif verdict in _ARCHIVE_REASONS and classic_mode(settings):
             d.action, d.reason = f"keep-{verdict}", _ARCHIVE_REASONS[verdict]
         elif verdict in _ARCHIVE_REASONS:
@@ -312,8 +314,9 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
                 continue
             if d.age_hours < older_than_days * 24:
                 d.action, d.reason = "skip-young", f"idle {d.age_hours:.1f}h (--older-than {older_than_days:g})"
-            elif ops.ignored_file_written_within(Path(d.path), older_than_days * 24):
-                d.action, d.reason = "skip-young", f"an ignored file was written within --older-than {older_than_days:g}"
+            elif in_use := ops.ignored_files_in_use(Path(d.path), older_than_days * 24):
+                d.action, d.reason = (("keep-unchecked", ops.IGNORED_UNCHECKED) if in_use == "unchecked" else
+                                      ("skip-young", f"an ignored file was written within --older-than {older_than_days:g}"))
     return decisions
 
 

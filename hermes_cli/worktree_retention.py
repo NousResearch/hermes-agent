@@ -107,12 +107,16 @@ def _ignored_entries(wt: Path, env) -> list[str]:
 
 def newest_ignored_change(wt_path) -> float:
     """When an ignored file of *wt_path* was last written (a local database, ``.env``, build output), 0.0
-    without one. Dependency stores and caches do not count, links are not followed, and the walk is bounded.
-    Raises ``ArchiveError`` when git fails."""
+    without one. Dependency stores and caches do not count, and links are not followed. A walk that cannot
+    finish (past ``_MAX_ENTRIES``, or an entry that cannot be read) has no answer: ``ArchiveError`` or
+    ``OSError``, as when git fails."""
+    from hermes_cli.worktree_archive import ArchiveError
     wt = Path(wt_path)
     newest, budget = 0.0, _MAX_ENTRIES
     stack = [str(wt / rel.rstrip("/")) for rel in _ignored_entries(wt, _env(wt))]
-    while stack and budget:
+    while stack:
+        if not budget:
+            raise ArchiveError(f"over {_MAX_ENTRIES} ignored entries")
         budget -= 1
         path = stack.pop()
         try:
@@ -120,8 +124,9 @@ def newest_ignored_change(wt_path) -> float:
             if stat.S_ISREG(info.st_mode):
                 newest = max(newest, info.st_mtime)
             elif stat.S_ISDIR(info.st_mode) and os.path.basename(path) not in _OPAQUE_DIRS:
-                stack += [entry.path for entry in os.scandir(path)]
-        except OSError:
+                with os.scandir(path) as entries:
+                    stack += [entry.path for entry in entries]
+        except FileNotFoundError:  # gone since it was listed, as a database's journal is
             continue
     return newest
 

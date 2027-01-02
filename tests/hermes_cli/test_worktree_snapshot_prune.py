@@ -444,6 +444,34 @@ def test_a_local_database_written_today_keeps_the_tree_until_it_is_idle(repo, by
     assert not idle.exists()
 
 
+@pytest.mark.parametrize("by", ["sweep", "classic sweep", "prune --older-than 2"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_tree_whose_ignored_files_cannot_all_be_checked_is_kept_and_says_so(repo, monkeypatch, by, dirty):
+    """A cut-short scan can miss the ``.env`` written today, so it never counts as idle; an idle tree goes once
+    the scan can finish."""
+    from hermes_cli import worktree_retention, worktree_sweep
+    if by == "classic sweep":
+        _set_worktrees_config("worktrees:\n  archive_dirty: false\n")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text(".env\n*.log\n", encoding="utf-8")
+    wt = _tree(repo, "lane-big", dirty=dirty)
+    for n in range(10):
+        (wt / f"{n}.log").write_text("old\n", encoding="utf-8")
+    _idle(wt)
+    (wt / ".env").write_text("KEY=today\n", encoding="utf-8")
+    os.utime(wt, (time.time() - 360000,) * 2)  # only the file tells
+    with monkeypatch.context() as small:
+        small.setattr(worktree_retention, "_MAX_ENTRIES", 5)
+        _reclaim(repo, by)
+        assert (wt / ".env").read_text(encoding="utf-8") == "KEY=today\n"
+        if not dirty:
+            (plan,) = worktree_sweep.plan_sweep(str(repo))
+            assert (plan.action, plan.reason) == ("keep-unchecked", worktree_ops.IGNORED_UNCHECKED)
+    _idle(wt)
+    _reclaim(repo, by)
+    assert wt.exists() is (dirty and by == "classic sweep")  # that one never removes uncommitted work
+
+
 def test_archive_dirty_false_keeps_the_classic_never_delete_dirty_pruner(repo):
     """I6: the opt-out removes exactly what the classic pruner removes and archives nothing."""
     _set_worktrees_config("worktrees:\n  archive_dirty: false\n")

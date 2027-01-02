@@ -1141,21 +1141,25 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
     return candidates
 
 
-def ignored_file_written_within(tree: Path, hours: float) -> bool:
-    """Whether an ignored file of *tree* was written in the last *hours*: an app running on its local
-    database leaves no trace in git. Unverifiable counts as written."""
+IGNORED_UNCHECKED = "its ignored files could not all be checked for recent use (too many, or unreadable)"
+
+
+def ignored_files_in_use(tree: Path, hours: float) -> str:
+    """Why the ignored files of *tree* keep it, ``""`` when they do not: ``in-use`` when one was written in the
+    last *hours* (an app running on its local database leaves no trace in git), ``unchecked`` when that
+    cannot be told."""
     from hermes_cli.worktree_archive import ArchiveError
     from hermes_cli.worktree_retention import newest_ignored_change
     try:
-        return newest_ignored_change(tree) > time.time() - hours * 3600
+        return "in-use" if newest_ignored_change(tree) > time.time() - hours * 3600 else ""
     except (ArchiveError, OSError, subprocess.SubprocessError):
-        return True
+        return "unchecked"
 
 
 def _classify_prune_candidates(repo_root: str, candidates: list, max_age_hours: float = 24) -> list:
     """Phase 2, parallel read-only classification -> ``[(entry, mtime, force, verdict, lock_state)]``.
 
-    verdict in ``dirty`` / ``unpushed`` / ``locked-live`` / ``in-use`` / ``reap`` / ``reap-keep-branch``. Each
+    verdict in ``dirty`` / ``unpushed`` / ``locked-live`` / ``in-use`` / ``unchecked`` / ``reap`` / ``reap-keep-branch``. Each
     check is a read-only query on a distinct worktree (no repo-wide lock), so a bounded pool is
     safe; mutation stays serial. ``git cherry`` verdicts are memoized on disk.
     """
@@ -1201,8 +1205,8 @@ def _classify_prune_candidates(repo_root: str, candidates: list, max_age_hours: 
         lock_state = _worktree_lock_is_live(repo_root, str(entry), timeout=5)
         if lock_state == "live":
             return (entry, mtime, force, "locked-live", None)
-        if ignored_file_written_within(entry, prune_tier_hours(entry.name, max_age_hours)):
-            return (entry, mtime, force, "in-use", None)
+        if in_use := ignored_files_in_use(entry, prune_tier_hours(entry.name, max_age_hours)):
+            return (entry, mtime, force, in_use, None)
         return (entry, mtime, force, "reap-keep-branch" if keep_branch else "reap", lock_state)
 
     # Enough workers to hide git's per-process startup latency without dozens of gits.
@@ -1250,7 +1254,7 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
             if mtime <= stale_work_cutoff:
                 preserved_stale.append(f"{entry.name} ({reason})")
             continue
-        if verdict in ("locked-live", "in-use"):
+        if verdict in ("locked-live", "in-use", "unchecked"):
             logger.debug("Skipping worktree in use: %s", entry.name)
             continue
         blocked = removal_blocked(str(entry))

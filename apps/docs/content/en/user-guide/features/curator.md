@@ -100,9 +100,9 @@ hermes curator usage          # usage counts for every skill, with where each ca
 hermes curator usage --provenance plugin  # only skills of one origin: agent, bundled, hub, external or plugin
 hermes curator usage --sort recent --json # sort by activity (default), recent or name; --json for the full report
 hermes curator run            # trigger a run now (blocks until done). Prune-only unless curator.consolidate: true
-hermes curator run --consolidate # force the LLM consolidation pass on for this run, overriding the config default
-hermes curator run --background  # fire-and-forget: start the run in a background thread
-hermes curator run --dry-run  # preview only — report without any mutations
+hermes curator run --consolidate # request an LLM review if there are candidate skills
+hermes curator run --background  # return without waiting for the report
+hermes curator run --dry-run  # preview without archiving skills or taking a snapshot
 hermes curator backup         # take a manual snapshot of ~/.hermes/skills/
 hermes curator rollback       # restore from the newest snapshot
 hermes curator rollback --list     # list available snapshots
@@ -129,7 +129,9 @@ hermes curator purge [--days N] [--dry-run]  # delete archived skills older than
 
 ## Backups and rollback
 
-Before a consolidation pass (`consolidate: true`, the only pass that rewrites skill content in place), Hermes takes a tar.gz snapshot of `~/.hermes/skills/` at `~/.hermes/skills/.curator_backups/<utc-iso>/skills.tar.gz`. The snapshot covers the live skill tree only: `.archive/`, the audit ledger, `.hub/`, and the backups themselves are never rolled in, and a rollback never rewinds them (an older copy would lose archived skills or ledger entries). If a pass archives or consolidates something you didn't want touched, you can undo the whole run with one command:
+With backups enabled, Hermes tries to save the live skill tree to `~/.hermes/skills/.curator_backups/<utc-iso>/skills.tar.gz` before a consolidation run. Hermes attempts the snapshot before checking for candidates, even if it later skips the LLM review. A failed snapshot does not stop the run. Dry runs skip this step.
+
+To recover one archived skill, find its name with `hermes curator list-archived` and run `hermes curator restore <skill>`. To replace the live skill tree, check the snapshot date first. The newest snapshot can be older than your last prune. The snapshot excludes `.archive/`, the audit ledger, `.hub/`, and the backups themselves.
 
 ```bash
 hermes curator rollback        # restore newest snapshot (with confirmation)
@@ -141,7 +143,7 @@ The rollback itself is reversible: before replacing the skills tree, Hermes take
 
 You can also take manual snapshots at any time with `hermes curator backup --reason "before-refactor"`. The `--reason` string lands in the snapshot's `manifest.json` and is shown in `--list`.
 
-The default prune-only pass takes no snapshot: it only moves whole directories into `.archive/`, which is its own undo (`hermes curator restore`), and every mutation is in the ledger below. Snapshots are pruned to `curator.backup.keep` (default 2) on every pass to keep disk usage bounded:
+The default prune-only pass moves archived skills into `.archive/` without taking a snapshot. The snapshot retention limit is `curator.backup.keep` (default 2).
 
 ```yaml
 curator:
@@ -150,7 +152,7 @@ curator:
     keep: 2
 ```
 
-Set `curator.backup.enabled: false` to disable automatic snapshotting. The manual `hermes curator backup` command still works when backups are disabled only if you set `enabled: true` first — the flag gates both paths symmetrically so there's no way to accidentally skip the pre-run snapshot on mutating runs.
+Setting `curator.backup.enabled: false` disables automatic and manual snapshots. Restoring a whole-tree snapshot requires backups to be enabled so Hermes can save the current tree first.
 
 `hermes curator status` also lists the five least-recently-used skills — a quick way to see what's likely to become stale next.
 
@@ -158,7 +160,7 @@ The same subcommands are available as the `/curator` slash command inside a runn
 
 ## Audit ledger and single-edit rollback
 
-Whole-run snapshots answer "undo everything the last curator pass did" — but sometimes you want to know *who changed what* and undo exactly one mutation. Every skill mutation — curator auto-transitions, agent `skill_manage` calls, and your own CLI archive/restore/purge — appends one entry to the append-only JSONL ledger at `~/.hermes/skills/.curator_ledger.jsonl`:
+Use the ledger to see who changed a skill and undo a single edit. Every skill mutation — curator auto-transitions, agent `skill_manage` calls, and your own CLI archive/restore/purge — appends one entry to the append-only JSONL ledger at `~/.hermes/skills/.curator_ledger.jsonl`:
 
 - **actor** — `curator` (background review fork / auto-transitions), `agent` (foreground agent tool calls), or `user` (CLI commands)
 - **action** — `create`, `edit`, `patch`, `delete`, `write_file`, `remove_file`, `archive`, `restore`, `purge`, `rollback`

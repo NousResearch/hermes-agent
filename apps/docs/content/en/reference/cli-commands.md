@@ -1664,15 +1664,17 @@ hermes curator <subcommand>
 
 The curator is an auxiliary-model background task that periodically reviews agent-created skills, prunes stale ones, consolidates overlaps, and archives obsolete skills. Bundled and hub-installed skills are never touched. Archives are recoverable; auto-deletion never happens.
 
+With backups enabled, Hermes attempts a snapshot before a consolidation run. Dry runs skip this step. If you want a snapshot before pruning, run `hermes curator backup` first and check that it succeeded.
+
 | Subcommand | Description |
 |------------|-------------|
 | `status` | Show curator status and skill stats |
 | `usage` | Usage telemetry for every skill (built-in, hub, agent, plugin) with its provenance. `--provenance agent\|bundled\|hub\|external\|plugin` filters by origin, `--sort activity\|recent\|name` orders the table, `--json` prints the full report. |
-| `run` | Trigger a curator review now (blocks until the LLM pass finishes) |
-| `run --background` | Start the LLM pass in a background thread and return immediately |
-| `run --dry-run` | Preview only — produce the review report with no mutations |
-| `backup` | Take a manual tar.gz snapshot of `~/.hermes/skills/` (curator also snapshots automatically before every real run) |
-| `rollback` | Restore `~/.hermes/skills/` from a snapshot (defaults to newest) |
+| `run` | Prune by default. Enable consolidation with `run --consolidate` or `curator.consolidate: true`. Hermes skips the LLM pass if there are no candidates. |
+| `run --background` | Return without waiting for the report. This flag leaves the consolidation setting unchanged. |
+| `run --dry-run` | Preview the run without archiving skills or taking a snapshot |
+| `backup` | Take a manual tar.gz snapshot of the live skill tree. Setting `curator.backup.enabled: false` disables both manual and automatic snapshots. |
+| `rollback` | Replace the live skill tree with a snapshot (newest by default). Check `rollback --list` first. |
 | `rollback --list` | List available snapshots |
 | `rollback --id <ts>` | Restore a specific snapshot by id |
 | `rollback -y` | Skip the confirmation prompt |
@@ -1680,7 +1682,7 @@ The curator is an auxiliary-model background task that periodically reviews agen
 | `resume` | Resume a paused curator |
 | `pin <skill>` | Pin a skill so the curator never auto-transitions it |
 | `unpin <skill>` | Unpin a skill |
-| `restore <skill>` | Restore an archived skill |
+| `restore <skill>` | Recover one archived skill by name from `list-archived`. A prune-only run creates no snapshot. |
 | `archive <skill>` | Archive a skill manually |
 | `prune` | Manually prune skills the curator would normally clean up |
 | `list-archived` | List archived skills (recoverable via `restore`) |

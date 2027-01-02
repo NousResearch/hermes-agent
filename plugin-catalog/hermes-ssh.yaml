@@ -1,12 +1,14 @@
 name: hermes-ssh
 repo: https://github.com/Adolanium/hermes-ssh
-sha: a90c266909f88e3b6b7092177122b34b74ff094e
+sha: 57b8c58064a91565e20cd8523b2cdba7d2c089a0
+version: "0.3.3.post6"
 description: "Manage SSH connections and remote workspaces in Hermes Desktop. Disclosure — Runs OpenSSH on your Hermes host and accepts a new machine's host key on first connection. Can create an SSH key without a passphrase after you confirm. Connecting creates a Hermes profile with a copy of your credentials, and Hermes syncs skills, caches and eligible credential files to the remote machine."
 maintainer: Adolanium
 tier: community
 category: desktop
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/Adolanium/hermes-ssh#readme
-image: https://raw.githubusercontent.com/Adolanium/hermes-ssh/a90c266909f88e3b6b7092177122b34b74ff094e/assets/catalog-banner.png
+image: https://raw.githubusercontent.com/Adolanium/hermes-ssh/57b8c58064a91565e20cd8523b2cdba7d2c089a0/assets/catalog-banner.png
 capabilities:
   provides_tools: []
   provides_hooks: []

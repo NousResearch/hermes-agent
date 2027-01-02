@@ -418,8 +418,8 @@ _AUTH_REFRESH_NOTES = {
 def _suppress_rejected_thinking(agent: Any, api_messages: Any) -> None:
     """Upstream mutation can invalidate a thinking signature. Native Anthropic has multiple replay carriers and
     preserved historical blocks, so suppress the rejected opaque blocks across all carriers and persist that
-    suppression. Other transports drop reasoning_details only; Chat Completions also persists which sealed
-    entries were refused."""
+    suppression. Other transports drop reasoning_details and every top-level carrier key; Chat Completions also
+    persists which entries were refused."""
     from agent.anthropic_thinking_replay import (
         drop_rejected_details, remember_rejected_thinking, tracks_rejected_thinking)
 
@@ -428,7 +428,7 @@ def _suppress_rejected_thinking(agent: Any, api_messages: Any) -> None:
         detail = "suppressed rejected Anthropic replay blocks"
     else:
         removed = drop_rejected_details(agent, api_messages)
-        detail = "stripped reasoning_details"
+        detail = "stripped reasoning replay carriers"
     _vlines(agent, f"⚠️  Thinking block signature invalid, {detail} and retrying...")
     logger.warning(
         "%sThinking block signature recovery: %s from %d carrier/message(s) (canonical messages unchanged)",

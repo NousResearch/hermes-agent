@@ -3,7 +3,7 @@
 MiniMax's Anthropic-compatible endpoints serve ``DeepSeek-Flash`` alongside their own
 models and return signed thinking blocks for it, so the DeepSeek model-name heuristic
 must not claim that route: it would strip the model's prior-turn reasoning on every
-multi-turn tool loop. api.deepseek.com itself keeps its unsigned-only contract.
+multi-turn tool loop. api.deepseek.com itself keeps its own contract.
 """
 
 import pytest
@@ -21,7 +21,7 @@ def test_minimax_endpoint_keeps_its_contract_for_every_model_it_serves(url, mode
     assert route_replays_prior_thinking(route, model)
 
 
-def test_deepseek_endpoint_keeps_its_unsigned_only_contract():
+def test_deepseek_endpoint_keeps_its_own_contract():
     route = anthropic_thinking_route("https://api.deepseek.com/anthropic", "DeepSeek-Flash")
     assert route == "deepseek"
     assert not route_replays_prior_thinking(route, "DeepSeek-Flash")

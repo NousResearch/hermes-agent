@@ -71,8 +71,8 @@ def _is_off_anthropic(base_url: Any) -> bool:
     return _is_third_party_anthropic_endpoint(base_url) and not _is_nous_portal_endpoint(base_url)
 
 
-# First match wins; an unmatched relay host is ``third_party``. DeepSeek models never sign, so they
-# keep the unsigned-only contract on any host but Anthropic's own, Claude platforms included.
+# First match wins; an unmatched relay host is ``third_party``. DeepSeek models need every
+# thinking block back on any host but Anthropic's own, Claude platforms included.
 # The MiniMax endpoint rule comes FIRST: MiniMax serves third-party models (DeepSeek-Flash) under
 # its OWN contract — it returns SIGNED thinking blocks and accepts them back unchanged — so the
 # DeepSeek model-name heuristic must not strip them there (it would silently drop the model's
@@ -88,7 +88,7 @@ _ROUTE_RULES = (
 
 def anthropic_thinking_route(base_url: Any, model: Any) -> str:
     """Which thinking-replay contract an Anthropic Messages request follows: ``kimi`` (replay as-is),
-    ``deepseek`` (unsigned only), ``native`` (Anthropic-signed blocks: the direct API, Nous Portal,
+    ``deepseek`` (every thinking block, signature removed), ``native`` (Anthropic-signed blocks: the direct API, Nous Portal,
     Bedrock, Vertex AI, Azure AI Foundry), ``minimax`` (its own signed blocks, returned unchanged on
     every turn as its docs require) or ``third_party`` (an unknown relay that cannot verify Anthropic
     signatures: strip all). The converter, accounting and signature-rejection state share this."""

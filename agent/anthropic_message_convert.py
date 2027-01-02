@@ -620,7 +620,7 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
     when the model keeps prior thinking, else on every turn of the in-flight tool loop (the API
     requires those back and strips older turns itself; cutting at the latest assistant message
     broke the loop's earlier steps). Unknown relays cannot verify signatures and strip all; Kimi
-    replays as-is; DeepSeek needs unsigned blocks round-tripped but rejects signed ones.
+    replays as-is; DeepSeek needs every thinking block back, without signatures.
     """
     route = anthropic_thinking_route(base_url, model)
     # The latest assistant turn always keeps its thinking, even once a new user message closes its loop.
@@ -631,12 +631,14 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
         if route == "kimi":
             pass  # shared cleanup below still strips cache markers + the flag
         elif route == "deepseek":
-            # Strip signed (or redacted-with-data), keep unsigned.
-            new_content = [
-                b for b in m["content"]
-                if _block_type(b) not in _THINKING_TYPES or not (b.get("signature") or b.get("data"))
-            ]
-            m["content"] = new_content or [_text_block("(empty)")]
+            # DeepSeek signs its own blocks (a UUID) and answers 400 "The `content[].thinking` in the thinking
+            # mode must be passed back to the API" when one is missing, on its own host and behind a relay
+            # (#178097). So every block goes back, unsigned: it takes that shape whichever vendor signed the
+            # block, and a Claude signature means nothing to it. It has no ``redacted_thinking`` (422).
+            m["content"] = [
+                {k: v for k, v in b.items() if k != "signature"} if _block_type(b) == "thinking" else b
+                for b in m["content"] if _block_type(b) != "redacted_thinking"
+            ] or [_text_block("(empty)")]
         elif route == "third_party" or (idx < loop_start and not preserve_prior):
             m["content"] = _strip_thinking(m["content"]) or [_text_block("(thinking elided)")]
         else:

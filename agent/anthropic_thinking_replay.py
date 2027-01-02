@@ -23,6 +23,7 @@ once routing reaches another endpoint than the one that made them.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from typing import Any
 
@@ -47,7 +48,7 @@ def _fingerprint(block: Any) -> str | None:
 
 def tracks_rejected_thinking(agent: Any) -> bool:
     """Signed-replay routes only (Anthropic and its cloud platforms, MiniMax): Kimi, DeepSeek and
-    third-party routes keep their own replay contract and the one-request ``reasoning_details`` repair."""
+    third-party routes keep their own replay contract and the one-request repair (``drop_rejected_details``)."""
     from agent.anthropic_thinking_policy import SIGNED_REPLAY_ROUTES, anthropic_thinking_route
 
     return getattr(agent, "api_mode", None) == "anthropic_messages" and anthropic_thinking_route(
@@ -56,10 +57,13 @@ def tracks_rejected_thinking(agent: Any) -> bool:
 
 
 def _sealed_details(message: Any) -> set[str]:
-    """Fingerprints of a message's encrypted or signed ``reasoning_details`` entries. Hashed apart from
-    ``_fingerprint``: a refusal here says nothing about replaying the same block to Anthropic itself."""
+    """Fingerprints of a message's encrypted or signed ``reasoning_details`` entries and of its carrier record
+    (a profile's opaque keys). Hashed apart from ``_fingerprint``: a refusal here says nothing about replaying
+    the same block to Anthropic itself."""
+    from agent.reasoning_carriers import CARRIER_TYPE
     details = message.get("reasoning_details") if isinstance(message, dict) else None
-    sealed = (d.get("data") or d.get("signature") for d in details if isinstance(d, dict)) if isinstance(details, list) else ()
+    sealed = (json.dumps(d, sort_keys=True) if d.get("type") == CARRIER_TYPE else d.get("data") or d.get("signature")
+              for d in details if isinstance(d, dict)) if isinstance(details, list) else ()
     return {hashlib.sha256(f"chat\0{v}".encode("utf-8", "replace")).hexdigest() for v in sealed if v}
 
 
@@ -192,9 +196,9 @@ def apply_rejected_thinking_suppression(agent: Any, messages: Any) -> int:
     if not rejected:
         return 0
     if chat:
-        # The whole list goes, exactly as the repair sent it.
-        return sum(message.pop("reasoning_details", None) is not None
-                   for message in messages if _sealed_details(message) & rejected)
+        # Every carrier goes, exactly as the repair sent it.
+        from agent.reasoning_carriers import strip_replay_carriers
+        return strip_replay_carriers([message for message in messages if _sealed_details(message) & rejected])
     return sum(strip_rejected_thinking(message, rejected) for message in messages)
 
 
@@ -268,7 +272,8 @@ def drop_rejected_details(agent: Any, api_messages: Any) -> int:
             rejected = _rejected(agent)
             rejected.update(current)
             _persist(agent, rejected)
-    return sum(message.pop("reasoning_details", None) is not None for message in api_messages if isinstance(message, dict))
+    from agent.reasoning_carriers import strip_replay_carriers
+    return strip_replay_carriers(api_messages)
 
 
 def inherit_rejected_thinking(fork: Any, parent: Any) -> None:

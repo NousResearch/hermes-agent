@@ -1769,7 +1769,7 @@ def test_gateway_listing_is_newest_row_per_routing_key(backend, scope_a):
     _seed_keyed(backend, scope_a, "gw-k2", "agent:main:k2", 15)
     _seed_keyed(backend, scope_a, "gw-nokey", None, 30)
     entries = store_a.sessions.list_gateway_sessions()
-    # CONTRACT: rows at the greatest started_at per routing key win, including ties; rows without a key never appear.
+    # CONTRACT: of a routing key's live rows those at the greatest started_at win, including ties; rows without a key never appear.
     assert {e.session.session_id for e in entries} == {SessionId("gw-k1-new"), SessionId("gw-k2")}
     winner = next(e for e in entries if e.session.session_id == "gw-k1-new")
     # CONTRACT: the entry carries the full record and the last_active facet (started_at when nothing else exists).
@@ -1777,18 +1777,19 @@ def test_gateway_listing_is_newest_row_per_routing_key(backend, scope_a):
     assert winner.last_active == _gw_at(20).timestamp()
 
 
-def test_gateway_listing_newest_ended_row_suppresses_its_key(backend, scope_a):
+def test_gateway_listing_live_row_wins_over_a_newer_ended_row(backend, scope_a):
     store_a = backend.open(scope_a)
     _seed_keyed(backend, scope_a, "gw-sup-live", "agent:main:sup", 10)
     _seed_keyed(backend, scope_a, "gw-sup-ended", "agent:main:sup", 20, ended=25)
     _seed_keyed(backend, scope_a, "gw-other", "agent:main:other", 5)
-    # CONTRACT: the winner is picked BEFORE the active filter, so a key whose newest row has ended lists nothing under active_only even though an older live row exists.
-    assert _gw_ids(backend, scope_a, active_only=True) == [SessionId("gw-other")]
-    # CONTRACT: without active_only the ended winner is listed and the older live loser still is not.
-    assert set(_gw_ids(backend, scope_a, active_only=False)) == {SessionId("gw-sup-ended"), SessionId("gw-other")}
-    # CONTRACT: ending through the lifecycle verb has the same effect as an imported end stamp.
+    # CONTRACT: a live row wins its key over a newer ended one (/resume ends the current row and reopens an older one), with and without active_only.
+    assert set(_gw_ids(backend, scope_a, active_only=True)) == {SessionId("gw-sup-live"), SessionId("gw-other")}
+    assert set(_gw_ids(backend, scope_a, active_only=False)) == {SessionId("gw-sup-live"), SessionId("gw-other")}
+    # CONTRACT: a key with no live row lists its newest row, and nothing under active_only; ending through the lifecycle verb has the same effect as an imported end stamp.
+    store_a.sessions.end(SessionId("gw-sup-live"), "cli_close")
     store_a.sessions.end(SessionId("gw-other"), "cli_close")
     assert _gw_ids(backend, scope_a, active_only=True) == []
+    assert set(_gw_ids(backend, scope_a, active_only=False)) == {SessionId("gw-sup-ended"), SessionId("gw-other")}
 
 
 def test_gateway_listing_keeps_started_at_ties(backend, scope_a):

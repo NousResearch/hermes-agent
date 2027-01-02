@@ -214,16 +214,20 @@ async def _handle_room_member_capabilities(
 async def _handle_room_member_grant_refresh(
     self, request: web.Request, *, _openai_error, _api_request_profile) -> web.Response:
     """Refresh dispatch access without a Desktop or broad gateway key."""
-    body, error = await self._read_json_body(request)
-    if error:
-        return error
-    if set(body) - {"ttl_seconds"}:
-        return _json_error(
-            _openai_error, "Grant refresh accepts only ttl_seconds.",
-            code="invalid_room_grant_refresh", status=400)
     try:
         from gateway.hosted_room_peer import MAX_DISPATCH_GRANT_TTL_SECONDS, issue_room_grant
         from gateway.hosted_room_execution_policy import execution_policy_mapping
+        # As on every sibling route, no body is read for a caller without a valid grant.
+        _local_target(self._room_grant_claims(request, permission="dispatch"), _api_request_profile)
+        body, error = await self._read_json_body(request)
+        if error:
+            return error
+        if set(body) - {"ttl_seconds"}:
+            return _json_error(
+                _openai_error, "Grant refresh accepts only ttl_seconds.",
+                code="invalid_room_grant_refresh", status=400)
+        # Checked again: a grant revoked while the body arrived must not mint a newer one, which the
+        # revocation (it covers grants issued up to its own time) would miss.
         # A status-only bearer must never mint dispatch authority: renewal needs live "dispatch".
         claims = self._room_grant_claims(request, permission="dispatch")
         profile, installation_id = _local_target(claims, _api_request_profile)
@@ -253,15 +257,18 @@ async def _handle_room_member_grant_refresh(
 async def _handle_room_member_grant_revoke(
     self, request: web.Request, *, _openai_error, _api_request_profile) -> web.Response:
     """Revoke exactly the scoped grant authenticating this request."""
-    body, error = await self._read_json_body(request)
-    if error:
-        return error
-    if body:
-        return _json_error(
-            _openai_error, "Grant revoke accepts no fields.",
-            code="invalid_room_grant_revoke", status=400)
     from gateway import hosted_rooms
     try:
+        # As on every sibling route, no body is read for a caller without a valid grant.
+        _local_target(_decode_request_grant(self, request, permission="status"), _api_request_profile)
+        body, error = await self._read_json_body(request)
+        if error:
+            return error
+        if body:
+            return _json_error(
+                _openai_error, "Grant revoke accepts no fields.",
+                code="invalid_room_grant_revoke", status=400)
+        # Checked again: a grant that expired while the body arrived is not revoked, so no success.
         # Idempotent: a response-lost retry authenticates with the grant just denylisted, so
         # verify signature/scope/horizon directly (not _room_grant_claims) and upsert the id.
         claims = _decode_request_grant(self, request, permission="status")

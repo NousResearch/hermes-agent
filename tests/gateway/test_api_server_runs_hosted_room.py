@@ -826,6 +826,173 @@ class TestHostedRoomRuns:
                 assert "X-Hermes-Session-Key" not in accepted.headers
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path",
+        ["/v1/room-members/grants/refresh", "/v1/room-members/grants/revoke"],
+    )
+    async def test_grant_routes_authenticate_before_reading_the_body(
+        self, auth_adapter, path, monkeypatch
+    ):
+        """A missing grant answers 401 even when the body is malformed or carries
+        unexpected fields — like every sibling route, the grant is verified
+        before the request body is parsed."""
+
+        reads = []  # recorded, not raised: a route may answer any exception as a grant failure
+
+        async def _read(request):
+            reads.append(request.path)
+            return {}, None
+
+        monkeypatch.setattr(auth_adapter, "_read_json_body", _read)
+        app = _create_runs_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            malformed = await cli.post(
+                path,
+                data="{never parsed",
+                headers={"Content-Type": "application/json"},
+            )
+            unexpected = await cli.post(path, json={"surprise": True})
+            for response in (malformed, unexpected):
+                assert response.status == 401
+                assert (await response.json())["error"]["code"] == "invalid_room_grant"
+        assert reads == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "expected_code"),
+        [
+            ("/v1/room-members/grants/refresh", "invalid_room_grant_refresh"),
+            ("/v1/room-members/grants/revoke", "invalid_room_grant_revoke"),
+        ],
+    )
+    async def test_grant_routes_still_validate_the_body_for_a_valid_grant(
+        self, auth_adapter, path, expected_code
+    ):
+        """Authenticating first must not skip body validation: a live grant with
+        a malformed or unexpected body still gets the route's 400."""
+        from gateway import hosted_rooms
+        from gateway.hosted_room_peer import (
+            decode_room_grant,
+            issue_room_grant,
+        )
+        from gateway.hosted_rooms import local_authority_gateway_id
+
+        grant = issue_room_grant(
+            auth_adapter._room_grant_secret(),
+            grant_id="grant-body-check",
+            room_id="room-1",
+            home_install_id="install-home",
+            authority_gateway_id="install-home",
+            authority_epoch=1,
+            member_id="member-peer",
+            target_install_id=local_authority_gateway_id(),
+            target_profile="default",
+            issued_at=time.time(),
+            ttl_seconds=300,
+            status_expires_at=time.time() + 3600,
+        )
+        claims = decode_room_grant(
+            auth_adapter._room_grant_secret(), grant, permission="status"
+        )
+        hosted_rooms.reserve_peer_room(
+            storage_handle(get_hermes_home()),
+            placement="shared",
+            claims=claims,
+            expires_at=float(claims["status_expires_at"]),
+        )
+        app = _create_runs_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            malformed = await cli.post(
+                path,
+                data="{never parsed",
+                headers={
+                    "Authorization": f"HermesRoom {grant}",
+                    "Content-Type": "application/json",
+                },
+            )
+            unexpected = await cli.post(
+                path,
+                json={"surprise": True},
+                headers={"Authorization": f"HermesRoom {grant}"},
+            )
+            assert malformed.status == 400
+            assert unexpected.status == 400
+            assert (await unexpected.json())["error"]["code"] == expected_code
+
+    @pytest.mark.asyncio
+    async def test_grant_revoked_while_the_refresh_body_arrives_mints_nothing(
+        self, auth_adapter, monkeypatch
+    ):
+        """The first check runs before the body: a refresh held open across a revocation
+        must not hand out a grant issued after it."""
+        reading = asyncio.Event()
+        read_json_body = auth_adapter._read_json_body
+
+        async def _read(request):
+            if request.path.endswith("/refresh"):
+                reading.set()
+            return await read_json_body(request)
+
+        monkeypatch.setattr(auth_adapter, "_read_json_body", _read)
+        app = _create_runs_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            invited = await cli.post(
+                "/v1/room-members/invitations",
+                json={"room_id": "room-1", "home_install_id": "install-home",
+                      "authority_gateway_id": "install-home", "authority_epoch": 1,
+                      "member_id": "member-peer"},
+                headers={"Authorization": "Bearer sk-secret"},
+            )
+            assert invited.status == 201
+            headers = {"Authorization": f"HermesRoom {(await invited.json())['grant']}"}
+
+            async def body():
+                yield b"{"
+                await asyncio.wait_for(reading.wait(), 10)
+                revoked = await cli.post("/v1/room-members/grants/revoke", json={}, headers=headers)
+                assert revoked.status == 200
+                yield b"}"
+
+            unhindered = await cli.post("/v1/room-members/grants/refresh", json={}, headers=headers)
+            assert unhindered.status == 200
+            reading.clear()
+            refreshed = await cli.post(
+                "/v1/room-members/grants/refresh", data=body(),
+                headers={**headers, "Content-Type": "application/json"},
+            )
+            assert refreshed.status == 403
+            assert (await refreshed.json())["error"]["code"] == "room_reauthorization_required"
+
+    @pytest.mark.asyncio
+    async def test_grant_expired_while_the_revoke_body_arrives_is_not_reported_revoked(
+        self, auth_adapter, monkeypatch
+    ):
+        """An expired grant writes no revocation, so the route must not answer success."""
+        from gateway.hosted_room_peer import issue_room_grant
+        from gateway.hosted_rooms import local_authority_gateway_id
+
+        grant = issue_room_grant(
+            auth_adapter._room_grant_secret(), grant_id="grant-short", room_id="room-1",
+            home_install_id="install-home", authority_gateway_id="install-home", authority_epoch=1,
+            member_id="member-peer", target_install_id=local_authority_gateway_id(),
+            target_profile="default", issued_at=time.time(), ttl_seconds=300)
+        expired_at = time.time() + 3600
+        read_json_body = auth_adapter._read_json_body
+
+        async def _read(request):
+            result = await read_json_body(request)
+            monkeypatch.setattr(time, "time", lambda: expired_at)
+            return result
+
+        monkeypatch.setattr(auth_adapter, "_read_json_body", _read)
+        async with TestClient(TestServer(_create_runs_app(auth_adapter))) as cli:
+            revoked = await cli.post(
+                "/v1/room-members/grants/revoke", json={}, headers={"Authorization": f"HermesRoom {grant}"})
+            assert revoked.status == 401
+            assert (await revoked.json())["error"]["code"] == "invalid_room_grant"
+
+
 class TestRunSessionKeyOutsideRooms:
     @pytest.mark.asyncio
     async def test_api_key_run_keeps_its_memory_scope(self, auth_adapter, tmp_path):

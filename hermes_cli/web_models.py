@@ -301,14 +301,26 @@ class VoiceLiveSessionRequest(BaseModel):
     ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
     absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
     the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
-    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    turns; ``instructions`` and ``voice`` optionally override GPT-Live per-call settings without
+    modifying profile config; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's
+    reconnect knobs."""
     engine: str = "gpt-live"
     sdp: str = ""
     history: Optional[list[Any]] = None
+    instructions: Optional[str] = None
     model: Optional[str] = None
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+
+    @model_validator(mode="after")
+    def _validate_gpt_live_overrides(self):
+        from speech.voice.live import validate_session_overrides
+        from speech.voice.live_engines import normalize_voice_chat_mode
+
+        if normalize_voice_chat_mode(self.engine) == "gpt-live":
+            validate_session_overrides(instructions=self.instructions, voice=self.voice)
+        return self
 
 class VoiceLiveReleaseRequest(BaseModel):
     """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the

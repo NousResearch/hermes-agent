@@ -870,9 +870,12 @@ class BatchRunner:
         self._print_summary(results, total_tool_stats, total_reasoning_stats, kept, batch_files_found, start_time)
 
 
-def _split_csv(value: Optional[str]) -> Optional[list[str]]:
-    """Comma-separated CLI string to a list of stripped items; ``None`` when empty."""
-    return [p.strip() for p in value.split(",")] if value else None
+def _split_csv(value: Optional[str | List[str] | Tuple[str, ...]]) -> Optional[List[str]]:
+    """Normalize Fire's CSV argument into a stripped list; None when empty."""
+    if value is None:
+        return None
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    return [item for item in (str(part).strip() for part in items) if item] or None
 
 
 def main(
@@ -965,7 +968,7 @@ def main(
     for invalid, message in (
         (not dataset_file, "--dataset_file is required"),
         (not batch_size or batch_size < 1, "--batch_size must be a positive integer"),
-        (not run_name, "--run_name is required"),
+        (run_name is None or run_name == "", "--run_name is required"),
     ):
         if invalid:
             print(f"❌ Error: {message}")
@@ -995,6 +998,9 @@ def main(
         except Exception as e:
             print(f"❌ Error loading prefill messages: {e}")
             raise SystemExit(1)
+
+    # Fire literal-evaluates date-like numeric run names, but output paths must be strings.
+    run_name = str(run_name)
 
     try:
         runner = BatchRunner(

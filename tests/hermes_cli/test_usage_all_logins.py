@@ -2,12 +2,14 @@
 import argparse
 import json
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 import pytest
 
 from agent import account_usage as usage
 from hermes_cli import auth
+from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL
 from hermes_cli.subcommands.usage import build_usage_parser
 
 
@@ -22,7 +24,7 @@ FLAGS = ("--provider", "openai-codex", "--json", "--all-logins")
 
 
 def test_login_binding_and_partial_failure(monkeypatch, capsys):
-    rows = [dict(id=key, label="same", access_token=token, refresh_token="private")
+    rows = [dict(id=key, label="same", source="manual", access_token=token, refresh_token="private")
             for key, token in zip(("bbbbbb", "cccccc", "dddddd", "aaaaaa"),
                                   ("second", "expired", "  ", "first"))]
     store = {"credential_pool": {"openai-codex": rows}}
@@ -70,7 +72,7 @@ def test_requires_explicit_route(flags, monkeypatch, capsys):
 
 @pytest.mark.parametrize("window", [{}, {"used_percent": "NaN"}])
 def test_unknown_is_not_zero(monkeypatch, capsys, window):
-    row = {"id": "123abc", "access_token": "synthetic"}
+    row = {"id": "123abc", "source": "manual", "access_token": "synthetic"}
     monkeypatch.setattr(auth, "_load_auth_store", lambda: {"credential_pool": {"openai-codex": [row]}})
     monkeypatch.setattr(usage, "_get_json", lambda *a, **k: {"rate_limit": {"primary_window": window}})
     assert invoke(*FLAGS) == 1
@@ -85,21 +87,67 @@ def test_empty_profile_does_not_inherit(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"provider": "openai-codex", "accounts": []}
 
 
-def test_single_login_json_unchanged(monkeypatch, capsys):
-    from hermes_cli import runtime_provider
+def test_batch_preserves_profile_and_skips_dead_logins(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(auth, "_load_global_auth_store", lambda: pytest.fail("global fallback"))
+    rows = [
+        {"id": "bbbbbb", "source": "manual:device_code", "auth_type": "oauth", "priority": 0,
+         "last_status": "dead", "access_token": "retained", "refresh_token": "old"},
+        {"id": "aaaaaa", "source": "manual:device_code", "auth_type": "oauth", "priority": 1,
+         "last_status": "exhausted", "access_token": "limited", "refresh_token": "current"},
+    ]
+    path = home / "auth.json"
+    before = json.dumps({"credential_pool": {"openai-codex": rows}}).encode()
+    path.write_bytes(before)
+    calls = []
 
-    monkeypatch.setattr(runtime_provider, "resolve_requested_provider", lambda name: name)
-    monkeypatch.setattr(usage, "fetch_account_usage", lambda *a, **kw: usage.AccountUsageSnapshot(
-        provider="openai-codex", source="usage_api", fetched_at=datetime(2026, 1, 1)))
-    assert invoke(*FLAGS[:-1]) == 0
-    assert set(json.loads(capsys.readouterr().out)) == {
-        "provider", "source", "title", "plan", "fetched_at", "windows", "details", "unavailable_reason"}
+    def get(url, headers, **kwargs):
+        calls.append(headers["Authorization"])
+        return {"rate_limit": {"primary_window": {"used_percent": 100, "limit_window_seconds": 18000}}}
+
+    monkeypatch.setattr(usage, "_get_json", get)
+    assert invoke(*FLAGS) == 0
+    assert path.read_bytes() == before
+    assert calls == ["Bearer limited"]
+    accounts = json.loads(capsys.readouterr().out)["accounts"]
+    assert [(row["id"], row["status"]) for row in accounts] == [
+        ("bbbbbb", "unavailable"), ("aaaaaa", "ok")]
+
+
+@pytest.mark.parametrize("binding", [
+    {}, {"base_url": ""},
+    {"base_url": DEFAULT_CODEX_BASE_URL, "auth_type": "api_key"},
+    {"base_url": DEFAULT_CODEX_BASE_URL, "source": "unknown"},
+])
+def test_automatic_login_requires_its_own_native_grant(monkeypatch, capsys, binding):
+    # A valid sibling with the same token must not authorize an unbound row.
+    grant = {"source": "device_code", "auth_type": "oauth", "access_token": "shared"}
+    rows = [{**grant, "id": "unbound", **binding},
+            {**grant, "id": "native", "base_url": DEFAULT_CODEX_BASE_URL}]
+    monkeypatch.setattr(auth, "_load_auth_store", lambda: {"credential_pool": {"openai-codex": rows}})
+    monkeypatch.setattr(auth, "_load_global_auth_store", lambda: pytest.fail("global fallback"))
+    calls = []
+
+    def get(url, headers, **kwargs):
+        calls.append(headers["Authorization"])
+        return {"rate_limit": {"primary_window": {"used_percent": 42, "limit_window_seconds": 18000}}}
+
+    monkeypatch.setattr(usage, "_get_json", get)
+    assert invoke(*FLAGS) == 0
+    accounts = json.loads(capsys.readouterr().out)["accounts"]
+    assert calls == ["Bearer shared"]
+    assert [(row["id"], row["status"]) for row in accounts] == [
+        ("unbound", "unavailable"), ("native", "ok")]
+
 
 @pytest.mark.parametrize("stored", [None, "https://proxy.example.test/backend-api/codex"])
 def test_custom_route_is_not_probed(monkeypatch, capsys, stored):
     from hermes_cli import auth_codex
 
-    row = {"id": "123abc", "access_token": "synthetic", "base_url": stored}
+    row = {"id": "123abc", "source": "manual", "access_token": "synthetic", "base_url": stored}
     monkeypatch.setattr(auth, "_load_auth_store", lambda: {"credential_pool": {"openai-codex": [row]}})
     monkeypatch.setattr(auth_codex, "_codex_pool_route_base_url",
                         lambda base: auth_codex.DEFAULT_CODEX_BASE_URL if stored else "https://override.example.test")

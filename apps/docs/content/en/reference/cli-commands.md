@@ -763,8 +763,10 @@ Match by opaque pool entry `id`, never by order or display name. Each entry has 
 `used_percent` (0–100) and `resets_at` (ISO 8601 or null). An unavailable entry has no windows and
 null `fetched_at`. The batch exits 0 if any entry succeeded, otherwise 1 with the report (an empty
 pool gives `accounts: []`). Invalid flag combinations exit 2. Only persisted profile rows with IDs
-are considered. Custom routes are marked unavailable without a request. There is no global fallback,
-credential selection, refresh or rotation.
+are considered. Dead logins and custom routes are marked unavailable without a request. A manual
+login may omit its base URL; an automatically saved login must explicitly bind its device-code
+OAuth token to the default Codex endpoint. Quota exhaustion alone does not prevent a check.
+There is no global fallback, credential selection, refresh or rotation.
 
 Without `--all-logins`, credentials resolve exactly as they do for `/usage` in a session with no live agent (the auth store, then
 the credential pool); the command never adds or refreshes a credential it would not use for chat. Exit code

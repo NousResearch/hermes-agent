@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -225,3 +226,47 @@ def test_terminal_output_transform_integration_with_real_plugin(monkeypatch, tmp
     assert "PLUGIN-HEAD" in result["output"]
     assert "PLUGIN-TAIL" in result["output"]
     assert "[OUTPUT TRUNCATED" in result["output"]
+
+
+def test_script_terminal_calls_of_parallel_turns_are_both_transformed(monkeypatch, tmp_path):
+    """A terminal call made from an execute_code script has no tool call id. Two turns running one at the
+    same time (parallel subagents) are different work, so neither may lose the plugin's replacement."""
+    from tools.code_execution_rpc import dispatch_sandbox_call
+
+    first_in_hook, release_first = threading.Event(), threading.Event()
+
+    def _mark(command, output, **_kwargs):
+        if command == "echo first":
+            first_in_hook.set()
+            release_first.wait(timeout=10)
+        return f"[seen] {output}"
+
+    manager = plugins_mod.PluginManager()
+    manager._hooks["transform_terminal_output"] = [_mark]
+    monkeypatch.setattr(plugins_mod, "_resolve_hook_callback_timeout", lambda: 10.0)
+    monkeypatch.setattr(plugins_mod, "invoke_hook", manager.invoke_hook)
+    monkeypatch.setattr(terminal_tool_module, "_get_env_config", lambda: _make_env_config(tmp_path))
+    monkeypatch.setattr(terminal_tool_module, "_start_cleanup_thread", lambda: None)
+    monkeypatch.setattr(terminal_tool_module, "_check_all_guards", lambda *_a, **_kw: {"approved": True})
+    mock_env = MagicMock()
+    mock_env.execute.return_value = {"output": "raw", "returncode": 0}
+    monkeypatch.setitem(terminal_tool_module._active_environments, "default", mock_env)
+    monkeypatch.setitem(terminal_tool_module._last_activity, "default", 0.0)
+
+    outputs = {}
+
+    def _script_call(name):
+        reply = dispatch_sandbox_call(
+            "terminal", {"command": f"echo {name}"}, "default", session_id=f"s-{name}", turn_id=f"t-{name}")
+        outputs[name] = json.loads(reply)["output"]
+
+    first = threading.Thread(target=_script_call, args=("first",), daemon=True)
+    first.start()
+    try:
+        assert first_in_hook.wait(timeout=10)
+        _script_call("second")
+    finally:
+        release_first.set()
+        first.join(timeout=10)
+
+    assert outputs == {"first": "[seen] raw", "second": "[seen] raw"}

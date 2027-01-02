@@ -1,0 +1,19 @@
+name: bluewest
+repo: https://github.com/capthvnsen/bluewest-plugin
+sha: fa633d0b6c64fc1833a7717914ed0c1ed06a0f75
+subdir: agent
+description: 'Publish and look after BlueWest websites from Hermes: put them online, change them, go back
+  to an earlier version, check search and connect a domain you own. Portable Agent Plugins v1 package
+  (mcp.json + skills/). Connects to https://bluewest.io/mcp and needs a BlueWest account; sign in opens in the browser.'
+maintainer: capthvnsen
+tier: community
+category: web
+title: BlueWest
+docs_url: https://bluewest.io/docs/connect-ai
+version: "1.0.2"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -326,11 +326,14 @@ def _worktreeinclude_entries(repo_root) -> list:
     return entries
 
 
-def _copy_worktree_includes(repo_root: str, wt_path: Path, main_root: str | None = None) -> None:
+def _copy_worktree_includes(repo_root: str, wt_path: Path, main_root: str | None = None, *,
+                            entries: list[str] | None = None) -> None:
     """Copy/symlink the entries listed in *repo_root*'s ``.worktreeinclude`` (gitignored files the agent
-    needs). A linked worktree's own entry may already be a link into the main checkout, *main_root*."""
+    needs). A linked worktree's own entry may already be a link into the main checkout, *main_root*.
+    *entries*: only these, already read from the list."""
     try:
-        entries = _worktreeinclude_entries(repo_root)
+        if entries is None:
+            entries = _worktreeinclude_entries(repo_root)
         if not entries:
             return
         roots = [Path(root).resolve() for root in (repo_root, main_root) if root]

@@ -73,6 +73,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes pause` / `hermes resume` | Global emergency stop: no new cron fires (built-in ticker, managed-cron webhook, misfire catch-up), kanban dispatch or gateway turns start until resumed. Interactive CLI, TUI and Desktop turns are gateway turns, so they are held too, and each surface shows "Hermes is paused" with the reason and "run `hermes resume`". Turns already running finish; in-flight work is never killed. |
 | `hermes kanban` | Multi-agent collaboration board (tasks, links, dispatcher). |
 | `hermes swarm` | Run a Python script that drives many agents, in the background; resume it after a crash or a stop. |
+| `hermes swarm race` | Fresh agents try to beat one score. Hermes runs the score and leaves the best result on a branch. See [Score Races](../user-guide/features/swarm-race.md). |
 | `hermes project` | Manage named, multi-folder workspaces (projects). Anchors desktop session grouping; kanban tasks linked to a project with a primary folder default to a deterministic worktree + branch. State is per-agent. |
 | `hermes webhook` | Manage dynamic webhook subscriptions for event-driven activation. |
 | `hermes hooks` | Inspect, approve, or remove shell-script hooks declared in `config.yaml`. |
@@ -990,7 +991,7 @@ Common failure modes + recovery are covered in [Egress proxy → Troubleshooting
 ## `hermes swarm`
 
 ```bash
-hermes swarm <run|status|wait|stop|resume>
+hermes swarm <run|status|wait|stop|resume|race>
 ```
 
 Runs a Python script that starts agents and keeps every finished step on disk. See [Swarm Scripts](../user-guide/features/swarm.md).
@@ -1002,6 +1003,7 @@ Runs a Python script that starts agents and keeps every finished step on disk. S
 | `wait ID` | Wait until a run ends, then print its short report. |
 | `stop ID` | Stop a run and every agent in it. Finished steps are kept. |
 | `resume ID [--wait] [--skip-pilot]` | Go on with a run. Finished steps are not run again. `--skip-pilot` runs the whole list even if the pilot fails. |
+| `race GOAL --score COMMAND (--higher \| --lower \| --pass)` | Fresh agents try to beat one score; the best result is left on a branch. `race --board [ID]` prints the scoreboard. See [Score Races](../user-guide/features/swarm-race.md#options). |
 
 ## `hermes project`
 

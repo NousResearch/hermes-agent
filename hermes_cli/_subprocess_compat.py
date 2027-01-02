@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Mapping, NamedTuple, NoReturn, Sequence
 
@@ -1368,6 +1369,7 @@ def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
     raise_on_spawn_failure: bool = False, input: str | bytes | None = None, owned: bool = False, text: bool = True,
+    cancel: threading.Event | None = None,
 ) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
@@ -1379,8 +1381,10 @@ def bounded_probe_run(
     finishes, so a probe still running when this process exits (one started from a daemon thread,
     abandoned by a ``/exit``) dies with it instead of reparenting to init with its helpers.
 
+    Setting *cancel* from another thread ends the probe's process tree like a timeout does.
+
     Returns a ``CompletedProcess`` when the child finished within *timeout* (any exit code), or
-    ``None`` on spawn failure or timeout. With ``raise_on_spawn_failure=True`` the ``Popen``
+    ``None`` on spawn failure, timeout or cancel. With ``raise_on_spawn_failure=True`` the ``Popen``
     exception propagates instead, so callers that treat a *timeout* as a verdict can still tell
     "our own probe never started" apart from "the child hung".
 
@@ -1420,7 +1424,10 @@ def bounded_probe_run(
 
         own_process_groups([proc.pid])
     try:
-        stdout, stderr = proc.communicate(input=input, timeout=timeout)
+        if cancel is None:
+            stdout, stderr = proc.communicate(input=input, timeout=timeout)
+        else:
+            stdout, stderr = _communicate_until(proc, input, timeout, cancel)
     except Exception:
         # Timeout OR any other communicate() failure (torn-down pipe, decode error): tree-kill and
         # drain bounded — leaving it running would leak the suspended-descendant class this guards.
@@ -1435,6 +1442,17 @@ def bounded_probe_run(
         # A member it left running keeps the group covered, so it still dies with us.
         release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
     return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
+
+
+def _communicate_until(proc: subprocess.Popen, input, timeout: float, cancel: threading.Event) -> tuple:
+    """``proc.communicate`` that also raises ``TimeoutExpired`` soon after *cancel* is set."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return proc.communicate(input=input, timeout=max(0.0, min(0.1, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if cancel.is_set() or time.monotonic() >= deadline:
+                raise
 
 
 def kill_and_drain(proc: subprocess.Popen, seconds: float) -> tuple | None:

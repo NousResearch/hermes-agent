@@ -19,6 +19,7 @@ from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import process_cwd
 from hermes_cli.goals import judge_goal
+from hermes_cli.kanban_db_graph import release_parent_fallback_subs
 from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
 from utils.url_safety import create_ssrf_safe_client, is_safe_url
@@ -1305,13 +1306,18 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
         if target is None:
             return False  # CLI / cron / test — no persistent channel
         from hermes_cli import kanban_db_notify as _kbn
+        # This session now owns the card: under kanban.inherit_parent_subs owner_only the
+        # parent routes create_task gave it as the ownerless fallback no longer apply.
+        own_route = {k: target[k] for k in ("platform", "chat_id", "thread_id")}
         # Inheritance and explicit subscriptions already encode the delivery policy.
         # Auto-subscribe must not turn a passive destination into an agent wake.
         if any(sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"]
                and (sub["thread_id"] or "") == (target["thread_id"] or "")
                for sub in _kbn.list_notify_subs(conn, task_id)):
+            release_parent_fallback_subs(conn, task_id, **own_route)
             return True
         _kbn.add_notify_sub(conn, task_id=task_id, **target)
+        release_parent_fallback_subs(conn, task_id, **own_route)
         return True
     except Exception as _exc:
         logger.warning(

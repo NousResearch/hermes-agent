@@ -141,6 +141,8 @@ def add_notify_sub(
                 f"UPDATE kanban_notify_subs SET {column} = ? " + _SUB_KEY_WHERE + guard,
                 (value, *key),
             )
+        # Subscribing makes the route this card's own, even where a parent's copy already held it.
+        conn.execute("UPDATE kanban_notify_subs SET origin = NULL " + _SUB_KEY_WHERE, key)
 
 
 def _notify_profile_filter(

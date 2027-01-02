@@ -461,7 +461,9 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             return {"error": _NO_DELIVERABLE, **({"warnings": warnings} if warnings else {})}
         return _success(chat_id, warnings, **({"message_id": sent_message_id(last_msg)}
                                               if last_msg.message_id is not None else {}),
-                        **outcome.split_fields())
+                        **outcome.split_fields(),
+                        **({"thread_id": str(text_kwargs["message_thread_id"]) if text_kwargs.get("message_thread_id") else None}
+                           if chunks else {}))
     except ImportError:
         return {"error": "python-telegram-bot not installed. Run: "
                 f"{install_hint('telegram')}", "retryable": True}

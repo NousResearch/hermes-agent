@@ -152,11 +152,13 @@ def may_show_whole(result: Any, content: str) -> bool:
 
 
 async def edit_streamed_message(consumer: Any, source: Any, response: dict, content: str, *, sk: str,
-                                ok: tuple, fail_result: str, fail_exc: str) -> None:
+                                ok: tuple, fail_result: str, fail_exc: str) -> Any:
     """Edit the consumer's message in place with ``content``; on success mark
     ``response["already_sent"]`` and log ``ok``. A returned failure logs ``fail_result`` as
     ``(session, error)`` and an exception logs ``fail_exc`` as ``(session, exc)``; either way
-    ``already_sent`` stays unset so the normal final send delivers the content."""
+    ``already_sent`` stays unset so the normal final send delivers the content. Return the adapter
+    outcome only for an explicitly confirmed edit; uncertain or receiptless edits return ``None``
+    even when ``already_sent`` suppresses an unsafe duplicate send."""
     try:
         result = await edit_preview_to_final(
             consumer.adapter, source.chat_id, consumer.message_id, content, getattr(consumer, "metadata", None),
@@ -174,6 +176,9 @@ async def edit_streamed_message(consumer: Any, source: Any, response: dict, cont
         return
     response["already_sent"] = True
     logger.info(*ok)
+    raw = getattr(result, "raw_response", None)
+    if getattr(result, "success", None) is True and not (isinstance(raw, dict) and raw.get("delivery_uncertain")):
+        return result
 
 
 def shown_by_grow_only_stream(sc: Any, final: str) -> bool:

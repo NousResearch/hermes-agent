@@ -71,6 +71,48 @@ async def _telegram_set_thread_title(adapter, chat_id, thread_id, title):
     return _ok(action="set_thread_title")
 
 
+MAX_MESSAGE_BUTTONS = 8
+MAX_BUTTON_LABEL_CHARS = 64
+MAX_BUTTON_DATA_BYTES = 64  # Telegram's callback_data limit
+
+
+def _normalize_buttons(buttons: Any) -> tuple[list[dict[str, str]] | None, dict[str, Any] | None]:
+    """Validate ``[{"label": str, "data": str}, ...]`` → ``(normalized, None)`` or ``(None, error)``.
+
+    ``data`` is the opaque payload the platform returns on click. The selected adapter's reserved
+    callback policy is checked before editing the message. ``[]`` is valid and removes the buttons.
+    """
+    if not isinstance(buttons, (list, tuple)):
+        return None, _err("invalid_argument", "buttons must be a list of {label, data} dicts")
+    if len(buttons) > MAX_MESSAGE_BUTTONS:
+        return None, _err("invalid_argument", f"at most {MAX_MESSAGE_BUTTONS} buttons")
+    normalized: list[dict[str, str]] = []
+    for index, button in enumerate(buttons):
+        if not isinstance(button, dict):
+            return None, _err("invalid_argument", f"buttons[{index}] must be a dict")
+        label, data = button.get("label"), button.get("data")
+        if not isinstance(label, str) or not label.strip() or len(label) > MAX_BUTTON_LABEL_CHARS:
+            return None, _err("invalid_argument", f"buttons[{index}].label must be 1-{MAX_BUTTON_LABEL_CHARS} chars")
+        if not isinstance(data, str) or not data or len(data.encode("utf-8")) > MAX_BUTTON_DATA_BYTES:
+            return None, _err("invalid_argument", f"buttons[{index}].data must be 1-{MAX_BUTTON_DATA_BYTES} UTF-8 bytes")
+        normalized.append({"label": label.strip(), "data": data})
+    return normalized, None
+
+
+async def _telegram_set_message_buttons(adapter, chat_id, message_id, buttons):
+    # The registry snapshots the creating platform's policy onto this exact transport. A routed
+    # caller's registry may be absent or replaced while the original adapter remains live.
+    prefixes = getattr(adapter, "reserved_callback_prefixes", None)
+    if not isinstance(prefixes, tuple) or not all(isinstance(prefix, str) for prefix in prefixes):
+        return _err("action_failed", "reserved callback prefixes unavailable")
+    for index, button in enumerate(buttons):
+        if button["data"].startswith(prefixes):
+            return _err("invalid_argument", f"buttons[{index}].data uses a reserved core callback prefix")
+    if await adapter.set_message_buttons(chat_id, message_id, buttons):
+        return _ok(action="set_message_buttons", count=len(buttons))
+    return _err("action_failed", "telegram edit_message_reply_markup failed")
+
+
 async def _discord_set_thread_title(adapter, chat_id, thread_id, title):
     if await adapter.rename_thread(thread_id, title):
         return _ok(action="set_thread_title")
@@ -80,6 +122,7 @@ async def _discord_set_thread_title(adapter, chat_id, thread_id, title):
 _VERBS = {
     "add_reaction": {"telegram": _telegram_add_reaction, "discord": _discord_add_reaction},
     "set_thread_title": {"telegram": _telegram_set_thread_title, "discord": _discord_set_thread_title},
+    "set_message_buttons": {"telegram": _telegram_set_message_buttons},
 }
 
 
@@ -106,7 +149,7 @@ class PlatformActions:
             logger.debug("platform_actions capability check failed for %s", self._plugin_id, exc_info=True)
             return False
 
-    def _resolve_adapter(self, platform: str, chat_id: str = "", thread_id: str = ""):
+    def _resolve_adapter(self, platform: str, chat_id: str = "", thread_id: str | None = ""):
         """Return ``(adapter, error_dict)``; exactly one is non-None."""
         try:
             from gateway.run import _gateway_runner_ref
@@ -147,10 +190,17 @@ class PlatformActions:
             adapter = resolve_fn(platform_enum, profile_name)
             # A shared-bot satellite's map is the primary's bots; the caller-chosen chat must be
             # routed to it (#147602).
-            if adapter is not None and not runner._shared_bot_target_allowed(
-                    platform_enum, profile_name, chat_id, thread_id):
-                return None, _err("adapter_not_registered",
-                                  f"{platform_enum.value}:{chat_id} is not routed to profile {profile_name}")
+            if adapter is not None:
+                try:
+                    allowed = runner._shared_bot_target_allowed(
+                        platform_enum, profile_name, chat_id, thread_id or "",
+                        **({"unknown_message": True} if thread_id is None else {}))
+                except Exception:
+                    logger.debug("platform_actions target authorization failed", exc_info=True)
+                    allowed = False
+                if not allowed:
+                    return None, _err("adapter_not_registered",
+                                      f"{platform_enum.value}:{chat_id} is not routed to profile {profile_name}")
         else:
             adapter = getattr(runner, "adapters", {}).get(platform_enum)
         if adapter is None:
@@ -166,7 +216,7 @@ class PlatformActions:
             return None, _err("adapter_disconnected", f"the {platform_enum.value} adapter is not connected")
         return adapter, None
 
-    def _gate(self, platform: str, **required: Any):
+    def _gate(self, platform: str, *, outbound_message: bool = False, **required: Any):
         """Run the shared gate chain. Returns ``(adapter, error_dict)``."""
         if not self._capability_granted():
             return None, _err(
@@ -178,12 +228,19 @@ class PlatformActions:
         for name, value in required.items():
             if not isinstance(value, str) or not value.strip():
                 return None, _err("invalid_argument", f"{name} must be a non-empty string")
-        return self._resolve_adapter(platform, required.get("chat_id", ""),
-                                     required.get("thread_id") or _turn_message_thread(platform, required))
+        if outbound_message:
+            from gateway.delivery_hooks import verified_message_thread
 
-    async def _run(self, verb: str, platform: str, *args: str, **required: Any) -> dict[str, Any]:
+            # A claimed thread (including the inbound turn's topic) proves nothing about a bot
+            # message. Use only this profile's confirmed delivery, then retain the shared-bot gate.
+            thread = verified_message_thread(platform, required.get("chat_id", ""), required.get("message_id", ""))
+        else:
+            thread = required.get("thread_id") or _turn_message_thread(platform, required)
+        return self._resolve_adapter(platform, required.get("chat_id", ""), thread)
+
+    async def _run(self, verb: str, platform: str, *args: Any, **required: Any) -> dict[str, Any]:
         """Gate, dispatch *verb* to the adapter's platform implementation, audit, return."""
-        adapter, error = self._gate(platform, **required)
+        adapter, error = self._gate(platform, outbound_message=verb == "set_message_buttons", **required)
         if error is None and adapter is not None:
             try:
                 impl = _VERBS[verb].get(getattr(adapter.platform, "value", None))
@@ -212,6 +269,26 @@ class PlatformActions:
         return await self._run(
             "set_thread_title", platform, chat_id, thread_id, title,
             chat_id=chat_id, thread_id=thread_id, title=title,
+        )
+
+    async def set_message_buttons(
+        self, platform: str, chat_id: str, message_id: str, buttons: list[dict[str, str]],
+    ) -> dict[str, Any]:
+        """Replace the inline buttons under a message the bot sent (``[]`` removes them).
+
+        ``buttons`` is ``[{"label": str, "data": str}, ...]`` (one button per row, at most
+        ``MAX_MESSAGE_BUTTONS``). Clicks are NOT routed back through this facade: handle them with a
+        pattern-scoped ``ctx.register_telegram_handler`` on the plugin's own ``data`` prefix.
+        """
+        normalized: list[dict[str, str]] = []
+        if self._capability_granted():  # an ungranted call falls through to the gate's structured denial
+            normalized, error = _normalize_buttons(buttons)
+            if error is not None:
+                self._audit("set_message_buttons", platform, error)
+                return error
+        return await self._run(
+            "set_message_buttons", platform, chat_id, message_id, normalized,
+            chat_id=chat_id, message_id=message_id,
         )
 
     def _audit(self, verb: str, platform: str, result: dict[str, Any]) -> None:

@@ -2,11 +2,13 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { focusedTile, mainChatReturnRoute } from '@/app/chat/sidebar/chat-return'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView } from '@/app/routes'
 import { settingsEntryRoute } from '@/app/settings/last-page'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
+import { navigateToSessionVisit } from '@/app/shell/session-history'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
@@ -23,6 +25,7 @@ import {
   activateTreePane,
   closeTabPane,
   displayedPaneInGroup,
+  isSessionStripPane,
   moveTreePanes,
   noteActiveTreeGroup
 } from '@/components/pane-shell/tree/store'
@@ -54,7 +57,7 @@ import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/l
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
-import { $tabStripDefault } from '@/store/tabstrip-prefs'
+import { $tabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
 
 import { $widthClass } from './breakpoints'
 import {
@@ -223,7 +226,8 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const page = useStore($workspaceIsPage)
   const conversationZones = useStore($portalConversationZones)
   const narrow = useStore($narrowViewport)
-  useStore($tabStripDefault)
+  const navigate = useNavigate()
+  const stripDefault = useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
   const zoneKind = portal
@@ -328,18 +332,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   }
 
   if (zoneKind === 'page') {
-    // The compact page's one navigation row: a 48px row above the page's own header, opening the
-    // global navigation sheet. Every workspace page gets it, whether or not the page scrolls its
-    // own title (HADESK-999).
-    const compactPage = portal && compact && !node.minimized && !isOverlayView(appViewForPath(pathname))
-
-    return {
-      conversationBar: false,
-      conversationHeader: null,
-      headerLeading: compactPage ? <CompactNavRow /> : null,
-      stripless: true,
-      stripVisible: strip
-    }
+    return pageZoneChrome(row, navigate, pathname, page, node.tabStrip ?? stripDefault, strip)
   }
 
   if (portal && tree && strip && isMainChatRow(row)) {
@@ -355,6 +348,55 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   return {
     conversationBar: false,
     conversationHeader: null,
+    stripVisible: strip
+  }
+}
+
+function pageZoneChrome(
+  row: ChatRow,
+  navigate: ReturnType<typeof useNavigate>,
+  pathname: string,
+  page: boolean,
+  mode: TabStripDefault,
+  strip: boolean
+): ZoneHeaderChrome {
+  // The compact page's one navigation row: a 48px row above the page's own header, opening the
+  // global navigation sheet. Every workspace page gets it, whether or not the page scrolls its
+  // own title (HADESK-999).
+  const visiblePage = !row.node.minimized && !isOverlayView(appViewForPath(pathname))
+  const compactPage = row.compact && visiblePage
+
+  // Keep the veto for plugin panes and for Auto. Always offers the underlying chats, not a page tab.
+  if (visiblePage && page && row.active === 'workspace' && mode === 'always') {
+    return {
+      conversationBar: false,
+      conversationHeader: null,
+      headerLeading: row.compact ? <CompactNavButton /> : null,
+      hideNewTab: true,
+      onPageTabEnter: id => {
+        if (!isSessionStripPane(id)) {
+          return
+        }
+
+        const route = mainChatReturnRoute()
+        const tile = focusedTile(id)
+
+        if (tile) {
+          navigateToSessionVisit(navigate, route, tile)
+        } else {
+          void navigate(route)
+        }
+      },
+      stripless: true,
+      stripVisible: true
+    }
+  }
+
+  return {
+    conversationBar: false,
+    conversationHeader: null,
+    headerLeading: compactPage ? <CompactNavRow /> : null,
+    stripless: true,
     stripVisible: strip
   }
 }

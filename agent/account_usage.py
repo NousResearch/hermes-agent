@@ -438,10 +438,10 @@ def _get_json(url: str, headers: dict[str, str], *, timeout: float) -> dict:
 
 
 def _usage_windows(
-    source: dict, mapping: tuple[tuple[str, str], ...], used_key: str, reset_key: str, *, fraction: bool = False,
+    source: dict, mapping: tuple[tuple[str, str], ...], used_key: str, reset_key: str, *,
     model_scoped: frozenset[str] | set[str] = frozenset(),
 ) -> list[AccountUsageWindow]:
-    """Build windows from ``source[key][used_key]``; ``fraction`` scales values <= 1 to percent.
+    """Build windows from ``source[key][used_key]``, a percentage (0-100) for every provider: 1.0 is 1%.
     ``model_scoped`` keys build windows that cap only a model family, never the account."""
     windows: list[AccountUsageWindow] = []
     for key, label in mapping:
@@ -449,11 +449,8 @@ def _usage_windows(
         used = window.get(used_key)
         if used is None:
             continue
-        used = float(used)
-        if fraction and used <= 1:
-            used *= 100
         windows.append(AccountUsageWindow(
-            label=label, used_percent=used, reset_at=_parse_dt(window.get(reset_key)),
+            label=label, used_percent=float(used), reset_at=_parse_dt(window.get(reset_key)),
             scope="model" if key in model_scoped else "account",
         ))
     return windows
@@ -795,7 +792,7 @@ def _fetch_anthropic_account_usage(
         payload = attempt.anthropic_payload(token)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
-                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
+                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at",
         model_scoped={"seven_day_opus", "seven_day_sonnet"},
     )
     details: list[str] = []
@@ -855,10 +852,54 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
     return _snapshot("openrouter", "credits_api", windows, details, identity=_token_identity("openrouter", token))
 
 
+def _xai_oauth_usage_token() -> str:
+    """The stored Grok login, as it is: a usage read never refreshes, rotates or selects a credential."""
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_xai import resolve_xai_oauth_runtime_credentials
+
+    try:
+        token = resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False)["api_key"]
+    except AuthError:  # no singleton login: ``hermes auth add`` keeps its logins in the pool only
+        token = getattr(load_pool("xai-oauth").peek(), "runtime_api_key", None)
+    return str(token or "").strip()
+
+
+def _fetch_xai_oauth_account_usage(base_url: Optional[str] = None, api_key: Optional[str] = None,
+                                   attempt: Optional[_UsageAttempt] = None) -> Optional[AccountUsageSnapshot]:
+    """SuperGrok / Premium+ allowance, from the billing endpoint behind the Grok CLI's own ``/usage``.
+
+    Without ``format=credits`` it answers the metered-API shape, all zero for a subscription. The
+    login is only ever sent to xAI's proxy, whatever *base_url* its inference uses."""
+    from agent.account_usage_cache import _token_identity
+    from hermes_cli.auth_constants import DEFAULT_XAI_OAUTH_BASE_URL
+    from hermes_cli.auth_xai import xai_grok_proxy_headers_for
+
+    token = str(api_key or "").strip() or _xai_oauth_usage_token()
+    if not token:
+        return None
+    identity = _token_identity("xai-oauth", token)
+    if attempt is not None:
+        attempt.identity = identity
+    headers = {**xai_grok_proxy_headers_for(DEFAULT_XAI_OAUTH_BASE_URL),
+               "Authorization": f"Bearer {token}", "Accept": "application/json"}
+    payload = _get_json(f"{DEFAULT_XAI_OAUTH_BASE_URL}/billing?format=credits", headers, timeout=10.0)
+    config = payload.get("config") or {}
+    period = config.get("currentPeriod") or {}
+    label = "Weekly" if str(period.get("type") or "").endswith("WEEKLY") else "Credits"
+    windows: list[AccountUsageWindow] = []
+    used = config.get("creditUsagePercent")
+    if _is_num(used):
+        windows.append(AccountUsageWindow(label=label, used_percent=float(used), reset_at=_parse_dt(period.get("end"))))
+    details = [f"{product.get('product')}: {product['usagePercent']:g}% used"
+               for product in config.get("productUsage") or [] if _is_num(product.get("usagePercent"))]
+    return _snapshot("xai-oauth", "grok_billing", windows, details, identity=identity)
+
+
 _UsageFetcher = Callable[[Optional[str], Optional[str], _UsageAttempt], Optional[AccountUsageSnapshot]]
 _USAGE_FETCHERS: dict[str, _UsageFetcher] = {
     "openai-codex": _fetch_codex_account_usage, "anthropic": _fetch_anthropic_account_usage,
-    "openrouter": _fetch_openrouter_account_usage,
+    "openrouter": _fetch_openrouter_account_usage, "xai-oauth": _fetch_xai_oauth_account_usage,
 }
 
 # Picker per-credential variants: same parsers/fetch shape, but a failure is never repaired by

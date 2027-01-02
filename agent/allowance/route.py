@@ -18,6 +18,8 @@ def endpoint_id(provider: str, base_url: str | None) -> str:
     url = str(base_url or "").strip().rstrip("/")
     if not url or (provider == "openrouter" and url == OPENROUTER_BASE_URL):
         return ""
+    if provider == "xai-oauth":  # usage has one address, whichever xAI host serves the chat
+        return ""
     if provider == "openai-codex":
         from agent.account_usage import _codex_backend_urls
         url = _codex_backend_urls(url)[0]
@@ -127,7 +129,7 @@ def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
         return False
 
 
-PROVABLE_USAGE_PROVIDERS = frozenset({"anthropic", "nous", "openrouter", "openai-codex"})
+PROVABLE_USAGE_PROVIDERS = frozenset({"anthropic", "nous", "openrouter", "openai-codex", "xai-oauth"})
 
 
 @dataclass(frozen=True, repr=False)
@@ -164,8 +166,25 @@ class SessionUsageRoute:
             return not endpoint_id(self.provider, self.base_url) and _is_oauth_token(self.credential)
         if self.provider == "nous":
             return self.matches_portal()
+        if self.provider == "xai-oauth":
+            return self.matches_grok_login()
         # Plugin hooks may ignore explicit arguments and read a different ambient account.
         return destination_bound(self.provider, self.base_url, self.credential)
+
+    def matches_grok_login(self) -> bool:
+        """Grok usage is read from xAI only. Require a chat on xAI whose login this profile still stores."""
+        from hermes_cli.auth import get_provider_auth_state, read_credential_pool
+        from hermes_cli.auth_xai import _xai_url_problem
+
+        if _xai_url_problem(self.base_url, allow_grok_proxy=True)[0] is not None:
+            return False
+        try:
+            state = get_provider_auth_state("xai-oauth") or {}
+            rows = read_credential_pool().get("xai-oauth", [])
+        except Exception:  # health: allow BLE001 -- an unreadable login store cannot attest a session
+            return False
+        stored = [(state.get("tokens") or {}).get("access_token"), *(row.get("access_token") for row in rows)]
+        return self.credential in stored
 
     def matches_portal(self) -> bool:
         """Portal usage is never fetched with an arbitrary agent key. Require the same stored grant."""

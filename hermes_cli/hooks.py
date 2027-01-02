@@ -183,16 +183,21 @@ def _matcher_part(obj) -> str:
 # Synthetic kwargs matching the real invoke_hook() call sites. They go verbatim to
 # agent.shell_hooks.run_once() -> the same _serialize_payload() production uses, so the
 # stdin a script sees under `hooks test` / `hooks doctor` has the runtime shape.
+# The example tool and model calls belong to the same delegate. Top-level calls omit both fields.
+_EXAMPLE_DELEGATE = {"subagent_id": "sa-0-test", "parent_session_id": "parent-sess"}
 _DEFAULT_PAYLOADS = {
     "pre_tool_call": {
+        **_EXAMPLE_DELEGATE,
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
     },
     "on_tool_start": {
+        **_EXAMPLE_DELEGATE,
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
     },
     "post_tool_call": {
+        **_EXAMPLE_DELEGATE,
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
         "result": '{"output": "hello"}', "duration_ms": 42,
@@ -223,6 +228,7 @@ _DEFAULT_PAYLOADS = {
     "on_session_reset": {"session_id": "test-session"},
     "on_session_delete": {"session_id": "test-session", "reason": "delete", "profile": "default"},
     "pre_api_request": {
+        **_EXAMPLE_DELEGATE,
         "session_id": "test-session", "task_id": "test-task", "platform": "cli",
         "model": "claude-sonnet-4-6", "provider": "anthropic",
         "base_url": "https://api.anthropic.com", "api_mode": "anthropic_messages",
@@ -230,6 +236,7 @@ _DEFAULT_PAYLOADS = {
         "approx_input_tokens": 2048, "request_char_count": 8192, "max_tokens": 4096,
     },
     "post_api_request": {
+        **_EXAMPLE_DELEGATE,
         "session_id": "test-session", "task_id": "test-task", "platform": "cli",
         "model": "claude-sonnet-4-6", "provider": "anthropic",
         "base_url": "https://api.anthropic.com", "api_mode": "anthropic_messages",
@@ -245,6 +252,7 @@ _DEFAULT_PAYLOADS = {
         "moa_aggregator": None,
     },
     "pre_auxiliary_call": {
+        **_EXAMPLE_DELEGATE,
         "aux_task": "title_generation", "session_id": "test-session", "task_id": "test-task",
         "turn_id": "test-turn", "api_request_id": "aux-0123abcd", "platform": "cli",
         "model": "claude-haiku-4-5", "provider": "anthropic",
@@ -253,6 +261,7 @@ _DEFAULT_PAYLOADS = {
         "tool_count": 0, "approx_input_tokens": 256, "request_char_count": 1024, "max_tokens": 64,
     },
     "post_auxiliary_call": {
+        **_EXAMPLE_DELEGATE,
         "aux_task": "title_generation", "session_id": "test-session", "task_id": "test-task",
         "turn_id": "test-turn", "api_request_id": "aux-0123abcd", "platform": "cli",
         "model": "claude-haiku-4-5", "provider": "anthropic",
@@ -269,7 +278,7 @@ _DEFAULT_PAYLOADS = {
         "dry_run": False,
     },
     "subagent_stop": {
-        "parent_session_id": "parent-sess", "child_role": None,
+        "parent_session_id": "parent-sess", "child_session_id": "test-session", "child_role": None,
         "child_summary": "Synthetic summary for hooks test", "child_status": "completed",
         "tool_call_history": [{
             "tool_name": "write_file",

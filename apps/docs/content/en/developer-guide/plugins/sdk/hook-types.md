@@ -82,6 +82,8 @@ ApiFailed(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -100,7 +102,7 @@ ApiFailed(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments).
 
 ## ApiReceived [#api-received]
 
@@ -116,6 +118,8 @@ ApiReceived(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -140,7 +144,7 @@ ApiReceived(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments), [`UsageCost`](./models.md#usage-cost), [`Json`](./hook-types.md#json).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments), [`UsageCost`](./models.md#usage-cost), [`Json`](./hook-types.md#json).
 
 ## ApiRequestId [#api-request-id]
 
@@ -166,6 +170,8 @@ ApiSending(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -187,7 +193,7 @@ ApiSending(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
 
 ## Approval [#approval]
 
@@ -299,6 +305,8 @@ Attempt(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -308,7 +316,7 @@ Attempt(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id).
 
 ## Aux [#aux]
 
@@ -324,6 +332,8 @@ Aux(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -338,7 +348,7 @@ Aux(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id).
 
 ## AuxFinished [#aux-finished]
 
@@ -354,6 +364,8 @@ AuxFinished(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -379,7 +391,7 @@ AuxFinished(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Arguments`](./hook-types.md#arguments), [`UsageCost`](./models.md#usage-cost).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Arguments`](./hook-types.md#arguments), [`UsageCost`](./models.md#usage-cost).
 
 ## AuxSending [#aux-sending]
 
@@ -395,6 +407,8 @@ AuxSending(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
@@ -416,7 +430,7 @@ AuxSending(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
 
 ## BackgroundReview [#background-review]
 
@@ -1680,6 +1694,8 @@ ToolFinished(
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
     middleware_trace: list[Arguments] | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
     result: Json,
     duration_ms: int | float | None = None,
     status: str | None = None,
@@ -1688,7 +1704,7 @@ ToolFinished(
 )
 ```
 
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`Json`](./hook-types.md#json).
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`SubagentId`](./hook-types.md#subagent-id), [`Json`](./hook-types.md#json).
 
 ## ToolProposed [#tool-proposed]
 
@@ -1708,10 +1724,12 @@ ToolProposed(
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
     middleware_trace: list[Arguments] | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
 )
 ```
 
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`SubagentId`](./hook-types.md#subagent-id).
 
 ## ToolResultReady [#tool-result-ready]
 
@@ -1758,10 +1776,12 @@ ToolStarted(
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
     middleware_trace: list[Arguments] | None = None,
+    subagent_id: SubagentId | None = None,
+    parent_session_id: SessionId | None = None,
 )
 ```
 
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`SubagentId`](./hook-types.md#subagent-id).
 
 ## TracedCall [#traced-call]
 

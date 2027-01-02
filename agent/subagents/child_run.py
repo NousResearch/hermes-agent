@@ -93,6 +93,17 @@ def _num(value: Any, default: int = 0) -> int:
 def _str_or_none(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else None
 
+
+def _child_turn_context(child: Any):
+    """Enter the same delegation for the initial turn and any output-schema retry."""
+    from agent.delegation_context import delegated_child_context
+    return delegated_child_context(
+        str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+        subagent_id=_str_or_none(getattr(child, "_subagent_id", None)),
+        parent_session_id=_str_or_none(getattr(child, "_parent_session_id", None)),
+    )
+
+
 def _tier_in_effect(child: Any) -> Any:
     """The child's speed tier: its own (a route's tier), else the one its request settings carry (an inherited
     ``service_tier: priority`` or ``speed: fast``, top level or in ``extra_body``)."""
@@ -694,11 +705,8 @@ def _validate_child_output_schema(
     try:
         # Same identity as the main child turn: this runs on the parent worker's thread, and an
         # unmarked turn is misread as the dispatcher-owned worker by every HERMES_KANBAN_* gate.
-        from agent.delegation_context import delegated_child_context
         from agent.subagents.routes import child_profile_scope
-        with child_profile_scope(child), delegated_child_context(
-            str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-        ):
+        with child_profile_scope(child), _child_turn_context(child):
             _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
                 user_message=_retry_prompt,
@@ -1245,12 +1253,9 @@ class _ChildRun:
 
         def _run_with_thread_capture():
             worker_thread_holder["t"] = threading.current_thread()
-            from agent.delegation_context import delegated_child_context
             from agent.subagents.routes import child_profile_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
-            with child_profile_scope(child), delegated_child_context(
-                str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-            ):
+            with child_profile_scope(child), _child_turn_context(child):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )

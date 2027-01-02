@@ -56,16 +56,24 @@ class TracedCall(Call):
 class ToolProposed(TracedCall):
     """A tool call the model asked for, before it runs."""
 
+    subagent_id: SubagentId | None = None
+    parent_session_id: SessionId | None = None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolStarted(TracedCall):
     """A tool call that passed its checks and is about to run."""
+
+    subagent_id: SubagentId | None = None
+    parent_session_id: SessionId | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolFinished(TracedCall):
     """A completed, failed or blocked tool call with its result."""
 
+    subagent_id: SubagentId | None = None
+    parent_session_id: SessionId | None = None
     result: Json
     duration_ms: int | float | None = None
     status: str | None = None
@@ -205,6 +213,8 @@ class Attempt(Turn):
 
     _replaces_values: ClassVar[bool] = True
 
+    subagent_id: SubagentId | None = None
+    parent_session_id: SessionId | None = None
     base_url: str | None = None
     api_request_id: ApiRequestId | None = None
     provider: str

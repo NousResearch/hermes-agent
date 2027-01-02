@@ -85,12 +85,23 @@ callback order alone.
 | `api_request_id` | Opaque provider-attempt identity. Do not parse its string format. |
 | `api_call_count` | Numeric API attempt count within the agent loop. |
 | `tool_call_id` | Provider-supplied tool call ID when available. |
+| `subagent_id` | The delegate doing the work. Matches `child_subagent_id` on `subagent_start`. |
 | `parent_session_id` / `child_session_id` | Session link for delegated subagents. |
 | `parent_subagent_id` / `child_subagent_id` | Subagent link when available. |
 | `parent_turn_id` | Parent turn that spawned delegated work. |
 
 Consumers should prefer explicit fields over parsing compound IDs. In
 particular, `api_request_id` is an opaque correlation value.
+
+To group costs by delegate, join `post_api_request.subagent_id` to
+`subagent_start.child_subagent_id`. During an in-process delegate turn,
+tool hooks (`pre_tool_call`, `on_tool_start`, `post_tool_call`), API hooks
+(`pre_api_request`, `post_api_request`, `api_request_error`) and auxiliary
+hooks (`pre_auxiliary_call`, `post_auxiliary_call`) carry both `subagent_id`
+and the immediate parent's `parent_session_id`. The child's `session_id`
+still identifies its own session. Top-level calls omit both delegate fields.
+In the Python SDK, check `event.present` for the fields supplied by the host.
+Shell hooks and outbound webhooks receive them under `extra`.
 
 ## Event Families
 

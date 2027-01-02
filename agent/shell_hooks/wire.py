@@ -39,6 +39,9 @@ def _payload_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
     from hermes_cli.profiles import get_active_profile_name
     from agent.delegation_context import owned_kanban_task
     extra = {k: v for k, v in kwargs.items() if k not in _TOP_LEVEL_PAYLOAD_KEYS}
+    # For delegate work the child's own session occupies the top-level field.
+    if kwargs.get("subagent_id") and kwargs.get("parent_session_id"):
+        extra["parent_session_id"] = kwargs["parent_session_id"]
     # Resolve in the firing execution before the descendant environment is scrubbed.
     # This is payload metadata, never permission for the hook to act as the worker.
     extra["kanban_task_id"] = owned_kanban_task()

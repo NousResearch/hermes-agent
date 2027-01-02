@@ -154,7 +154,12 @@ dependencies = [
   "quickjs-ng==0.18.0.2; python_version >= '3.14' and implementation_name == 'cpython' and ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64') and 'android' not in platform_release) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
   # .gitignore-aware file matching for desktop build stamp.
   "pathspec==1.1.1; python_version >= '3.14'",
-  "fastapi>=0.104.0,<1; python_version >= '3.14'",
+  # Keep both equal to the `web` extra. The dashboard mounts and replaces plugin routes in the route
+  # table fastapi builds, whose shape changed in 0.137. Hermes also overrides starlette's private
+  # FileResponse methods, whose signatures changed in 1.11 (ranged downloads came back empty), and
+  # fastapi's own starlette requirement has no upper bound and still admits CVE-2026-48710.
+  "fastapi==0.133.1; python_version >= '3.14'",
+  "starlette==1.10.0; python_version >= '3.14'",
   # CIDR-aware forwarded_allow_ips requires uvicorn >=0.31.0.
   # uvicorn's [standard] extra bundles uvloop, httptools, and watchfiles.
   # uvloop cannot build on Android/Termux (libuv's ./configure fails), so

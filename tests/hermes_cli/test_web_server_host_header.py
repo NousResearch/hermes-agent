@@ -377,7 +377,8 @@ def test_plugin_websockets_run_the_core_host_origin_gate(monkeypatch, host, orig
 
     import hermes_cli.web_server as ws
 
-    assert "/api/plugins/kanban/events" in {getattr(r, "path", "") for r in ws.app.routes}
+    from hermes_cli.web_server_plugin_remount import plugin_route_owner
+    assert "kanban" in {plugin_route_owner(r) for r in ws.app.routes}
     monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(ws.app.state, "bound_port", 9119, raising=False)
     monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)

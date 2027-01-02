@@ -1296,7 +1296,7 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
     """``plugins.isolation: host``: the plugin's router runs in the requesting profile's plugin host;
     this process only forwards each ``/api/plugins/<name>/`` request to it (auth and the profile
     scope still apply here first). Responses are buffered: streaming and websockets need in-process."""
-    from hermes_cli.web_server_plugin_remount import mounted_api_revision, note_api_mounted
+    from hermes_cli.web_server_plugin_remount import claim_plugin_routes, mounted_api_revision, note_api_mounted
     name = plugin["name"]
     note_api_mounted(name, plugin["_dir"])  # sent with each request: the host reloads an updated API
 
@@ -1317,9 +1317,16 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
             name, dashboard_dir, api_file, request.method, "/" + path, query, headers, body,
             timeout=timeout, authenticated=authenticated, revision=mounted_api_revision(name)))
 
-    app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
-                      methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-                      dependencies=[Depends(_plugin_route_secret_scope)])
+    routes = app.router.routes
+    before = len(routes)
+    try:
+        app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
+                          methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+                          dependencies=[Depends(_plugin_route_secret_scope)])
+        claim_plugin_routes(routes[before:], name)
+    except Exception:
+        del routes[before:]
+        raise
     _log.info("Mounted plugin API routes via the plugin host: /api/plugins/%s/", name)
 
 
@@ -1428,12 +1435,12 @@ def _plugin_api_mounted(app, name: str) -> bool:
     """Whether ``app`` already serves ``/api/plugins/<name>/`` — read from the route table itself,
     so anything that rebuilds the routes (a test restoring its snapshot) cannot leave a stale
     "mounted" record that blocks the remount."""
-    prefix = f"/api/plugins/{name}"
-    return any(
-        getattr(r, "endpoint", None) is not _plugin_api_hot_mount
-        and (getattr(r, "path", "") == prefix or getattr(r, "path", "").startswith(prefix + "/"))
-        for r in app.router.routes
-    )
+    from hermes_cli.web_server_plugin_remount import plugin_route_owner
+    return any(plugin_route_owner(r) == name for r in app.router.routes)
+
+
+# Set on the scope of a request re-routed after its hot mount, so that it cannot mount again.
+_HOT_MOUNTED_SCOPE_KEY = "hermes.plugin_api_hot_mounted"
 
 
 class _PluginApiHotMount:
@@ -1442,12 +1449,16 @@ class _PluginApiHotMount:
     Registered after every startup router, so it only sees plugins that are not mounted yet
     (auth and ``_plugin_api_runtime_gate`` already ran). On a successful hot mount the SAME
     request is re-routed to the fresh routes in-process — no redirect: Desktop's transport
-    never follows a 3xx and would fail the first poll. A second miss lands back here, finds the
-    plugin mounted and gets the plain 404, so re-routing cannot loop. A class instance, not a
-    function: Starlette wraps plain functions as ``request -> response`` endpoints.
+    never follows a 3xx and would fail the first poll. The re-routed scope says so: a second miss
+    lands back here and gets the plain 404 without another look at the route table, so one request
+    mounts at most once. A class instance, not a function: Starlette wraps plain functions as
+    ``request -> response`` endpoints.
     """
 
     async def __call__(self, scope, receive, send) -> None:
+        if _HOT_MOUNTED_SCOPE_KEY in scope:
+            await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+            return
         from hermes_cli.web_server import app
         from hermes_cli.web_server_plugin_profiles import plugin_request_scope
         name = str(scope.get("path_params", {}).get("name", ""))
@@ -1455,7 +1466,7 @@ class _PluginApiHotMount:
             mounted = await asyncio.to_thread(_try_hot_mount_plugin_api, name)
         if mounted:
             _log.info("Hot-mounted plugin API routes on first request: /api/plugins/%s/", name)
-            await app.router(dict(scope, path_params={}), receive, send)
+            await app.router({**scope, "path_params": {}, _HOT_MOUNTED_SCOPE_KEY: True}, receive, send)
             return
         await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
 
@@ -1520,7 +1531,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
-        from hermes_cli.web_server_plugin_remount import note_api_mounted
+        from hermes_cli.web_server_plugin_remount import include_plugin_router, note_api_mounted
         note_api_mounted(plugin["name"], dashboard_dir)  # before the import: a later change reads as an update
         # Registered in sys.modules while the body runs so pydantic/FastAPI can resolve
         # string annotations (``from __future__ import annotations``) by module name.
@@ -1531,11 +1542,9 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         from hermes_cli.plugin_events import dashboard_router
         from hermes_cli.plugin_sdk.dashboard import LocalDashboard
         router = dashboard_router(mod, plugin["name"], LocalDashboard(plugin["name"], dashboard_dir))
-        app.include_router(
-            router,
-            prefix=f"/api/plugins/{plugin['name']}",
-            dependencies=[Depends(_plugin_route_secret_scope)],
-        )
+        if not include_plugin_router(app, plugin["name"], router, [Depends(_plugin_route_secret_scope)]):
+            _log.warning("Plugin %s: its API router has no routes", plugin["name"])
+            return False
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server

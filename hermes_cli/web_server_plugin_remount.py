@@ -70,10 +70,40 @@ def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
     return names
 
 
-def _is_plugin_route(route: Any, name: str) -> bool:
-    prefix = f"/api/plugins/{name}"
-    path = getattr(route, "path", "")
-    return path == prefix or path.startswith(prefix + "/")
+# Set on every route-table entry Hermes adds for a plugin; the value is the plugin's name.
+_OWNER_ATTR = "hermes_plugin_api"
+
+
+def claim_plugin_routes(entries: list, name: str) -> bool:
+    """Mark route-table ``entries`` just added for plugin ``name``; whether there were any."""
+    for entry in entries:
+        setattr(entry, _OWNER_ATTR, name)
+    return bool(entries)
+
+
+def plugin_route_owner(entry: Any) -> Optional[str]:
+    """The plugin whose API route-table ``entry`` belongs to, None for every other entry.
+
+    The mark lives on the entry, not in a registry, so a rebuilt or restored route table cannot leave
+    a stale record. An entry's ``path`` cannot answer this: since FastAPI 0.137 ``include_router`` adds
+    one entry for the whole router, and that entry has no path."""
+    return getattr(entry, _OWNER_ATTR, None)
+
+
+def include_plugin_router(app: Any, name: str, router: Any, dependencies: list) -> bool:
+    """``app.include_router`` for plugin ``name``; whether it now has routes. A router without any, or
+    one that fails to include or to be marked, leaves the route table as it was, whatever the FastAPI
+    version adds."""
+    routes = app.router.routes
+    before = len(routes)
+    try:
+        app.include_router(router, prefix=f"/api/plugins/{name}", dependencies=dependencies)
+        if not router.routes:
+            del routes[before:]
+        return claim_plugin_routes(routes[before:], name)
+    except Exception:
+        del routes[before:]
+        raise
 
 
 def _build_routes(plugin: dict, enabled_set: set, disabled_set: set) -> Optional[list]:
@@ -93,7 +123,7 @@ def _build_routes(plugin: dict, enabled_set: set, disabled_set: set) -> Optional
     except (Exception, SystemExit):  # health: allow BLE001 -- third-party plugin code; preserve old routes
         _log.warning("Plugin %s: API remount failed", name, exc_info=True)
         mounted = False
-    fresh = [r for r in scratch.router.routes if _is_plugin_route(r, name)] if mounted else []
+    fresh = [r for r in scratch.router.routes if plugin_route_owner(r) == name] if mounted else []
     if fresh:
         return fresh
     for module_name in api_module_names(name, dashboard_dir):
@@ -131,14 +161,12 @@ def _hosted_update_loads(plugin: dict, *, promote: bool = False) -> bool:
 
 def _remount_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set) -> bool:
     """Swap plugin's live routes for freshly built ones. Caller holds ``_plugin_api_mount_lock``."""
-    from hermes_cli.web_server_dashboard import _plugin_api_hot_mount
     name = plugin["name"]
     fresh = _build_routes(plugin, enabled_set, disabled_set)
     if fresh is None:
         return False
     routes = app.router.routes
-    stale = {id(r) for r in routes
-             if _is_plugin_route(r, name) and getattr(r, "endpoint", None) is not _plugin_api_hot_mount}
+    stale = {id(r) for r in routes if plugin_route_owner(r) == name}
     at = next((i for i, r in enumerate(routes) if id(r) in stale), len(routes))
     kept = [r for r in routes if id(r) not in stale]
     # One slice assignment: a request iterating the list on the loop thread sees the old table or

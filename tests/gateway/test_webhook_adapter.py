@@ -1051,6 +1051,36 @@ class TestExclusiveBindTimeWait:
             blocker.close()
             await blocker.wait_closed()
 
+    @pytest.mark.platforms("macos")
+    @pytest.mark.asyncio
+    async def test_explicit_host_still_rejects_wildcard_listener_on_connect_timeout(self):
+        """Even when the connect probe times out (#178709), a live wildcard listener must keep winning
+        so BSD SO_REUSEADDR cannot silently split traffic between 0.0.0.0 and an explicit host."""
+        blocker = await asyncio.start_server(
+            lambda _reader, writer: writer.close(), host="0.0.0.0", port=0, reuse_address=False
+        )
+        port = blocker.sockets[0].getsockname()[1]
+        adapter = self._adapter_on(port)
+
+        def _timeout_connect(address, timeout=None, source_address=None, *, all_errors=False):
+            err = TimeoutError("timed out")
+            if all_errors:
+                raise ExceptionGroup("create_connection failed", [err])
+            raise err
+
+        try:
+            with (
+                patch.object(adapter, "_reload_dynamic_routes"),
+                patch("gateway.platforms.tcp_site.socket.create_connection", side_effect=_timeout_connect),
+            ):
+                assert await adapter.connect() is False
+            assert adapter._runner is None
+            assert adapter.is_connected is False
+        finally:
+            await adapter.disconnect()
+            blocker.close()
+            await blocker.wait_closed()
+
 
 # Regression coverage for #72041: profile-bound webhook authentication
 class TestMultiplexProfileWebhookAuthentication:

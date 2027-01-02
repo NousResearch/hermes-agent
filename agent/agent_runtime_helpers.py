@@ -45,7 +45,7 @@ from agent.provider_error_resets import (
 )
 from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, explicit_credential_route, live_pool_entry
+from agent import primary_runtime_snapshot
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
 run_agent_logger = logging.getLogger("run_agent")  # records keep the origin module's logger name
@@ -697,7 +697,7 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
         agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
-    agent.request_overrides = dict(rt.get("request_overrides") or {})
+    agent.request_overrides = primary_runtime_snapshot.restored_request_overrides(agent, rt)
     agent._client_kwargs = dict(rt["client_kwargs"])
 
 
@@ -757,7 +757,7 @@ def try_recover_primary_transport(
             with contextlib.suppress(Exception):
                 agent._retire_shared_openai_client(agent.client, reason="primary_recovery")
         rt, prior_base_url = agent._primary_runtime, agent.base_url
-        live_entry = live_pool_entry(agent, rt)  # before the snapshot's (maybe rotated-out) key lands
+        live_entry = primary_runtime_snapshot.live_pool_entry(agent, rt)  # before restoring the snapshot's key
         _apply_primary_runtime_fields(agent, rt)
         reset_route_verdicts_if_moved(agent, prior_base_url)  # a pool rotation may have moved off rt's URL
         _rebuild_primary_client(agent, rt, reason="primary_recovery")
@@ -1708,7 +1708,7 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     keep_launch_key = (
         old_norm == new_norm and (not api_key or api_key == getattr(agent, "api_key", None))
         and (base_url or agent.base_url or "").rstrip("/") == (agent.base_url or "").rstrip("/")
-        and explicit_credential_route(agent)
+        and primary_runtime_snapshot.explicit_credential_route(agent)
     )
     # Clear the per-config override so the new model's context window is re-resolved.
     agent._config_context_length = None
@@ -1928,7 +1928,7 @@ def switch_model(
     # short-circuiting the freshly selected healthy provider.
     from agent.chat_completion_helpers import _reset_stale_streak
     _reset_stale_streak(agent)
-    agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
+    agent._primary_runtime = primary_runtime_snapshot._build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
     agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
     logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)

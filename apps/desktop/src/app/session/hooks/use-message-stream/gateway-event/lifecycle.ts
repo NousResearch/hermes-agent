@@ -8,8 +8,10 @@ import {
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   noteChangeNoticeConnectionReady,
@@ -18,12 +20,14 @@ import {
   notifyPairingChanged,
   notifyPetChanged,
   notifyPlatformsChanged,
+  notifyPluginsChanged,
   notifyProjectsChanged,
   notifySessionsChanged,
   notifySetupReady,
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
+import { syncBackgroundProfileAvatars } from '@/store/portal-agent-avatar-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
@@ -51,13 +55,13 @@ function onGatewayReady(
   connectionId: null | string
 ): void {
   const activeConn = fromActiveConnection(event)
-  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const activeProfile = $focusedWindowProfile.get()
   const launchProfile = ready?.skin_profile?.trim()
     ? normalizeProfileKey(ready.skin_profile)
     : event.profile?.trim()
       ? normalizeProfileKey(event.profile)
       : null
-  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+  const launchIsActive = launchProfile ? launchProfile === activeProfile : activeSource
 
   if (activeSource || connectionId) {
     const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
@@ -97,8 +101,13 @@ function onGatewayReady(
 
   // Backends with the change watcher broadcast pet/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
-  setChangeEventsAvailable(Boolean(ready?.change_events))
+  setChangeEventsAvailable(Boolean(ready?.change_events), connectionId)
   noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
+
+  // useBackgroundSync only fetches avatars for the active gateway.
+  if (!activeConn && connectionId && isBrowserHostedDesktop()) {
+    void syncBackgroundProfileAvatars(connectionId, event.profile)
+  }
 
   if (activeSource) {
     noteGatewayReady() // the onboarding due check counts its way-out budget from here
@@ -170,18 +179,23 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
-      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      const matchesActive = wireProfile === $focusedWindowProfile.get()
       ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
     } else if (event.connectionId?.trim()) {
       // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
       ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })
     }
   } else if (fromActiveSource()) {
-    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null, connectionId })
+    // Older senders only identify the socket's profile, which may not be the focused agent.
+    const profile = normalizeProfileKey(event.profile ?? $activeGatewayProfile.get())
+    const background = profile !== $focusedWindowProfile.get()
+    ingestBackendSkin(skin, { apply: !background, profile, background, connectionId })
   }
 }
 
 const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  // The app has one copy of a plugin's page for all agents, so any of them may say it changed.
+  'plugins.changed': () => notifyPluginsChanged(),
   'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
   'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
 }

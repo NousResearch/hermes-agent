@@ -20,12 +20,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
+from agent.model_guidance.follow_through import (
+    FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
+)
 from agent.prompt_builder import (
-    DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
+    DEFAULT_AGENT_IDENTITY, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
-    TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
+    drain_truncation_warnings,
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
@@ -371,14 +374,18 @@ def _skills_prompt(agent: Any) -> str:
     categories to names-only — never hidden, every name stays visible."""
     if not any(name in agent.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage']):
         return ""
+    from agent.context_engine.host import _callable_tool_names
     from tools import schemas as tool_schemas
-    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
+    # A tool deferred behind the ``tool_call`` bridge is still available to the session, so a skill that
+    # requires it must stay listed; valid_tool_names holds only the model-facing (post-deferral) tools.
+    available_tools = set(_callable_tool_names(agent))
+    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in available_tools} - {None, ""}
     try:
         from agent.coding_context import coding_compact_skill_categories
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
     except Exception:
         _compact_cats = frozenset()
-    return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
+    return _pb.build_skills_system_prompt(available_tools=available_tools, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
                                          include_gateway_guides=gateway_guides_in_reach(agent))
 
@@ -625,6 +632,10 @@ def _memory_parts(agent: Any) -> list[str]:
     """Built-in memory/USER.md blocks plus the external provider block (gated on
     the same check ``inject_memory_provider_tools`` uses, so we never advertise
     tools the toolset config gated off)."""
+    # Isolation is independent of store availability: flush/background agents
+    # still need a working memory tool when skip_memory skips the provider.
+    if getattr(agent, "skip_memory_prompt", False):
+        return []
     parts: list[str] = []
     if agent._memory_store:
         for enabled, kind in ((agent._memory_enabled, "memory"), (agent._user_profile_enabled, "user")):
@@ -658,6 +669,31 @@ def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool
     return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
 
 
+def _follow_through_block(agent: Any) -> Optional[str]:
+    """``agent.tool_use_enforcement``: "auto" matches FOLLOW_THROUGH_MODELS, true/false force, a list gives substrings.
+    ``agent.execution_guidance`` gated a second block that this one replaced; an explicit true or list there still opts in."""
+    from agent.side_question_lease import no_person_asked
+    unattended = no_person_asked(agent)
+    # By default unattended Claude gets no block: it never had one and was not measured with one.
+    models = tuple(m for m in FOLLOW_THROUGH_MODELS if not (unattended and m == "claude"))
+    if not (_model_gate(agent._tool_use_enforcement, agent.model, models)
+            or _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, ())):
+        return None
+    return UNATTENDED_FOLLOW_THROUGH_GUIDANCE if unattended else FOLLOW_THROUGH_GUIDANCE
+
+
+# A program sent the request (curator, batch, Home Assistant, Raft, another agent), or a program reads the reply: chat
+# completions streams send text written before a tool call as part of the answer.
+_NO_PROGRESS_NOTES_PLATFORMS = frozenset({"api_server", "curator", "batch", "homeassistant", "raft", "a2a"})
+
+
+def _gets_gpt_reply_guidance(agent: Any) -> bool:
+    """A GPT model whose progress notes reach a person apart from the answer. A one-shot prints one reply and exits."""
+    from agent.oneshot_footprint import agent_is_oneshot
+    return (any(name in (agent.model or "").lower() for name in ("gpt", "codex"))
+            and getattr(agent, "platform", None) not in _NO_PROGRESS_NOTES_PLATFORMS and not agent_is_oneshot(agent))
+
+
 def _guidance_parts(agent: Any) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
@@ -677,17 +713,13 @@ def _guidance_parts(agent: Any) -> list[str]:
     from agent.oneshot_footprint import agent_is_oneshot
     if getattr(agent, "platform", None) != "cron" and not agent_is_oneshot(agent):
         parts.append(STEER_CHANNEL_NOTE)
-    # agent.tool_use_enforcement / agent.execution_guidance: "auto" (default)
-    # matches the hardcoded model lists; true/false force; a list gives custom
-    # model-name substrings.  Execution guidance is an independent gate so
-    # DeepSeek/Kimi/Qwen-class models get it even with enforcement off.
-    if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS):
-        parts.append(TOOL_USE_ENFORCEMENT_GUIDANCE)
+    follow_through = _follow_through_block(agent)
+    if follow_through:
+        parts.append(follow_through)
+        if follow_through is FOLLOW_THROUGH_GUIDANCE and _gets_gpt_reply_guidance(agent):
+            parts.append(GPT_REPLY_GUIDANCE + ("\n" + GPT_BATCH_GUIDANCE if "execute_code" in agent.valid_tool_names else ""))
         if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
-    if _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, EXECUTION_GUIDANCE_MODELS):
-        from agent.prompt_builder import execution_guidance_text
-        parts.append(execution_guidance_text(agent.valid_tool_names))
     return parts
 
 

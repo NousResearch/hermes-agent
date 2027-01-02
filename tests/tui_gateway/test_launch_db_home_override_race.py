@@ -202,6 +202,35 @@ def test_restored_delegation_requires_a_live_notification_consumer():
     assert server._session_owns_notification_event("ui1", session, event) is True
 
 
+def test_live_owner_spares_unrelated_profile_stores(launch_db_env, tmp_path, monkeypatch):
+    """A raw live owner can reject a foreign dequeue without probing each intervening profile."""
+    sessions = {}
+    for key in ("reader", "unrelated", "owner"):
+        home = tmp_path / "profiles" / key
+        home.mkdir(parents=True)
+        with open_persistence(profile_scope(home=home)) as db:
+            db.sessions.create(NewSession(session_id=key, source="tui", model="m"))
+        sessions[key] = {"profile_home": str(home), "session_key": key, "agent": None}
+    monkeypatch.setattr(server, "_sessions", sessions)
+    opened = []
+    session_db = server._session_db
+
+    def track(session):
+        opened.append(session["session_key"])
+        return session_db(session)
+
+    monkeypatch.setattr(server, "_session_db", track)
+    event = {"type": "completion", "session_key": "owner"}
+    assert server._notification_event_belongs_elsewhere("reader", sessions["reader"], event)
+    assert opened == ["reader"]  # our own store may still map the key to a live continuation
+
+    # No sticky ownership decision: once the owner is gone, we need the other profile's lineage.
+    sessions["owner"]["_finalized"] = True
+    opened.clear()
+    assert not server._notification_event_belongs_elsewhere("reader", sessions["reader"], event)
+    assert opened == ["reader", "unrelated"]
+
+
 def test_foreign_profile_poller_requeues_event_owned_through_another_profiles_lineage(launch_db_env, tmp_path):
     """Two profiles share one completion queue. Profile B's poller dequeues an event keyed on profile
     A's compressed parent: B cannot resolve A's lineage in its own store, so both of B's ownership

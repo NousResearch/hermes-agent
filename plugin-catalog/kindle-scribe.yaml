@@ -2,9 +2,9 @@ name: kindle-scribe
 title: Kindle Scribe
 repo: https://github.com/lEWFkRAD/hermes-agents-guide-to-the-galaxy
 subdir: kindle-plugin
-sha: dfe76f39b6c2094d6b42d3b952c39bea55368498
+sha: 946d42cde5e2ed183088b6f97a282afdc26dea30
 version: "0.2.0"
-description: "Kindle Scribe gateway platform for Hermes (Hermes Agents Guide to the Galaxy): handwritten notebook pages reach the full agent, its tools and its memory, and replies return to the page. Disclosure: while the gateway runs, the adapter keeps a token-authenticated HTTP listener on 127.0.0.1:8793 (/health, /ingest) and refuses non-loopback bind addresses; it runs in the gateway process like every platform adapter; no outbound network calls, no shell commands, no telemetry; KINDLE_INGEST_TOKEN is read through Hermes's profile secret scope. Needs the companion diary bridge from the same repository, which is what the Kindle talks to over the LAN."
+description: "Kindle Scribe gateway platform for Hermes (Hermes Agents Guide to the Galaxy): handwritten notebook pages reach the full agent, its tools and its memory, and replies return to the page. Disclosure — while the gateway runs, the adapter keeps a token-authenticated HTTP listener on 127.0.0.1:8793 (/health, /ingest) and refuses non-loopback bind addresses; it runs in the gateway process like every platform adapter; no outbound network calls, no shell commands, no telemetry; KINDLE_INGEST_TOKEN is read through Hermes's profile secret scope. Needs the companion diary bridge from the same repository, which is what the Kindle talks to over the LAN. KINDLE_INSECURE disables token checks and lets local clients submit as the configured user. Leave it and KINDLE_ALLOW_ALL_USERS off."
 maintainer: lEWFkRAD
 tier: community
 category: platform

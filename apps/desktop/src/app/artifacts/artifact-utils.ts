@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { calledOnUserDevice } from '@/lib/local-file'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
@@ -10,6 +11,8 @@ import {
   mediaPathFromMarkdownHref,
   resolveMediaDisplaySrc
 } from '@/lib/media'
+import type { ToolCallLike } from '@/lib/tool-media-renderers'
+import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
@@ -27,6 +30,8 @@ export interface ArtifactRecord {
   profile?: string
   sessionTitle: string
   timestamp: number
+  /** An agent on another machine put this file on the user's computer (`lib/local-file.ts`). */
+  onUserDevice?: boolean
 }
 
 export interface ArtifactLoadFailure {
@@ -39,11 +44,19 @@ export interface ArtifactLoadResult {
   failures: ArtifactLoadFailure[]
 }
 
-const ARTIFACT_MESSAGE_PAGE_SIZE = 100
+// Match the backend's 500-message page cap (hermes_cli/web_routers/sessions.py,
+// already requested by getAllSessionMessages) so long transcripts take 5x fewer
+// serial round trips. Servers clamping lower report their limit in pagination.
+export const ARTIFACT_MESSAGE_PAGE_SIZE = 500
+const FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE = 100
 const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
-const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
-const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)\s]+)\)/g
+// CommonMark link destination: `<…>` (may contain spaces — how a path like
+// `~/My Pictures/x.png` has to be written) or a bare run with one level of
+// balanced parens, then an optional title. Group 2 = bracketed, 3 = bare.
+const MARKDOWN_DESTINATION = String.raw`\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`
+const MARKDOWN_IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]` + MARKDOWN_DESTINATION, 'g')
+const MARKDOWN_LINK_RE = new RegExp(String.raw`\[([^\]]+)\]` + MARKDOWN_DESTINATION, 'g')
 const URL_RE = /https?:\/\/[^\s<>"')`]+/g
 const PATH_RE = /(^|[\s("'`])((?:\/|~[\\/]|\.\.?[\\/]|\\\\)[^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const WINDOWS_PATH_RE = /(^|[\s("'`])([A-Za-z]:[\\/][^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
@@ -188,26 +201,6 @@ function parseMaybeJson(value: string): unknown {
   }
 }
 
-function untrustedToolPayload(value: string): null | string {
-  const trimmed = value.trim()
-  const openTag = trimmed.match(/^<untrusted_tool_result\b[^>]*>\s*/)
-
-  if (!openTag) {
-    return null
-  }
-
-  const closeIndex = trimmed.lastIndexOf('</untrusted_tool_result>')
-
-  if (closeIndex <= openTag[0].length) {
-    return null
-  }
-
-  const wrapped = trimmed.slice(openTag[0].length, closeIndex).trim()
-  const payloadStart = wrapped.indexOf('\n\n')
-
-  return (payloadStart === -1 ? wrapped : wrapped.slice(payloadStart + 2)).trim()
-}
-
 function parseToolPayloads(text: string): unknown[] {
   const payloads: unknown[] = []
 
@@ -251,29 +244,35 @@ function artifactKind(value: string): ArtifactKind {
   return 'link'
 }
 
-function artifactHref(value: string): string {
+export function artifactHref(value: string, profile?: string, sessionId?: string): string {
   if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:')) {
     return value
   }
 
   if (value.startsWith('file://') || value.startsWith('/') || isWindowsPath(value)) {
-    return mediaExternalUrl(value)
+    return mediaExternalUrl(value, profile ? { profile } : undefined, sessionId)
   }
 
   return value
 }
 
-export async function artifactImageSrc(value: string): Promise<string> {
+export async function artifactImageSrc(value: string, profile?: string, sessionId?: string): Promise<string> {
   // Delegate the whole local/remote ladder to the shared media resolver:
   // inline (http/data) stays as-is, remote gateway goes through the
   // authenticated fs bridge, local desktop through the Electron
   // readFileDataUrl, and bare non-path link values fall through untouched.
   // Reimplementing that ladder here would drift from resolveMediaDisplaySrc
   // and regress one of its legs (#83380).
-  return resolveMediaDisplaySrc(value)
+  return resolveMediaDisplaySrc(value, profile ? { profile } : undefined, sessionId, 'automatic', true)
 }
 
 function artifactLabel(value: string): string {
+  // `new URL('C:\\x\\y.png')` parses `c:` as a scheme and keeps the
+  // backslashes in pathname, so a Windows path would label as `\x\y.png`.
+  if (isWindowsPath(value)) {
+    return value.split(/[\\/]/).filter(Boolean).pop() || value
+  }
+
   try {
     const url = new URL(value)
     const item = url.pathname.split('/').filter(Boolean).pop()
@@ -347,6 +346,17 @@ function collectStringValues(
   }
 }
 
+/** The string values of parsed tool payloads, one per line: their text without JSON's escapes. */
+function decodedPayloadText(payloads: unknown[]): string {
+  const values: string[] = []
+
+  for (const payload of payloads) {
+    collectStringValues(payload, '', value => values.push(value))
+  }
+
+  return values.join('\n')
+}
+
 /** Whether the line holding `text[index]` announces a creation before that point. */
 function createdAt(text: string, index: number): boolean {
   return CREATION_CUE_RE.test(text.slice(text.lastIndexOf('\n', index - 1) + 1, index))
@@ -362,7 +372,7 @@ function collectMarkdownLinks(text: string, pushValue: PushValue, produced: bool
       continue
     }
 
-    const href = match[2] || ''
+    const href = match[2] || match[3] || ''
     const value = decodeMediaHrefValue(href)
     const delivered = value !== href || /^https?:\/\//i.test(value)
 
@@ -379,7 +389,7 @@ function collectArtifactsFromText(text: string, pushValue: PushValue, produced =
   collectMediaValues(text, pushValue)
 
   for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
-    pushValue(match[2] || '')
+    pushValue(match[2] || match[3] || '')
   }
 
   collectMarkdownLinks(text, pushValue, produced)
@@ -448,7 +458,24 @@ function structuredToolPayload(message: SessionMessage): null | unknown {
   return content
 }
 
-function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushValue): void {
+/** What the turn itself wrote. A compaction summary quotes files of earlier turns, which were indexed
+ *  from those turns. The stored row says it is one (`_compressed_summary`), so text that merely quotes
+ *  a summary keeps its files; a reply the summary was merged into is read from `display_content`. */
+function ownMessage(message: SessionMessage): null | SessionMessage {
+  if (!message._compressed_summary) {
+    return message
+  }
+
+  return message.display_content === undefined ? null : { ...message, content: message.display_content }
+}
+
+function collectArtifactsFromMessage(stored: SessionMessage, pushValue: PushValue): void {
+  const message = ownMessage(stored)
+
+  if (!message) {
+    return
+  }
+
   const text = messageText(message)
 
   if (message.role === 'assistant' && text) {
@@ -467,9 +494,11 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const payloads = parseToolPayloads(text)
 
   // A terminal result that parses is read field by field below: its raw JSON would put key names
-  // (`"output": "/x/notes.md"`) in front of every path as if they were prose.
+  // (`"output": "/x/notes.md"`) in front of every path as if they were prose. A producer's report
+  // that parses is scanned as its decoded strings: raw JSON doubles every backslash, and that
+  // spelling of a Windows path would be the one the row keeps and copies (#175973).
   if (text && (producerTool || (terminalTool && payloads.length === 0))) {
-    collectArtifactsFromText(text, pushValue, producerTool)
+    collectArtifactsFromText(payloads.length ? decodedPayloadText(payloads) : text, pushValue, producerTool)
   }
 
   if (name === 'browser_vision' && text) {
@@ -571,9 +600,36 @@ export function artifactIdentity(value: string): string {
   return windows ? resolved.toLowerCase() : resolved
 }
 
+/** The tool calls in these rows, oldest first, with the arguments each result row answers. */
+function storedToolCalls(messages: SessionMessage[]): ToolCallLike[] {
+  const args = new Map<string, unknown>()
+  const calls: ToolCallLike[] = []
+
+  for (const message of messages) {
+    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+      const { function: fn, id } = (call ?? {}) as { function?: { arguments?: unknown }; id?: string }
+
+      if (id) {
+        args.set(id, typeof fn?.arguments === 'string' ? parseMaybeJson(fn.arguments) : fn?.arguments)
+      }
+    }
+
+    if (message.role === 'tool') {
+      calls.push({
+        args: message.args ?? args.get(message.tool_call_id ?? ''),
+        result: message.content ?? message.text,
+        toolName: message.tool_name || message.name
+      })
+    }
+  }
+
+  return calls
+}
+
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
+  const calls = storedToolCalls(messages)
 
   for (const message of messages) {
     if (message.role !== 'assistant' && message.role !== 'tool') {
@@ -597,12 +653,13 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         id: key,
         kind: artifactKind(value),
         value,
-        href: artifactHref(value),
+        href: artifactHref(value, session.profile, session.id),
         label: artifactLabel(value),
         sessionId: session.id,
         profile: session.profile,
         sessionTitle: title,
-        timestamp: artifactTimestamp(message, session)
+        timestamp: artifactTimestamp(message, session),
+        ...(isArtifactFilePath(value) && calledOnUserDevice(calls, value) ? { onUserDevice: true } : {})
       })
     })
   }
@@ -673,6 +730,43 @@ const UNSAFE_ARTIFACT_PAGE_MESSAGE =
 /** Walk one session's oldest-first pages from `anchor - 1` (or offset 0 without an anchor),
  *  collecting each page's unique items and the cursor a tail read resumes from. Returns null when
  *  an anchored scan cannot prove append-only continuity; throws on an unsafe page. */
+function resolveOversizedArtifactPage(hasAnchor: boolean, hasPagination: boolean, pageSize: number, messageCount: number): null | number {
+  if (hasAnchor) {return null}
+  if (hasPagination && pageSize > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE && messageCount > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE) {
+    return FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+  }
+  throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+}
+
+function isRetryableLargePageError(error: unknown): boolean {
+  const message = String(error)
+
+  return (
+    message.includes('Timed out connecting to Hermes backend after') ||
+    message.includes('Response body exceeded maximum JSON size')
+  )
+}
+
+export async function loadArtifactPageWithFallback(
+  session: SessionInfo,
+  loadPage: SessionMessagePageLoader,
+  offset: number,
+  pageSize: number
+): Promise<{ page: Awaited<ReturnType<SessionMessagePageLoader>>; pageSize: number }> {
+  try {
+    return { page: await loadPage(session, { limit: pageSize, offset }), pageSize }
+  } catch (error) {
+    if (pageSize <= FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE || !isRetryableLargePageError(error)) {
+      throw error
+    }
+
+    return {
+      page: await loadPage(session, { limit: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE, offset }),
+      pageSize: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+    }
+  }
+}
+
 async function scanSessionPages(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
@@ -680,23 +774,24 @@ async function scanSessionPages(
 ): Promise<null | SessionPageScan> {
   const { anchor, maxPageJsonChars } = options
   const found = new Map<string, ArtifactRecord>()
+  let pageSize = ARTIFACT_MESSAGE_PAGE_SIZE
   let offset = anchor ? anchor.indexedCount - 1 : 0
   let firstPage = true
   let lastRowId = anchor?.lastRowId
   let sawPagination = false
 
   while (true) {
-    const page = await loadPage(session, { limit: ARTIFACT_MESSAGE_PAGE_SIZE, offset })
+    const loaded = await loadArtifactPageWithFallback(session, loadPage, offset, pageSize)
+    const { page } = loaded
+    pageSize = loaded.pageSize
+
     const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
 
     if (pageJsonChars > maxPageJsonChars) {
-      if (anchor) {
-        // An unaligned offset-1 overlap window can straddle two large rows that would otherwise fit
-        // on aligned offset-0 pages: fall back to a clean full scan instead of failing.
-        return null
-      }
-
-      throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+      const next = resolveOversizedArtifactPage(Boolean(anchor), Boolean(page.pagination), pageSize, page.messages.length)
+      if (next === null) {return null}
+      pageSize = next
+      continue
     }
 
     if (anchor && firstPage) {

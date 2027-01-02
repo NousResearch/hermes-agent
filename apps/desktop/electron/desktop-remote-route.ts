@@ -6,9 +6,9 @@ import {
   profileRemoteOverride,
   profileSshOverride
 } from './connection-config'
-import { backendScopeKey, type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
+import { type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
-import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
+import { addedLocalAgent, assertLocalBackendAllowed, ignoresLocalChoice, isLightVariant } from './install-stamp'
 
 /** Light's primary for this run, when the shared list has none that Light can use. */
 let standIn = ''
@@ -25,15 +25,25 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
   const lastUsed = registry.lastUsed === LOCAL_CONNECTION_ID ? '' : registry.lastUsed
   const primary = registry.primary === LOCAL_CONNECTION_ID ? '' : registry.primary
 
-  const kept = connections.some(connection => connection.id === standIn) ? standIn : ''
-
+  const saved = (id: string) => (connections.some(connection => connection.id === id) ? id : '')
   // A saved last-used remote must not sit behind a first-run setup waiter.
-  return {
-    ...registry,
-    connections,
-    primary: primary || (registry.launchMode === 'last-used' ? lastUsed : '') || kept,
-    lastUsed
+  const remote = primary || (registry.launchMode === 'last-used' ? lastUsed : '') || saved(standIn)
+  const added = addedLocalAgent()
+
+  if (!added) {
+    return { ...registry, connections, primary: remote, lastUsed }
   }
+
+  // Adding an agent from Settings leaves the remote in front, also where the shared list says local.
+  const before = added.fallback ? remote || saved(added.fallback) || connections[0]?.id : ''
+
+  return before
+    ? {
+        ...registry,
+        primary: before,
+        lastUsed: ignoresLocalChoice('lastUsed') ? lastUsed || before : registry.lastUsed
+      }
+    : registry
 }
 
 /** A gateway was removed, or full Desktop made its own agent primary, while Light runs. That is no fresh
@@ -44,6 +54,11 @@ export function keepLightPrimary(before: ConnectionRegistry, after: ConnectionRe
 
   if (!isLightVariant() || !was) {
     return false
+  }
+
+  if (addedLocalAgent()) {
+    // The list always keeps This device, so the next launch has somewhere to go.
+    return !after.connections.some(connection => connection.id === was)
   }
 
   standIn = ''
@@ -72,15 +87,12 @@ export function requestedConnectionMode(mode: unknown): ConnectionKind {
 
   assertLocalBackendAllowed()
 
+  // Light switches to an added agent in the list of machines, never through this form.
+  if (isLightVariant()) {
+    throw new Error('Choose This device from the list of machines.')
+  }
+
   return 'local'
-}
-
-// A bare profile and This device share a legacy pool key. Reject the latter
-// BEFORE joining a pending dial: the former can resolve to a remote.
-export function backendDialKey(connectionId: null | string | undefined, profile: null | string | undefined): string {
-  assertConnectionAllowed(connectionId)
-
-  return backendScopeKey(connectionId, profile)
 }
 
 type RouteSource = 'env' | 'profile' | 'registry' | 'settings'
@@ -104,6 +116,7 @@ export type DesktopRemoteRoute =
       /** A desktop plugin's launcher on this computer serves this profile route. */
       launcher?: { plugin: string }
       org?: string
+      remoteProfile?: string
       source: RouteSource
       token?: unknown
       url: string
@@ -162,6 +175,7 @@ function profileOverrideRoute(
       kind,
       ...(override.launcher ? { launcher: override.launcher } : {}),
       org: kind === 'cloud' ? String(profileConfig?.org || '').trim() || undefined : undefined,
+      ...(override.remoteProfile ? { remoteProfile: override.remoteProfile } : {}),
       source: 'profile' as const,
       token: override.token,
       url: override.url
@@ -259,6 +273,7 @@ export function resolveDesktopRemoteRoute({
       headers: config.remote?.headers,
       kind,
       org: kind === 'cloud' ? String(config.remote?.org || '').trim() || undefined : undefined,
+      ...(String(config.remote?.remoteProfile || '').trim() ? { remoteProfile: String(config.remote?.remoteProfile || '').trim() } : {}),
       source: 'settings' as const,
       token: config.remote?.token,
       url: String(config.remote?.url || '')
@@ -272,7 +287,8 @@ export function resolveDesktopRemoteRoute({
  * null unless the primary names a remote/cloud/ssh entry — i.e. only when the
  * user explicitly made a non-local registered gateway their primary.
  */
-function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemoteRoute | null {
+function resolveRegistryPrimaryRoute(stored: ConnectionRegistry): DesktopRemoteRoute | null {
+  const registry = addedLocalAgent()?.fallback ? availableConnections(stored) : stored
   const primaryId = String(registry?.primary || '').trim()
 
   if (!primaryId) {
@@ -318,6 +334,7 @@ function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemot
     headers: entry.headers,
     kind: entry.kind,
     org: entry.kind === 'cloud' ? String(entry.org || '').trim() || undefined : undefined,
+    ...(entry.remoteProfile ? { remoteProfile: entry.remoteProfile } : {}),
     source: 'registry',
     token: entry.token,
     url

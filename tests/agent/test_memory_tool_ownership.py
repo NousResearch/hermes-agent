@@ -12,7 +12,8 @@ from agent.inline_tool_executors import (
     InlineToolContext,
     is_memory_provider_tool,
     pre_registry_route,
-    resolve_invoke_tool_executor,
+    ToolRoute,
+    resolve_tool_executor,
 )
 from agent.memory_manager_tools import inject_memory_provider_tools
 from agent.tool_snapshot import (
@@ -112,15 +113,15 @@ def test_colliding_non_core_tool_does_not_route_to_memory_provider():
     # Colliding names must NOT route to memory provider on any path (sequential, concurrent, fork).
     assert is_memory_provider_tool(agent, "mcp__docs__search") is False
     assert is_memory_provider_tool(agent, "docs_search") is False
-    assert resolve_invoke_tool_executor(agent, "mcp__docs__search") is None
-    assert resolve_invoke_tool_executor(agent, "docs_search") is None
+    assert resolve_tool_executor(agent, "mcp__docs__search") == (ToolRoute.REGISTRY, None)
+    assert resolve_tool_executor(agent, "docs_search") == (ToolRoute.REGISTRY, None)
     assert pre_registry_route("docs_search", agent) is None
 
     # Negative control: non-colliding memory tool STILL routes to memory provider.
     assert is_memory_provider_tool(agent, "stubmem_recall") is True
     assert pre_registry_route("stubmem_recall", agent) == "memory_provider"
-    executor = resolve_invoke_tool_executor(agent, "stubmem_recall")
-    assert executor is not None
+    route, executor = resolve_tool_executor(agent, "stubmem_recall")
+    assert route is ToolRoute.MEMORY_PROVIDER and executor is not None
     assert executor(agent, {"q": "hello"}, InlineToolContext(effective_task_id="test")) == "memory:stubmem_recall"
     assert mgr.calls == [("stubmem_recall", {"q": "hello"})]
 

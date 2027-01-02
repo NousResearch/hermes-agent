@@ -44,6 +44,7 @@ running.
 A blueprint is just a skill with a `metadata.hermes.blueprint` block in its
 `SKILL.md` frontmatter. See
 [Creating Skills → Automation Blueprints](../developer-guide/creating-skills.md) for the
-slot schema and how to publish one. Plugin authors can register one directly
-with `ctx.register_automation_blueprint()`; see
-[Build a Plugin → Add Automation Blueprints](../developer-guide/plugins/index.md#add-automation-blueprints).
+slot schema and how to publish one. Plugin authors can declare one directly
+with [`plugin.blueprint()`](../developer-guide/plugins/sdk/plugin.md#plugin-blueprint); start with the
+[Python SDK guide](../developer-guide/plugins/sdk-guide.md). Existing `register(ctx)` plugins:
+[Add Automation Blueprints (legacy)](../developer-guide/plugins/index.md#add-automation-blueprints).

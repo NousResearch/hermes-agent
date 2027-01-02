@@ -15,6 +15,7 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Optional
 
@@ -44,6 +45,8 @@ _REASON_TO_LAYER = {
     "gateway_connection": LAYER_GATEWAY, "host_error": LAYER_GATEWAY, "workspace_unavailable": LAYER_GATEWAY,
     "launch_credentials_unavailable": LAYER_GATEWAY,
     "local_runtime_unavailable": LAYER_ENDPOINT,  # the managed local model server is down
+    "local_model_not_found": LAYER_ENDPOINT,  # the local server runs without the picked model
+    "local_pick_pending": LAYER_ENDPOINT,  # a switch to the local model that has not taken effect
     "truncated": LAYER_PROVIDER, "empty_response": LAYER_PROVIDER, "invalid_response": LAYER_PROVIDER,
     "context_overflow": LAYER_PROVIDER,  # a bigger-window model IS the fix, so Switch provider applies
     "malformed_tool_call": LAYER_PROVIDER,  # the model cannot emit valid arguments; another model can
@@ -70,10 +73,13 @@ _NON_RETRYABLE_REASONS = {
 _CUSTOM_ENDPOINT_PROVIDERS = {"custom", "local", "llama.cpp", "llamacpp", "ollama", "lmstudio", "vllm"}
 
 # Mid-stream drop markers. Deliberately narrow: our own retry-exhaustion
-# summaries plus the OpenAI SDK's stream-abort errors.
-_STREAM_DROP_FRAGMENTS = (
-    "stream connection", "peer closed connection", "incomplete chunked read",
-    "connection broken", "stream ended prematurely", "sse", "mid-stream",
+# summaries plus the OpenAI SDK's stream-abort errors. ``sse`` counts only as its
+# own token (``SSE``, ``sse:``, ``SSEError``): as a bare substring it matched
+# "processed", "assessed", "passes".
+_STREAM_DROP_RE = re.compile(
+    r"stream connection|peer closed connection|incomplete chunked read|connection broken"
+    r"|stream ended prematurely|(?-i:(?<![A-Za-z])(?:sse|SSE)(?![a-z]))|mid-stream",
+    re.IGNORECASE,
 )
 
 # Exception top-level modules that mean "API/transport call failed" (vs. a bug
@@ -91,7 +97,17 @@ def _is_custom_endpoint(provider: Optional[str]) -> bool:
 
 
 def _looks_like_stream_drop(message: str) -> bool:
-    return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
+    return _STREAM_DROP_RE.search(message) is not None
+
+
+def _unclassified_result_surface(result: dict, error_text: str, provider: str, model: str) -> dict:
+    if result.get("compression_deferred"):
+        surface = _surface(LAYER_GATEWAY, "compression_deferred", True, provider, model)
+        if error_text:
+            surface["message"] = error_text
+        return surface
+    drop = _looks_like_stream_drop(error_text)
+    return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
 
 
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
@@ -237,8 +253,7 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             and primary.get("provider")):
         return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
     if not reason:  # failed result without a classified reason (legacy paths)
-        drop = _looks_like_stream_drop(error_text)
-        return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
+        return _unclassified_result_surface(result, error_text, provider, model)
     # Prefer the classifier's own verdict (``failure_retryable``); the
     # reason-set fallback covers older results.
     retryable = result.get("failure_retryable")
@@ -250,9 +265,12 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
 
         if is_free_model(model):
             surface["free_model"] = True
-    if reason == "invalid_provider" and error_text:
+    if reason in ("invalid_provider", "persistent_rejected") and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
         surface["message"] = error_text
+    if result.get("provider_missing") is True:
+        # No provider was ever set up: a client offers setup, not a fix for a key nobody entered.
+        surface["provider_missing"] = True
     if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
         # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
         surface["auth_kind"] = "oauth"
@@ -303,11 +321,11 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
         surface["message"] = message
         return surface
+    if auth_code == "no_provider_configured":
+        return {**_surface(LAYER_AUTH, "auth_permanent", False, "", model), "provider_missing": True}
     err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
     fallback_provider = (provider or "").strip().lower()
-    resolved = "" if auth_code == "no_provider_configured" else (
-        err_provider if err_provider not in ("", "auto") else fallback_provider
-    )
+    resolved = err_provider if err_provider not in ("", "auto") else fallback_provider
     if resolved == "auto":
         resolved = ""
     if is_rate_limited_auth_error(auth_err):
@@ -340,6 +358,9 @@ def build_error_surface_from_exception(
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
         if (auth_err := _auth_error_in_chain(exc)) is not None:
             return _auth_error_surface(auth_err, message, provider, model)
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+        if isinstance(exc, LocalRuntimeUnavailableError):  # the local server, whatever route the chat had before
+            return _surface(LAYER_ENDPOINT, exc.error_code, exc.retryable, "llamacpp", exc.waiting_model or "")
         api_like = (type(exc).__module__ or "").split(".")[0] in _API_EXC_MODULE_PREFIXES or hasattr(exc, "status_code")
         if not api_like or not isinstance(exc, Exception):
             return _surface(LAYER_GATEWAY, type(exc).__name__, True, provider, model)

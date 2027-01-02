@@ -15,7 +15,7 @@ import {
 } from '@/lib/icons'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { type CatalogKind, catalogLabel } from './catalog-data'
+import { type CatalogKind, catalogLabel, type CatalogViewKind } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 import type { CatalogFacets } from './catalog-query'
 import {
@@ -66,7 +66,7 @@ interface CatalogFacetFieldsProps {
   categories: CatalogFilterBarProps['categories']
   facets: CatalogFacets
   grouping: SkillCategoryGrouping | null
-  kind: CatalogKind
+  kind: CatalogViewKind
   onCategory: CatalogFilterBarProps['onCategory']
   onInstalled: () => void
   onSource: CatalogFilterBarProps['onSource']
@@ -446,7 +446,7 @@ interface CatalogToolbarProps {
   /** The tab's management actions while a category drill-down owns the header (HADESK-624). */
   headerActions?: ReactNode
   installedCount: number
-  kind: CatalogKind
+  kind: CatalogViewKind
   onCategory: CatalogFilterBarProps['onCategory']
   onClear: () => void
   /** Drops an explicit sort back to the kind's browse default (the sort chip's `×`). */
@@ -470,6 +470,14 @@ interface CatalogToolbarProps {
   tags: FacetRow[]
   updateAllRunning?: boolean
   updateCount: number
+}
+
+function quickFilterState(kind: CatalogViewKind, facets: CatalogFacets, chipCount: number, updateCount: number) {
+  const hasQuickFilter = facets.installedOnly || facets.updatesOnly
+  const addedOnly = kind === 'agents' && facets.installedOnly && chipCount === 0
+  const showUpdates = updateCount > 0 || facets.updatesOnly
+  const quick: QuickFilter = facets.updatesOnly ? 'updates' : facets.installedOnly ? 'installed' : 'all'
+  return { hasQuickFilter, addedOnly, showUpdates, quick }
 }
 
 /** The redesigned catalog's toolbar (HADESK-624): search and the quick filters on the left, the
@@ -507,6 +515,7 @@ export function CatalogToolbar({
   const { t } = useI18n()
   const c = t.catalog
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const searchLabel = kind === 'agents' ? t.simplifiedAgents.searchAgents : kind === 'plugins' ? c.searchPlugins : c.searchSkills
   const tiers = kind === 'plugins'
   const facetLabel = (value: string) =>
     sourceFacetLabel(value, tiers ? c.tierLabels[value as keyof typeof c.tierLabels] : undefined, sourceLabels)
@@ -532,9 +541,7 @@ export function CatalogToolbar({
     sortChip: c.sortedBy(sortLabel)
   })
 
-  const hasQuickFilter = facets.installedOnly || facets.updatesOnly
-  const showUpdates = updateCount > 0 || facets.updatesOnly
-  const quick: QuickFilter = facets.updatesOnly ? 'updates' : facets.installedOnly ? 'installed' : 'all'
+  const { hasQuickFilter, addedOnly, showUpdates, quick } = quickFilterState(kind, facets, chips.length, updateCount)
   const setQuick = (next: QuickFilter) => {
     if (facets.installedOnly !== (next === 'installed')) {
       onInstalled()
@@ -549,12 +556,12 @@ export function CatalogToolbar({
     <div className="catalog-toolbar" data-catalog-toolbar>
       <div className="catalog-toolbar-main">
         <SearchField
-          aria-label={kind === 'plugins' ? c.searchPlugins : c.searchSkills}
+          aria-label={searchLabel}
           containerClassName="catalog-toolbar-search"
           escapeClears
           hints={searchHints}
           onChange={value => onQueryChange?.(value)}
-          placeholder={kind === 'plugins' ? c.searchPlugins : c.searchSkills}
+          placeholder={searchLabel}
           value={query ?? ''}
           variant="box"
         />
@@ -567,7 +574,7 @@ export function CatalogToolbar({
                 id: 'installed',
                 label: (
                   <>
-                    {c.installed}{' '}
+                    {kind === 'agents' ? c.added : c.installed}{' '}
                     <span className="catalog-count">{installedCount}</span>
                   </>
                 )
@@ -622,9 +629,11 @@ export function CatalogToolbar({
               <div className="flex max-h-[min(60vh,28rem)] flex-col gap-4 overflow-y-auto" data-catalog-expanded-filters>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-medium">{c.filters}</span>
-                  <Button onClick={onClear} size="inline" variant="text">
-                    {c.clearFilters}
-                  </Button>
+                  {!addedOnly && (
+                    <Button onClick={onClear} size="inline" variant="text">
+                      {c.clearFilters}
+                    </Button>
+                  )}
                 </div>
                 <CatalogFacetFields
                   categories={categories}
@@ -649,7 +658,7 @@ export function CatalogToolbar({
         {headerActions ? <div className="catalog-row-actions">{headerActions}</div> : null}
         {actions ? <div className="catalog-row-actions">{actions}</div> : null}
       </div>
-      {(chips.length > 0 || hasQuickFilter) && (
+      {!addedOnly && (chips.length > 0 || hasQuickFilter) && (
         <div className="catalog-constraints" data-catalog-constraints>
           {chips.map(chip => (
             <span className="catalog-chip" key={chip.key}>

@@ -61,6 +61,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   description?: string
   /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
   jobs?: ApprovalJob[]
+  /** A job Hermes suggested: a message typed over the card is sent instead of answering it; absent = required. */
+  optional?: boolean
   smart_denied?: boolean
   /** Which policy asked and what the chat's and profile's saved choices already cover. */
   why?: string
@@ -78,7 +80,8 @@ export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
  *  declare (it has no server→client prompt frames; controls ride the event stream). */
 export interface CanonicalGatewayEventMap {
   'approval.request': CanonicalApprovalPrompt
-  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
+  /** `reason` names how the wait ended (`timeout`, `resolved`, ...); older gateways send none. */
+  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & { reason?: string }
   'clarify.request': CanonicalClarifyPrompt
   'clarify.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
 }
@@ -123,6 +126,7 @@ export interface CompletionResponse {
 }
 
 export interface SlashExecResponse {
+  attachments_used?: boolean | null
   output?: string
   warning?: string
 }
@@ -169,7 +173,6 @@ export interface ConfigDisplayConfig {
   language?: string
   mouse_tracking?: boolean | null | number | string
   sections?: Record<string, string>
-  show_cost?: boolean
   show_reasoning?: boolean
   /** CLI/TUI status-bar field visibility filter (shared with the classic
    *  CLI bar — see display.status_bar.fields in configuration docs).

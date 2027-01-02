@@ -33,6 +33,28 @@ def _recover_tasks_from_json_string(tasks: Any) -> tuple[Optional[list[dict[str,
         return None, f"tasks must be a JSON array of task objects; parsed {type(parsed).__name__} instead."
     return parsed, None
 
+def names_route(value: Any) -> bool:
+    """Whether a sent ``model``/``provider`` names anything: None and blank text do not, a malformed value does."""
+    return value is not None and not (isinstance(value, str) and not value.strip())
+
+def named_route_fields(*sources: Any) -> list[str]:
+    """Which of ``model``/``provider`` any of *sources* (a call's own values, its tasks) names."""
+    return [name for name in ("model", "provider")
+            if any(names_route(source.get(name)) for source in sources if isinstance(source, dict))]
+
+def continue_route_refusal(requested: dict[str, Any], tasks: Any) -> Optional[str]:
+    """Why ``action='continue'`` is refused when the call, or a task it carries, names a ``model``/``provider``. The
+    child keeps the route it ran on, which is only known for certain once it is claimed, so any named value is
+    refused before that: the child stays finished and the corrected resend can continue it."""
+    recovered, _ = _recover_tasks_from_json_string(tasks)
+    entries = tasks if recovered is None else recovered
+    named = named_route_fields(requested, *(entries if isinstance(entries, list) else ()))
+    if not named:
+        return None
+    listed = " and ".join(f"'{name}'" for name in named)
+    return (f"Not continued: a continued subagent keeps the route it ran on, and delegate_task does not take {listed}. "
+            f"No subagent was started. To continue it on that route, resend without {listed}.")
+
 def _validate_batch_tasks(task_list: list[dict[str, Any]]) -> Optional[str]:
     """Batch-only quality gate beyond per-task goal presence; actionable error or None. No minimum count: a one-entry
     array is the canonical single-task shape (legacy top-level `goal` is wrapped into one). Duplicate goals are
@@ -64,26 +86,10 @@ def _validate_batch_tasks(task_list: list[dict[str, Any]]) -> Optional[str]:
             )
     return None
 
-def _duplicate_key_error(task_list: list[dict[str, Any]]) -> Optional[str]:
-    """Optional per-task ``key``s name manifest items in the results, so each must be a unique non-empty string."""
-    seen: dict[str, int] = {}
-    for i, task in enumerate(task_list):
-        key = task.get("key")
-        if key is None:
-            continue
-        if not isinstance(key, str) or not key.strip():
-            return f"Task {i} 'key' must be a non-empty string."
-        if key in seen:
-            return f"Duplicate task key {key!r} (tasks {seen[key]} and {i}): give each task its own key."
-        seen[key] = i
-    return None
-
 def _normalize_task_list(
-    goal, context, tasks, output_schema, top_role: str, max_children: int, max_tasks: int = 0,
+    goal, context, tasks, output_schema, top_role: str, max_children: int
 ) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
-    """``(task_list, None)`` from ``tasks=[...]`` or the legacy single ``goal``, else ``(None, error)``.
-    ``max_tasks`` (delegation.max_tasks_per_call) is the longest list accepted; at or below ``max_children`` it is
-    ``max_children``."""
+    """``(task_list, None)`` from ``tasks=[...]`` or the legacy single ``goal``, else ``(None, error)``."""
     recovered_tasks, tasks_error = _recover_tasks_from_json_string(tasks)
     if tasks_error:
         return None, tasks_error
@@ -94,13 +100,7 @@ def _normalize_task_list(
         tasks = None
 
     if tasks and isinstance(tasks, list):
-        queues = max_tasks > max_children
-        if queues and len(tasks) > max_tasks:
-            return None, (
-                f"Too many tasks: {len(tasks)} provided, but delegation.max_tasks_per_call is {max_tasks}. "
-                f"Split the list across several delegate_task calls."
-            )
-        if not queues and len(tasks) > max_children:
+        if len(tasks) > max_children:
             return None, (
                 f"Too many tasks: {len(tasks)} provided, but max_concurrent_children is {max_children}. "
                 f"Either reduce the task count, split into multiple delegate_task calls, or increase "
@@ -122,8 +122,6 @@ def _normalize_task_list(
             return None, f"Task {i} must be an object, got {type(task).__name__}."
         if not task.get("goal", "").strip():
             return None, f"Task {i} is missing a 'goal'."
-    if key_error := _duplicate_key_error(task_list):
-        return None, key_error
     # The single-goal form is exempt from the batch gate (short goals are valid there).
     batch_error = _validate_batch_tasks(task_list) if isinstance(tasks, list) else None
     return (None, batch_error) if batch_error else (task_list, None)

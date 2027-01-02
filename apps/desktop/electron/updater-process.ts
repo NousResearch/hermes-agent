@@ -179,14 +179,15 @@ export interface UserLauncherDiscovery {
 /** userLauncherInstallRoot, keeping "a launcher exists but did not answer in time" visible. */
 export function discoverUserLauncherInstall(
   isWindows: boolean = process.platform === 'win32',
-  hermesHome: string = process.env.HERMES_HOME ?? ''
+  hermesHome: string = process.env.HERMES_HOME ?? '',
+  skip: (root: string) => boolean = () => false
 ): UserLauncherDiscovery {
   let timedOut: string | null = null
 
   for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
     const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(launcher)
 
-    if (probe.root && existsSync(path.join(probe.root, 'hermes_cli', 'main.py'))) {
+    if (probe.root && existsSync(path.join(probe.root, 'hermes_cli', 'main.py')) && !skip(probe.root)) {
       return { found: { launcher, root: probe.root }, timedOut: null }
     }
 

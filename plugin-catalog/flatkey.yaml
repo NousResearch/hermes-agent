@@ -1,14 +1,14 @@
 name: flatkey
 title: Flatkey
 repo: https://github.com/flatkey-ai/hermes-flatkey
-sha: "7e79f5dcf0f158e3f0b16efa589a36e328322c28"
-version: "1.0.1"
-description: "Flatkey as a Hermes model provider (`--provider flatkey`, or Flatkey in `hermes model`): one API key for DeepSeek V4.1 Flash, GLM 5.4, Kimi K3.1 Pro, Qwen4 Max, MiniMax M4 and the other chat models of the account, over the OpenAI-compatible Chat Completions API at https://router.flatkey.ai/v1. The picker reads the live GET /v1/models list without its image and video models, and 18 models have declared context windows, picture input and reasoning levels. Submitted by Flatkey, the operator of the service. Disclosure — registers one model provider at import and nothing else (no tools, hooks, middleware, commands, background work or file access). Conversations, tool definitions, tool results and attached images go to https://router.flatkey.ai/v1 (or FLATKEY_BASE_URL when you set it) with FLATKEY_API_KEY through Hermes's own client and use up the account's prepaid balance; auxiliary tasks default to deepseek-v4-1-flash-1214. The plugin's only request of its own is GET /v1/models, made by Hermes's catalog function. What Flatkey stores is written in https://flatkey.ai/privacy. No telemetry, no self-updates, Python standard library only."
+sha: "62af3d7d0a5267ae90454e32268e4f322dacaaa5"
+version: "1.2.0"
+description: "Flatkey as a Hermes model provider (`--provider flatkey`, or Flatkey in `hermes model`). Flatkey is an AI infrastructure platform with one API key for image (Nano Banana 3, GPT Image), video (Seedance, Kling, Wan) and text models. This plugin runs Hermes on the account's chat models, such as DeepSeek V4.1 Flash, Claude, GPT, Gemini, Qwen4 Max, Kimi K3.1 Pro, GLM 5.4 and MiniMax M4, over the OpenAI-compatible Chat Completions API at https://router.flatkey.ai/v1. The picker reads the live GET /v1/models list without its image and video models, and 18 models have declared context windows, picture input and reasoning levels. Sign in from Hermes Desktop or with `hermes auth add flatkey`, or set a key. Submitted by Flatkey, the operator of the service. Disclosure — registers one model provider at import and nothing else (no tools, hooks, middleware, commands, background work or file access). Conversations, tool definitions, tool results and attached images go to https://router.flatkey.ai/v1 (or FLATKEY_BASE_URL when you set it) with your key through Hermes's own client and use up the account's prepaid balance; auxiliary tasks default to deepseek-v4-1-flash-1214. GET /v1/models is read through Hermes's catalog function. Only when you start the sign-in, the plugin asks https://console.flatkey.ai/api/cli/device_authorizations for a code and polls for your approval, sending a client name, the plugin version and a random id; the API key made for you goes into Hermes's credential pool. What Flatkey stores is written in https://flatkey.ai/privacy. No telemetry, no self-updates, Python standard library only."
 maintainer: Flatkey (flatkey-ai)
 tier: community
 category: models
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/flatkey-ai/hermes-flatkey#readme
+docs_url: https://docs.flatkey.ai/guides/hermes-agent
 platforms: []
 capabilities:
   provides_tools: []

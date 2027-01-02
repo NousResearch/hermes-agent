@@ -43,11 +43,9 @@ def _matches(record: dict[str, Any], target: str) -> bool:
 
 def _members(target: str, parent_agent: Any, owed: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
     """This conversation's children of *target* in task order: the live ones, the ones in *owed* (waiting to resume:
-    only their stored rows know them after a restart), and the finished ones of the same calls. Empty when *target*
-    names a single child or nothing is known under it."""
+    only their stored rows know them after a restart), and the finished ones of the same calls. Empty when
+    nothing is known under *target*."""
     with _active_subagents_lock:
-        if target in _active_subagents or target in _recent_subagents:
-            return []
         live = {sid: r for sid, r in _active_subagents.items() if _matches(r, target)}
         finished = {sid: r for sid, r in _recent_subagents.items() if sid not in live and _matches(r, target)}
     live = {sid: r for sid, r in live.items() if _owns_subagent_record(r, parent_agent)}
@@ -62,6 +60,9 @@ def _members(target: str, parent_agent: Any, owed: dict[str, dict[str, Any]]) ->
 
 def control_group(action: str, target: str, message: Optional[str], parent_agent: Any, *, by: str) -> Optional[str]:
     """Tool result for steering or stopping every child of *target*; None when *target* is not a group."""
+    with _active_subagents_lock:  # one child's own id: its stop must not wait for the store read below
+        if target in _active_subagents or target in _recent_subagents:
+            return None
     # Read before the live map: a child the scheduler starts in between is then in one of the two.
     owed = owed_records(parent_agent, claimed=True)
     members = _members(target, parent_agent, owed or {})

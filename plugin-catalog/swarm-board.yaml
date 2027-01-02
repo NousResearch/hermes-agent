@@ -1,28 +1,60 @@
 name: swarm-board
-title: Swarm
+title: "Swarm"
 repo: https://github.com/bwotec/hermes-swarm
-sha: fb8536e608e9179c2aa650839f038dad1bd709bf
-description: "Follow a team of Hermes subagents on a shared board. Workers post results, verifiers reply by post number, and the Lead can resume a Member for a revision. See stalled tasks in the CLI or replay handoffs in a read-only Desktop pane. Disclosure — Swarm adds a short instruction to the system prompt of every main chat, adds board instructions and board content to the context of chats and subagents that use a Swarm, and adds a link to the board to the assistant's reply when a Swarm starts. On delegate_task requests for Swarm members it can set, replace or remove the model route, following your member_models setting. Delegated work uses your Hermes configuration and may incur charges. Plans and posts are stored in clear text in the active profile's plugin-data/swarm-board/swarm.db. Swarm reads configuration, skill availability and whether the lead session has ended. The Desktop pane polls the active gateway, reads subagent transcripts when you open them, and keeps read marks and stall acknowledgements locally. No external network requests, credentials, telemetry or background jobs. Closing the board does not stop running subagents."
+sha: "7e8d8de42780740cd327b05069d2ca2a3bf1bd4c"
+description: >-
+  Coordinate subagents on a shared Board and answer Decisions in Desktop.
+  Disclosure — Swarm adds chat context, can reroute or block dispatches and stores
+  posts, Plans, Decisions and attachments unencrypted in the profile; by default the
+  visible Members list or an authenticated dashboard client can request GitHub details
+  through the service’s gh login, including private titles (show_work_links: false
+  disables this); delegation, Decision messages and permitted wakes can cost paid
+  turns; Lanes add sessions and runtime llm_request reminders use tokens; on Hermes
+  1.1.0 or later, workers can send recent history to a paid advisor route at their
+  provider and address (temporary pre_auxiliary_call hook).
 maintainer: bwoliveira
 tier: community
 category: automation
+docs_url: https://github.com/bwotec/hermes-swarm/blob/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/README.md
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/bwotec/hermes-swarm/blob/fb8536e608e9179c2aa650839f038dad1bd709bf/README.md
-version: "1.0.0-beta.1"
-image: https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/card.jpg
-screenshots:
-  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-overview.png
-  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-board.png
-  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-graph-replay.png
-  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-raw.png
-  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/swarms-list-status-chip.png
+version: "1.0.0-beta.3"
 readme: true
-platforms: [linux, macos]
+platforms:
+  - linux
+  - macos
+image: "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/card.jpg"
+screenshots:
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-overview.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-board.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-decisions.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-members.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-graph-replay.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/swarms-list-status-chip.png"
 known_issues:
-  - "Beta: one active Swarm per Lead session. With compression.in_place disabled, compression changes the session ID and the Lead loses its board."
-  - "Back up existing data first. Opening an older database can migrate it to schema 3, even on a read. The migration is one-way."
+  - 'Swarm reads attachments only from the chat’s project folder, the Hermes process’s temporary folder or folders you list in attachment_folders. Protected files, links outside these folders and files with multiple hard links are refused. Without the Hermes file guard no attachment is read. Updating does not remove earlier copies.'
+  - 'New Swarms default to lanes. Hermes depth 1 leaves all starts to the Lead. Depth 2 allows producer-led checks; depth 3 also allows Lanes from 8 subagents by default. Check hermes swarm-board doctor. Set division to off to opt out.'
+  - 'Before updating, back up each profile. Even a read can migrate schema 3 to 10. Restart Hermes and the dashboard. Downgrading requires the old backup and loses later work.'
+  - 'One active Swarm per Lead session. With compression.in_place disabled, compression changes the session ID and the Lead loses its Board. Closing does not stop subagents.'
+  - 'GitHub receives repository names, issue and pull request numbers, and commit IDs. Advice needs Hermes 1.1.0 or later and can include file contents and command output; remove or rename the advisor route to disable it.'
 capabilities:
-  provides_tools: [swarm_admin, swarm_post, swarm_read]
-  provides_hooks: [subagent_start, subagent_stop, post_tool_call, pre_llm_call, pre_api_request, transform_llm_output]
-  provides_middleware: [tool_request]
+  provides_tools:
+    - swarm_admin
+    - swarm_post
+    - swarm_read
+  provides_hooks:
+    - pre_tool_call
+    - subagent_start
+    - subagent_stop
+    - on_tool_start
+    - post_tool_call
+    - pre_llm_call
+    - pre_api_request
+    - post_api_request
+    - api_request_error
+    - on_session_end
+    - on_human_input_request
+    - on_human_input_resolved
+    - transform_llm_output
+  provides_middleware:
+    - tool_request
   requires_env: []

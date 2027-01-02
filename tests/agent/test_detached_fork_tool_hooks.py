@@ -113,16 +113,16 @@ def agents(probe):
         parent.close()
 
 
-def _calls(*arg_sets):
+def _calls(*arg_sets, name="fork_probe"):
     return [SimpleNamespace(id=f"call-{i}", type="function",
-                            function=SimpleNamespace(name="fork_probe", arguments=json.dumps(args)))
+                            function=SimpleNamespace(name=name, arguments=json.dumps(args)))
             for i, args in enumerate(arg_sets)]
 
 
-def _run(agent, path, *arg_sets):
+def _run(agent, path, *arg_sets, name="fork_probe"):
     messages = []
     getattr(agent, f"_execute_tool_calls_{path}")(
-        SimpleNamespace(content="", tool_calls=_calls(*arg_sets)), messages, "task")
+        SimpleNamespace(content="", tool_calls=_calls(*arg_sets, name=name)), messages, "task")
     return [m for m in messages if m.get("role") == "tool"]
 
 
@@ -208,3 +208,18 @@ def test_on_tool_start_carries_detached_only_for_a_fork(path, agents, probe):
     _run(fork, path, {})
     starts = [(e["session_id"], e["detached"]) for e in probe.events if e["kind"] == "on_tool_start"]
     assert starts == [("parent-session", "absent"), ("parent-session", True)]
+
+
+@pytest.mark.parametrize("path", ["sequential", "concurrent"])
+@pytest.mark.parametrize("caller,detached", [("live", "absent"), ("fork", True)])
+def test_inline_memory_tool_hooks_carry_detached_only_for_a_fork(path, caller, detached, agents, probe):
+    """``memory`` runs inline in the agent loop, never through ``handle_function_call``, so its hooks take the
+    flag from the agent's own ids."""
+    from tools.memory_tool_store import MemoryStore
+
+    agent = dict(zip(("live", "fork"), agents, strict=True))[caller]
+    agent._memory_store = MemoryStore()
+    results = _run(agent, path, {"action": "add", "target": "memory", "content": "the probe ran"}, name="memory")
+    assert json.loads(results[0]["content"])["success"] is True
+    assert sorted((e["kind"], e["detached"]) for e in probe.events) == sorted(
+        (kind, detached) for kind in (*_TOOL_HOOKS, "on_tool_start"))

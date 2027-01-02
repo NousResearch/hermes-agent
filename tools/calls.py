@@ -447,6 +447,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
     if function_name == "execute_code":
         dispatch_kwargs["turn_id"] = ids.turn_id
+        if ids.detached:  # the script's own calls carry the flag too; a live turn's handler sees no new kwarg
+            dispatch_kwargs["detached"] = True
         # Prefer the caller's list so subagents can't overwrite the parent's
         # tool set via the process-global.
         dispatch_kwargs["enabled_tools"] = enabled_tools if enabled_tools is not None else schemas._last_resolved_tool_names

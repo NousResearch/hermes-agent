@@ -65,3 +65,21 @@ def test_at_file_bare_without_colon_lists_files(tmp_path, monkeypatch):
 
     assert any(t == "@file:readme.md" for t in texts), texts
     assert not any(t == "@file:src/" for t in texts)
+
+
+def test_bare_at_fuzzy_offers_matching_folder_containing_a_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "page.txt").write_text("x")
+    (tmp_path / "draft.txt").write_text("x")
+    completer = SlashCommandCompleter()
+    monkeypatch.setattr(completer, "_get_project_files", lambda: ["data/page.txt", "draft.txt"])
+
+    texts = [c.text for c in completer._context_completions("@d")]
+
+    assert "@folder:data/" in texts, texts
+    assert "@file:draft.txt" in texts, texts
+    assert texts.count("@folder:data/") == 1, texts
+
+    empty_query = [c.text for c in completer._context_completions("@")]
+    assert "@folder:data/" not in empty_query, empty_query

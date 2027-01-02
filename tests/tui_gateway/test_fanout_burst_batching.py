@@ -62,10 +62,16 @@ def test_the_drain_sends_a_queued_backlog_as_one_batch():
         for index in range(1, backlog + 1):
             fanout.write(_delta(index), overflow=lambda transport: gaps.append(transport) or None)
         loop.call_soon_threadsafe(socket.release.set)
-        wait_until(lambda: len(socket.frames) == backlog + 1, timeout=30, what='the backlog delivered')
+        expected_text = ''.join(str(i) for i in range(backlog + 1))
+        wait_until(
+            lambda: ''.join(f['params']['payload']['text'] for f in socket.frames) == expected_text,
+            timeout=30,
+            what='the backlog delivered',
+        )
         assert not gaps and not socket.closed
-        assert [f['params']['payload']['text'] for f in socket.frames] == [str(i) for i in range(backlog + 1)]
-        # One send in flight when the backlog formed, then the whole backlog in one batch (a
+        assert socket.frames[0]['params']['payload']['text'] == '0'
+        assert len(socket.frames) <= 2
+        # One send in flight when the backlog formed, then the whole backlog coalesced in one batch (a
         # per-frame drain makes ``backlog + 1`` sends, one loop round trip each).
         assert socket.sends <= 2, f'{socket.sends} socket round trips for {backlog + 1} frames'
     finally:
@@ -93,9 +99,13 @@ def test_a_viewer_a_turn_of_streamed_text_behind_keeps_its_subscription():
             fanout.write(_delta('x' * 300 + str(index)), overflow=lambda transport: gaps.append(transport) or None)
         assert not gaps and fanout.contains(socket), 'a viewer one reply behind lost its subscription'
         loop.call_soon_threadsafe(socket.release.set)
-        wait_until(lambda: len(socket.frames) == behind + 1, timeout=30, what='the backlog delivered')
-        assert [f['params']['payload']['text'] for f in socket.frames[1:]] == [
-            'x' * 300 + str(i) for i in range(1, behind + 1)]
+        expected_tail = ''.join('x' * 300 + str(i) for i in range(1, behind + 1))
+        wait_until(
+            lambda: ''.join(f['params']['payload']['text'] for f in socket.frames[1:]) == expected_tail,
+            timeout=30,
+            what='the backlog delivered',
+        )
+        assert len(socket.frames) <= 2
     finally:
         loop.call_soon_threadsafe(loop.stop)
         runner.join(5)

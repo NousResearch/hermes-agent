@@ -163,10 +163,167 @@ class StdioTransport:
         return None
 
 
+_COALESCEABLE_DELTA_TYPES = frozenset({"reasoning.delta", "message.delta"})
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def _extract_optional_int(mapping: dict[str, Any], key: str) -> tuple[bool, int | None]:
+    if key not in mapping:
+        return True, None
+    raw = mapping[key]
+    return (_is_strict_int(raw), raw if _is_strict_int(raw) else None)
+
+
+def _extract_optional_str(mapping: dict[str, Any], key: str) -> tuple[bool, str | None]:
+    if key not in mapping:
+        return True, None
+    raw = mapping[key]
+    return (isinstance(raw, str), raw if isinstance(raw, str) else None)
+
+
+@dataclass
+class _ParsedDelta:
+    frame: dict[str, Any]
+    key: str
+    text: str
+    rendered: str | None
+    offset: int | None
+    seq: int | None
+
+
+@dataclass
+class _DeltaRun:
+    first_line: str
+    frame: dict[str, Any]
+    key: str
+    texts: list[str]
+    rendered: list[str] | None
+    next_offset: int | None
+    last_seq: int | None
+    count: int = 1
+
+
+def _decode_delta_envelope(line: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str] | None:
+    if not isinstance(line, str) or ('"reasoning.delta"' not in line and '"message.delta"' not in line):
+        return None
+    try:
+        frame = json.loads(line)
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(frame, dict) or len(frame) != 3
+            or frame.get("jsonrpc") != "2.0" or frame.get("method") != "event"):
+        return None
+    params = frame.get("params")
+    payload = params.get("payload") if isinstance(params, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    etype = params.get("type")
+    sid = params.get("session_id")
+    text = payload.get("text")
+    if (not isinstance(etype, str) or etype not in _COALESCEABLE_DELTA_TYPES
+            or not isinstance(sid, str) or not sid or not isinstance(text, str)):
+        return None
+    return frame, params, payload, text
+
+
+def _parse_coalesceable_delta(line: str) -> _ParsedDelta | None:
+    decoded = _decode_delta_envelope(line)
+    if decoded is None:
+        return None
+    frame, params, payload, text = decoded
+    seq_ok, seq = _extract_optional_int(params, "seq")
+    rendered_ok, rendered = _extract_optional_str(payload, "rendered")
+    offset_ok, offset = _extract_optional_int(payload, "offset")
+    if not (seq_ok and rendered_ok and offset_ok):
+        return None
+    envelope = {k: v for k, v in params.items() if k not in ("payload", "seq")}
+    block = {k: v for k, v in payload.items() if k not in ("text", "rendered", "offset")}
+    key = json.dumps(
+        [envelope, block, seq is not None, rendered is not None, offset is not None],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return _ParsedDelta(frame=frame, key=key, text=text, rendered=rendered, offset=offset, seq=seq)
+
+
+def _can_extend_delta_run(run: _DeltaRun, delta: _ParsedDelta) -> bool:
+    if delta.key != run.key or delta.offset != run.next_offset:
+        return False
+    return run.last_seq is None or (delta.seq is not None and delta.seq > run.last_seq)
+
+
+def _start_delta_run(line: str, delta: _ParsedDelta) -> _DeltaRun:
+    return _DeltaRun(
+        first_line=line,
+        frame=delta.frame,
+        key=delta.key,
+        texts=[delta.text],
+        rendered=[delta.rendered] if delta.rendered is not None else None,
+        next_offset=None if delta.offset is None else delta.offset + _utf16_len(delta.text),
+        last_seq=delta.seq,
+    )
+
+
+def _flush_delta_run(run: _DeltaRun) -> str:
+    if run.count == 1:
+        return run.first_line
+    payload = run.frame["params"]["payload"]
+    payload["text"] = "".join(run.texts)
+    if run.rendered is not None:
+        payload["rendered"] = "".join(run.rendered)
+    if run.last_seq is not None:
+        run.frame["params"]["seq"] = run.last_seq
+    return json.dumps(run.frame, ensure_ascii=False, separators=(",", ":")).translate(LINE_SEPARATOR_ESCAPES)
+
+
+def coalesce_delta_lines(lines: list[str]) -> list[str]:
+    """Merge consecutive ``reasoning.delta`` / ``message.delta`` frames sharing identical
+    envelope and payload metadata while preserving order relative to all other frames."""
+    if len(lines) < 2:
+        return lines
+    out: list[str] = []
+    run: _DeltaRun | None = None
+    for line in lines:
+        delta = _parse_coalesceable_delta(line)
+        if delta is None:
+            if run is not None:
+                out.append(_flush_delta_run(run))
+                run = None
+            out.append(line)
+            continue
+        if run is not None and _can_extend_delta_run(run, delta):
+            run.count += 1
+            run.texts.append(delta.text)
+            if run.rendered is not None and delta.rendered is not None:
+                run.rendered.append(delta.rendered)
+            if run.next_offset is not None:
+                run.next_offset += _utf16_len(delta.text)
+            if delta.seq is not None:
+                run.last_seq = delta.seq
+            continue
+        if run is not None:
+            out.append(_flush_delta_run(run))
+        run = _start_delta_run(line, delta)
+    if run is not None:
+        out.append(_flush_delta_run(run))
+    return out
+
+
 @dataclass
 class FanoutBatch:
     """WS sends lines directly. Object consumers decode only the frames they read."""
     lines: list[str]
+
+    def __post_init__(self) -> None:
+        self.lines = coalesce_delta_lines(self.lines)
 
     def __iter__(self):
         return map(json.loads, self.lines)
@@ -275,9 +432,11 @@ class FanoutTransport:
                 # (an in-process turn streaming tokens) otherwise outruns one cross-thread round trip
                 # per frame and overflows a healthy socket's mailbox. In flight stays bounded: the
                 # next batch is taken only after this one is on the wire.
-                batch = FanoutBatch(list(peer.pending))
+                pending_lines = list(peer.pending)
                 peer.pending.clear()
                 peer.pending_bytes = 0
+            # Coalesce outside the membership lock so parsing a backlog never blocks attach/write.
+            batch = FanoutBatch(pending_lines)
             try:
                 # Duck-typed on purpose: importing ``tui_gateway.ws`` here would pull
                 # ``tui_gateway.server`` in on this drain thread, racing any concurrent

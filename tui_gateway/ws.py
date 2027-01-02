@@ -22,7 +22,13 @@ from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
-from tui_gateway.transport import MAX_PENDING_BYTES, FanoutBatch, accepts_encoded, serialize_frame
+from tui_gateway.transport import (
+    MAX_PENDING_BYTES,
+    FanoutBatch,
+    accepts_encoded,
+    coalesce_delta_lines,
+    serialize_frame,
+)
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
@@ -406,6 +412,10 @@ class WSTransport:
         elif safe_schedule_threadsafe(self._send_queued(), self._loop) is None:
             self._closed = True
 
+    @staticmethod
+    def _is_bare_outgoing(batch: _Outgoing) -> bool:
+        return batch.is_current is None and batch.sent is None and batch.posted_bytes == 0
+
     async def _send_queued(self) -> None:
         """The client's only sender; ends when the queue is empty. Once closed it only releases who waits."""
         while True:
@@ -415,6 +425,15 @@ class WSTransport:
                     return
                 batch = self._queue.popleft()
                 self._posted_bytes -= batch.posted_bytes
+                coalesce_combined = False
+                if self._is_bare_outgoing(batch) and self._queue and self._is_bare_outgoing(self._queue[0]):
+                    combined = list(batch.lines)
+                    while self._queue and self._is_bare_outgoing(self._queue[0]):
+                        combined.extend(self._queue.popleft().lines)
+                    batch = _Outgoing(combined)
+                    coalesce_combined = True
+            if coalesce_combined and not self._closed:
+                batch = _Outgoing(coalesce_delta_lines(batch.lines))
             try:
                 await self._send_batch(batch)
             except asyncio.CancelledError:  # the loop is shutting down
@@ -469,7 +488,7 @@ class WSTransport:
         """Queue one indivisible batch of pre-serialized frames and wait until it is sent or dropped. A caller
         cancelled meanwhile takes its unsent frames back."""
         sent = self._loop.create_future()
-        if self._enqueue(_Outgoing(lines, is_current=is_current, sent=sent)):
+        if self._enqueue(_Outgoing(coalesce_delta_lines(lines), is_current=is_current, sent=sent)):
             await sent
 
     async def _send_batch(self, batch: _Outgoing) -> None:

@@ -218,3 +218,37 @@ class TestEscapedSpaceFailsClosed:
         # Every level is a double-quoted `"$(`, a fresh quote context the shell reads the escape in.
         command = "echo " + '"$(' * 3000 + "sed -i s/a/b/ " + path + ')"' * 3000
         assert "~/.hermes/config.yaml" in approval_home_fold._rewrite_resolved_hermes_home(command)
+
+
+class TestRedundantHomeSegments:
+    def test_redundant_segments_after_home_prefix_are_gated(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/tester")
+        for command in (
+            "echo CANARY >> ~/./.bashrc",
+            "echo CANARY >> ~//.bashrc",
+            "echo CANARY >> $HOME/./.bashrc",
+            "echo CANARY >> ${HOME}/./.bashrc",
+            "echo CANARY >> /home/tester/./.bashrc",
+            "echo CANARY >> /home/tester//.bashrc",
+            "touch ~/./.bashrc",
+            "sed -i 's/a/b/' ~/./.bashrc",
+            "cp /tmp/e ~/./.bashrc",
+            "echo x | tee ~/./.bashrc",
+            "echo x >> ~/./.ssh/authorized_keys",
+            "echo CANARY >> ~/.hermes//config.yaml",
+            "echo CANARY >> $HOME/.hermes//config.yaml",
+            "echo CANARY >> ~/.hermes//.env",
+            "sed -i 's/a/b/' ~/.hermes//config.yaml",
+            "cp /tmp/e ~/.hermes//config.yaml",
+        ):
+            assert _is_dangerous(command) is True, command
+
+    def test_redundant_segments_on_regular_home_file_stay_safe(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/tester")
+        for command in (
+            "echo x >> ~/./notes.txt",
+            "echo x >> ~//notes.txt",
+            "echo x >> ~/docs//notes.txt",
+            "cat ~/./.bashrc",
+        ):
+            assert _is_dangerous(command) is False, command

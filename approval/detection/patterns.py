@@ -1040,7 +1040,10 @@ def _normalize_command_for_detection(command: str) -> str:
     command = re.sub(r"''|\"\"", '', command)
     # Collapse $IFS / ${IFS...} (incl. `${IFS:0:1}`) to a space: IFS defaults to whitespace, so `rm${IFS}-rf${IFS}/`
     # runs as `rm -rf /`, and every pattern — incl. the hardline floor — anchors on literal \s between tokens.
-    return re.sub(r'\$\{IFS\b[^}]*\}|\$IFS\b', ' ', command)
+    command = re.sub(r'\$\{IFS\b[^}]*\}|\$IFS\b', ' ', command)
+    # Collapse redundant ./ and empty segments in home paths so ~//.bashrc and ~/.hermes//.env match their rules.
+    home_path = r'(?<!\w)(?:~|\$home|\$\{home\}|\$hermes_home|\$\{hermes_home\})/[^\s"\'`;|&<>()]*'
+    return re.sub(home_path, lambda m: re.sub(r'/(?:\.?/)+', '/', m[0]), command, flags=re.IGNORECASE)
 
 
 def _lower_preserving_flags(command: str) -> str:

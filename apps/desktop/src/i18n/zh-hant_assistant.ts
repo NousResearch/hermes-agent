@@ -552,6 +552,7 @@ export const zhHantAssistant = {
       delegateCancelled: count => `${count} 個已取消`,
       delegateQuiet: duration => `已靜默 ${duration}`,
       delegateHelpersWorking: '正在等待其助手',
+      delegateOpenChat: '開啟對話',
       statusError: '錯誤',
       statusRecovered: '已復原',
       statusDone: '完成',

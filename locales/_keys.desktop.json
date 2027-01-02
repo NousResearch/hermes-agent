@@ -607,6 +607,7 @@
     "assistant.tool.delegateCancelled",
     "assistant.tool.delegateDone",
     "assistant.tool.delegateHelpersWorking",
+    "assistant.tool.delegateOpenChat",
     "assistant.tool.delegateQuiet",
     "assistant.tool.delegateRunning",
     "assistant.tool.delegateWaiting",

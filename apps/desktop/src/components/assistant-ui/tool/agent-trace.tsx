@@ -1,4 +1,4 @@
-import { type RefObject, useContext, useEffect, useRef } from 'react'
+import { useContext, useLayoutEffect, useRef } from 'react'
 
 import { useReducedMotion } from '@/app/chat/sidebar/portal/portal-sidebar-motion'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
@@ -74,6 +74,7 @@ function mountTrace(list: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRen
   let ink: TraceInk | null = null
   let onScreen = true
   let paintedAt = 0
+  let drawn = false
   let stoppedAt: null | number = null
   let liveWindowMs = 0
   let parked = false
@@ -120,6 +121,7 @@ function mountTrace(list: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRen
     }
 
     paintedAt = now
+    drawn = true
     ink ??= readInk(canvas)
     paintTraces(ctx, rows.flatMap(laneOf), { clock, height: box.height, ink, still, width: box.width })
   }
@@ -158,6 +160,11 @@ function mountTrace(list: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRen
     update: next => {
       rows = next.filter((row): row is TraceRow & { trace: AgentTrace } => Boolean(row.trace))
       invalidate()
+
+      // The first lines belong to the list's first frame: a card the chat mounts anew must not blink.
+      if (!drawn) {
+        draw()
+      }
     }
   }
 }
@@ -167,32 +174,36 @@ function mountTrace(list: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRen
  * agent that another one started. Decorative: each row says the same in words.
  * It sleeps when nobody works, off screen and in a hidden tab.
  */
-export function AgentTraceCanvas({ listRef, rows }: { listRef: RefObject<HTMLElement | null>; rows: readonly TraceRow[] }) {
+export function AgentTraceCanvas({ rows }: { rows: readonly TraceRow[] }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewRef = useRef<null | TraceView>(null)
   const visible = useContext(PaneVisibleContext)
   const still = useReducedMotion()
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the ref holds the running view, not a copied value
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current
+    const list = canvas?.closest('ul')
     const ctx = canvas?.getContext('2d')
 
-    if (!canvas || !listRef.current || !ctx || !visible) {
+    if (!canvas || !list || !ctx || !visible) {
       return
     }
 
-    const view = mountTrace(listRef.current, canvas, ctx, still)
+    const view = mountTrace(list, canvas, ctx, still)
     viewRef.current = view
 
     return () => {
       viewRef.current = null
       view.dispose()
     }
-  }, [listRef, still, visible])
+  }, [still, visible])
 
   // Also after a remount above, which starts with no rows.
-  useEffect(() => viewRef.current?.update(rows), [rows, still, visible])
+  useLayoutEffect(() => viewRef.current?.update(rows), [rows, still, visible])
 
-  return <canvas aria-hidden className="agent-trace-canvas" data-slot="aui_agent-trace" ref={canvasRef} />
+  return (
+    <li aria-hidden className="agent-trace-clip" role="presentation">
+      <canvas className="agent-trace-canvas" data-slot="aui_agent-trace" ref={canvasRef} />
+    </li>
+  )
 }

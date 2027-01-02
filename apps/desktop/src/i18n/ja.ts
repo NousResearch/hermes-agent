@@ -4259,6 +4259,7 @@ export const jaOverrides = {
       delegateCancelled: count => `${count} 件キャンセル`,
       delegateQuiet: duration => `${duration} 動きなし`,
       delegateHelpersWorking: 'ヘルパーを待っています',
+      delegateOpenChat: 'チャットを開く',
       statusError: 'エラー',
       statusRecovered: '回復しました',
       statusDone: '完了',

@@ -5267,6 +5267,7 @@ export const en: Translations = {
       delegateCancelled: count => `${count} cancelled`,
       delegateQuiet: duration => `Quiet for ${duration}`,
       delegateHelpersWorking: 'Waiting for its helpers',
+      delegateOpenChat: 'Open chat',
       statusError: 'Error',
       statusRecovered: 'Recovered',
       statusDone: 'Done',

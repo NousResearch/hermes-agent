@@ -204,6 +204,25 @@ describe('a settled delegation', () => {
     expect(container.querySelector('[data-traced]')).not.toBeNull()
   })
 
+  it('leaves a background fan-out in view when the turn ends', async () => {
+    const delegate = {
+      ...call,
+      toolCallId: 'background-1',
+      toolName: 'delegate_task',
+      args: { goal: 'Check files' },
+      argsText: JSON.stringify({ goal: 'Check files' }),
+      result: { delegation_id: 'background', goals: ['Check files'], status: 'dispatched' }
+    }
+    const { container } = render(
+      <ThreadRuntime messages={[userMessage(), settled('a-1', [call, delegate, text(CLOSER)])]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    await waitFor(() => expect(summary(container)).not.toBeNull())
+    expect(container.querySelectorAll('[data-delegate-card]')).toHaveLength(1)
+  })
+
   it('summarizes a skipped connection offer as Skipped instead of Could not connect', async () => {
     const skipped = {
       type: 'tool-call' as const,

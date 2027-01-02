@@ -5938,6 +5938,7 @@ export const deOverrides = {
       delegateCancelled: count => `${count} abgebrochen`,
       delegateQuiet: duration => `Seit ${duration} still`,
       delegateHelpersWorking: 'Wartet auf seine Helfer',
+      delegateOpenChat: 'Chat öffnen',
       statusError: 'Fehler',
       statusRecovered: 'Wiederhergestellt',
       statusDone: 'Fertig',

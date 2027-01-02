@@ -37,6 +37,8 @@ export interface DelegateRow {
   step?: string
   /** When it started, ended and called its tools; absent when nothing live ever described it. */
   trace?: AgentTrace
+  /** A subagent at work that takes instructions and a stop, by its `id`. */
+  steerable?: boolean
   /** Set on a helper: an agent that one of this call's own agents started. */
   helper?: { depth: number; parentId: string }
 }
@@ -209,6 +211,8 @@ function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: str
     model: live.model,
     sessionId: live.sessionId,
     status: live.status,
+    // The stand-in row of a gateway that reports no subagents names no real one.
+    ...(live.status === 'running' && !live.id.startsWith('delegate-tool:') ? { steerable: true } : {}),
     step: live.stream.findLast(entry => entry.kind === 'tool')?.text,
     trace: traceOfChild(live)
   }

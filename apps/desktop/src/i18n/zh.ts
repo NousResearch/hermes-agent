@@ -5215,6 +5215,7 @@ export const zhOverrides = {
       delegateCancelled: count => `${count} 个已取消`,
       delegateQuiet: duration => `已静默 ${duration}`,
       delegateHelpersWorking: '正在等待其助手',
+      delegateOpenChat: '打开对话',
       statusError: '错误',
       statusRecovered: '已恢复',
       statusDone: '完成',

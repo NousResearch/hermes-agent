@@ -2519,6 +2519,55 @@ body.guest-pointer-lock :is(webview, iframe) {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.15fr);
 }
 
+/* A delegation's card stays in view while its live turn, sealed in several bubbles, is read back as one.
+   It stands a block gap from the text around it in both, and the bubble before it reserves no room for
+   an action bar that leaves with the next text: else the card jumps twice right after the launch. */
+[data-slot='aui_response-group']
+  > [data-slot='aui_assistant-message-root']
+  + [data-slot='aui_assistant-message-root']:has(
+    > [data-slot='aui_assistant-message-content'] > [data-delegate-card]:first-child
+  ),
+[data-slot='aui_response-group']
+  > [data-slot='aui_assistant-message-root']:has(
+    > [data-slot='aui_assistant-message-content'] > [data-delegate-card]:last-child
+  )
+  + [data-slot='aui_assistant-message-root'] {
+  margin-top: calc(var(--turn-block-gap) - var(--scaffold-block-gap));
+}
+
+[data-slot='aui_assistant-message-root']:has(
+  + [data-slot='aui_assistant-message-root']
+    > [data-slot='aui_assistant-message-content']
+    > [data-delegate-card]:first-child
+)
+  > [data-slot='aui_msg-footer'] {
+  display: none;
+}
+
+/* A delegation's title and its rows open and close: show so without a hover. */
+[data-delegate-card] {
+  --disclosure-caret-rest: 0.55;
+}
+
+.work-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding-block: 0.25rem 0.5rem;
+}
+
+.work-task-actions > form {
+  flex: 1 1 18rem;
+  max-width: 34rem;
+  padding-bottom: 0;
+}
+
+/* Level with the taller text field beside it. */
+.work-task-actions > form + button {
+  margin-top: 0.1875rem;
+}
+
 .work-task-lane {
   display: none;
   align-self: stretch;
@@ -2570,6 +2619,15 @@ body.guest-pointer-lock :is(webview, iframe) {
     grid-area: 2 / 1;
     padding-inline-start: calc(var(--work-task-depth, 0) * 0.75rem);
   }
+}
+
+/* When a row closes, the canvas is its old height until it is measured again. Clipped, it cannot make
+   the chat longer for that moment, which the scroll position would follow. */
+.agent-trace-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 /* The three inks, as properties a canvas can read back resolved. */

@@ -61,23 +61,21 @@ export function isCardTool(toolName: string): boolean {
 // work itself and folds with it; the changed-files card still sums the edits.
 const VISIBLE_WHEN_WORK_FOLDED = new Set<string>(['image_generate', 'manage_catalog', 'set_theme', 'setup_beat'])
 
-// Work owned entirely by the turn's summary: its rows are drawn from the fold's
-// task list, never again beside the answer.
-const WORK_SUMMARY_ONLY_TOOLS: Record<string, true> = { delegate_task: true }
-
 /**
  * Whether a card stays outside a finished turn's folded work.
  *
  * A live `manage_connections` offer is the one card that also has to stay while
- * it is unsettled: a Connect / Reconnect / Install button must never hide in
+ * it is unsettled, besides a background fan-out (below): a Connect / Reconnect / Install button must never hide in
  * history. Once it settles it is the work the summary names, so it folds with
  * everything else.
  */
 export function keepsWhenWorkFolded(part: { result?: unknown; toolName: string }): boolean {
   const { result, toolName } = part
 
-  if (WORK_SUMMARY_ONLY_TOOLS[toolName] === true) {
-    return false
+  // Subagents the turn waited for are its work: the summary draws them as its task list. Background ones have only
+  // just started when the turn ends, so their card stays where it is, and keeps its place once they are done.
+  if (toolName === 'delegate_task') {
+    return recordOf(result).status === 'dispatched'
   }
 
   // A reloaded transcript can name a connection card by its split key rather

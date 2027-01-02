@@ -6,19 +6,23 @@ agent that started it, a failed one, and the results that stay when all are done
 
 The turn's text and every goal are plain sentences; what the fake model does for each is kept in the run's
 ``steps.json``. ``TRACE_THEME=light`` shoots light mode, ``TRACE_WIDTH`` another window width. ``timeline`` keeps what
-the rows said over time; ``helper_steps`` counts the helper's own tool calls that reached this window.
+the rows said over time; ``helper_steps`` counts the helper's own tool calls that reached this window; ``card`` counts
+the frames in which the list was gone or redrawn once it had shown up, and its largest jump. ``TRACE_CONTROLS=1`` also
+steers a subagent and a helper, folds the list, opens a subagent's chat and reloads the app.
 """
 
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 
 CARD = "[data-delegate-card]"
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
+FIRST, SECOND = "Skip the slow browser tests", "Only list what users can see"
 PROMPT = "Get the release ready. Split it between a few agents."
 
 
@@ -68,8 +72,30 @@ READ = f"""(async () => {{
 }})()"""
 
 
+# Every frame: is the card there, is it the same element, and where does it stand?
+WATCH = """(() => {
+  const w = window.rigCard = {gone: 0, redrawn: 0, jump: 0, seen: 0, moves: []};
+  let last = null, top = 0, t0 = 0;
+  const tick = () => {
+    const card = document.querySelector('[data-delegate-card]');
+    if (card) {
+      const y = card.getBoundingClientRect().top;
+      t0 = t0 || performance.now();
+      const by = last ? Math.round(y - top) : 0;
+      if (w.seen && card !== last) w.redrawn += 1;
+      if (by || (w.seen && card !== last)) w.moves.push([Math.round(performance.now() - t0), by, card !== last]);
+      w.jump = Math.max(w.jump, Math.abs(by));
+      w.seen += 1; last = card; top = y;
+    } else if (w.seen) w.gone += 1;
+    requestAnimationFrame(tick);
+  };
+  tick();
+  return true;
+})()"""
+
+
 def _expand(leg):
-    """A background fan-out ends the turn at once, which folds the card into its "Worked for" line: open that."""
+    """Where a background fan-out still folds into the turn's "Worked for" line (older checkouts): open that."""
     if leg.eval("""(() => {
       if (document.querySelector('[data-delegate-card]')) return false;
       const toggle = [...document.querySelectorAll('[data-slot="disclosure-row-toggle"]')]
@@ -82,6 +108,59 @@ def _expand(leg):
             leg.click(selector="[data-rig-expand]", timeout=2)
         except TimeoutError:
             pass  # the turn settled and redrew its line in between; the next poll finds the new one
+
+
+def _row(leg, goal, inner):
+    """Mark `inner` of the row that starts with `goal`, and click it."""
+    found = leg.eval(f"""(() => {{
+      document.querySelectorAll('[data-rig-click]').forEach(e => e.removeAttribute('data-rig-click'));
+      const row = [...document.querySelectorAll('[data-task-id]')].find(r => r.innerText.trim().startsWith({json.dumps(goal)}));
+      const target = row && {inner};
+      if (target) target.setAttribute('data-rig-click', '');
+      return !!target;
+    }})()""")
+    if found:
+        leg.click(selector="[data-rig-click]", timeout=5)
+    return found
+
+
+TOGGLE = "row.querySelector('[data-slot=\"disclosure-row-toggle\"]')"
+
+
+def _steer(leg, goal, text, shot):
+    """Open a working row, send it an instruction, and say what the row answered."""
+    if not _row(leg, goal, TOGGLE):
+        return "no row"
+    leg.hold(0.6)
+    if not _row(leg, goal, "row.querySelector('input')"):
+        return "no controls"
+    leg.cdp("Input.insertText", text=text)
+    leg.hold(0.4)
+    leg.shot(f"{shot}-typed")
+    _row(leg, goal, "[...row.querySelectorAll('button')].find(b => b.innerText.trim() === 'Steer')")
+    leg.hold(1.2)
+    answer = leg.eval(f"""[...document.querySelectorAll('[data-task-id]')]
+      .find(r => r.innerText.trim().startsWith({json.dumps(goal)}))?.querySelector('form p')?.innerText ?? null""")
+    _row(leg, goal, TOGGLE)
+    return answer
+
+
+def _fold(leg):
+    """Fold the card with its title and bring it back; the rows drawn while folded."""
+    title = '[data-slot="delegate-card-title"] [data-slot="disclosure-row-toggle"]'
+    leg.click(selector=title, timeout=5)
+    leg.hold(0.8)
+    rows = leg.eval("document.querySelectorAll('[data-task-id]').length")
+    leg.shot("trace-folded")
+    leg.click(selector=title, timeout=5)
+    return rows
+
+
+def _delivered(leg, text):
+    """How many stored messages of other sessions than this chat carry the instruction."""
+    path = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "state.db"
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        return db.execute("SELECT COUNT(*) FROM messages WHERE content LIKE ?", (f"%{text}%",)).fetchone()[0]
 
 
 def _start(leg):
@@ -114,15 +193,26 @@ def _start(leg):
 
 def _watch(leg):
     timeline, started, shots, seen = [], time.monotonic(), {12: "working", 30: "midway"}, False
+    missing = 0
+    actions = {
+        11: ("steer_helper", lambda: _steer(leg, "List what changed", SECOND, "steer-helper")),
+        17: ("steer", lambda: _steer(leg, "Run the full test suite", FIRST, "steer")),
+        25: ("rows_while_folded", lambda: _fold(leg)),
+    } if os.environ.get("TRACE_CONTROLS") else {}
     while time.monotonic() - started < 200:
-        _expand(leg)
         now = leg.eval(READ) or {}
+        missing = missing + 1 if seen and not now.get("rows") else 0
+        if missing > 6:  # gone for good, not just redrawn
+            _expand(leg)
         seen = seen or bool(now.get("live"))
         elapsed = time.monotonic() - started
         if not timeline or now.get("rows") != timeline[-1]["rows"]:
             timeline.append({"t": round(elapsed, 1), "rows": now.get("rows")})
         for at in [at for at in shots if elapsed > at]:
             leg.shot(f"trace-{shots.pop(at)}")
+        for at in [at for at in actions if elapsed > at]:
+            key, act = actions.pop(at)
+            leg.record(key, act())
         if seen and not now.get("live"):
             break
         leg.hold(0.25)
@@ -136,18 +226,40 @@ def _watch(leg):
     leg.record("drawn", bool(last.get("drawn")))
     leg.record("helper_steps", last.get("helperSteps"))
     leg.record("timeline", timeline)
+    leg.record("card", leg.eval("window.rigCard"))
+    if os.environ.get("TRACE_CONTROLS"):
+        leg.record("delivered", [_delivered(leg, FIRST), _delivered(leg, SECOND)])
+
+
+def _after(leg):
+    """Open a subagent's chat from its row, then reload the app: what the chat still shows."""
+    goal = "Check every link in the docs"
+    _row(leg, goal, TOGGLE)
+    leg.hold(0.6)
+    leg.shot("row-open")
+    before = len(leg.cdp("Target.getTargets")["targetInfos"])
+    leg.record("open_chat_button", _row(leg, goal, "[...row.querySelectorAll('button')].find(b => b.innerText.trim() === 'Open chat')"))
+    leg.hold(3)
+    leg.record("windows_opened", len(leg.cdp("Target.getTargets")["targetInfos"]) - before)
+    leg.cdp("Page.reload")
+    leg.hold(8)
+    leg.record("after_reload", leg.eval("[...document.querySelectorAll('[data-delegate-card]')].map(e => e.innerText)"))
+    leg.shot("reloaded")
 
 
 def run(leg):
-    leg.assert_redesign_shell(timeout=120)
+    leg.assert_redesign_shell(timeout=300)
     frames = leg.out_dir.parent / "video" / leg.name
     shutil.rmtree(frames, ignore_errors=True)
     _start(leg)
+    leg.eval(WATCH)
     leg.start_video(frames)
     try:
         _watch(leg)
     finally:
         concat = leg.stop_video()
+    if os.environ.get("TRACE_CONTROLS"):
+        _after(leg)
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
         out = leg.out_dir.parent / "video" / f"{leg.name}-trace.mp4"

@@ -114,6 +114,7 @@ function fromSubagent(live: SettledSubagentOutcome, fallbackId: string, fallback
     model: live.model,
     sessionId: live.sessionId,
     status: live.status,
+    ...(live.status === 'running' && !live.id.startsWith('delegate-tool:') ? { steerable: true } : {}),
     step: live.stream.findLast(entry => entry.kind === 'tool')?.text
   }
 }

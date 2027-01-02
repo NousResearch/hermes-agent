@@ -1,13 +1,14 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type FC, memo, useMemo } from 'react'
+import { type FC, memo, useCallback, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
+import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { $delegationOutcomesBySession, $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
+import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 
 import {
   applyDelegationOutcomes,
@@ -40,6 +41,7 @@ export function taskOf(row: DelegateRow): WorkTaskRowModel {
     ...(row.result ? { result: row.result } : {}),
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     status: workTaskStatus(row.status),
+    ...(row.steerable ? { steerable: true } : {}),
     ...(row.step ? { step: row.step } : {}),
     ...(row.trace ? { trace: row.trace } : {})
   }
@@ -104,7 +106,7 @@ function useDelegateRows(args: unknown, result: unknown, toolCallId: string | un
 }
 
 /**
- * One line over a multi-task card: how many of the call's children have
+ * Beside a multi-task card's title: how many of the call's children have
  * settled, how many run, how many still wait. A 40-file fan-out run a few at a
  * time is a long list; this is the part you read without scrolling it.
  */
@@ -121,9 +123,9 @@ function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
   ].filter(Boolean)
 
   return (
-    <div className={SCAFFOLD_META_CLASS} data-conversation-scaffold="" data-slot="delegate-progress">
+    <span className={SCAFFOLD_META_CLASS} data-slot="delegate-progress">
       {parts.join(' · ')}
-    </div>
+    </span>
   )
 }
 
@@ -135,9 +137,9 @@ function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
  * sees. This lists those children by the goals the user gave, each with its
  * own status in words and its activity folded underneath.
  *
- * The same list is what a settled turn's work summary shows: a running fan-out
- * stays open, and once every child finishes the summary folds the list into
- * "2 tasks complete".
+ * A background fan-out keeps this card for good: its title folds the list away
+ * and back, and remembers which. Subagents the turn waited for end up in the
+ * turn's work summary instead, as "2 tasks complete".
  */
 export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = memo(function DelegateTool({
   args,
@@ -148,6 +150,12 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   const tasks = useMemo(() => rows.map(taskOf), [rows])
   // The counts are this call's own tasks; a helper belongs to the agent that started it.
   const own = useMemo(() => rows.filter(row => !row.helper), [rows])
+  const { t } = useI18n()
+  const disclosureId = `delegate-card:${toolCallId ?? ''}`
+  const chosen = useStore($toolDisclosureOpen(disclosureId))
+  // An old chat knows only that it once handed these out: one line, unless the reader opens it.
+  const open = chosen ?? rows.some(row => row.status !== 'dispatched')
+  const toggle = useCallback(() => setToolDisclosureOpen(disclosureId, !open), [disclosureId, open])
 
   if (tasks.length === 0) {
     return null
@@ -155,8 +163,15 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
 
   return (
     <div data-delegate-card="" data-slot="tool-block">
-      {own.length > 1 && <DelegateProgressLine rows={own} />}
-      <WorkTaskList tasks={tasks} />
+      <div data-conversation-scaffold="" data-slot="delegate-card-title">
+        <ScaffoldRow onToggle={toggle} open={open}>
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span className={SCAFFOLD_LABEL_CLASS}>{t.statusStack.subagents(own.length)}</span>
+            {own.length > 1 && <DelegateProgressLine rows={own} />}
+          </span>
+        </ScaffoldRow>
+      </div>
+      {open && <WorkTaskList tasks={tasks} />}
     </div>
   )
 })

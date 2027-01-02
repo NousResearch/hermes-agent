@@ -1,5 +1,7 @@
-import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
+import { SubagentControls } from '@/app/chat/composer/status-stack/subagent-controls'
 import { useSessionView } from '@/app/chat/session-view'
 import {
   SCAFFOLD_LABEL_CLASS,
@@ -7,6 +9,7 @@ import {
   ScaffoldRow,
   WORK_STATUS_SUCCESS_CLASS
 } from '@/components/chat/scaffold-row'
+import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { ArrowUpRight } from '@/lib/icons'
@@ -34,6 +37,8 @@ export interface WorkTaskRowModel {
   status: WorkTaskStatus
   /** The answer or error itself, when `activity` ends with a notice after it. */
   result?: string
+  /** A subagent at work that takes instructions and a stop, by its `id`. */
+  steerable?: boolean
   /** The latest tool call, as a line of text. */
   step?: string
   /** Its tool calls over time; without it the row has no line. */
@@ -119,6 +124,30 @@ function taskDetail(task: WorkTaskRowModel, quietMs: number, waiting: boolean, t
   return quietMs ? t.assistant.tool.delegateQuiet(formatDurationSeconds(quietMs / 1000)) : (task.step ?? '')
 }
 
+/** What an opened row offers: an instruction or a stop while its agent works, and the agent's own chat. */
+function TaskActions({ openSession, task }: { openSession?: () => void; task: WorkTaskRowModel }): ReactNode {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState('')
+  const runtimeId = useStore(useSessionView().$runtimeId)
+  const controls = task.steerable && runtimeId
+
+  if (!controls && !openSession) {
+    return null
+  }
+
+  return (
+    <div className="work-task-actions" data-slot="aui_work-task-actions">
+      {controls && <SubagentControls sessionId={controls} setText={setDraft} subagentId={task.id} text={draft} />}
+      {openSession && (
+        <Button onClick={openSession} size="xs" type="button" variant="secondary">
+          {t.assistant.tool.delegateOpenChat}
+          <ArrowUpRight aria-hidden />
+        </Button>
+      )}
+    </div>
+  )
+}
+
 /** One named task: its name, its live line, and what it is doing or how it ended. Its activity folds underneath. */
 export const WorkTaskRow = memo(function WorkTaskRow({
   helpersWorking = false,
@@ -133,8 +162,8 @@ export const WorkTaskRow = memo(function WorkTaskRow({
   const copy = t.assistant.thread.work
   const [open, setOpen] = useState(false)
   const hasActivity = task.activity.length > 0
-  const toggleOpen = useCallback(() => setOpen(current => !current), [])
   const sessionId = task.sessionId
+  const toggleOpen = useCallback(() => setOpen(current => !current), [])
   const openSession = useCallback(() => {
     if (sessionId) {
       void openSessionInNewWindow(sessionId, { watch: true, parentSessionId: view.$storedId.get() })
@@ -153,7 +182,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
         style={task.helper ? ({ '--work-task-depth': task.helper.depth } as CSSProperties) : undefined}
       >
         <div className="work-task-name" title={task.goal}>
-          <ScaffoldRow onToggle={hasActivity ? toggleOpen : undefined} open={open}>
+          <ScaffoldRow onToggle={hasActivity || task.steerable || sessionId ? toggleOpen : undefined} open={open}>
             <span className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>{task.goal}</span>
           </ScaffoldRow>
         </div>
@@ -195,6 +224,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
           )}
         </div>
       </div>
+      {open && <TaskActions openSession={sessionId ? openSession : undefined} task={task} />}
       {open && hasActivity && (
         <div className="grid min-w-0 gap-0.5" data-slot="aui_work-task-activity">
           {task.activity.map((text, index) => (
@@ -216,7 +246,6 @@ export const WorkTaskRow = memo(function WorkTaskRow({
 
 /** A run of delegated children, in dispatch order. A settled row keeps its place, its line and its result. */
 export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: readonly WorkTaskRowModel[] }): ReactNode {
-  const listRef = useRef<HTMLUListElement>(null)
   const traced = tasks.some(task => task.trace)
 
   const rows = useMemo(
@@ -241,12 +270,11 @@ export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: reado
         className="relative grid min-w-0 grid-cols-[minmax(0,1fr)]"
         data-slot="aui_work-task-list"
         data-traced={traced ? '' : undefined}
-        ref={listRef}
       >
         {tasks.map(task => (
           <WorkTaskRow helpersWorking={busyParents.has(task.id)} key={task.id} task={task} />
         ))}
-        {traced && <AgentTraceCanvas listRef={listRef} rows={rows} />}
+        {traced && <AgentTraceCanvas rows={rows} />}
       </ul>
     </div>
   )

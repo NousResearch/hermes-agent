@@ -4784,6 +4784,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       delegateCancelled: (count: number) => string
       delegateQuiet: (duration: string) => string
       delegateHelpersWorking: string
+      delegateOpenChat: string
       statusError: string
       statusRecovered: string
       statusDone: string

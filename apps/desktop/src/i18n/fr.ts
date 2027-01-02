@@ -5945,6 +5945,7 @@ export const frOverrides = {
       delegateCancelled: count => `${count} annulés`,
       delegateQuiet: duration => `Silencieux depuis ${duration}`,
       delegateHelpersWorking: 'Attend ses assistants',
+      delegateOpenChat: 'Ouvrir la discussion',
       statusError: 'Erreur',
       statusRecovered: 'Récupéré',
       statusDone: 'Terminé',

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { Profiler } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
-import { $activeSessionId } from '@/store/session'
+import * as gateway from '@/store/gateway'
+import { $activeSessionId, setSessionOwnerHint } from '@/store/session'
 import {
   $delegationOutcomesBySession,
   $settledSubagentsBySession,
@@ -17,6 +18,7 @@ import {
   recordDelegationOutcomes,
   upsertSubagent
 } from '@/store/subagents'
+import { setToolDisclosureOpen } from '@/store/tool-view'
 import * as windowsStore from '@/store/windows'
 
 import { DelegateTool } from './delegate'
@@ -144,11 +146,14 @@ describe('delegate tasks', () => {
   })
 
   it('shows a parked background dispatch as Dispatched, never Checking', () => {
-    const { getByText, queryByText } = renderCard(
+    const { getByRole, getByText, queryByText } = renderCard(
       { tasks: [{ goal: 'Check files' }] },
       { status: 'dispatched', tasks: [{ goal: 'Check files' }] }
     )
 
+    // Nothing live is known about it (an old chat): one line until the reader opens it.
+    expect(queryByText('Dispatched')).toBeNull()
+    fireEvent.click(getByRole('button', { name: /1 subagent/i }))
     expect(getByText('Dispatched')).toBeTruthy()
     expect(queryByText('Checking')).toBeNull()
   })
@@ -250,6 +255,32 @@ describe('live rows', () => {
     }
   })
 
+  it('steers one agent from its own row, and folds away and back with its title', async () => {
+    const request = vi.spyOn(gateway, 'requestGatewayForAgent').mockResolvedValue({ status: 'queued' })
+    setSessionOwnerHint(SESSION, { connectionId: 'owner', profile: 'default' })
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Read docs', { delegation_id: 'deleg_inner', parent_id: 'Audit' }), true, 'subagent.start')
+    const call = [{ tasks: [{ goal: 'Audit' }] }, { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }, 'call-fold'] as const
+    const { container, getByRole, getByText, unmount } = renderCard(...call)
+
+    fireEvent.click(getByRole('button', { name: 'Read docs' }))
+    fireEvent.change(getByRole('textbox'), { target: { value: 'Only the API pages' } })
+    fireEvent.click(getByRole('button', { name: 'Steer' }))
+    await waitFor(() => expect(getByText('Queued for the next checkpoint')).toBeTruthy())
+    expect(request).toHaveBeenCalledWith('owner', 'default', 'subagent.steer', {
+      session_id: SESSION,
+      subagent_id: 'Read docs',
+      text: 'Only the API pages'
+    })
+
+    fireEvent.click(getByRole('button', { name: /1 subagent/i }))
+    expect(container.querySelector('[data-task-id]')).toBeNull()
+    unmount()
+    // Leaving the chat and coming back keeps it folded.
+    expect(renderCard(...call).container.querySelector('[data-task-id]')).toBeNull()
+    setToolDisclosureOpen('delegate-card:call-fold', true)
+  })
+
   it('calls an agent quiet after five minutes without a step', () => {
     vi.useFakeTimers({ now: 1_000_000 })
 
@@ -308,7 +339,7 @@ describe('delegate card after its children are pruned', () => {
     expect(progressLine(card.container)).toBe('2 of 2 done')
     expect(statuses(card.container).filter(status => status === 'failed')).toHaveLength(1)
     // Settled from outcomes alone: no task borrows activity text from another call.
-    expect(card.container.querySelectorAll('[aria-expanded]')).toHaveLength(0)
+    expect(card.container.querySelectorAll('[data-task-id] [aria-expanded]')).toHaveLength(0)
 
     // A sibling call sharing the goals but not the id stays parked.
     const sibling = { ...dispatched, delegation_id: 'deleg_bg2' }

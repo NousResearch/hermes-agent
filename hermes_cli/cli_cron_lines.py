@@ -24,7 +24,9 @@ def cron_overview_lines() -> list[str]:
            "+" + "-" * 68 + "+", "", f"  {_t('cron.overview_commands')}",
            *_lines(_t("cron.overview_usage"), pad="    "), ""]
     result = _cron(action="list")
-    jobs = result.get("jobs", []) if result.get("success") else []
+    if not result.get("success"):
+        return [*out, f"  {_t('cron.status_error', error=result.get('error'))}", ""]
+    jobs = result.get("jobs", [])
     if not jobs:
         return [*out, f"  {_t('cron.no_jobs_hint')}", ""]
     from hermes_cli.cron import _next_run_row
@@ -46,7 +48,9 @@ def cron_overview_lines() -> list[str]:
 def cron_list_lines(*, include_disabled: bool = False) -> list[str]:
     """``/cron list [--all]``."""
     result = _cron(action="list", include_disabled=include_disabled)
-    jobs = result.get("jobs", []) if result.get("success") else []
+    if not result.get("success"):
+        return [_t("cron.status_error", error=result.get("error"))]
+    jobs = result.get("jobs", [])
     if not jobs:
         return [_t("cron.no_jobs")]
     from hermes_cli.cron import _next_run_row

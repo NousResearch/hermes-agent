@@ -245,8 +245,9 @@ class UsageAnalytics(Protocol):
         """Tool-result rows (role ``tool`` with a ``tool_name``) of every visibility in the window's sessions, counted per (``session_id``, ``tool_name``) as ``count``, unordered."""
         ...
 
-    def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
-        """``session_id`` and ``tool_calls``, the stored JSON text of the calls, of every assistant row with tool calls (any visibility) in the window's sessions, unordered."""
+    def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None,
+                                   include_timestamp: bool = False) -> list[dict[str, JsonValue]]:
+        """``session_id`` and ``tool_calls``, the stored JSON text of the calls, of every assistant row with tool calls (any visibility) in the window's sessions, unordered. Include the row's ``timestamp`` when requested."""
         ...
 
     def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:

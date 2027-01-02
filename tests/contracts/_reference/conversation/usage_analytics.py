@@ -258,8 +258,15 @@ class InMemoryUsageAnalytics:
             if stored.message.role == "assistant" and stored.message.tool_calls:
                 yield session_id, stored, json.dumps(list(stored.message.tool_calls))
 
-    def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
-        return [{"session_id": session_id, "tool_calls": text} for session_id, _, text in self._tool_call_rows(started_since, source)]
+    def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None,
+                                   include_timestamp: bool = False) -> list[dict[str, Any]]:
+        rows = []
+        for session_id, stored, text in self._tool_call_rows(started_since, source):
+            row: dict[str, Any] = {"session_id": session_id, "tool_calls": text}
+            if include_timestamp:
+                row["timestamp"] = stored.epoch
+            rows.append(row)
+        return rows
 
     def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
         return [

@@ -51,7 +51,7 @@ class _InsightQueries:
         " WHERE s.started_at >= ?"
     )
     _GET_TOOL_CALLS_ALL, _GET_TOOL_CALLS_WITH_SOURCE = _scoped(
-        "SELECT m.session_id, m.tool_calls" + _ASSISTANT_CALLS,
+        "SELECT m.session_id, m.tool_calls, m.timestamp" + _ASSISTANT_CALLS,
         " AND m.role = 'assistant' AND m.tool_calls IS NOT NULL",
     )
     _GET_SKILL_CALLS_ALL, _GET_SKILL_CALLS_WITH_SOURCE = _scoped(
@@ -306,8 +306,13 @@ class SQLiteUsageAnalytics:
     def insight_tool_result_counts(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
         return self._insight_rows("_GET_TOOL_NAMES", started_since, source)
 
-    def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
-        return self._insight_rows("_GET_TOOL_CALLS", started_since, source)
+    def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None,
+                                   include_timestamp: bool = False) -> list[dict[str, JsonValue]]:
+        rows = self._insight_rows("_GET_TOOL_CALLS", started_since, source)
+        if not include_timestamp:
+            for row in rows:
+                row.pop("timestamp")
+        return rows
 
     def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
         return self._insight_rows("_GET_SKILL_CALLS", started_since, source)

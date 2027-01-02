@@ -378,6 +378,17 @@ def test_insight_tool_call_payloads_are_the_stored_text(backend, scope_a):
     ])
     assert payloads(started_since=C, source="telegram") == [{"session_id": "m-tg", "tool_calls": TG_CALLS}]
     assert payloads(started_since=FAR) == []
+    # The combined insights reader also needs the original assistant timestamp.
+    # Existing callers keep the exact old shape unless they opt in.
+    assert _bag(payloads(started_since=C, include_timestamp=True)) == _bag([
+        {"session_id": "m-cli", "tool_calls": CLI_CALLS, "timestamp": C + 2},
+        {"session_id": "m-local", "tool_calls": LOCAL_CALLS, "timestamp": C + 7},
+        {"session_id": "m-tg", "tool_calls": TG_CALLS, "timestamp": C + 11},
+    ])
+    assert payloads(started_since=C, source="telegram", include_timestamp=True) == [
+        {"session_id": "m-tg", "tool_calls": TG_CALLS, "timestamp": C + 11},
+    ]
+    assert payloads(started_since=FAR, include_timestamp=True) == []
 
 
 def test_insight_skill_call_payloads_match_the_text_anywhere(backend, scope_a):

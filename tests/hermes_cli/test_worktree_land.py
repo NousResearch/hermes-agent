@@ -32,8 +32,8 @@ if "13" in parts:
 
 
 def git(cwd, *args) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
-                          encoding="utf-8").stdout.strip()
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace").stdout.strip()
 
 
 class Project:
@@ -83,7 +83,7 @@ class Project:
         self.check = f'"{sys.executable}" "{script}"'
 
     def checks_run(self) -> list[str]:
-        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return self.log.read_text(encoding="utf-8-sig").splitlines() if self.log.exists() else []
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ def test_a_killed_run_leaves_nothing_and_the_next_one_goes_on(project, capsys, t
     # The third landing's check waits for as long as the file is there.
     waits = f'; import os, time\nwhile "3" in parts and os.path.exists({str(hold)!r}): time.sleep(0.05)\n'
     script = tmp_path / "check.py"
-    script.write_text(script.read_text(encoding="utf-8") + "pass" + waits, encoding="utf-8")
+    script.write_text(CHECK_SCRIPT + "pass" + waits, encoding="utf-8")
     code = ("import argparse, sys; from hermes_cli.subcommands.worktree import build_worktree_parser as b; "
             "p = argparse.ArgumentParser(); b(p.add_subparsers()); a = p.parse_args(sys.argv[1:]); sys.exit(a.func(a))")
     running = subprocess.Popen([sys.executable, "-c", code, *project.argv("b1", "b2", "b3")],
@@ -184,8 +184,8 @@ pathlib.Path("deps").mkdir(exist_ok=True)
 assert pathlib.Path({str(project.root)!r}).resolve() not in pathlib.Path.cwd().resolve().parents, "inside the repository"
 """)
     assert project.land(capsys, "one")[0] == 0
-    assert (project.root / "deps" / "local").read_text(encoding="utf-8") == "only here"
-    assert (theirs / "draft").read_text(encoding="utf-8") == "not committed"
+    assert (project.root / "deps" / "local").read_text(encoding="utf-8-sig") == "only here"
+    assert (theirs / "draft").read_text(encoding="utf-8-sig") == "not committed"
 
     # A check that counts on the folder being there is told which one is missing and what to do.
     project.checking(tmp_path, "import os; assert os.path.exists('deps')")
@@ -199,7 +199,7 @@ def test_a_finished_run_is_not_remembered(project, capsys, tmp_path):
     project.commit("one", {"parts/one": "1"})
     project.commit("two", {"parts/two": "2"})
     (project.root / ".env").write_text("ok", encoding="utf-8")
-    project.checking(tmp_path, "assert open('.env').read() == 'ok'")
+    project.checking(tmp_path, "assert open('.env', encoding='utf-8-sig').read() == 'ok'")
     assert project.land(capsys, "one")[0] == 0
     (project.root / ".env").write_text("bad", encoding="utf-8")
     report = project.land(capsys, "one", "two")[1]
@@ -211,7 +211,7 @@ def test_a_listed_local_file_never_replaces_the_branchs_own(project, capsys, tmp
     project.commit("plain", {"parts/plain": "1"})
     project.commit("ships-it", {"settings": "bad"})
     (project.root / "settings").write_text("ok\n", encoding="utf-8")
-    project.checking(tmp_path, "assert open('settings').read().strip() == 'ok'")
+    project.checking(tmp_path, "assert open('settings', encoding='utf-8-sig').read().strip() == 'ok'")
     report = project.land(capsys, "plain", "ships-it")[1]
     assert [row["branch"] for row in report["landed"]] == ["plain"]  # the base and this one get the local file
     assert [(row["branch"], row["kind"]) for row in report["left_out"]] == [("ships-it", "red")]

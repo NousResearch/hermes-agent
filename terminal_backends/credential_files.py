@@ -165,7 +165,8 @@ def register_credential_file(relative_path: str, container_base: str = "/root/.h
 
     container_path = f"{container_base.rstrip('/')}/{relative_path}"
     _get_registered()[container_path] = str(resolved)
-    _keep_for_conversation(container_path, str(resolved))
+    if all(entry["container_path"] != container_path for entry in _load_config_files()):
+        conversation_credentials.keep(container_path, str(resolved))
     logger.debug("credential_files: registered %s -> %s", resolved, container_path)
     return True
 
@@ -231,25 +232,19 @@ def get_credential_file_mounts() -> list[dict[str, str]]:
     return [_mount(hp, cp) for cp, hp in mounts.items()]
 
 
-def _keep_for_conversation(container_path: str, host_path: str) -> None:
-    if all(entry["container_path"] != container_path for entry in _load_config_files()):
-        conversation_credentials.keep(container_path, host_path)
-
-
 @contextmanager
 def bind_conversation(session_id: Optional[str], *, subagent: bool = False) -> Iterator[None]:
     """Run a turn as *session_id*'s (see ``conversation_credentials``). A subagent stays in the conversation that
-    started it, as it uses its sandbox. The turn starts from what its context registered before it (``/skill-name``)
-    and leaves nothing there: the next turn on this thread may be another conversation's."""
+    started it, as it uses its sandbox. What the thread registered for another conversation is not this turn's, and
+    the turn leaves nothing on the thread."""
     if subagent and conversation_credentials.current.get():
         yield
         return
-    before = dict(_registered_files_var.get(None) or {})
-    registry = _registered_files_var.set(before or None)
     conversation = conversation_credentials.current.set(session_id or None)
+    listed = conversation_credentials.kept()
+    before = {path: host for path, host in (_registered_files_var.get(None) or {}).items() if path in listed}
+    registry = _registered_files_var.set(before or None)
     try:
-        for container_path, host_path in before.items():
-            _keep_for_conversation(container_path, host_path)
         yield
     finally:
         conversation_credentials.current.reset(conversation)

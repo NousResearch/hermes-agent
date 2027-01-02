@@ -28,6 +28,7 @@ from session_rules.turns import (
 )
 # Published here before the storage interface (#149567) moved it; the catalog's OpenViking and Honcho pins import it here.
 from session_rules.turns import extract_user_instruction_from_skill_message
+from terminal_backends.conversation_credentials import loading_for
 from tools.skill_revocation import REVOKED_SKILL_PREFIX, installed_notices
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,8 @@ def _resolve_skill_commands_project() -> Optional[str]:
 
 
 def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tuple[dict[str, Any], Path | None, str] | None:
-    """Load a skill by name/path and return (loaded_payload, skill_dir, display_name)."""
+    """Load a skill by name/path and return (loaded_payload, skill_dir, display_name). *task_id* is the session id;
+    a caller that only has a routing key wraps the load in ``loading_for`` or ``collecting``."""
     if not can_read_skills():
         return None
     raw_identifier = (skill_identifier or "").strip()
@@ -179,7 +181,8 @@ def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tu
         from tools.skills_tool import _skills_dir, skill_view
         from agent.skill_utils import normalize_skill_lookup_name
         normalized = normalize_skill_lookup_name(raw_identifier)
-        loaded_skill = json.loads(skill_view(normalized, task_id=task_id, preprocess=False))
+        with loading_for(task_id):
+            loaded_skill = json.loads(skill_view(normalized, task_id=task_id, preprocess=False))
     except Exception:
         return None
     if not loaded_skill.get("success"):

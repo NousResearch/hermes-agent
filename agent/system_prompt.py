@@ -33,6 +33,7 @@ from agent.prompt_builder import (
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
 from agent.tool_snapshot import undo_tool_refresh
+from terminal_backends import conversation_credentials
 from tools.skill_revocation import installed_notices, refresh_in_background
 from session_rules.media import spillover_names_in_text
 from tools.results import get_spillover_dir
@@ -406,7 +407,8 @@ def _auto_load_parts(agent: Any) -> list[str]:
         try:
             if not is_truthy_value(os.environ.get("HERMES_IGNORE_RULES")):
                 from agent.skill_commands import build_auto_load_prompt
-                result = build_auto_load_prompt(task_id=getattr(agent, "session_id", None), home_override=_agent_home(agent))
+                with conversation_credentials.loading_for(conversation_credentials.current.get()):
+                    result = build_auto_load_prompt(task_id=getattr(agent, "session_id", None), home_override=_agent_home(agent))
             if result[2]:
                 logger.warning("skills.auto_load: skill(s) not found or disabled, skipped: %s", ", ".join(result[2]))
         except Exception:

@@ -46,6 +46,7 @@ from gateway.run_turn_setup_guard import (
 from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
+from terminal_backends.conversation_credentials import collect_on_event
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
 from typing import Any, Dict, List, Optional, Tuple
@@ -1125,6 +1126,7 @@ class GatewayInboundMixin(
         )
         return t("gateway.unknown_command", command=command)
 
+    @collect_on_event
     def _hm_skill_slash_rewrite(
         self, event: MessageEvent, source: SessionSource, _quick_key: str, command: Optional[str]
     ) -> Optional[str]:

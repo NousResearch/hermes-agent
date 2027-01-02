@@ -14,6 +14,7 @@ import time
 from agent.i18n_styles import capture_styles
 from gateway.session_cron_commands import cron_read
 from persistence.core.errors import AuthorityRefusal
+from terminal_backends import conversation_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -764,7 +765,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         return {'type': 'exec', 'output': _text(output)}
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them
-            with _profile_runtime_scope(home), _session_workspace(authority.runner, live.source):
+            with (_profile_runtime_scope(home), _session_workspace(authority.runner, live.source),
+                  conversation_credentials.loading_for(ref.session_id)):
                 return _skill_directive(name, arg, live.route)
         return await asyncio.to_thread(build)
 

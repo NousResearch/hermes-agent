@@ -57,6 +57,7 @@ from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from hermes_constants import get_hermes_home
 from persistence import AuthorityRefusal
+from terminal_backends import conversation_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -872,9 +873,11 @@ class WebhookAdapter(BasePlatformAdapter):
                                                reader=reader, limit=limit))
 
             prompt = render()
+            skill_files: conversation_credentials.SkillFiles = {}
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
-                prompt = self._apply_skills(prompt, skills)
+                with conversation_credentials.collecting() as skill_files:
+                    prompt = self._apply_skills(prompt, skills)
             receipt_home = get_hermes_home()  # the routed profile's home keeps its replay receipts
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
@@ -895,12 +898,13 @@ class WebhookAdapter(BasePlatformAdapter):
         if deliver_only:
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,
                                                    profile)
+        agent_route = {**(route_config or {}), "_skill_files": skill_files}  # reaches the event that is admitted
         if isinstance(coalesce, dict) and self._coalescer.enqueue(
                 route_name=route_name, coalesce=coalesce, payload=payload, event_type=event_type, prompt=prompt,
-                delivery_id=delivery_id, now=now, route_config=route_config, profile=profile):
+                delivery_id=delivery_id, now=now, route_config=agent_route, profile=profile):
             return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,
                                       "delivery_id": delivery_id}, status=202)
-        resp = await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
+        resp = await self._dispatch_agent_run(request, agent_route, route_name, profile, payload, prompt, event_type,
                                               delivery_id, now, pre_upgrade_id=pre_upgrade_id)
         if non_durable and resp.status == 503:
             await self._release_deliveries(profile, route_name, (delivery_id,))
@@ -979,6 +983,7 @@ class WebhookAdapter(BasePlatformAdapter):
                              message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC),
                              allow_gateway_control=False)
         event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
+        event._skill_files = route_config.get("_skill_files")
         if pre_upgrade_id:
             event._webhook_pre_upgrade_key = (
                 _WebhookDeliveryIdentity.from_parts(profile, route_name, pre_upgrade_id).session_chat_id, pre_upgrade_id)

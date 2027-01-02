@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from terminal_backends import credential_files, file_sync
+from terminal_backends import conversation_credentials, credential_files, file_sync
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
 from tests.waiting import wait_until
 
@@ -111,24 +111,6 @@ def test_an_agent_reused_for_a_new_conversation_starts_without_it(chat):
     assert chat.sandbox.seen == [[CRED], []]
 
 
-@pytest.mark.parametrize("loaded", ["in the turn", "before the turn"])
-def test_nothing_stays_on_the_thread_for_the_next_conversation(chat, loaded):
-    """The first turn's environment probe reads the list in the turn's own context, which outlives the turn."""
-    from terminal_backends.credential_files import get_credential_file_mounts, register_credential_file
-
-    agent = chat.build("chat-a")
-    if loaded == "before the turn":
-        register_credential_file("svc_cred.json")
-    with credential_files.bind_conversation("chat-a"):
-        get_credential_file_mounts()
-        if loaded == "in the turn":
-            register_credential_file("svc_cred.json")
-        assert _synced() == [str((chat.home / "svc_cred.json").resolve())]
-    agent.reset_session_state()
-    with credential_files.bind_conversation("chat-b"):
-        assert _synced() == []
-
-
 def test_another_conversation_does_not_get_it_on_its_list(chat):
     chat("chat-a", LOAD, COMMAND)
     first, chat.sandbox = chat.sandbox, Sandbox()  # each chat has a remote environment of its own
@@ -223,7 +205,8 @@ def test_managed_modal_starts_without_a_skills_file_and_refuses_a_configured_one
                 started.append(str(exc))
 
         monkeypatch.setattr(chat.sandbox, "command", start)
-        credential_files.register_credential_file("svc_cred.json")  # as /svc does, before the turn
+        with conversation_credentials.loading_for("chat-a"):  # as /svc does, before the turn
+            credential_files.register_credential_file("svc_cred.json")
         try:
             chat("chat-a", LOAD, COMMAND)
             assert started == [True] and made.count("/v1/sandboxes") == 1

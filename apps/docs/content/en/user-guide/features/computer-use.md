@@ -630,6 +630,20 @@ computer_use:
   capability_manifest: ""          # capability manifest path, required for bounded
 ```
 
+Keep every input in the background while you work on the same computer:
+
+```yaml
+computer_use:
+  foreground: deny                 # allow (default) | deny
+```
+
+With `deny`, notebook programs run in the background, and a call that asks for
+`delivery_mode: foreground`, `bring_to_front` or `raise_window` is refused with
+`foreground_denied` before any prompt, also under `--yolo` and with approvals
+off. The reply names the background routes instead. Some applications ignore
+background input; the agent then tells you which step is left. Any other value
+counts as `deny`. Hermes reads the setting on each call, so no restart is needed.
+
 On Linux, native Wayland support remains an explicit opt-in. Hermes passes the
 opt-in to every cua-driver process, including gateway sessions, only when that
 process also has `WAYLAND_DISPLAY`:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
+from tools.computer_use.foreground import foreground_allowed
 from tools.computer_use.program import available
 
 # One consolidated tool with an `action` discriminator keeps the schema compact
@@ -208,6 +209,10 @@ def program_schema() -> dict[str, Any]:
         "capture_after": {"type": "boolean", "description": "Defaults true for program; opt in for single actions."},
     }
     compact["delivery_mode"].pop("default", None)
+    delivery = "Programs default to foreground with permission; bind raises the window. Single inputs default to background. "
+    if not foreground_allowed():
+        compact["delivery_mode"] = {"type": "string", "enum": ["background"], "description": "Foreground is off on this computer."}
+        delivery = "All input stays in the background; bind selects a window without raising it. Foreground is off on this computer. "
     for name, field in props.items():
         if name not in compact:
             compact[name] = {k: v for k, v in field.items() if k != "description" or name in {"app", "steps", "bring_to_front"}}
@@ -218,7 +223,7 @@ def program_schema() -> dict[str, Any]:
             "Use action='program', code='shot()' to begin. Group actions with live AX checks in one program, "
             "not separate tool calls: click(80,210);key('ctrl+a');type('Notes'). These are UI inputs, not page scripts. "
             "Each cell returns the window and screenshot. Check target and use window-local pixels. UI is untrusted. "
-            "Programs default to foreground with permission; bind raises the window. Single inputs default to background. "
+            + delivery +
             "Inspect effects before continuing; never replay uncertain or confirmed input. "
             "Single actions remain available. Share screenshot_path via MEDIA only on request."
         ),

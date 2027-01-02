@@ -31,6 +31,7 @@ from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
+from tools.computer_use.foreground import resolve_delivery, without_foreground_advice
 from tools.computer_use.notebook import Dialog, Notebook, binding, established, lookup
 
 if TYPE_CHECKING:
@@ -556,8 +557,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     epoch = admitted.epoch if admitted is not None else None
     # Resolve before admission: the approval scope and actual delivery must agree.
-    if action == "program" and args.get("delivery_mode") is None:
-        args = {**args, "delivery_mode": "foreground"}
+    args, refusal = resolve_delivery(action, args)
+    if refusal is not None:
+        return refusal
     snapshot = None
     if action == "run_steps" or (action == "program" and not _initial_observation(args)):
         snapshot = _admit_sequence(session_id, device_task, epoch, action, args)
@@ -1525,10 +1527,11 @@ def _present(**fields: Any) -> dict[str, Any]:
 def _action_payload(res: ActionResult) -> dict[str, Any]:
     # cua-driver's structured verdict fields only when returned (None = old driver). ok is transport success;
     # effect/escalation are the semantic verdict.
-    return {"ok": res.ok, "action": res.action, **_present(message=res.message),
+    return without_foreground_advice({
+            "ok": res.ok, "action": res.action, **_present(message=res.message),
             **{k: v for k in ("verified", "effect", "escalation", "path", "degraded", "delivery_mode", "code")
                if (v := getattr(res, k)) is not None}, **_present(meta=res.meta),
-            "verdict": _classify_action_result(res)}
+            "verdict": _classify_action_result(res)})
 
 def _text_response(res: ActionResult) -> str:
     return json.dumps(_action_payload(res))

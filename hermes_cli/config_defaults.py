@@ -2451,6 +2451,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # where Session 0 has no interactive desktop (see the computer-use guide).
         "autostart": False,
         "native_wayland": False,
+        # deny = no input raises a window or moves focus, in any approval mode (programs run in the background).
+        "foreground": "allow",
         # Cap driver screenshot longest edge (pixels) via set_config at session start; shrinks SOM
         # multimodal payloads. 0 disables.
         "max_image_dimension": 1456,
@@ -2468,12 +2470,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # COLLECTED, not the walk's wall clock: a target whose AX surface exceeds the driver's own 20 s
         # walk timeout still fails at every bound (measured; a depth bound does not help there either).
         "ax_max_elements": 200,
-        # Disable cua-driver's cursor overlay, which can peg a core when idle (macOS redraw loop;
-        # Linux/WSL2 idle spin). None = auto (off on macOS + headless/ WSL2 Linux, on elsewhere);
-        # True = always disable; False = always enable.
-        # The overlay shows where agent actions land but can peg a core when idle (macOS vImage redraw loop
-        # #47032; Linux/WSL2 idle spin #28152). cua-driver ≥ 0.6.x supports --no-overlay; Hermes also calls
-        # set_agent_cursor_enabled(false) after start_session when this is on.
+        # Disable cua-driver's overlay of where agent actions land: it can peg a core when idle (macOS vImage
+        # redraw loop #47032; Linux/WSL2 idle spin #28152). None = auto (off on macOS + headless/WSL2 Linux,
+        # on elsewhere); False = always enable; True = always disable (--no-overlay on cua-driver ≥ 0.6.x,
+        # and set_agent_cursor_enabled(false) after start_session).
         "no_overlay": None,
         # standard = cua-driver's own approval boundary; bounded = no runtime prompts, anything
         # outside capability_manifest fails closed. `unrestricted` is NOT accepted here: it stays on

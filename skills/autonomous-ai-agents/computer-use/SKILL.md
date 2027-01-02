@@ -30,7 +30,7 @@ Use `computer_use` for the user's visible desktop, including a browser they alre
 
 When `program` is listed and scripts are allowed, start with `computer_use(action="program", code="shot()")` unless the current window is already observed. Continue with `action="program"` throughout the task. The code only queues ordinary mouse and keyboard actions. If the user prohibits scripts or code, use the ordered UI actions below instead. It cannot access the DOM, files, or network. Do not use terminal, browser scripts or app internals for a UI-only request.
 
-Each cell returns an updated screenshot, window list and target. To switch, use `bind(pid,window_id)` alone and inspect the new image. Foreground input can move focus and the pointer; respect the approval prompt. If the user asks for background-only interaction, use individual background controls. Do not raise a window or escalate if background delivery is unavailable.
+Each cell returns an updated screenshot, window list and target. To switch, use `bind(pid,window_id)` alone and inspect the new image. Foreground input can move focus and the pointer; respect the approval prompt. If the user asks for background-only interaction, use individual background controls. Do not raise a window or escalate if background delivery is unavailable. `foreground_denied` means the user turned the foreground off in `computer_use.foreground`: stay in the background and report the step that is left.
 
 ## Quick Reference
 

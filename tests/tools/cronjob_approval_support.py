@@ -66,7 +66,7 @@ def _api_server_stream(monkeypatch):
 
 def _kanban_worker(monkeypatch):
     from gateway import session_policy
-    monkeypatch.setattr(session_policy, "active_policy", lambda: SimpleNamespace(source="kanban"))
+    monkeypatch.setattr(session_policy, "active_policy", lambda: SimpleNamespace(source="kanban", request_json="{}"))
 
 
 _NO_CARD_CONTEXTS = {

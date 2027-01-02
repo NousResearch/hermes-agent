@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,7 +42,7 @@ from hermes_constants import get_hermes_home
 from hermes_time import now as hermes_now
 from tools import cronjob_turn_proposals as turn_proposals
 from tools.registry import tool_error
-from tools.toolsets import enabled_mcp_server_names, toolsets_within_platform
+from tools.toolsets import enabled_mcp_server_names, resolve_toolset, toolsets_within_platform
 
 logger = logging.getLogger("tools.cronjob_tools")
 
@@ -389,6 +390,72 @@ def pin_notify_only(job: dict[str, Any]) -> None:
             job[TOOLSETS_DEFAULTED] = True
 
 
+# ---- the scheduling session's own toolset pick --------------------------------------------------
+
+def session_toolset_pick() -> Optional[tuple[str, ...]]:
+    """The toolsets of the session making this call, when its launch named them (``hermes chat
+    --toolsets ...``); None for a session on the profile's own selection, a kanban worker, a
+    messaging turn and a cron run, which set no limit. The frozen launch policy answers, as it
+    does for the turn's tools, so nothing the model sends can change it."""
+    from gateway.session_policy import active_policy  # health: allow PLC0415 -- the gateway package loads on first use
+    policy = active_policy()
+    if policy is None or "toolsets" not in json.loads(policy.request_json):
+        return None
+    return tuple(policy.toolsets)
+
+
+def _session_has(name: str, pick: tuple[str, ...]) -> bool:
+    """Whether a session that picked *pick* holds every tool of toolset *name* (compared by tool, so
+    a bundle covers its parts); a name with no tools here counts only when the pick names it."""
+    if name in pick:
+        return True
+    tools = set(resolve_toolset(name))
+    return bool(tools) and tools <= {tool for held in pick for tool in resolve_toolset(held)}
+
+
+def session_holds(name: str) -> bool:
+    """Whether the calling session may give a job toolset *name*: always, unless it picked its own."""
+    pick = session_toolset_pick()
+    return pick is None or _session_has(name, pick)
+
+
+def named_toolsets_for_session(names: list[str]) -> tuple[list[str], Optional[str]]:
+    """``(toolsets to save, refusal)`` for toolsets a model named on create or update. A session
+    that picked its toolsets cannot schedule a job with more: a name beyond the pick is refused, and
+    MCP servers the list does not name stay out (``no_mcp``), where a list otherwise gets them all."""
+    pick = session_toolset_pick()
+    if pick is None:
+        return names, None
+    beyond = [str(n) for n in names if n != _NO_MCP and not (isinstance(n, str) and _session_has(n, pick))]
+    if beyond:
+        return names, (
+            f"This session was started with its own toolset list ({', '.join(sorted(pick)) or 'none'}), and a "
+            f"job it schedules cannot use more than that: {', '.join(beyond)}. Name only toolsets from "
+            "the session's list, or tell the user to create the job themselves (`hermes cron create`).")
+    return (names if not names or _NO_MCP in names else [*names, _NO_MCP]), None
+
+
+def limit_unnamed_toolsets_to_session(job: dict[str, Any]) -> None:
+    """A new job whose toolsets nobody named, from a session that picked its own: the read-only default
+    keeps the names the session holds, and "every cron toolset" becomes the session's own, as far as
+    cron's selection allows them. Either list is marked as a default, so a run still follows a later
+    narrowing of cron's toolsets, as the unnamed job did; such a list holds no MCP server (a run drops
+    them from it). Without a pick the job is left as it is."""
+    pick = session_toolset_pick()
+    if pick is None:
+        return
+    if job.get("enabled_toolsets") is None:
+        config = load_config_readonly()
+        servers = enabled_mcp_server_names(config)
+        names = [n for n in toolsets_within_platform(sorted(pick), config, "cron") if n not in servers]
+        job[TOOLSETS_DEFAULTED] = True
+    elif job.get(TOOLSETS_DEFAULTED):
+        names = [n for n in job["enabled_toolsets"] if n != _NO_MCP and _session_has(n, pick)]
+    else:
+        return
+    job["enabled_toolsets"] = [*names, _NO_MCP] if names else []
+
+
 def _runs_code(job: dict[str, Any]) -> bool:
     return bool(job.get("script") or job.get("no_agent") or job.get("monitor_script"))
 
@@ -553,6 +620,7 @@ class NewJobConsent:
 
     def __call__(self, job: dict[str, Any]) -> None:
         pin_notify_only(job)
+        limit_unnamed_toolsets_to_session(job)
         # A job the user kept on the turn-end card is saved as that card showed it (run time, toolsets);
         # if it can now act outward (an MCP server took a read-only toolset's name meanwhile) it still asks.
         if (shown := turn_proposals.replaying()) is not None:

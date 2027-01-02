@@ -1,7 +1,7 @@
 """Text and id-list normalizers for ``create_job`` / ``update_job`` fields (moved from cron/jobs.py unchanged)."""
 from typing import Any, Optional
 
-# Internal mark on a job whose ``enabled_toolsets`` nobody named (``cronjob_consent.pin_notify_only``): the list
+# Internal mark on a job whose ``enabled_toolsets`` nobody named (``tools/cronjob_consent.py`` sets it): the list
 # is what was approved, and each run also stays within ``platform_toolsets.cron``. Never inferred, never shown.
 TOOLSETS_DEFAULTED = "enabled_toolsets_defaulted"
 

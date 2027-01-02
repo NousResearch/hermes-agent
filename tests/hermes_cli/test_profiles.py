@@ -1898,3 +1898,42 @@ def test_count_skills_publishes_timestamp_after_the_walk(tmp_path, monkeypatch):
     # Entry is fresh: a second call within the TTL must not walk again.
     monkeypatch.setattr(mod, "_walk_skill_count", lambda _d: pytest.fail("re-walked a fresh entry"))
     assert mod._count_skills(tmp_path) == 3
+
+
+@pytest.mark.platforms("any")
+def test_delete_removes_only_aliases_targeting_profile(profile_env):
+    create_profile("coder", no_alias=True)
+    aliases = [create_wrapper_script(name, target="coder") for name in ("work", "prod")]
+    unrelated = create_wrapper_script("coder", target="other")
+    original = unrelated.read_bytes()
+
+    with patch("hermes_cli.profiles._cleanup_gateway_service"):
+        delete_profile("coder", yes=True)
+
+    assert all(not alias.exists() for alias in aliases)
+    assert unrelated.read_bytes() == original
+
+
+@pytest.mark.platforms("any")
+def test_rename_retargets_custom_aliases(profile_env, monkeypatch):
+    if sys.platform != "win32":
+        monkeypatch.setattr("hermes_cli.profiles.shutil.which",
+                            lambda _: str(profile_env / "hermes path" / "bin" / "hermes"))
+    create_profile("oldname", no_alias=True)
+    aliases = [create_wrapper_script(name, target="oldname") for name in ("work", "prod")]
+
+    rename_profile("oldname", "newname")
+
+    for path in aliases:
+        assert " -p newname " in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("any")
+def test_rename_keeps_same_named_alias_for_another_profile(profile_env):
+    create_profile("oldname", no_alias=True)
+    unrelated = create_wrapper_script("oldname", target="other")
+    original = unrelated.read_bytes()
+
+    rename_profile("oldname", "newname")
+
+    assert unrelated.read_bytes() == original

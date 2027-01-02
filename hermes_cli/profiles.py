@@ -613,6 +613,52 @@ def find_alias_for_profile(profile_name: str) -> Optional[str]:
 _WRAPPER_READ_LIMIT = 8192
 
 
+def _read_wrapper(path: Path) -> Optional[str]:
+    """Ignore links, binaries and files larger than a generated script."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        with path.open(encoding="utf-8-sig") as stream:
+            text = stream.read(_WRAPPER_READ_LIMIT + 1)
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if len(text) <= _WRAPPER_READ_LIMIT else None
+
+
+def _wrapper_target(text: Optional[str]) -> Optional[str]:
+    """Recognize only the complete scripts written by create_wrapper_script."""
+    if not text:
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) != 2:
+        return None
+    if sys.platform == "win32":
+        parts = lines[1].split()
+        if lines[0].lower() == "@echo off" and len(parts) == 4 and parts[:2] == ["hermes", "-p"] and parts[3] == "%*":
+            return normalize_profile_name(parts[2])
+    elif lines[0] == "#!/bin/sh":
+        try:
+            parts = shlex.split(lines[1])
+        except ValueError:
+            return None
+        if (len(parts) == 5 and parts[0] == "exec" and Path(parts[1]).name == "hermes"
+                and parts[2] == "-p" and parts[4] == "$@"):
+            return normalize_profile_name(parts[3])
+    return None
+
+
+def _profile_wrappers(canon: str) -> list[Path]:
+    """Find custom aliases as well as profile-named and legacy Windows scripts."""
+    root = _get_wrapper_dir()
+    if not root.is_dir():
+        return []
+    return [
+        path for path in sorted(root.iterdir())
+        if (not path.suffix or (sys.platform == "win32" and path.suffix.lower() == ".bat"))
+        and _wrapper_target(_read_wrapper(path)) == canon
+    ]
+
+
 def build_alias_map() -> dict[str, str]:
     """Single-pass reverse map ``{canonical_profile -> alias_name}``.
 
@@ -1631,7 +1677,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
         reset_hermes_home_override(token)
 
 
-def _print_delete_summary(canon: str, profile_dir: Path, gw_running: bool, wrapper_path: Optional[Path]) -> None:
+def _print_delete_summary(canon: str, profile_dir: Path, gw_running: bool, wrapper_paths: list[Path]) -> None:
     """Show what ``delete_profile`` is about to remove."""
     model, provider = _read_config_model(profile_dir)
     skill_count = _count_skills(profile_dir)
@@ -1648,7 +1694,7 @@ def _print_delete_summary(canon: str, profile_dir: Path, gw_running: bool, wrapp
             print(f"Installed from: {dist_source}")
     print("\nThis will permanently delete:")
     print("  • All config, API keys, memories, sessions, skills, cron jobs")
-    if wrapper_path is not None:
+    for wrapper_path in wrapper_paths:
         print(f"  • Command alias ({wrapper_path})")
     if gw_running:
         print("  ⚠ Gateway is running — it will be stopped.")
@@ -1681,8 +1727,8 @@ def delete_profile(name: str, yes: bool = False) -> Path:
         raise ValueError("Cannot delete the default profile (~/.hermes).\nTo remove everything, use: hermes uninstall")
     canon, profile_dir = _existing_profile_dir(canon)
     gw_running = _check_gateway_running(profile_dir)
-    wrapper_path = _find_our_wrapper(canon)
-    _print_delete_summary(canon, profile_dir, gw_running, wrapper_path)
+    wrapper_paths = _profile_wrappers(canon)
+    _print_delete_summary(canon, profile_dir, gw_running, wrapper_paths)
     if not yes:
         print()
         try:
@@ -1742,8 +1788,13 @@ def delete_profile(name: str, yes: bool = False) -> Path:
     release_held_by_this_process(profile_dir)
 
     # 3. Remove wrapper script
-    if wrapper_path and remove_wrapper_script(canon):
-        print(f"✓ Removed {wrapper_path}")
+    for wrapper_path in wrapper_paths:
+        if _wrapper_target(_read_wrapper(wrapper_path)) == canon:
+            try:
+                wrapper_path.unlink()
+                print(f"✓ Removed {wrapper_path}")
+            except OSError as exc:
+                print(f"⚠ Could not remove {wrapper_path}: {exc}")
 
     # 4. Remove profile directory
     remove_error: Exception | None = None
@@ -2256,8 +2307,24 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     notify_memory_provider(new_dir, lambda p: p.on_profile_renamed(old_canon, new_canon, str(new_dir)))
 
     # 4. Update wrapper script
-    remove_wrapper_script(old_canon)
+    for path in _profile_wrappers(old_canon):
+        text = _read_wrapper(path)
+        if not text or _wrapper_target(text) != old_canon:
+            continue
+        try:
+            if path.stem == old_canon:
+                path.unlink()
+            else:
+                # Keep the original executable, quoting and alias filename.
+                updated = text.replace(f" -p {old_canon} ", f" -p {new_canon} ")
+                if updated != text:
+                    path.write_text(updated, encoding="utf-8")
+        except OSError as exc:
+            print(f"⚠ Could not update {path}: {exc}")
     collision = check_alias_collision(new_canon)
+    destination = _wrapper_path(new_canon)
+    if destination.is_symlink() or (destination.exists() and _wrapper_target(_read_wrapper(destination)) != new_canon):
+        collision = "command already exists"
     if not collision:
         create_wrapper_script(new_canon)
         print(f"✓ Alias updated: {new_canon}")

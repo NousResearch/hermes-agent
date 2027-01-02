@@ -1578,16 +1578,6 @@ export {
   PanelSectionLabel
 } from '@/app/overlays/panel'
 export { OVERVIEW_STATUS_LABELS, type OverviewStatus } from '@/app/redesign/overview-status'
-export {
-  type ProfileGroupHeaderContribution,
-  type ProfileGroupRoute,
-  type RouteContribution,
-  ROUTES_AREA,
-  SIDEBAR_NAV_AREA,
-  SIDEBAR_PROFILE_GROUP_HEADER_AREA,
-  type SidebarNavContribution,
-  WORKSPACE_PAGE_HEADER_AREA
-} from '@/app/routes'
 /** Appearance settings' plugin seam: register a render contribution at
  *  `APPEARANCE_AREAS.extra` to add controls at the end of the Appearance page.
  *  `ColorSwatches` is the app's own swatch grid (profile rail / project dialog

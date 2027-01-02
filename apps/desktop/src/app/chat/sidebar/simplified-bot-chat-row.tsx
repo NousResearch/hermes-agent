@@ -65,7 +65,11 @@ interface BotChatSource extends Pick<
 
 /** What the agent's own Bot Chat is doing. No list shows that chat, so its card has to: the same state
  *  the Bots pane's row marks, but unread only for a reply known to be there. Idle while Bot Mode is off, when the card opens no Bot Chat. */
-export function useAgentBotChat(agent: SimplifiedAgent): { id: null | string; state: SessionDotState } {
+export function useAgentBotChat(agent: SimplifiedAgent): {
+  id: null | string
+  marker: string | undefined
+  state: SessionDotState
+} {
   const botMode = useBotModeLoaded()
 
   // Read as one key: the roster changes with every message, the chat it names hardly ever.
@@ -91,7 +95,7 @@ export function useAgentBotChat(agent: SimplifiedAgent): { id: null | string; st
   const replied = useStoreSelector($unseenBotReplies, replies => Boolean(marker && replies[marker]))
   const known = botMode && (state !== 'unread' || replied)
 
-  return { id: chat.storedSessionId, state: known ? state : 'idle' }
+  return { id: chat.storedSessionId, marker: botMode ? marker : undefined, state: known ? state : 'idle' }
 }
 
 function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitleId: string, hasSubtitle: boolean) {

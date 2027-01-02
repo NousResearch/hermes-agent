@@ -49,8 +49,16 @@ import { $dismissedMainDraftKey } from '../provisional-chats'
 import type * as BotChatRow from '../simplified-bot-chat-row'
 import { agentKey, type SimplifiedAgent, useSimplifiedAgents } from '../use-simplified-agents'
 
-import { useNewAgentOffers } from './new-agent-offers'
-import { PortalAgentGroups } from './portal-agent-groups'
+import {
+  agent,
+  Groups,
+  groupsTree,
+  installed,
+  mount,
+  onNewAgent,
+  onNewSessionSplit,
+  source
+} from './portal-agent-groups.test-helpers'
 import type * as AgentScreen from './portal-agent-screen'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 
@@ -92,70 +100,6 @@ vi.mock('./portal-agent-screen', async original => ({
 }))
 // Pointer-drag targeting snapshots the live pane zones; here one chat zone stands in.
 vi.mock('../../tile-zone-host', () => ({ tileZoneHost: () => ({ chat: true, pane: 'workspace' }) }))
-
-const agent = (connectionId: string, profile: string, gateway: string): SimplifiedAgent => ({
-  connectionId,
-  gateway,
-  id: JSON.stringify([connectionId, profile]),
-  label: profile,
-  profile
-})
-
-const source = (connectionId: string) => ({ connectionId, label: connectionId, reachable: true })
-const installed = (connectionId: string, profile: string) => ({ connectionId, profile })
-const onNewAgent = vi.fn()
-const onNewSessionSplit = vi.fn()
-
-/** Studio is this window's machine; Lab box is another. */
-function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>) {
-  return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
-}
-
-function groupsTree(
-  agents: SimplifiedAgent[],
-  expanded: Record<string, boolean> = {},
-  onToggle = () => {},
-  query = '',
-  sessionsByAgent: ReadonlyMap<string, SessionInfo[]> = new Map(),
-  owner: null | string = 'studio',
-  filtering = false
-) {
-  return (
-    <MemoryRouter>
-      <StableNavigateProvider>
-        <RootTooltipProvider>
-          <Groups
-            agents={{ agents, owner, sessionsByAgent }}
-            allSessions={[]}
-            expanded={expanded}
-            filtering={filtering}
-            onNewAgent={onNewAgent}
-            onNewSessionSplit={onNewSessionSplit}
-            onOpenAgent={() => {}}
-            onResumeSession={() => {}}
-            onToggle={onToggle}
-            pending={null}
-            query={query}
-            renderSessions={() => null}
-            scrollRef={{ current: null }}
-          />
-        </RootTooltipProvider>
-      </StableNavigateProvider>
-    </MemoryRouter>
-  )
-}
-
-function mount(
-  agents: SimplifiedAgent[],
-  expanded: Record<string, boolean> = {},
-  onToggle = () => {},
-  query = '',
-  sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
-  owner: null | string = 'studio',
-  filtering = false
-) {
-  return render(groupsTree(agents, expanded, onToggle, query, sessionsByAgent, owner, filtering))
-}
 
 function LiveGroups({ sessions }: { sessions: SessionInfo[] }) {
   const { agents, owner, sessionsByAgent } = useSimplifiedAgents(sessions)

@@ -181,6 +181,25 @@ export interface ProfileGroupHeaderContribution {
   render: (route: ProfileGroupRoute) => ReactNode
 }
 
+/** Non-interactive paint on expanded agent headings, never a row or a control. */
+export const SIDEBAR_AGENT_DECORATION_AREA = 'sidebar.agent.decoration'
+
+export interface AgentDecoration {
+  target: 'fill' | 'border' | 'avatar'
+  /** Six-digit #RRGGBB. The host limits opacity and respects reduced motion. */
+  tint: string
+  intensity?: number
+  pulseMs?: number
+}
+
+export interface AgentDecorationContribution {
+  /** One lifetime per registration, expanded heading and canonical root. */
+  attach: (
+    snapshot: Readonly<{ connectionId: string; profile: string; unread: boolean }>,
+    paint: (decoration: AgentDecoration | null) => void
+  ) => { onChange: (unread: boolean) => void; dispose: () => void }
+}
+
 // Views that render as a full-screen modal card (OverlayView) over the shell.
 // While one is open the app's titlebar control clusters must hide so they don't
 // bleed over the overlay (they sit at a higher z-index than the overlay card).

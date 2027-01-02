@@ -91,6 +91,7 @@ it('registers one contribution in every SDK area through the runtime loader', ()
     'sessionRow.leading',
     'sessionRow.trailing',
     'sidebar.profileGroup.header',
+    'sidebar.agent.decoration',
     'statusBar.left',
     'statusBar.right',
     'titleBar.left',

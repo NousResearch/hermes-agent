@@ -24,6 +24,7 @@ import {
   PALETTE_AREA,
   ROUTES_AREA,
   SESSION_ROW_AREAS,
+  SIDEBAR_AGENT_DECORATION_AREA,
   SIDEBAR_NAV_AREA,
   SIDEBAR_NAV_PREFS_AREA,
   SIDEBAR_PROFILE_GROUP_HEADER_AREA,
@@ -159,6 +160,17 @@ export default {
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PROBE_ROUTE, label: 'Probe page', codicon: 'beaker' } },
       { id: 'nav-prefs', area: SIDEBAR_NAV_PREFS_AREA, data: { order: [`${PROBE_ID}:nav`] } },
       // Sidebar decorations.
+      {
+        id: 'agent-border',
+        area: SIDEBAR_AGENT_DECORATION_AREA,
+        data: {
+          attach({ unread }, paint) {
+            const onChange = next => paint(next ? { target: 'border', tint: '#349866' } : null)
+            onChange(unread)
+            return { onChange, dispose() {} }
+          }
+        }
+      },
       { id: 'row-leading', area: SESSION_ROW_AREAS.leading, data: { render: () => marker('sessionRow.leading', '◆') } },
       {
         id: 'row-trailing',

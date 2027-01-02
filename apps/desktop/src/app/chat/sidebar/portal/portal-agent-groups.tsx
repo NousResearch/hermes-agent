@@ -93,6 +93,7 @@ import {
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
 import { SearchHeldTip } from './portal-agent-collapse-tip'
+import { AgentDecorations } from './portal-agent-decorations'
 import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup, RollupLine } from './portal-collapsed-rollup'
@@ -291,14 +292,33 @@ function useAgentCardRollup(agent: SimplifiedAgent, open: boolean, collapsedSess
   if (!summary.dominant && botChat.state === 'unread') {
     const line = <RollupLine {...look} segments={[{ text: c.unread, tone: 'muted' }]} state="unread" />
 
-    return { line, spoken: c.unread, workingAttr }
+    return { botChat, line, spoken: c.unread, workingAttr }
   }
 
   return {
+    botChat,
     line: summary.dominant ? <PortalCollapsedRollup {...look} summary={summary} /> : undefined,
     spoken: formatCollapsedRollupSpoken(summary, t.sidebar.row),
     workingAttr
   }
+}
+
+function agentDecorationLayer(
+  { agent, open, deviceOpen, hidden }: Pick<AgentCardHeadingProps, 'agent' | 'open' | 'deviceOpen' | 'hidden'>,
+  botChat: ReturnType<typeof useAgentBotChat>
+) {
+  if (!open || !deviceOpen || hidden || !agent.connectionId || !botChat.marker) {
+    return null
+  }
+
+  return (
+    <AgentDecorations
+      connectionId={agent.connectionId}
+      marker={botChat.marker}
+      profile={agentOwner(agent).profile}
+      unread={botChat.state === 'unread'}
+    />
+  )
 }
 
 /** The agent's own row: tile, name, menus, New chat and disclosure. The list above it renders for
@@ -380,6 +400,7 @@ const AgentCardHeading = memo(function AgentCardHeading({
         <svg aria-hidden="true" className="portal-agent-outline">
           <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
         </svg>
+        {agentDecorationLayer({ agent, open, deviceOpen, hidden }, rollup.botChat)}
         <SimplifiedBotChatRow
           agent={agent}
           ariaLabel={rollup.spoken ? `${agent.label}, ${rollup.spoken}` : undefined}

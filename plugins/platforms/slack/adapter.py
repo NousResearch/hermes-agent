@@ -64,7 +64,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
 try:  # sibling modules; support both package and flat plugin-dir import
-    from .block_kit import render_blocks, sanitize_blocks
+    from .block_kit import _split_row, render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_native_stop import SlackNativeStopMixin
     from .adapter_slash_reply import (
@@ -87,7 +87,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_forwarded import (  # type: ignore
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
-    from block_kit import render_blocks, sanitize_blocks  # type: ignore
+    from block_kit import _split_row, render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_native_stop import SlackNativeStopMixin  # type: ignore
     from adapter_slash_reply import (  # type: ignore
@@ -233,20 +233,12 @@ def _pad(cell: str, width: int) -> str:
     return cell + " " * max(width - _disp_width(cell), 0)
 
 
-def _split_table_row(line: str) -> list[str]:
-    """Split a ``| a | b | c |`` row into trimmed cells (outer pipes optional)."""
-    s = line.strip()
-    s = s.removeprefix("|")
-    s = s.removesuffix("|")
-    return [c.strip() for c in s.split("|")]
-
-
 def _align_table(rows: list[str]) -> list[str]:
     """Re-emit a markdown table padded to per-column display width. rows[1] is the GFM separator
     (regenerated); short rows are padded to a uniform column count first."""
     if len(rows) < 2:
         return rows
-    parsed = [_split_table_row(r) for r in rows]
+    parsed = [_split_row(r) for r in rows]
     n_cols = max(len(r) for r in parsed)
     parsed = [r + [""] * (n_cols - len(r)) for r in parsed]
     # <br> means nothing inside a Slack code block: a cell's further lines become rows under it.

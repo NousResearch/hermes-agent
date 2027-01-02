@@ -12,7 +12,7 @@ def managed_summary_call(agent: Any, api_request_id: str, request: dict[str, Any
     from hermes_cli.middleware import _safe_copy, llm_execution_middleware_active, run_llm_execution_middleware
 
     def send(next_request):
-        with request_pacing.auxiliary_turn(agent, agent.model, agent.provider):
+        with request_pacing.auxiliary_turn(agent, agent.model):
             return relay_llm.execute_current(
                 next_request, callback,
                 name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),

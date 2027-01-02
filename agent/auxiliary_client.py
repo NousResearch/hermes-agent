@@ -2646,7 +2646,7 @@ async def _relay_async_completion(
         raise
 
 
-@request_pacing.auxiliary_stream
+@request_pacing.auxiliary
 def _relay_sync_stream(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None, api_mode: str | None = None
 ) -> Any:

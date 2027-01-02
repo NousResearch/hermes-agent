@@ -10,8 +10,6 @@ from replies only; there is no table of vendor limits. A lane without a refusal 
 While a lane queues, the user's own chat goes first, auxiliary calls next, background agents last; inside a class the
 oldest call goes first, and a refused call keeps its place.
 
-``providers.<id>.max_in_flight`` (unset by default) additionally caps the requests open at once to one provider.
-
 Pacing never competes with the recoveries that leave the limited login: an agent that can rotate to another pool
 credential or has a fallback model pending is not held here (:func:`_can_move`).
 
@@ -67,15 +65,9 @@ _lock = threading.Lock()
 _sequence = itertools.count()
 _lanes: dict[str, _Lane] = {}
 _waiting: list[Ticket] = []
-_open_per_provider: dict[tuple[str, str], int] = {}
 _next_due = 0.0
-# Providers whose ``max_in_flight`` slot this context already holds: a call made from inside another call to the
-# same provider is part of that request, and waiting for a second slot would deadlock at 1.
-_held: contextvars.ContextVar[frozenset[tuple[str, str]]] = contextvars.ContextVar("request_pacing_held", default=frozenset())
 # The agent whose request this context is part of: a mixture-of-agents call made for it waits only as long as it does.
 _turn_agent: contextvars.ContextVar[Any] = contextvars.ContextVar("request_pacing_agent", default=None)
-# Streams dropped without a close. Their finalizer may run anywhere, also under ``_lock``, so it only notes them here.
-_abandoned: deque[Ticket] = deque()
 
 
 @dataclass(eq=False)
@@ -86,8 +78,6 @@ class Ticket:
     owner: int
     priority: int
     order: int
-    cap_key: Optional[tuple[str, str]] = None
-    cap: int = 0
     paced: bool = True
     started: float = 0.0
     refused: bool = False
@@ -209,17 +199,13 @@ class _Lane:
 
 
 def _pump(now: float) -> None:
-    """Start every waiting request whose lane and provider cap allow it, best rank first. Caller holds ``_lock``."""
+    """Start every waiting request whose lane allows it, best rank first. Caller holds ``_lock``."""
     global _next_due
     _next_due = float("inf")
     held_lanes: set[_Lane] = set()
-    full: set[tuple[str, str]] = set()
     for ticket in list(_waiting):
         lane = ticket.lane
-        if ticket.cap_key in full or (ticket.paced and lane in held_lanes):
-            continue
-        if ticket.cap_key and _open_per_provider.get(ticket.cap_key, 0) >= ticket.cap:
-            full.add(ticket.cap_key)
+        if ticket.paced and lane in held_lanes:
             continue
         due = lane.due(now, ticket.priority) if ticket.paced else now
         if due > now:
@@ -227,16 +213,13 @@ def _pump(now: float) -> None:
             _next_due = min(_next_due, due)
             continue
         _waiting.remove(ticket)
-        if ticket.cap_key:
-            _open_per_provider[ticket.cap_key] = _open_per_provider.get(ticket.cap_key, 0) + 1
         ticket.open = True
         lane.start(ticket, now)
         ticket.granted.set()
 
 
 def _enqueue(ticket: Ticket) -> bool:
-    """Ask for a turn; True when the request may start at once (always, while nothing was refused or capped)."""
-    _free_abandoned()
+    """Ask for a turn; True when the request may start at once (always, while nothing was refused)."""
     now = time.monotonic()
     with _lock:
         _waiting.append(ticket)
@@ -247,7 +230,6 @@ def _enqueue(ticket: Ticket) -> bool:
 
 def _poll(ticket: Ticket) -> float:
     """Start what is due and return how long ``ticket`` may sleep before looking again."""
-    _free_abandoned()
     now = time.monotonic()
     with _lock:
         if ticket.open:
@@ -269,21 +251,10 @@ def _release(ticket: Ticket, *, accepted: bool = False) -> None:
             return
         ticket.open = False
         ticket.lane.in_flight.discard(ticket)
-        if ticket.cap_key:
-            left = _open_per_provider.get(ticket.cap_key, 1) - 1
-            if left > 0:
-                _open_per_provider[ticket.cap_key] = left
-            else:
-                _open_per_provider.pop(ticket.cap_key, None)
         if accepted:
             ticket.lane.accept(ticket, now)
         if _waiting:
             _pump(now)
-
-
-def _free_abandoned() -> None:
-    while _abandoned:
-        _release(_abandoned.popleft(), accepted=True)
 
 
 def _login(owner: Any) -> str:
@@ -316,26 +287,6 @@ def _lane_for(owner: Any, model: Any) -> _Lane:
                     del _lanes[old]
             lane = _lanes[key] = _Lane(f"{model or 'model'} (login {key[:6]})")
         return lane
-
-
-def _provider_cap(*names: Any) -> tuple[Optional[tuple[str, str]], int]:
-    """``providers.<id>.max_in_flight`` of the active profile, for the first of ``names`` that has an entry."""
-    from hermes_cli.config import load_config_readonly
-    from hermes_cli.config_providers import find_provider_entry
-
-    try:
-        providers = (load_config_readonly() or {}).get("providers")
-    except (OSError, TypeError, ValueError):
-        logger.debug("max_in_flight unreadable; no cap", exc_info=True)
-        return None, 0
-    for name in dict.fromkeys(str(n or "").strip().lower().removeprefix("custom:") for n in names):
-        stored, entry = find_provider_entry(providers, name)
-        cap = entry.get("max_in_flight") if entry else None
-        if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
-            from hermes_constants import get_hermes_home
-
-            return (str(get_hermes_home()), str(stored)), cap
-    return None, 0
 
 
 def _can_move(agent: Any) -> bool:
@@ -398,26 +349,19 @@ def _wait_turn(agent: Any, ticket: Ticket) -> float:
 def request_turn(agent: Any, retry: Any) -> Iterator[float]:
     """Hold one agent request's turn: wait for it when its lane is limited, give it back when the provider answered.
     Yields the seconds waited; raises ``InterruptedError`` when the turn ends or is redirected while waiting."""
-    cap_key, cap = _provider_cap(getattr(agent, "requested_provider", None), agent.provider)
-    held = _held.get()
-    if cap_key in held:
-        cap_key, cap = None, 0
     order = getattr(retry, "pacing_order", None)
     retry.pacing_order = order = next(_sequence) if order is None else order
     lane = _lane_for(agent, agent.model)
-    ticket = Ticket(lane, id(agent), _priority(agent), retry.pacing_order, cap_key, cap,
+    ticket = Ticket(lane, id(agent), _priority(agent), retry.pacing_order,
                     paced=not lane.last_refusal or not _can_move(agent))
     retry.pacing_ticket = ticket
     accepted = False
-    tokens = [(_turn_agent, _turn_agent.set(agent))]
-    if cap_key:
-        tokens.append((_held, _held.set(held | {cap_key})))
+    token = _turn_agent.set(agent)
     try:
         yield 0.0 if _enqueue(ticket) else _wait_turn(agent, ticket)
         accepted = True
     finally:
-        for variable, token in tokens:
-            variable.reset(token)
+        _turn_agent.reset(token)
         _release(ticket, accepted=accepted)
 
 
@@ -467,15 +411,8 @@ def note_refusal(agent: Any, retry: Any, classified: Any, error: Optional[BaseEx
         return spare
 
 
-def _auxiliary_ticket(client: Any, model: Any, provider: Any) -> Ticket:
-    cap_key, cap = _provider_cap(provider)
-    if cap_key in _held.get():
-        cap_key, cap = None, 0
-    return Ticket(_lane_for(client, model), 0, AUXILIARY, next(_sequence), cap_key, cap)
-
-
 def _overdue(ticket: Ticket, began: float) -> bool:
-    """An auxiliary call that waited its share goes out unpaced; only a user-set cap still holds it."""
+    """An auxiliary call that waited its share goes out unpaced."""
     now = time.monotonic()
     with _lock:
         if ticket.paced and (now - began >= AUXILIARY_WAIT_S or ticket.lane.asked_until - now > AUXILIARY_WAIT_S):
@@ -500,26 +437,26 @@ def _settle_auxiliary(ticket: Ticket, error: Optional[BaseException]) -> None:
 
 
 def auxiliary(call: Any) -> Any:
-    """Decorate ``call(client, kwargs, *, provider=...)`` so each auxiliary request takes its turn."""
+    """Decorate ``call(client, kwargs, **options)`` so each auxiliary request takes its turn."""
     if inspect.iscoroutinefunction(call):
         @functools.wraps(call)
         async def paced_async(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-            async with auxiliary_turn_async(client, kwargs.get("model"), options.get("provider")):
+            async with auxiliary_turn_async(client, kwargs.get("model")):
                 return await call(client, kwargs, **options)
         return paced_async
 
     @functools.wraps(call)
     def paced(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-        with auxiliary_turn(client, kwargs.get("model"), options.get("provider")):
+        with auxiliary_turn(client, kwargs.get("model")):
             return call(client, kwargs, **options)
     return paced
 
 
-def _start_auxiliary(client: Any, model: Any, provider: Any) -> Ticket:
+def _start_auxiliary(client: Any, model: Any) -> Ticket:
     """An auxiliary call's turn: a short wait for the lane, then it goes anyway."""
     from tools.context import is_interrupted
 
-    ticket, agent = _auxiliary_ticket(client, model, provider), _turn_agent.get()
+    ticket, agent = Ticket(_lane_for(client, model), 0, AUXILIARY, next(_sequence)), _turn_agent.get()
     try:
         if not _enqueue(ticket):
             began = time.monotonic()
@@ -535,9 +472,9 @@ def _start_auxiliary(client: Any, model: Any, provider: Any) -> Ticket:
 
 
 @contextlib.contextmanager
-def auxiliary_turn(client: Any, model: Any, provider: Any) -> Iterator[None]:
+def auxiliary_turn(client: Any, model: Any) -> Iterator[None]:
     """:func:`request_turn` for an auxiliary call (title, summary, vision) that returns its whole reply."""
-    ticket, error = _start_auxiliary(client, model, provider), None
+    ticket, error = _start_auxiliary(client, model), None
     try:
         yield
     except BaseException as exc:
@@ -547,70 +484,10 @@ def auxiliary_turn(client: Any, model: Any, provider: Any) -> Iterator[None]:
         _settle_auxiliary(ticket, error)
 
 
-class _HeldStream:
-    """A provider stream that keeps its request's turn until it ends, fails, is closed or is dropped."""
-
-    def __init__(self, stream: Any, ticket: Ticket) -> None:
-        self._stream, self._ticket = stream, ticket
-        self._chunks = iter(stream)
-
-    def __iter__(self) -> _HeldStream:
-        return self
-
-    def __next__(self) -> Any:
-        try:
-            return next(self._chunks)
-        except StopIteration:
-            _settle_auxiliary(self._ticket, None)
-            raise
-        except BaseException as exc:
-            _settle_auxiliary(self._ticket, exc)
-            raise
-
-    def close(self) -> None:
-        try:
-            close = getattr(self._stream, "close", None)
-            if callable(close):
-                close()
-        finally:
-            _release(self._ticket, accepted=True)
-
-    def __enter__(self) -> _HeldStream:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.close()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.__dict__["_stream"], name)
-
-    def __del__(self) -> None:
-        if (ticket := self.__dict__.get("_ticket")) is not None and ticket.open:
-            _abandoned.append(ticket)
-
-
-def auxiliary_stream(call: Any) -> Any:
-    """:func:`auxiliary` for a call that may return a stream: under ``max_in_flight`` the turn lasts until it is over."""
-    @functools.wraps(call)
-    def paced(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-        ticket = _start_auxiliary(client, kwargs.get("model"), options.get("provider"))
-        try:
-            reply = call(client, kwargs, **options)
-            # Only a cap counts open streams; a shim may also answer a streaming request with the whole reply.
-            if ticket.cap_key and not hasattr(reply, "choices"):
-                return _HeldStream(reply, ticket)
-        except BaseException as exc:
-            _settle_auxiliary(ticket, exc)
-            raise
-        _settle_auxiliary(ticket, None)
-        return reply
-    return paced
-
-
 @contextlib.asynccontextmanager
-async def auxiliary_turn_async(client: Any, model: Any, provider: Any) -> AsyncIterator[None]:
+async def auxiliary_turn_async(client: Any, model: Any) -> AsyncIterator[None]:
     """Async :func:`auxiliary_turn`; cancelling the task ends the wait."""
-    ticket, error = _auxiliary_ticket(client, model, provider), None
+    ticket, error = Ticket(_lane_for(client, model), 0, AUXILIARY, next(_sequence)), None
     try:
         if not _enqueue(ticket):
             began = time.monotonic()
@@ -628,5 +505,3 @@ def reset_for_tests() -> None:
     with _lock:
         _lanes.clear()
         _waiting.clear()
-        _open_per_provider.clear()
-        _abandoned.clear()

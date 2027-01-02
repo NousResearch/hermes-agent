@@ -15,15 +15,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent import request_pacing
-
 
 def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | None) -> Any:
     if task == "moa_aggregator" and isinstance(client, aux.CodexAuxiliaryClient):
         # Responses-shim clients consume the stream internally and return a completed
         # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-        with request_pacing.auxiliary_turn(client, kwargs.get("model"), req.request_provider):
-            return client.chat.completions.create(**kwargs)
+        return client.chat.completions.create(**kwargs)
     return aux._relay_sync_stream(client, kwargs, provider=req.request_provider, api_mode=req.resolved_api_mode)
 
 

@@ -6,7 +6,6 @@ import {
   useCallback,
   useRef,
 } from "react";
-import { useNavigate } from "react-router";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,7 +20,6 @@ import {
   Terminal,
   Globe,
   X,
-  Play,
   Eraser,
   Download,
   Upload,
@@ -31,7 +29,10 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatSessionPruneResult } from "@/lib/session-prune";
-import { shouldRefreshSessions } from "@/lib/session-refresh";
+import {
+  shouldRefreshSessions,
+  type SessionListRevision,
+} from "@/lib/session-refresh";
 import {
   importSummary,
   parseImportSessions,
@@ -53,6 +54,7 @@ import {
   sourceBelongsToCategory,
   sourceLabel,
 } from "./SessionsPage_sources";
+import { SessionChatActions } from "./SessionsPage_chat_actions";
 import { SessionTranscript } from "./SessionsPage_transcript";
 import { useTranscript } from "@/lib/use-session-transcript";
 import { PlatformsCard } from "@/components/PlatformsCard";
@@ -125,12 +127,11 @@ function SessionRow({
   onExport,
   resumeInChatEnabled,
 }: SessionRowProps) {
-  const transcript = useTranscript(session.id, session.profile, isExpanded);
+  const transcript = useTranscript(session, isExpanded);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(session.title ?? "");
   const [renameSaving, setRenameSaving] = useState(false);
   const { t } = useI18n();
-  const navigate = useNavigate();
 
   const sourceKey = session.source?.split(":")[0];
   const sourceInfo = (session.source
@@ -161,21 +162,7 @@ function SessionRow({
         {session.source ? sourceLabel(session.source) : "local"}
       </Badge>
 
-      {resumeInChatEnabled && (
-        <Button
-          ghost
-          size="icon"
-          className="text-muted-foreground hover:text-success"
-          aria-label={t.sessions.resumeInChat}
-          title={t.sessions.resumeInChat}
-          onClick={(e) => {
-            e.stopPropagation();
-            navigate(`/chat?resume=${encodeURIComponent(session.id)}`);
-          }}
-        >
-          <Play />
-        </Button>
-      )}
+      {resumeInChatEnabled && <SessionChatActions session={session} />}
 
       <Button
         ghost
@@ -667,7 +654,7 @@ export default function SessionsPage() {
     if (!silent) sessionsRequestRef.current = requestId;
     if (!silent) setLoading(true);
     api
-      .getSessions(PAGE_SIZE, p * PAGE_SIZE, { ...sessionQueryOptions, includeInternal: true })
+      .getSessions(PAGE_SIZE, p * PAGE_SIZE, { ...sessionQueryOptions, includeInternal: true, order: "recent" })
       .then((resp) => {
         if (requestId !== sessionsRequestRef.current) return;
         setSessions(resp.sessions);
@@ -722,12 +709,12 @@ export default function SessionsPage() {
     loadStats();
   }, [loadStats]);
 
-  // Refs for the overview poll's new-session detection. The poll effect
-  // below is mounted once with stable deps, so it reads the current page
-  // and the last-seen newest session id through refs instead of capturing
-  // stale values. ``newestSeenRef`` starts null so the first poll sets a
-  // baseline without triggering a redundant reload (mount already loads).
-  const newestSeenRef = useRef<string | null>(null);
+  // Refs for the overview poll's change detection. The poll effect below is
+  // mounted once with stable deps, so it reads the current page and the
+  // last-seen head revision through refs instead of capturing stale values.
+  // ``newestSeenRef`` starts null so the first poll sets a baseline without
+  // triggering a redundant reload (mount already loads).
+  const newestSeenRef = useRef<SessionListRevision | null>(null);
   const pageRef = useRef(page);
 
   useEffect(() => {
@@ -756,22 +743,27 @@ export default function SessionsPage() {
         })
         .catch(() => {});
       api
-        .getSessions(50, 0, { ...sessionQueryOptions, includeInternal: true })
+        .getSessions(50, 0, { ...sessionQueryOptions, includeInternal: true, order: "recent" })
         .then((r) => {
           if (cancelled) return;
           setOverviewSessions(r.sessions);
-          // The dashboard server and a terminal CLI are separate
+          // The dashboard server and messaging gateways are separate
           // processes sharing one session DB — there is no push channel,
-          // so we detect sessions created in another process here. The
-          // overview poll already fetches the 50 newest sessions, so we
-          // reuse its head id as a cheap change signal: when it changes,
-          // silently refresh the paginated list so the new session shows
-          // up in real time without a visible loading flicker.
-          const newest = r.sessions[0]?.id ?? null;
-          if (shouldRefreshSessions(newestSeenRef.current, newest)) {
+          // so we detect externally written turns here. Refresh when the
+          // head session id changes OR when the same head session's
+          // message_count / last_active advances.
+          const head = r.sessions[0];
+          const current: SessionListRevision | null = head
+            ? {
+                newestId: head.id,
+                messageCount: head.message_count,
+                lastActive: head.last_active,
+              }
+            : null;
+          if (shouldRefreshSessions(newestSeenRef.current, current)) {
             loadSessions(pageRef.current, true);
           }
-          newestSeenRef.current = newest;
+          newestSeenRef.current = current;
         })
         .catch(() => {});
     };
@@ -1726,7 +1718,7 @@ export default function SessionsPage() {
             <div className="flex min-w-0 flex-col gap-1.5">
               {filtered.map((s, index) => (
                 <SessionRow
-                  key={s.id}
+                  key={JSON.stringify([s.profile, s.id])}
                   session={s}
                   snippet={snippetMap.get(s.id)}
                   searchQuery={search || undefined}

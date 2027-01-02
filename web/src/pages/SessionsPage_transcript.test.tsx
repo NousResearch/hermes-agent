@@ -15,6 +15,7 @@ const PICTURE = [
   { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
 ];
 const SCREENSHOT = { type: "image_url", image_url: { url: "data:image/png;base64,BBBB" } };
+const SESSION = { id: "s1", profile: "default", message_count: 3, last_active: 1 };
 
 /** Like the route: stored parts as they are, or one string per row with inline_images=false. */
 function answer(url: URL) {
@@ -30,8 +31,9 @@ function answer(url: URL) {
   return { session_id: "s1", messages, pagination: { next_cursor: older ? null : "c1" } };
 }
 
-function Row({ search }: { search?: string }) {
-  return <SessionTranscript {...useTranscript("s1", "default", true)} highlight={search} />;
+function Row({ search, messageCount = SESSION.message_count }: { search?: string; messageCount?: number }) {
+  const transcript = useTranscript({ ...SESSION, message_count: messageCount }, true);
+  return <SessionTranscript {...transcript} highlight={search} />;
 }
 
 let root: Root | undefined;
@@ -94,7 +96,7 @@ describe("while an earlier page is loading (#173342)", () => {
   }
 
   function CollapsibleRow({ open }: { open: boolean }) {
-    const transcript = useTranscript("s1", "default", open);
+    const transcript = useTranscript(SESSION, open);
     return open ? <SessionTranscript {...transcript} /> : null;
   }
 
@@ -135,4 +137,32 @@ describe("while an earlier page is loading (#173342)", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("oldest question"));
     expect(onScreen()).toBe(before);
   });
+});
+
+it("refreshes the expanded transcript on a new turn without dropping older pages", async () => {
+  let latest = ["latest question"];
+  const fetchMessages = vi.fn(async (target: string | URL) => {
+    const url = new URL(String(target), window.location.origin);
+    const older = url.searchParams.has("before_cursor");
+    const contents = older ? ["first question"] : latest;
+    return Response.json({
+      session_id: SESSION.id,
+      messages: contents.map((content) => ({ role: "user", content })),
+      pagination: { next_cursor: older ? null : "c1" },
+    });
+  });
+  vi.stubGlobal("fetch", fetchMessages);
+  const container = document.body.appendChild(document.createElement("div"));
+  root = createRoot(container);
+  const render = (messageCount: number) =>
+    act(async () => root!.render(<I18nProvider><Row messageCount={messageCount} /></I18nProvider>));
+  await render(2);
+  await act(async () => container.querySelector("button")!.click());
+  expect(container.textContent).toContain("first question");
+
+  latest = ["latest question", "new gateway turn"];
+  await render(3);
+
+  expect(container.textContent).toMatch(/first question.*latest question.*new gateway turn/s);
+  expect(container.querySelector("button")).toBeNull();
 });

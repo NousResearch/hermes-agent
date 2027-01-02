@@ -245,6 +245,12 @@ export interface Translations {
     selectedSessionsSkippedActive: string;
     failedToDeleteSelected: string;
     resumeInChat: string;
+    /** Optional — fall back to English until translated. */
+    liveView?: string;
+    liveViewReadOnlyHint?: string;
+    resumeWritableHint?: string;
+    resumeOwnershipTitle?: string;
+    resumeOwnershipDescription?: string;
     newChat: string;
     workspace: string;
     workspaceDefault: string;

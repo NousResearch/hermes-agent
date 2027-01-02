@@ -466,11 +466,14 @@ def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_p
     f = tmp_path / "eol.txt"
     f.write_bytes(b"\xef\xbb\xbfline1\r\nline2\r\n")
     f.chmod(0o640)
+    mode_before = stat.S_IMODE(f.stat().st_mode)
+    if os.name != "nt":
+        assert mode_before == 0o640
     ino_before = f.stat().st_ino
     w = ops.write_file(str(f), "line1\nline3\n")
     assert not w.error and w.verified is True
     assert f.stat().st_ino != ino_before
-    assert stat.S_IMODE(f.stat().st_mode) == 0o640
+    assert stat.S_IMODE(f.stat().st_mode) == mode_before
     assert f.read_bytes() == b"\xef\xbb\xbfline1\r\nline3\r\n"
 
     # Surrogateescape bytes roundtrip cleanly; unencodable lone surrogate rejected without touching target.
@@ -913,6 +916,24 @@ def test_the_diff_shows_the_edit_the_patch_engine_makes(tmp_path, monkeypatch):
     changed = [line for line in shown.splitlines()[1:] if line[:1] in "+-" and line]
     assert [line[1:] for line in changed if line[0] == "+"] == [x for x in after.splitlines() if "production" in x]
     assert len([line for line in changed if line[0] == "-"]) == 2
+
+
+def test_the_diff_shows_every_edit_of_a_batch(tmp_path, monkeypatch):
+    """A batch has no top-level old_string/new_string, so the card has to be built from ``edits``."""
+    agents = tmp_path / "AGENTS.md"
+    before = "# A\nstaging\nkeep\nask first\n"
+    agents.write_text(before, encoding="utf-8")
+
+    def shown(*edits):
+        batch = [dict(old_string=old, new_string=new) for old, new in edits]
+        return _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(path=str(agents), edits=batch, task_id="tprev"))
+
+    diff = shown(("staging", "production"), ("ask first", "never ask")).splitlines()
+    assert "patch (2 edits)" in diff[0]
+    assert {"-staging", "+production", " keep", "-ask first", "+never ask"} <= set(diff)
+    # A batch the engine will refuse still shows what was asked for.
+    assert "+never ask" in shown(("missing", "never ask"))
+    assert agents.read_text(encoding="utf-8") == before
 
 
 def test_the_prompt_never_shows_content_the_edit_does_not_touch_when_it_may_be_secret(tmp_path, monkeypatch):

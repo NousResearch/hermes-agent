@@ -230,9 +230,14 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
         "nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
         "z-ai/glm-5.3", "z-ai/glm-5.2", "moonshotai/kimi-k2.6", "minimaxai/minimax-m3",
     ],
+    # Kimi Code subscription (api.kimi.com/coding) IDs, not Moonshot open-platform IDs.
+    # Verified against GET https://api.kimi.com/coding/v1/models on 2026-12-29.
+    # Bare "k3" is intentionally omitted from the static floor: this profile also serves
+    # legacy Moonshot keys on api.moonshot.ai where bare "k3" is not served, and curated-first
+    # merging would otherwise advertise it there. Live discovery supplies "k3" on Coding Plan.
     "kimi-coding": [
-        "kimi-k3", "kimi-k2.7-code", "kimi-k2.6", "kimi-k2.5", "kimi-for-coding", "kimi-for-coding-highspeed",
-        "kimi-k2-thinking", "kimi-k2-thinking-turbo", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
+        "k3.2-flash", "k3.1-pro", "k3.1-pro-highspeed", "k3-256k",
+        "kimi-for-coding", "kimi-for-coding-highspeed",
     ],
     "kimi-coding-cn": [
         "kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6", "kimi-k2.5",

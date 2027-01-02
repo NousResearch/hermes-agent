@@ -112,10 +112,10 @@ class TestProviderModelIdsPreferred:
             ):
                 custom_models = provider_model_ids("kimi-coding")
 
-        # The live bare wire id ``k3`` folds into the curated public slug
-        # ``kimi-k3`` (picker alias dedup) — one row, curated slug leads.
-        assert coding_models[0] == "kimi-k3"
-        assert all(model.lower() != "k3" for model in coding_models)
+        # The live Coding Plan wire id ``k3`` is served by the coding endpoint and
+        # stays ``k3``; ``kimi-k3`` is an open-platform slug and is not in the static floor.
+        assert "k3" in coding_models
+        assert "kimi-k3" not in coding_models
         assert all(model.lower() != "k3" for model in legacy_models)
         assert all(model.lower() != "k3" for model in custom_models)
         # Legacy / custom endpoints never advertise the k3 family at all

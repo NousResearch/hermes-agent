@@ -1,26 +1,28 @@
-"""Picker dedup must fold live bare wire-ids into their curated public slug.
+"""Picker search aliases must not fold the Kimi Coding Plan wire id ``k3`` into ``kimi-k3``.
 
-Kimi Coding Plan live-discovers its flagship as the bare id ``k3`` while the
-curated catalog carries ``kimi-k3``. The curated-first picker merge must not
-render both as separate rows for the same model.
+``kimi-k3`` is a Moonshot open-platform slug; on the Kimi Coding Plan the live model ID
+served by ``/coding/v1/models`` is the bare ``k3``. ``kimi-k3`` stays a search-only token.
 """
 
 from unittest.mock import patch
 
-from hermes_cli.model_search import model_alias_canonical
+from hermes_cli.model_search import model_alias_canonical, model_search_text
 from hermes_cli.models import provider_model_ids
 
 
 class TestModelAliasCanonical:
-    def test_bare_k3_folds_to_public_slug(self):
-        assert model_alias_canonical("k3") == "kimi-k3"
-        assert model_alias_canonical("K3") == "kimi-k3"
+    def test_bare_k3_keeps_its_wire_id(self):
+        assert model_alias_canonical("k3") == "k3"
+        assert model_alias_canonical("K3") == "k3"
+
+    def test_kimi_k3_remains_a_search_token_for_k3(self):
+        assert "kimi-k3" in model_search_text("k3")
 
 
 class TestPickerMergeAliasDedup:
-    def test_live_bare_k3_not_duplicated_against_curated_kimi_k3(self):
-        """Coding Plan key: live returns bare ``k3``; curated has ``kimi-k3``.
-        Exactly one k3-family row must survive (the curated slug leads)."""
+    def test_live_bare_k3_survives_as_wire_id(self):
+        """Coding Plan live discovery returns bare ``k3``; it must surface as ``k3``,
+        not be replaced by an open-platform ``kimi-k3`` slug from a static floor."""
         with (
             patch(
                 "hermes_cli.auth.resolve_api_key_provider_credentials",
@@ -36,8 +38,6 @@ class TestPickerMergeAliasDedup:
         ):
             out = provider_model_ids("kimi-coding")
 
-        k3_rows = [m for m in out if model_alias_canonical(m) == "kimi-k3"]
-        assert k3_rows == ["kimi-k3"], out
-        # Live-only entries with no curated twin still surface.
+        assert [m for m in out if m.lower() == "k3"] == ["k3"], out
+        assert "kimi-k3" not in out
         assert "kimi-for-coding" in out
-

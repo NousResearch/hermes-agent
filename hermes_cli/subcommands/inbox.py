@@ -17,7 +17,7 @@ def build_inbox_parser(subparsers) -> None:
     verbs = parser.add_subparsers(dest="inbox_action")
     answer = verbs.add_parser("answer", help="Answer one item")
     answer.add_argument("id", help="The id `hermes inbox` shows")
-    answer.add_argument("text", nargs="+", help="An option's number or text, or your own words")
+    answer.add_argument("text", nargs="+", help="An option's number or label (several apart by commas where the question takes several), or your own words")
     dismiss = verbs.add_parser("dismiss", help="Drop a question without answering it; its chat is told nothing")
     dismiss.add_argument("id", help="The id `hermes inbox` shows")
 

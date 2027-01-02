@@ -884,8 +884,8 @@ it('lists what waits for an answer, sends the pick to its gateway and shows the 
   await act(async () => {})
 
   expect(Gateway.requestGatewayForAgent).toHaveBeenCalledWith(null, expect.any(String), 'inbox.answer', {
-    answer: '2',
-    id: 'q1'
+    id: 'q1',
+    picks: ['Production']
   })
   expect(screen.queryByRole('region', { name: 'Waiting for you' })).toBeNull()
   expect(await screen.findByText('Already answered: Staging')).toBeTruthy()
@@ -903,4 +903,38 @@ it('offers an approval only its own choices', async () => {
   const buttons = [...list.querySelectorAll('button')].map(button => button.textContent)
   expect(buttons).toEqual(['Allow once', 'Deny', 'Open chat'])
   expect(list.querySelector('input')).toBeNull()
+})
+
+it('sends picks as picks and typed words as words', async () => {
+  const sent: unknown[] = []
+  const days = { ...WAITING, choices: ['7', '30'], id: 'days', text: 'How many days?' }
+  const cities = { ...WAITING, choices: ['New York, NY', 'Rome', 'Boston, MA'], id: 'cities', multi_select: true }
+
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_connection, _profile, method, params) => {
+    if (method === 'inbox.answer') {
+      sent.push(params)
+
+      return { status: 'in_chat' }
+    }
+
+    return { items: [], unread_count: 0, waiting: [days, cities] }
+  })
+  clearNotifications()
+  await renderInbox(true)
+  render(<ErrorToasts />, { wrapper: MemoryRouter })
+
+  const [words] = screen.getAllByLabelText('Your answer')
+  fireEvent.change(words, { target: { value: '1' } })
+  fireEvent.submit(words)
+  await act(async () => {})
+  fireEvent.click(screen.getByRole('button', { name: 'Boston, MA' }))
+  fireEvent.click(screen.getByRole('button', { name: 'New York, NY' }))
+  fireEvent.submit(screen.getAllByLabelText('Your answer')[1])
+  await act(async () => {})
+
+  expect(sent).toEqual([
+    { id: 'days', text: '1' },
+    { id: 'cities', picks: ['New York, NY', 'Boston, MA'] }
+  ])
+  expect((await screen.findAllByText(/You have written in this chat since/)).length).toBeGreaterThan(0)
 })

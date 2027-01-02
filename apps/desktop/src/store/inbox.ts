@@ -87,9 +87,13 @@ interface WaitingItem {
 }
 
 interface InboxAnswerResult {
-  status: 'already_answered' | 'answered' | 'dismissed' | 'gone' | 'invalid'
+  status: 'already_answered' | 'answered' | 'dismissed' | 'gone' | 'in_chat' | 'invalid'
   answer?: null | string
 }
+
+/** Options as listed and the person's own words: two fields, so a typed `1` is never read as option 1.
+ *  Both together only where several answers are allowed. */
+export type WaitingReply = { dismiss: true } | { picks?: string[]; text?: string }
 
 /** That, and whose agent asks. */
 export interface WaitingRow extends WaitingItem {
@@ -711,7 +715,7 @@ export async function markInboxItemRead(item: InboxRow, read = true): Promise<vo
 /** Answer one waiting item through its own gateway (`dismiss` drops a kept question), then list again. */
 export async function answerWaiting(
   { connectionId, id, profile }: WaitingRow,
-  reply: { answer: string } | { dismiss: true }
+  reply: WaitingReply
 ): Promise<InboxAnswerResult> {
   const result = await requestGatewayForAgent<InboxAnswerResult>(connectionId, profile, 'inbox.answer', { id, ...reply })
   await refreshInbox(new Set([profile]))

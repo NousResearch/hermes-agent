@@ -41,6 +41,7 @@ class Item:
     multi_select: bool = False
     held: int = 0
     asker: str = ''
+    # Who may answer from a messaging chat (``gateway/approval_actor.py``). None: an admin only.
     authority: dict | None = None
 
     @classmethod
@@ -86,8 +87,10 @@ def _live_prompts(authority, _store):
                           if e.get('request_id') == prompt['prompt_id']), None) if approval else getattr(
                               route, 'authority', None)
             text = str(prompt.get('title') or prompt['command'] if approval else prompt['question'].removesuffix(hint))
+            # A question's card id is its list id (``questions.keep_unanswered``), here and after it is kept.
             yield Item(
-                _handle(prompt['prompt_id']) if approval else questions.question_id(session_id, text), 'prompt', APPROVAL if approval else QUESTION, session_id, prompt['opened_at'], text, TURN,
+                _handle(prompt['prompt_id']) if approval else prompt['prompt_id'], 'prompt',
+                APPROVAL if approval else QUESTION, session_id, prompt['opened_at'], text, TURN,
                 {'prompt_id': prompt['prompt_id'], 'generation': prompt['execution_generation']},
                 detail=str(prompt.get('description') or '') if approval else '',
                 choices=_approval_choices(prompt) if approval else tuple(prompt['choices']),
@@ -99,24 +102,37 @@ def _live_prompts(authority, _store):
             for entry in params['questions']:
                 if entry['qid'] in params.get('answers', {}):
                     continue
-                yield Item(questions.question_id(session_id, entry['question']), 'batch', QUESTION, session_id,
-                           opened_at(request['id']), entry['question'], TURN,
-                           {'request_id': request['id'], 'qid': entry['qid']},
+                item_id = questions.live_id(session_id, entry['qid']) or _handle(request['id'], entry['qid'])
+                yield Item(item_id, 'batch', QUESTION, session_id, opened_at(request['id']), entry['question'],
+                           TURN, {'request_id': request['id'], 'qid': entry['qid']},
                            choices=tuple(entry.get('choices') or ()), multi_select=bool(entry.get('multi_select')))
 
 
-def _lost_turns(authority, store):
+def _sender(rows) -> dict:
+    """Who may let go of the turn *rows* started: its one sender, or an admin. Two senders, or none
+    recorded, leave only an admin."""
+    senders = {}
+    for row in rows:
+        native = (row.payload or {}).get('native_text_v1') or {}
+        event, source = native.get('event') or {}, native.get('source') or {}
+        sender = str(event.get('user_id') or source.get('user_id') or '')
+        senders[sender] = (str(event.get('user_name') or source.get('user_name') or ''), str(source.get('chat_type') or ''))
+    sender, (name, chat_type) = next(iter(senders.items())) if len(senders) == 1 else ('', ('', ''))
+    return {'requester_id': sender, 'requester_name': name, 'chat_type': chat_type, 'approvers': []}
+
+
+def _lost_turns(_authority, store):
     """A turn a gateway restart cut off: its chat runs nothing more until the person lets go of it."""
-    seen = set()
+    turns = {}
     for row in store.admissions.list_unknown():
-        if (key := (row.target_session_id, row.generation)) in seen:
-            continue
-        seen.add(key)
+        turns.setdefault((row.target_session_id, row.generation), []).append(row)
+    for rows in turns.values():
+        row = rows[0]
         queued = sum(r.status == 'queued' for r in store.admissions.list(session_id=row.target_session_id))
         yield Item(_handle(row.admission_id), 'lost', LOST_TURN, row.target_session_id, row.started_at or 0.0,
                    str((row.payload or {}).get('text') or ''), QUEUE,
                    {'admission_id': row.admission_id, 'generation': row.generation},
-                   choices=('discard',), held=queued)
+                   choices=('discard',), held=queued, authority=_sender(rows))
 
 
 def _cards(authority, _store):
@@ -145,10 +161,10 @@ _SOURCES = (_kept_questions, _live_prompts, _lost_turns, _cards)
 
 def _chat_names(store, session_ids) -> dict[str, str]:
     """Each chat's title, else the name its platform gives it, else how it began."""
-    tips = {sid: store.lineage.tip(sid) or sid for sid in session_ids}
-    chats = store.sessions.summaries_by_ids(list(tips.values()), compact_rows=True)
+    now = {sid: questions.segment_of(store, sid) for sid in session_ids}
+    chats = store.sessions.summaries_by_ids(list(now.values()), compact_rows=True)
     return {sid: str(chat.session.title or chat.session.display_name or chat.preview or '')
-            for sid, tip in tips.items() if (chat := chats.get(tip)) is not None}
+            for sid, segment in now.items() if (chat := chats.get(segment)) is not None}
 
 
 def items(authority) -> list[Item]:

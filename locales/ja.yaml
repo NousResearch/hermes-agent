@@ -801,6 +801,7 @@ gateway:
     answered: "回答しました: {answer}"
     dismissed: "取り下げました。チャットには通知していません。"
     already_answered: "回答済みです: {answer}"
+    in_chat: "その後このチャットに書き込みがあったため、質問は閉じました。まだ必要なら、そのチャットで回答してください。"
     gone: "もう回答待ちではありません。回答済み、期限切れ、またはチャットがありません。"
     invalid: "次から選んでください: {choices}"
     failed: "回答できませんでした: {reason}"

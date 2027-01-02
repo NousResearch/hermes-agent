@@ -55,6 +55,7 @@ export const deInbox: InboxCopy = {
     openChat: 'Chat öffnen',
     dismiss: 'Frage verwerfen',
     alreadyAnswered: (answer: string) => `Bereits beantwortet: ${answer}`,
+    inChat: 'Du hast seitdem in diesem Chat geschrieben, die Frage ist geschlossen. Antworte dort, falls sie noch wichtig ist.',
     gone: 'Das wartet nicht mehr auf dich: beantwortet, abgelaufen oder der Chat ist weg.',
     answerFailed: 'Antwort konnte nicht gesendet werden'
   }

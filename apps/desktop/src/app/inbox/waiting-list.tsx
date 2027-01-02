@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { $inboxWaiting, answerWaiting, refreshInbox, type WaitingRow } from '@/store/inbox'
+import { $inboxWaiting, answerWaiting, refreshInbox, type WaitingReply, type WaitingRow } from '@/store/inbox'
 import { notify, notifyError } from '@/store/notifications'
 import { requestSessionResume } from '@/store/session'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
@@ -37,7 +37,7 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
   // Only a kept question can be dropped: its turn is over, or went on without it.
   const droppable = row.kind === 'question' && (row.blocks === 'chat' || row.blocks === 'nothing')
 
-  const send = (reply: Parameters<typeof answerWaiting>[1]) => {
+  const send = (reply: WaitingReply) => {
     setBusy(true)
 
     return answerWaiting(row, reply)
@@ -45,6 +45,8 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
         ({ answer, status }) => {
           if (status === 'already_answered') {
             notify({ icon: 'inbox', kind: 'info', message: copy.alreadyAnswered(answer ?? '') })
+          } else if (status === 'in_chat') {
+            notify({ icon: 'inbox', kind: 'info', message: copy.inChat })
           } else if (status === 'gone') {
             notify({ icon: 'inbox', kind: 'info', message: copy.gone })
           }
@@ -57,17 +59,18 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
   const toggle = (index: number) =>
     setPicked(picked.includes(index) ? picked.filter(entry => entry !== index) : [...picked, index].sort((a, b) => a - b))
 
-  // A question's option goes by its number, every other choice by its name.
-  const choose = (choice: string, index: number) =>
-    row.multi_select ? toggle(index) : void send({ answer: typed ? String(index + 1) : choice })
+  const choose = (choice: string, index: number) => (row.multi_select ? toggle(index) : void send({ picks: [choice] }))
 
-  const answer = text.trim() || picked.map(index => index + 1).join(', ')
+  const words = text.trim()
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
 
-    if (answer) {
-      void send({ answer })
+    if (picked.length > 0 || words) {
+      void send({
+        ...(picked.length > 0 && { picks: picked.map(index => row.choices[index]) }),
+        ...(words && { text: words })
+      })
     }
   }
 
@@ -143,7 +146,7 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
             size="sm"
             value={text}
           />
-          <Button disabled={busy || !answer} size="sm" type="submit">
+          <Button disabled={busy || (picked.length === 0 && !words)} size="sm" type="submit">
             {t.common.send}
           </Button>
           {openButton}

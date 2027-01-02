@@ -867,7 +867,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         for index, entry in enumerate(questions):
             question = f"{entry['question']}{hint}"
             raw, answered = self._ask_clarify_question(
-                question, entry["choices"], bool(entry["multi_select"]), rearm=index == last)
+                question, entry["choices"], bool(entry["multi_select"]), rearm=index == last,
+                clarify_id=entry.get("ask_id"))
             if raw == CANCELLED:
                 reply["outcome"] = "cancelled"
                 break
@@ -881,7 +882,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             answers[entry["qid"]] = None if raw == SKIPPED else raw
         return reply
 
-    def _ask_clarify_question(self, question, choices, multi_select, rearm: bool = True) -> tuple[str, bool]:
+    def _ask_clarify_question(self, question, choices, multi_select, rearm: bool = True, clarify_id: str | None = None) -> tuple[str, bool]:
         """One card: register, send, wait, then retire it (no answer) or re-arm (answer).
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
@@ -894,7 +895,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # user inactivity (#112684).
             return UNDELIVERED_NO_SURFACE, False
         session_key = ctx.session_key or ""
-        clarify_id = uuid.uuid4().hex[:10]
+        clarify_id = clarify_id or uuid.uuid4().hex[:10]
         choices = list(choices) if choices else None
         send_kwargs = dict(
             chat_id=ctx._status_chat_id, question=question, choices=choices, clarify_id=clarify_id,

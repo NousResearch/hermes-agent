@@ -39,6 +39,19 @@ def _texts(authority):
     return [item.text for item in listing.items(authority)]
 
 
+def _admit(authority, ref, text, principal='test-owner', **payload):
+    """A message that reached the chat; returns its request id."""
+    request_id = f'typed-{len(authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False))}'
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=principal, session_id=ref.session_id,
+                                           request_id=request_id, payload={'text': text, **payload})
+
+
+async def _wire(authority, **params):
+    """``inbox.answer`` as a client sends it."""
+    from gateway.session_inbox import answer_waiting
+    return await answer_waiting(SimpleNamespace(authority=authority, actor=ACTOR), None, params)
+
+
 def _sent(authority, ref):
     return [row.payload['text'] for row in authority.persistence.admissions.list(
         session_id=ref.session_id, pending_only=False) if row.request_id.startswith(questions.REQUEST_PREFIX)]
@@ -69,30 +82,127 @@ async def test_a_kept_question_is_answered_once_after_a_restart(owner, waits, tm
 
 
 @pytest.mark.asyncio
-async def test_only_the_persons_own_message_in_the_chat_closes_its_questions(owner, waits):
+async def test_a_message_closes_the_only_waiting_question_and_none_of_several(owner, waits):
     _runner, authority, ref = await owner()
     _keep(authority, ref)
-    admit = authority.persistence.admissions.admit
-    for request_id, principal, text in (('wake', 'automation:watch', 'build done'), ('cmd', 'test-owner', '/status')):
-        admit(epoch=authority.epoch, principal_id=principal, session_id=ref.session_id, request_id=request_id,
-              payload={'text': text})
+    _admit(authority, ref, 'make it green')  # two wait: nobody can tell which one this answers
     assert _texts(authority) == ['Deploy where?', 'Tell whom?']
+    first, second = (item.id for item in listing.items(authority))
+    assert (await answers.answer(authority, ACTOR, first, 'prod'))['status'] == 'answered'
+    assert _texts(authority) == ['Tell whom?'], 'what was written while two waited closes neither later'
 
-    first = listing.items(authority)[0].id
-    await answers.answer(authority, ACTOR, first, 'prod')
-    assert _texts(authority) == ['Tell whom?']  # answering one leaves the other
+    _admit(authority, ref, 'build done', principal='automation:watch')
+    _admit(authority, ref, '/status')
+    _admit(authority, ref, '', attachments=[{'path': '/x.png', 'mime': 'image/png'}])
+    assert _texts(authority) == ['Tell whom?']
 
-    second = listing.items(authority)[0].id
-    admit(epoch=authority.epoch, principal_id='test-owner', session_id=ref.session_id, request_id='typed',
-          payload={'text': 'tell Bob'})
+    _admit(authority, ref, 'tell Bob')
     assert listing.items(authority) == []
-    assert await answers.answer(authority, ACTOR, second, 'Ann') == {'status': 'already_answered', 'answer': 'tell Bob'}
+    assert await answers.answer(authority, ACTOR, second, 'Ann') == {'status': 'in_chat'}
+    assert _sent(authority, ref) == ['(Reply to your question: Deploy where?)\nprod']
+
+
+@pytest.mark.asyncio
+async def test_what_is_said_to_a_live_question_does_not_close_an_older_one(owner, waits):
+    _runner, authority, ref = await owner()
+    _keep(authority, ref, ASKED[:1])
+    turn = SimpleNamespace(_approval_owner=(authority, ref.session_id, 1))
+
+    def cancelled_by_a_message(_asked):
+        _admit(authority, ref, 'never mind, tell Ann')
+        assert _texts(authority) == ['Deploy where?']
+        return {'answers': {}, 'outcome': 'cancelled'}
+    questions.keep_unanswered(turn, ASKED[1:], cancelled_by_a_message)
+    assert _texts(authority) == ['Deploy where?']
+
+    _admit(authority, ref, 'prod it is')  # this one came while it was the only one, and its turn asks again
+    _keep(authority, ref, ASKED[1:])
+    assert _texts(authority) == ['Tell whom?']
+
+
+@pytest.mark.asyncio
+async def test_a_reset_closes_what_was_asked_before_it_and_nothing_asked_after(owner, waits):
+    _runner, authority, ref = await owner()
+    _keep(authority, ref, ASKED[:1])
+    [before] = listing.items(authority)
+    db = authority.persistence
+    root = db.bindings.receipt(ref.session_id).current_target
+    db.bindings.reset_target(epoch=authority.epoch, parent_session_id=root,
+                             entry=dict(db.bindings.receipt(ref.session_id).entry, session_id='after-reset'))
+    assert listing.items(authority) == []
+
+    _keep(authority, ref, ASKED[:1])  # the same words again, in the new transcript
+    [after] = listing.items(authority)
+    assert await answers.answer(authority, ACTOR, before.id, 'prod') == {'status': 'gone'}
+    assert (await answers.answer(authority, ACTOR, after.id, 'prod'))['status'] == 'answered'
+
+
+@pytest.mark.asyncio
+async def test_questions_with_the_same_words_are_told_apart(owner, waits, monkeypatch):
+    _runner, authority, ref = await owner()
+    same = [{'qid': f'q{n}', 'question': 'Which region?', 'choices': choices, 'multi_select': False}
+            for n, choices in enumerate((['Paris', 'Berlin'], ['Tokyo', 'Seoul']))]
+    live = []
+
+    def ask(_asked):
+        frame = {'id': 'srq-1', 'method': 'clarify', 'params': {'questions': same}}
+        with monkeypatch.context() as patch:
+            patch.setattr('gateway.session_server_requests.open_requests', lambda *_a: [frame])
+            live.extend(item.id for item in listing.items(authority))
+        return TIMED_OUT
+    questions.keep_unanswered(SimpleNamespace(_approval_owner=(authority, ref.session_id, 1)), same, ask)
+    kept = listing.items(authority)
+    assert [item.id for item in kept] == live and len(set(live)) == 2
+
+    assert await answers.answer(authority, ACTOR, live[1], '2') == {'status': 'answered', 'answer': 'Seoul'}
+    [left] = listing.items(authority)
+    assert left.choices == ('Paris', 'Berlin')
+    _keep(authority, ref, same[:1])  # asked again later
+    assert len({item.id for item in listing.items(authority)} | {live[1]}) == 3
+
+
+@pytest.mark.asyncio
+async def test_picks_and_own_words_arrive_as_they_were_given(owner, waits):
+    _runner, authority, ref = await owner()
+    days = {'qid': 'q0', 'question': 'Days?', 'choices': ['7', '30', '90'], 'multi_select': False}
+    cities = {'qid': 'q0', 'question': 'Cities?', 'choices': ['New York, NY (Recommended)', 'Portland, OR', 'Boston, MA'],
+              'multi_select': True}
+
+    async def given(question, **reply):
+        _keep(authority, ref, [question])
+        [item] = listing.items(authority)
+        assert (await _wire(authority, id=item.id, **reply))['status'] == 'answered', reply
+        return _sent(authority, ref)[-1].split('\n', 1)[1]
+    assert await given(days, text='1') == '1'
+    assert await given(days, picks=['30']) == '30'
+    assert await given(days, answer='1') == '7'  # after a command a number is the option's number
+    both = '- New York, NY\n- Boston, MA'
+    assert await given(cities, picks=['New York, NY (Recommended)', 'Boston, MA']) == both
+    assert await given(cities, picks=['Boston, MA'], text='Rome, IT') == '- Boston, MA\n- Rome, IT'
+    for typed in ('1, 3', '1 3', 'New York, NY, Boston, MA', 'new york, ny Boston, MA'):
+        assert await given(cities, answer=typed) == both, typed
+    assert await given(cities, answer='none of them, really') == 'none of them, really'
+
+
+@pytest.mark.asyncio
+async def test_a_live_question_gets_what_its_card_would_send(owner, monkeypatch):
+    _runner, authority, _ref = await owner()
+    cities = {'qid': 'q0', 'question': 'Cities?', 'choices': ['New York, NY', 'Boston, MA'], 'multi_select': True}
+    locked = []
+    monkeypatch.setattr('gateway.session_server_requests.open_requests', lambda *_a: [
+        {'id': 'srq-1', 'method': 'clarify', 'params': {'questions': [cities]}}])
+    monkeypatch.setattr('gateway.session_server_requests.lock_answer',
+                        lambda _request, _qid, answer, **_k: locked.append(answer) or [])
+    for reply in ({'picks': ['New York, NY', 'Boston, MA']}, {'text': '1'}):
+        [item] = listing.items(authority)
+        assert (await _wire(authority, id=item.id, **reply))['status'] == 'answered'
+    assert locked == ['["New York, NY", "Boston, MA"]', '["1"]']
 
 
 @pytest.mark.asyncio
 async def test_a_deleted_chat_takes_its_questions_along(owner, waits):
     _runner, authority, _ref = await owner()
-    questions.add(authority.persistence, 'deleted-chat', ASKED[:1], asked_at=1.0)
+    questions.add(authority.persistence, 'deleted-chat', [{**ASKED[0], 'ask_id': 'gone-1'}], asked_at=1.0)
     assert listing.items(authority) == []
     [record] = questions.records(authority.persistence)
     assert await answers.answer(authority, ACTOR, record['id'], 'prod') == {'status': 'gone'}
@@ -151,21 +261,28 @@ async def test_lost_turns_and_blocked_cards_are_listed_oldest_first(owner, waits
         assert [c.body for c in kb.list_comments(conn, card)] == ['EU']
 
 
-@pytest.mark.asyncio
-async def test_in_messaging_only_an_admins_private_chat_reaches_other_chats(owner, waits):
+def _messaging(authority, own=None):
+    """``/inbox`` from Telegram: 111 is the admin everywhere, and every group chat is the chat *own*."""
     from gateway.run import GatewayRunner
-    _runner, authority, ref = await owner()
-    _keep(authority, ref, ASKED[:1])
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(
         enabled=True, token='t', extra={'allow_admin_from': ['111'], 'group_allow_admin_from': ['111']})})
-    runner.session_authority, runner.session_store = authority, authority.runner.session_store
-    [item] = listing.items(authority)
+    runner.session_authority = authority
+    runner.session_store = SimpleNamespace(peek_session_id=lambda key: own)
+    runner._session_key_for_source = lambda source: 'telegram:group'
 
     async def send(text, user, chat_type='dm'):
         source = SessionSource(platform=Platform.TELEGRAM, user_id=user, chat_id='c' + user, chat_type=chat_type)
         return await runner._handle_inbox_command(MessageEvent(text=text, source=source))
+    return runner, send
 
+
+@pytest.mark.asyncio
+async def test_in_messaging_only_an_admins_private_chat_reaches_other_chats(owner, waits):
+    _runner, authority, ref = await owner()
+    _keep(authority, ref, ASKED[:1])
+    _bot, send = _messaging(authority)
+    [item] = listing.items(authority)
     for member in (('222', 'dm'), ('111', 'group')):
         assert 'Deploy where?' not in await send('/inbox', *member)
         await send(f'/inbox answer {item.id} prod', *member)
@@ -173,6 +290,35 @@ async def test_in_messaging_only_an_admins_private_chat_reaches_other_chats(owne
     assert 'Deploy where?' in await send('/inbox', '111')
     assert 'prod' in await send(f'/inbox answer {item.id} 2', '111')
     assert _sent(authority, ref) == ['(Reply to your question: Deploy where?)\nprod']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('recorded', 'allowed'), [('222', {'222', '111'}), (None, {'111'})])
+async def test_a_cut_off_turn_is_let_go_by_its_sender_or_an_admin(owner, waits, tmp_path, monkeypatch, recorded, allowed):
+    for user in ('333', '222', '111'):
+        home = tmp_path / user
+        home.mkdir()
+        _runner, authority, ref, _actor = await prompts._local(home, monkeypatch)
+        native = {'native_text_v1': {'event': {'user_id': recorded}, 'source': {'chat_type': 'group'}}} if recorded else {}
+        _admit(authority, ref, 'deploy it', **native)
+        authority.persistence.admissions.claim(epoch=authority.epoch, session_id=ref.session_id)
+        _runner, authority = await _restart(home, monkeypatch, authority)
+        [item] = listing.items(authority)
+        _bot, send = _messaging(authority, ref.session_id)
+        await send(f'/inbox answer {item.id} discard', user, 'group')
+        assert (listing.items(authority) == []) is (user in allowed), user
+
+
+@pytest.mark.asyncio
+async def test_an_item_that_records_nobody_is_an_admins_to_answer(owner, waits):
+    _runner, authority, ref = await owner()
+    questions.add(authority.persistence, ref.session_id, [{**ASKED[0], 'ask_id': 'nobody'}], asked_at=1.0)
+    _bot, send = _messaging(authority, ref.session_id)
+    [item] = listing.items(authority)
+    await send(f'/inbox answer {item.id} prod', '333', 'group')
+    assert _sent(authority, ref) == []
+    await send(f'/inbox answer {item.id} prod', '111', 'group')
+    assert len(_sent(authority, ref)) == 1
 
 
 def test_an_agents_terminal_cannot_answer_for_the_user(monkeypatch, capsys):

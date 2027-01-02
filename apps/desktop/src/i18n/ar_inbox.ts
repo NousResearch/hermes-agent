@@ -55,6 +55,7 @@ export const arInbox: InboxCopy = {
     openChat: 'فتح المحادثة',
     dismiss: 'إسقاط السؤال',
     alreadyAnswered: (answer: string) => `أُجيب عنه من قبل: ${answer}`,
+    inChat: 'لقد كتبتَ في هذه المحادثة بعد ذلك، لذا أُغلق السؤال. أجب هناك إن كان لا يزال مهمًا.',
     gone: 'لم يعد هذا بانتظارك: أُجيب عنه أو انتهت مهلته أو حُذفت محادثته.',
     answerFailed: 'تعذّر إرسال الإجابة'
   }

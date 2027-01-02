@@ -6,37 +6,49 @@ generation and deadline checks, and gone from the list once that wait ends. Noth
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 
-from approval.clarify_gateway import read_answer
 from gateway.needs_you import questions
-from gateway.needs_you.listing import APPROVAL, items
+from gateway.needs_you.listing import APPROVAL, LOST_TURN, items
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 from tools.clarify_tool import strip_recommended
 
 # Result statuses. ``already``: an earlier answer stands and is returned; ``gone``: it stopped waiting.
-ANSWERED, DISMISSED, ALREADY, GONE, INVALID = 'answered', 'dismissed', 'already_answered', 'gone', 'invalid'
+# ``in_chat``: the person wrote in its chat since, so that is where an answer belongs.
+ANSWERED, DISMISSED, ALREADY, GONE, INVALID, IN_CHAT = (
+    'answered', 'dismissed', 'already_answered', 'gone', 'invalid', 'in_chat')
 _turns: dict = {}
 
 
-async def _kept(authority, actor, item, text):
+def shown(reply: list[str]) -> str:
+    return ' · '.join(reply)
+
+
+def _on_card(item, reply):
+    """*reply* as the question's own card sends it: several-choice answers are a list."""
+    return json.dumps(reply, ensure_ascii=False) if item.multi_select else reply[0]
+
+
+async def _kept(authority, actor, item, reply):
     record = item.target['record']
-    words = f"(Reply to your question: {record['question']})\n{text}"
     await authority.submit(actor, Submission(
         request_id=record['request_id'], ref=SessionRef(authority.profile_id, item.session_id),
-        payload={'text': words}, intent='queue'))
-    await asyncio.to_thread(questions.close, authority_persistence(authority), record['id'], questions.ANSWERED, text)
+        payload={'text': questions.reply_words(record['question'], reply)}, intent='queue'))
+    await asyncio.to_thread(questions.close, authority_persistence(authority), record, questions.ANSWERED,
+                            shown(reply))
     return True
 
 
-async def _prompt(authority, actor, item, text):
+async def _prompt(authority, actor, item, reply):
     from gateway.session_prompt_restore import gate_answer
     approval = item.kind == APPROVAL
     ref = SessionRef(authority.profile_id, item.session_id)
     authority.authorize(actor, ref, 'session:approve' if approval else 'session:respond')
     prompt_id, generation = item.target['prompt_id'], item.target['generation']
-    kind, response = ('approval', {'choice': text}) if approval else ('clarify', {'answer': text})
+    kind, response = ('approval', {'choice': reply[0]}) if approval else ('clarify', {'answer': _on_card(item, reply)})
 
     def respond():
         return authority.sessions[item.session_id].controls.respond(
@@ -47,21 +59,21 @@ async def _prompt(authority, actor, item, text):
     return receipt['status'] == 'resolved'
 
 
-async def _batch(authority, actor, item, text):
+async def _batch(authority, actor, item, reply):
     from gateway.session_server_requests import lock_answer, owned_by
     authority.authorize(actor, SessionRef(authority.profile_id, item.session_id), 'session:respond')
-    remaining = lock_answer(item.target['request_id'], item.target['qid'], text,
+    remaining = lock_answer(item.target['request_id'], item.target['qid'], _on_card(item, reply),
                             session_ok=lambda session_id, events: owned_by(authority, session_id, events))
     return remaining is not None
 
 
-async def _lost(authority, actor, item, _text):
+async def _lost(authority, actor, item, _reply):
     await authority.resolve_unknown(actor, SessionRef(authority.profile_id, item.session_id),
                                     item.target['admission_id'], item.target['generation'])
     return True
 
 
-async def _card(authority, actor, item, text):
+async def _card(authority, actor, item, reply):
     """The answer is a comment on the card, which then runs again."""
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
@@ -73,35 +85,66 @@ async def _card(authority, actor, item, text):
             task = kb.get_task(conn, item.target['task_id'])
             if task is None or task.status != 'blocked':
                 return False
-            kb.add_comment(conn, task.id, 'user', text)
+            kb.add_comment(conn, task.id, 'user', reply[0])
             return kb.unblock_task(conn, task.id, allow_loop_parked=True)
     return await asyncio.to_thread(unblock)
 
 
 _ANSWER = {'kept': _kept, 'prompt': _prompt, 'batch': _batch, 'lost': _lost, 'card': _card}
-# Sources whose answer is one of the offered choices and nothing else.
-_CLOSED_CHOICES = frozenset({APPROVAL, 'lost_turn'})
+# Kinds whose answer is one of the offered choices and nothing else.
+_CLOSED_CHOICES = frozenset({APPROVAL, LOST_TURN})
 
 
-def _read(item, text):
-    """*text* as the answer to *item*, or None when it is none of its choices."""
-    if item.kind in _CLOSED_CHOICES:
-        return text.lower() if text.lower() in item.choices else None
-    if not item.choices:
-        return text
-    picked = read_answer(list(item.choices), item.multi_select, text)
-    return None if picked is None else ', '.join(strip_recommended(pick) for pick in picked)
+def _typed(choices: list[str], multi_select: bool, text: str) -> list[str] | None:
+    """What *text* typed after a command means as the answer to a question: the options it names by number or
+    label, else the text itself. None when it is only numbers and they name no option."""
+    picked = _named_choices([str(c).strip() for c in choices], text)
+    if picked and (multi_select or len(picked) == 1):
+        return picked
+    stripped = str(text).strip()
+    return None if choices and re.fullmatch(r"-?\d+(?:[\s,]+-?\d+)*", stripped) else [stripped]
+
+
+def _named_choices(choices: list[str], text: str) -> list[str]:
+    """The choices *text* lists, by number or label, apart by commas or spaces; [] when any part is neither.
+    A label may hold commas itself, and a number is the option's number before it is a label."""
+    names = [(strip_recommended(c).casefold(), c) for c in choices]
+    names = sorted((n for n in names if not n[0].isdigit()), key=lambda n: -len(n[0])) + \
+        [(str(at), c) for at, c in enumerate(choices, 1)] + [n for n in names if n[0].isdigit()]
+    rest, picked = strip_recommended(text).casefold(), []
+    while rest:
+        found = next(((name, c) for name, c in names if name and re.match(re.escape(name) + r"(?=[\s,]|$)", rest)), None)
+        if found is None:
+            return []
+        rest = rest[len(found[0]):].lstrip(" ,\t\r\n")
+        if found[1] not in picked:
+            picked.append(found[1])
+    return picked
+
+
+def _read(item, typed, picks, text) -> list[str] | None:
+    """The answer to *item*, or None when it is none it takes. *typed* followed a command, so a number means
+    that option; *picks* are options as listed and *text* is the person's own words, both as they are."""
+    picks, text = list(picks or ()), (text or '').strip()
+    if typed is not None:
+        typed = typed.strip()
+        if item.kind in _CLOSED_CHOICES:
+            picks = [typed.lower()]
+        else:
+            reply = _typed(list(item.choices), item.multi_select, typed) if typed else None
+            return reply and [strip_recommended(part) for part in reply]
+    if any(pick not in item.choices for pick in picks) or (item.kind in _CLOSED_CHOICES and text):
+        return None
+    reply = [strip_recommended(choice) for choice in item.choices if choice in picks] + ([text] if text else [])
+    return reply if len(reply) == 1 or (reply and item.multi_select) else None
 
 
 def _ended(store, item_id):
     """What became of an id the list no longer shows."""
-    record = next((r for r in reversed(questions.records(store)) if r['id'] == item_id), None)
-    if record is None or record['state'] == questions.DISMISSED:
-        return {'status': GONE}
-    answer = record['answer']
-    if record['state'] == questions.WAITING:
-        answer = questions.closed_by_chat(store, record)[1]
-    return {'status': ALREADY, 'answer': answer} if answer else {'status': GONE}
+    record = next((r for r in questions.records(store) if r['id'] == item_id), None)
+    if record is not None and record['state'] == questions.ANSWERED:
+        return {'status': ALREADY, 'answer': record['answer']}
+    return {'status': IN_CHAT if record is not None and record['state'] == questions.IN_CHAT else GONE}
 
 
 async def find(authority, item_id):
@@ -109,9 +152,9 @@ async def find(authority, item_id):
     return next((item for item in listed if item.id == item_id), None)
 
 
-async def answer(authority, actor, item_id, text, *, refusal=None) -> dict:
-    """Give *text* as the answer to the item *item_id*: ``{status, answer?, choices?}``. *refusal*
-    ``(item, text)`` may raise when this person may not answer it. One answer at a time per item, so of two
+async def answer(authority, actor, item_id, typed=None, *, picks=None, text=None, refusal=None) -> dict:
+    """Answer the item *item_id* (:func:`_read`): ``{status, answer?, choices?}``. *refusal*
+    ``(item, answer)`` may raise when this person may not answer it. One answer at a time per item, so of two
     people answering together the second is shown the first answer."""
     from gateway.session_authority import keyed_turn
     store = authority_persistence(authority)
@@ -119,17 +162,17 @@ async def answer(authority, actor, item_id, text, *, refusal=None) -> dict:
         item = await find(authority, item_id)
         if item is None:
             return await asyncio.to_thread(_ended, store, item_id)
-        text = text.strip()
-        value = _read(item, text) if text else None
-        if value is None:
-            return {'status': INVALID, 'choices': list(item.choices)}
+        reply = _read(item, typed, picks, text)
         if refusal is not None:
-            refusal(item, value)
-        if not await _ANSWER[item.source](authority, actor, item, value):
+            refusal(item, reply[0] if reply else None)
+        if not reply:
+            return {'status': INVALID, 'choices': list(item.choices)}
+        if not await _ANSWER[item.source](authority, actor, item, reply):
             return {'status': GONE}
         if item.source in ('prompt', 'batch') and item.kind != APPROVAL:
-            await asyncio.to_thread(questions.note_answered, store, item.id, item.session_id, item.text, value)
-        return {'status': ANSWERED, 'answer': value}
+            await asyncio.to_thread(questions.note_answered, store, item.id, item.session_id, item.text,
+                                    shown(reply))
+        return {'status': ANSWERED, 'answer': shown(reply)}
 
 
 async def dismiss(authority, actor, item_id, *, refusal=None) -> dict:
@@ -141,10 +184,10 @@ async def dismiss(authority, actor, item_id, *, refusal=None) -> dict:
         item = await find(authority, item_id)
         if item is None:
             return await asyncio.to_thread(_ended, store, item_id)
+        if refusal is not None:
+            refusal(item, None)
         if item.source != 'kept':
             return {'status': INVALID, 'choices': list(item.choices)}
         authority.authorize(actor, SessionRef(authority.profile_id, item.session_id), 'session:respond')
-        if refusal is not None:
-            refusal(item, '')
-        await asyncio.to_thread(questions.close, store, item_id, questions.DISMISSED)
+        await asyncio.to_thread(questions.close, store, item.target['record'], questions.DISMISSED)
         return {'status': DISMISSED}

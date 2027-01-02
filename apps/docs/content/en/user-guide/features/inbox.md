@@ -25,10 +25,15 @@ comes first. Rows whose chat went on with other work come last.
 - **Terminal:** `hermes inbox`, then `hermes inbox answer <id> <text or option number>`. `--json` prints the list for scripts.
 - **Any chat, the CLI and the TUI:** `/inbox`, then `/inbox answer <id> <text or option number>`.
 
+After `answer`, a number means the option with that number, and a label means the option with that label. Where a
+question takes several options, list them: `1, 3` or `Paris, Rome`. Anything else is sent as your own words. In the
+Desktop text field everything you type is sent as your own words, numbers too; use the buttons to pick options.
+
 `dismiss <id>` instead of `answer` drops a question that was kept for you. Its chat is told nothing.
 
 On a messaging platform `/inbox` shows only the chat you send it from. In a private chat with an admin
-(`allow_admin_from`) it shows every chat of the profile.
+(`allow_admin_from`) it shows every chat of the profile. In a group, a question is answered by the people its card
+accepts. An interrupted turn is let go by the person who sent it or by an admin.
 
 ## Let questions wait for you
 
@@ -47,8 +52,9 @@ after a gateway restart, your answer arrives in that chat as your next message a
 A question leaves the list when:
 
 - you answer or dismiss it;
-- you write anything in its chat, because the agent then reads your message together with its question;
-- its chat is deleted or reset.
+- you write a message in its chat while it is the only question waiting there. When several wait, a message closes
+  none of them, because nobody can tell which one it answers. A file without text closes none either;
+- its chat is deleted, or reset after the question was asked.
 
 A second answer is refused, and you see the first one.
 

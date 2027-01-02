@@ -801,6 +801,7 @@ gateway:
     answered: "Yanıtlandı: {answer}"
     dismissed: "Bırakıldı. Sohbete bildirilmedi."
     already_answered: "Zaten yanıtlandı: {answer}"
+    in_chat: "O zamandan beri bu sohbete yazdın, bu yüzden soru kapandı. Hâlâ önemliyse orada yanıtla."
     gone: "Bu artık beklemiyor: yanıtlandı, süresi doldu ya da sohbet silindi."
     invalid: "Şunlardan birini seç: {choices}"
     failed: "Yanıtlanamadı: {reason}"

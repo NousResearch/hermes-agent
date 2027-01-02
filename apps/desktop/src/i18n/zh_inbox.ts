@@ -53,6 +53,7 @@ export const zhInbox: InboxCopy = {
     openChat: '打开聊天',
     dismiss: '放弃问题',
     alreadyAnswered: (answer: string) => `已经回答过：${answer}`,
+    inChat: '你之后已在此聊天中发过消息，问题已关闭。如果仍有需要，请在该聊天中回答。',
     gone: '此项已不再等待你：已回答、已过期或聊天已不存在。',
     answerFailed: '无法发送回答'
   }

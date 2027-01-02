@@ -801,6 +801,7 @@ gateway:
     answered: "Freagartha: {answer}"
     dismissed: "Curtha i leataobh. Níor cuireadh an comhrá ar an eolas."
     already_answered: "Freagartha cheana: {answer}"
+    in_chat: "Scríobh tú sa chomhrá seo ó shin, mar sin tá an cheist dúnta. Freagair ansin í má tá tábhacht léi fós."
     gone: "Níl sé seo ag fanacht a thuilleadh: freagraíodh é, chuaigh sé in éag nó tá an comhrá imithe."
     invalid: "Roghnaigh ceann de: {choices}"
     failed: "Níorbh fhéidir freagairt: {reason}"

@@ -80,16 +80,19 @@ def _caller(runner, source):
     return False, active_authority(runner).logical_owner(own) if own else None
 
 
-def _refusal_rule(source, own, everything):
-    from gateway.approval_actor import _authority_refusal, approval_commands, refusal_text, runner_answer_policy
+def _refusal_rule(runner, source, own, everything):
+    from gateway.approval_actor import _authority_refusal, approval_commands, refusal_text
+    from gateway.slash_access import policy_for_runner_source
 
-    def check(item: Item, value: str) -> None:
+    def check(item: Item, value: str | None) -> None:
         if not everything and item.session_id != own:
             raise _NotYours(t('gateway.inbox.gone'))
         if source.platform == Platform.LOCAL:
             return
         commands = approval_commands(value) if item.kind == APPROVAL else ()
-        refused = _authority_refusal(item.authority, source.user_id, runner_answer_policy(source), None, commands)
+        # An item that records nobody is an admin's to answer; elsewhere a missing authority lets anyone.
+        refused = _authority_refusal(item.authority or {'approvers': []}, source.user_id, policy_for_runner_source(runner, source),
+                                     None, commands)
         if refused is not None:
             raise _NotYours(refusal_text(refused))
     return check
@@ -111,7 +114,7 @@ async def reply(runner, event) -> str:
         return t('gateway.inbox.how', command='/inbox')
     # What this caller may reach is decided by ``check``, per item, before anything is done.
     actor = SessionActor(host_owner_subject(), authority.profile_id, _CAPABILITIES, 'inbox-command')
-    check = _refusal_rule(source, own, everything)
+    check = _refusal_rule(runner, source, own, everything)
     try:
         result = (await answers.answer(authority, actor, item_id, answer, refusal=check) if verb == 'answer'
                   else await answers.dismiss(authority, actor, item_id, refusal=check))

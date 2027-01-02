@@ -801,6 +801,7 @@ gateway:
     answered: "Respondido: {answer}"
     dismissed: "Descartada. A conversa não foi avisada."
     already_answered: "Já respondida: {answer}"
+    in_chat: "Você já escreveu nesta conversa desde então, e a pergunta está encerrada. Responda lá se ainda importar."
     gone: "Isto já não está à espera: foi respondido, expirou ou a conversa já não existe."
     invalid: "Escolha uma opção: {choices}"
     failed: "Não foi possível responder: {reason}"

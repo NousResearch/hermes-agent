@@ -55,6 +55,7 @@ export const esInbox: InboxCopy = {
     openChat: 'Abrir chat',
     dismiss: 'Descartar pregunta',
     alreadyAnswered: (answer: string) => `Ya respondida: ${answer}`,
+    inChat: 'Ya has escrito en este chat desde entonces y la pregunta está cerrada. Responde allí si aún importa.',
     gone: 'Ya no espera tu respuesta: se respondió, caducó o el chat ya no existe.',
     answerFailed: 'No se pudo enviar la respuesta'
   }

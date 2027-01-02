@@ -55,6 +55,7 @@ export const frInbox: InboxCopy = {
     openChat: 'Ouvrir la discussion',
     dismiss: 'Écarter la question',
     alreadyAnswered: (answer: string) => `Déjà répondu : ${answer}`,
+    inChat: 'Vous avez écrit dans cette discussion depuis, la question est donc close. Répondez-y là-bas si elle compte encore.',
     gone: 'Ceci ne vous attend plus : répondu, expiré ou discussion supprimée.',
     answerFailed: 'Impossible d’envoyer la réponse'
   }

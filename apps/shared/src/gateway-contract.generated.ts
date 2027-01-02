@@ -5854,16 +5854,18 @@ export interface InboxReadResult {
   session_id: string
   unread: boolean
 }
-/** Either ``answer`` (an option's number or text, or free text) or ``dismiss`` (a kept question only). */
+/** One of: ``picks`` (options as listed) and/or ``text`` (the person's own words, never read as an option; both together only where several answers are allowed); ``answer`` (what followed a command: an option's number or label, several apart by commas, or own words); ``dismiss`` (a kept question only). */
 export interface InboxAnswerParams {
   profile?: string | null
   id: string
   answer?: string | null
+  picks?: string[] | null
+  text?: string | null
   dismiss?: boolean
 }
-/** ``already_answered`` carries the answer that stands; ``invalid`` the choices there are. */
+/** ``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so it is answered there; ``invalid`` carries the choices there are. */
 export interface InboxAnswerResult {
-  status: 'answered' | 'dismissed' | 'already_answered' | 'gone' | 'invalid'
+  status: 'answered' | 'dismissed' | 'already_answered' | 'in_chat' | 'gone' | 'invalid'
   answer?: string | null
   choices?: string[] | null
 }

@@ -811,6 +811,7 @@ gateway:
     answered: "Megválaszolva: {answer}"
     dismissed: "Elvetve. A csevegés nem kapott értesítést."
     already_answered: "Már megválaszolva: {answer}"
+    in_chat: "Azóta írtál ebbe a csevegésbe, ezért a kérdés lezárult. Válaszolj ott, ha még fontos."
     gone: "Ez már nem vár: megválaszolták, lejárt, vagy a csevegés megszűnt."
     invalid: "Válassz ezek közül: {choices}"
     failed: "Nem sikerült válaszolni: {reason}"

@@ -55,6 +55,7 @@ export const enInbox: InboxCopy = {
     openChat: 'Open chat',
     dismiss: 'Drop question',
     alreadyAnswered: (answer: string) => `Already answered: ${answer}`,
+    inChat: 'You have written in this chat since, so the question is closed. Answer there if it still matters.',
     gone: 'This no longer waits for you: it was answered, it expired or its chat is gone.',
     answerFailed: 'Could not send the answer'
   }

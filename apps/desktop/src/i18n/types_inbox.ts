@@ -57,6 +57,8 @@ export interface InboxWaitingCopy {
   /** Drops a question without answering it. */
   dismiss: string
   alreadyAnswered: (answer: string) => string
+  /** The person wrote in its chat since, which closed the question. */
+  inChat: string
   gone: string
   answerFailed: string
 }

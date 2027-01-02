@@ -54,6 +54,7 @@ export const jaInbox: InboxCopy = {
     openChat: 'チャットを開く',
     dismiss: '質問を取り下げる',
     alreadyAnswered: (answer: string) => `回答済みです: ${answer}`,
+    inChat: 'その後このチャットに書き込みがあったため、質問は閉じました。まだ必要なら、そのチャットで回答してください。',
     gone: 'もう回答待ちではありません。回答済み、期限切れ、またはチャットがありません。',
     answerFailed: '回答を送信できませんでした'
   }

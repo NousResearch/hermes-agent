@@ -801,6 +801,7 @@ gateway:
     answered: "답변함: {answer}"
     dismissed: "버렸습니다. 대화에는 알리지 않았습니다."
     already_answered: "이미 답변됨: {answer}"
+    in_chat: "그 뒤로 이 대화에 글을 쓰셨기 때문에 질문이 닫혔습니다. 아직 필요하면 그 대화에서 답하세요."
     gone: "더 이상 대기 중이 아닙니다. 답변되었거나, 만료되었거나, 대화가 없습니다."
     invalid: "다음 중에서 고르세요: {choices}"
     failed: "답할 수 없습니다: {reason}"

@@ -168,12 +168,15 @@ async def list_items(connection, ref, params):
 async def answer_waiting(connection, ref, params):
     """Answer (or, for a kept question, dismiss) one item of ``inbox.list``'s ``waiting``."""
     from gateway.needs_you import answers
-    item_id, text, dismiss = params.get('id'), params.get('answer'), params.get('dismiss') is True
-    if not isinstance(item_id, str) or not item_id or dismiss == isinstance(text, str):
+    item_id, typed, picks, text = (params.get(key) for key in ('id', 'answer', 'picks', 'text'))
+    dismiss = params.get('dismiss') is True
+    if (not isinstance(item_id, str) or not item_id or any(part is not None and not isinstance(part, str) for part in (typed, text))
+            or (picks is not None and not (isinstance(picks, list) and all(isinstance(pick, str) for pick in picks)))
+            or [dismiss, typed is not None, bool(picks) or text is not None].count(True) != 1):
         raise AuthorityRefusal('invalid_params')
     if dismiss:
         return await answers.dismiss(connection.authority, connection.actor, item_id)
-    return await answers.answer(connection.authority, connection.actor, item_id, text)
+    return await answers.answer(connection.authority, connection.actor, item_id, typed, picks=picks, text=text)
 
 
 def _mark(store, session_id, read):

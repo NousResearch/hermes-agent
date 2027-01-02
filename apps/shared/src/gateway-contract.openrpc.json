@@ -25691,7 +25691,7 @@
       },
       "InboxAnswerParams": {
         "additionalProperties": false,
-        "description": "Either ``answer`` (an option's number or text, or free text) or ``dismiss`` (a kept question only).",
+        "description": "One of: ``picks`` (options as listed) and/or ``text`` (the person's own words, never read as an option;\nboth together only where several answers are allowed); ``answer`` (what followed a command: an option's\nnumber or label, several apart by commas, or own words); ``dismiss`` (a kept question only).",
         "properties": {
           "profile": {
             "anyOf": [
@@ -25721,6 +25721,33 @@
             "default": null,
             "title": "Answer"
           },
+          "picks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Picks"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
           "dismiss": {
             "default": false,
             "title": "Dismiss",
@@ -25735,13 +25762,14 @@
       },
       "InboxAnswerResult": {
         "additionalProperties": false,
-        "description": "``already_answered`` carries the answer that stands; ``invalid`` the choices there are.",
+        "description": "``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so\nit is answered there; ``invalid`` carries the choices there are.",
         "properties": {
           "status": {
             "enum": [
               "answered",
               "dismissed",
               "already_answered",
+              "in_chat",
               "gone",
               "invalid"
             ],

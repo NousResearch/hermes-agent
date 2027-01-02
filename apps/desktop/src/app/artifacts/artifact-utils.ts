@@ -87,7 +87,7 @@ const CREATION_CUE_RE =
 // A pushValue callback plus whether the value is an explicit delivery the
 // author asserted as an artifact (a raw `MEDIA:` tag), as opposed to a path
 // scraped heuristically out of prose or a tool payload.
-type PushValue = (value: string, explicit?: boolean) => void
+type PushValue = (value: string, explicit?: boolean, exact?: boolean) => void
 
 // pip's own traffic, not session output (#52972): terminal output logs every
 // download (`Downloading https://<index>/packages/…/pkg-1.0-py3-none-any.whl`,
@@ -146,7 +146,7 @@ export function artifactSessionTitle(session: SessionInfo): string {
   return session.title?.trim() || session.preview?.trim() || 'Untitled session'
 }
 
-function normalizeValue(value: string): string {
+function normalizeValue(value: string, exact = false): string {
   let trimmed = value.trim()
 
   for (let i = 0; i < 3; i += 1) {
@@ -161,7 +161,9 @@ function normalizeValue(value: string): string {
     break
   }
 
-  return trimmed.replace(/[`*]+$/g, '').replace(/[),.;]+$/, '')
+  // An exact (quoted MEDIA:) value names the file as-is: trailing
+  // punctuation is part of the filename, not prose residue (#181060).
+  return exact ? trimmed : trimmed.replace(/[`*]+$/g, '').replace(/[),.;]+$/, '')
 }
 
 // Chat renders file refs as `[label](#media:<encoded path>)`. Decode before
@@ -185,7 +187,13 @@ function unquoteMediaValue(value: string): string {
 
 function collectMediaValues(text: string, pushValue: PushValue): void {
   for (const value of mediaTagValues(text)) {
-    pushValue(unquoteMediaValue(value), true)
+    const trimmed = value.trim()
+    const quote = trimmed[0]
+    const exact = Boolean(
+      quote && trimmed.length > 1 && quote === trimmed.at(-1) && ['"', "'", '`'].includes(quote)
+    )
+
+    pushValue(unquoteMediaValue(value), true, exact)
   }
 }
 
@@ -636,8 +644,8 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
       continue
     }
 
-    collectArtifactsFromMessage(message, (candidate, explicit = false) => {
-      const value = normalizeValue(decodeMediaHrefValue(candidate))
+    collectArtifactsFromMessage(message, (candidate, explicit = false, exact = false) => {
+      const value = normalizeValue(decodeMediaHrefValue(candidate), exact)
 
       if (!value || !looksLikeArtifact(value, explicit)) {
         return

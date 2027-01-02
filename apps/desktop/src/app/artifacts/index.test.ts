@@ -48,6 +48,16 @@ describe('collectArtifactsForSession', () => {
     })
   })
 
+  it('keeps quoted MEDIA filenames ending in punctuation (#181060)', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      { content: "MEDIA:'/tmp/stop!'", role: 'assistant', timestamp: 2000 },
+      { content: 'MEDIA:"/tmp/report.pdf!"', role: 'assistant', timestamp: 2001 },
+      { content: "MEDIA:'/tmp/notes.'", role: 'assistant', timestamp: 2002 }
+    ])
+
+    expect(artifacts.map(a => a.value)).toEqual(['/tmp/stop!', '/tmp/report.pdf!', '/tmp/notes.'])
+  })
+
   it('stops a URL capture at a closing backtick even when punctuation follows it', () => {
     // The closing delimiter can carry trailing punctuation (`…`,) — the
     // trailing-punctuation trim alone would leave the backtick behind, so the

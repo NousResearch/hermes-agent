@@ -192,7 +192,11 @@ const _MEDIA_EXT_ALTERNATION = [...MEDIA_DELIVERY_EXTS].sort((a, b) => b.length 
  * extension. Matches the Python-side `MEDIA_TAG_CLEANUP_RE` behavior where
  * `(?:[^\S\n]+\S+?)*?\.(?:EXT)` permits spaces inside filenames (#96657).
  */
-const _MEDIA_PATH_ANCHORED = `(?:~/|/|[A-Za-z]:[/\\\\])\\S+?(?:[^\\S\\n]+\\S+?)*?\\.(?:${_MEDIA_EXT_ALTERNATION})(?=[\\s\`"'*_,;:)\\]}]|MEDIA:|$)`
+// A spaced segment may not start with another `MEDIA:` marker: two tags on
+// one line are two deliverables, so the capture stops before the second
+// marker instead of extending through it to a known extension (#181059).
+// Quote such a filename if it really contains a `MEDIA:` segment.
+const _MEDIA_PATH_ANCHORED = `(?:~/|/|[A-Za-z]:[/\\\\])\\S+?(?:[^\\S\\n]+(?![\`\"']?MEDIA:)\\S+?)*?\\.(?:${_MEDIA_EXT_ALTERNATION})(?=[\\s\`\"'*_,;:)\\]}]|MEDIA:|$)`
 
 // Bare-word fallback for paths the anchored branch misses (relative paths,
 // unknown extensions). Stop before backtick and double-quote so an inline-code
@@ -281,10 +285,15 @@ function splitTrailingPunctuation(value: string): { path: string; punctuation: s
   return { path: value.slice(0, end), punctuation: value.slice(end) }
 }
 
+function isQuotedCapture(raw: string): boolean {
+  const quote = raw[0]
+
+  return Boolean(quote && raw.length > 1 && quote === raw.at(-1) && ['"', "'", '`'].includes(quote))
+}
+
 function mediaLink(value: string): string | null {
   const raw = value.trim()
-  const quote = raw[0]
-  const quoted = quote && quote === raw.at(-1) && ['"', "'", '`'].includes(quote)
+  const quoted = isQuotedCapture(raw)
 
   // Quoted captures are the escape hatch for odd names — punctuation inside
   // the quotes is part of the path, so only a BARE capture is split.
@@ -312,7 +321,12 @@ export function mediaTagValues(text: string): string[] {
   return [...unwrapMediaLinks(text).matchAll(MEDIA_TAG_RE)]
     .map(match => match[1] ?? '')
     .flatMap(value => {
-      const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))
+      // Quoted captures keep punctuation inside the quotes (#181060):
+      // splitting it off the unquoted path and trimming that many
+      // characters from the raw value would eat the closing quote.
+      const { path, punctuation } = isQuotedCapture(value.trim())
+        ? { path: unquoteMediaPath(value), punctuation: '' }
+        : splitTrailingPunctuation(unquoteMediaPath(value))
 
       if (!isPlausibleMediaPath(path)) {
         return []

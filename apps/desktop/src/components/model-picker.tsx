@@ -1,4 +1,4 @@
-import type { ModelOptionProvider, ModelPricing, PlanUsage, PlanUsageGauge } from '@hermes/shared'
+import type { ModelOptionProvider, ModelOptionsResult, ModelPricing, PlanUsage, PlanUsageGauge } from '@hermes/shared'
 import {
   formatUsageMultiplier,
   gaugeTitle,
@@ -15,8 +15,8 @@ import {
 } from '@hermes/shared'
 import { fuzzyRank, modelSearchText } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
-import { type ReactElement, useMemo, useRef, useState } from 'react'
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
@@ -54,6 +54,7 @@ import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
+import { Codicon } from './ui/codicon'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
@@ -102,6 +103,12 @@ function useCurrentRowHighlight(
   return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
 }
 
+/** What the open picker lists: provider slugs and model ids, in a stable order. */
+const listedModels = (options: ModelOptionsResult | undefined) =>
+  JSON.stringify(
+    (options?.providers ?? []).map(row => [row.slug, ...(row.models ?? []).toSorted()].join('\n')).toSorted()
+  )
+
 export function ModelPickerDialog({
   open,
   onOpenChange,
@@ -119,6 +126,8 @@ export function ModelPickerDialog({
 }: ModelPickerDialogProps): ReactElement {
   const { t } = useI18n()
   const copy = t.modelPicker
+  const menuCopy = t.shell.modelMenu
+  const queryClient = useQueryClient()
   // Own the search term so we can filter manually. cmdk's built-in
   // shouldFilter reorders items by its fuzzy-match score (≈alphabetical with
   // an empty query), which destroys the backend's curated order. We disable
@@ -129,12 +138,27 @@ export function ModelPickerDialog({
   // offered per provider even while it fuzzy-matches catalog rows.
   const [slugEntry, setSlugEntry] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshOutcome, setRefreshOutcome] = useState<
+    null | 'refreshModelsFailed' | 'refreshModelsUnchanged' | 'refreshModelsUpdated'
+  >(null)
+  const [refreshUnreachable, setRefreshUnreachable] = useState('')
+
+  const queryKey = modelOptionsQueryKey(profile, sessionId, ownerConnectionId)
+  const ownQueryHash = hashKey(queryKey)
 
   const modelOptions = useQuery({
-    queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
+    queryKey,
     queryFn: catalog => requestModelOptions({ catalog, gateway: gw, profile, request, sessionId }),
     enabled: open
   })
+
+  useEffect(() => {
+    if (open) {
+      setRefreshOutcome(null)
+      setRefreshUnreachable('')
+    }
+  }, [open])
 
   useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch, open)
 
@@ -210,6 +234,38 @@ export function ModelPickerDialog({
       ? modelOptions.error.message
       : String(modelOptions.error)
     : null
+
+  // "Refresh models": re-ask every provider through the gateway this picker belongs to
+  // (the remote machine's when the chat lives there), so the open list shows what the
+  // endpoints serve now instead of the cached or config-declared list. The fresh
+  // catalog is written to this query and every other model-options query is invalidated,
+  // so the Settings main and fallback lists pick it up too.
+  const refreshModels = async () => {
+    if (refreshing) {
+      return
+    }
+
+    const before = listedModels(modelOptions.data)
+    setRefreshing(true)
+    setRefreshOutcome(null)
+    setRefreshUnreachable('')
+
+    try {
+      const next = await requestModelOptions({ gateway: gw, profile, refresh: true, request, sessionId })
+      queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
+      setRefreshOutcome(before === listedModels(next) ? 'refreshModelsUnchanged' : 'refreshModelsUpdated')
+      setRefreshUnreachable((next.providers ?? []).flatMap(row => (row.unreachable ? [row.name] : [])).join(', '))
+      void queryClient.invalidateQueries({
+        predicate: query =>
+          (query.queryKey[0] === 'model-options' || query.queryKey[0] === 'agent-model-options') &&
+          query.queryHash !== ownQueryHash
+      })
+    } catch {
+      setRefreshOutcome('refreshModelsFailed')
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   const selectModel = (provider: ModelOptionProvider, model: string) => {
     onSelect({ provider: provider.slug, model })
@@ -294,6 +350,14 @@ export function ModelPickerDialog({
         <DialogFooter className="flex-row items-center justify-end gap-2 bg-card p-3">
           <Button className="mr-auto" onClick={enterSlug} variant="ghost">
             {copy.addCustomModelAction}
+          </Button>
+          <span className="text-xs text-(--ui-text-secondary)" role="status">
+            {refreshOutcome && menuCopy[refreshOutcome]}
+            {refreshUnreachable && <div>{menuCopy.refreshModelsUnreachable(refreshUnreachable)}</div>}
+          </span>
+          <Button disabled={refreshing} onClick={() => void refreshModels()} variant="ghost">
+            <Codicon name="sync" size="0.75rem" spinning={refreshing} />
+            {menuCopy.refreshModels}
           </Button>
           <Button onClick={() => openProviderSetup()} variant="ghost">
             {copy.addProvider}

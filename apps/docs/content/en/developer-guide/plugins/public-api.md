@@ -27,6 +27,10 @@ the plugin's own modules, and imports under `if TYPE_CHECKING:` are never flagge
 A module row allows the module and every name in it that does not start with an underscore. A row
 with a name allows that one name only.
 
+A plugin that calls `mark_profile_run_elsewhere` must keep `<home>/plugins` and `<home>/desktop-plugins`
+of the marked profile read-only for the backend it runs: the host still loads plugins from that home. See
+[Agents a plugin runs elsewhere](../../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere).
+
 | Module | Name | Listed from |
 |---|---|---|
 | `agent.account_usage` | whole module | developer-guide / plugins docs |

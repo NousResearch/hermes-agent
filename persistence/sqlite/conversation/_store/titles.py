@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 import re
+from itertools import count
 from typing import Any, Optional
 from persistence.sqlite._schema import (
     TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _TITLE_SOURCE_RANK, _title_rank,
@@ -25,6 +26,16 @@ def bot_chat_title_released(archived: Any, auto_archived: Any, tip_end_reason: O
     which resurrection still finds. Hidden or visible alike. The title lookup skips exactly the rows the
     title-conflict check frees, so a lookup that says "absent" never meets a name it cannot take."""
     return bool(archived) and not auto_archived and (tip_end_reason or "") not in _RECOVERABLE_END_REASONS
+
+
+def _previous_title(conn, title: str) -> str:
+    """What an archived chat is called once another chat takes ``title``: the first free of "<title> (previous)",
+    "<title> (previous 2)", ..., the title cut to fit the cap. Never a trailing " #N": the title lookup prefers
+    numbered rows, so the unnumbered title would open the wrong chat. Not "(archived)": wrong after an unarchive."""
+    suffixes = (" (previous)" if number == 1 else f" (previous {number})" for number in count(1))
+    names = (title[:MAX_TITLE_LENGTH - len(suffix)].rstrip() + suffix for suffix in suffixes)
+    return next(name for name in names
+                if not conn.execute("SELECT 1 FROM sessions WHERE title = ?", (name,)).fetchone())
 
 
 _TITLE_CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
@@ -108,7 +119,7 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
         if not (title and source == current["title_source"] == TITLE_SOURCE_DERIVED):
             return []
     if title:
-        cleared = _resolve_title_conflict(holder, conn, session_id, title)
+        cleared = _resolve_title_conflict(holder, conn, session_id, title, user_rename=is_user)
         if cleared:
             affected.append(cleared)
     # CAS on the values just read (``IS`` is NULL-safe): a concurrent write between
@@ -120,11 +131,13 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
     return [*affected, session_id] if changed else affected
 
 
-def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: str) -> Optional[str]:
+def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: str, *,
+                            user_rename: bool = False) -> Optional[str]:
     """Free ``title`` for ``session_id`` inside the caller's write transaction, or raise
     ValueError when another session legitimately holds it. The one place the uniqueness
-    rule lives, shared by renames and the API server's create-with-title. Returns the id
-    whose title was cleared (an affected row for mutation receipts), else None."""
+    rule lives, shared by renames and the API server's create-with-title. ``user_rename``:
+    an ordinary archived chat yields too (automatic titles take the next "#N" instead). Returns
+    the id whose title was cleared or changed (an affected row for mutation receipts), else None."""
     conflict = conn.execute(
         f"SELECT id, archived, auto_archived, hidden, {_EMPTY_SESSION_WHERE} AS ghost "
         "FROM sessions WHERE title = ? AND id != ?", (title, session_id),
@@ -154,6 +167,11 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
             "UPDATE sessions SET title = NULL, title_source = NULL WHERE id = ?",
             (conflict_id,),
         )
+        return conflict_id
+    # Listings leave archived chats out, so the user cannot find the holder to free the name (#169404). It keeps a
+    # title of its own and stays findable. A hidden row's title is its identity (Bot Chat, group rooms): it never yields.
+    if user_rename and conflict["archived"] and not conflict["hidden"] and title != CANONICAL_BOT_CHAT_TITLE:
+        conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (_previous_title(conn, title), conflict_id))
         return conflict_id
     raise ValueError(f"Title '{title}' is already in use by session {conflict_id}")
 

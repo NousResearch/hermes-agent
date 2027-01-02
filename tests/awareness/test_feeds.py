@@ -59,6 +59,25 @@ def test_mail_through_a_group_of_the_users_own_domain_is_not_bulk(sender, label,
     assert _kept(feeds.gmail(_reader(lambda tool, _: answers[tool]), "1", 0.0)) == kept
 
 
+@pytest.mark.parametrize("subject, text, kept", [
+    ("482917 is your sign-in code", "This code expires in 10 minutes.", False),
+    ("Your verification code", "G-731904. Don't share it with anyone.", False),
+    ("Door", "The security code is 4821, it expires in a week. I'm outside! " + "See you. " * 80, True),
+    ("Door", "I'm outside, the security code is 4821", True),
+    ("New sign-in to your account", "Lagos, 2026. If you did not request this, secure your account.", True),
+    ("Was this you?", "A security code was used to pay $2,480.00. If you didn't ask for it, call us.", True),
+    ("Security alert: OTP disabled", "Two-factor OTP authentication was removed from your account on Jan 15, 2026. "
+     "If you did not request this, secure your account immediately.", True),
+    ("Was this you?", "A security code was used on card ending in 4242 to pay $2,480.00. If you didn't ask for it, call us.", True),
+    ("Wire transfer verification code", "Verification code 847291 is valid for 15 minutes to confirm your $50,000 wire "
+     "transfer. If you did not request this, freeze your account.", True),
+    ("Your login code", "Enter this code to sign in: 482 917. It expires in 10 minutes.", False),
+])
+def test_only_a_sign_in_code_is_dropped_before_the_sorting(subject, text, kept):
+    item = feeds._mail(_reader(lambda *_: {}), "m", {"labelIds": ["INBOX"], "subject": subject, "messageText": text})
+    assert (item.skip, item.summary) == ("sign-in code", {}) if not kept else not item.skip
+
+
 def test_an_expired_gmail_cursor_restarts_from_the_last_good_check():
     def answer(tool, args):
         if tool == "GMAIL_LIST_HISTORY":
@@ -224,3 +243,36 @@ def test_slack_reads_a_whole_backlog_over_several_checks():
         seen.update(_kept(page))
         listed.insert(0, message(1151 + check))  # still arriving meanwhile
     assert seen == {f"D1:{message(number)['ts']}" for number in range(1, 1154)}
+
+
+@pytest.mark.parametrize("lines, expected", [
+    (["mx.google.com; spf=pass smtp.mailfrom=a.example; dmarc=pass (p=REJECT) header.from=bank.example"], "verified bank.example"),
+    (["mx.google.com; dmarc=fail (p=NONE) header.from=bank.example", "mx.google.com; dmarc=pass header.from=bank.example"],
+     "failed: may be forged"),
+    (["mx.evil.example; dmarc=pass header.from=bank.example"], "not checked"), ([], "not checked"),
+    # Google repeats the sender's own text in the SPF and DKIM parts.
+    *(([f"mx.google.com; {echo}; dmarc=fail (p=REJECT) header.from=bank.example"], "failed: may be forged") for echo in (
+        "spf=pass smtp.mailfrom=dmarc=pass@evil.example", "dkim=pass header.i=@evil.example header.s=dmarc=pass",
+        "spf=pass (domain of x (y); dmarc=pass header.from=bank.example) smtp.mailfrom=evil.example",
+        'spf=pass smtp.mailfrom="a; dmarc=pass header.from=bank.example"@evil.example')),
+    (["mx.google.com; spf=pass (domain of a); dmarc=pass header.from=bank.example (@evil.example permitted)"
+      " smtp.mailfrom=a); dmarc=pass header.from=bank.example (@evil.example"], "not checked"),
+    (["mx.google.com; spf=none; dmarc=temperror header.from=bank.example"], "not checked")])
+def test_only_googles_own_result_verifies_a_sender(lines, expected):
+    """Anyone can put an Authentication-Results line in a mail; Google adds its own above them."""
+    headers = [{"name": "Authentication-Results", "value": line} for line in lines]
+    assert feeds.sender_check({"payload": {"headers": headers}}) == expected
+
+
+def test_history_pages_without_a_new_mail_do_not_keep_gmail_at_the_same_place():
+    """Thousands of archived mails can fill more pages than one read takes."""
+    def answer(tool, args):
+        if tool == "GMAIL_LIST_HISTORY":
+            return {"history": [], "nextPageToken": "more", "historyId": "900"}
+        if tool == "GMAIL_GET_PROFILE":
+            return {"historyId": "900"}
+        assert args["query"] == "in:inbox after:1000"
+        return {"messages": [{"messageId": "new", "labelIds": ["INBOX"], "subject": "Hi", "messageText": "hello"}]}
+
+    page = feeds.gmail(_reader(answer), "1", 1000.0)
+    assert ([item.id for item in page.items], page.cursor, page.rest) == (["new"], "900", "")

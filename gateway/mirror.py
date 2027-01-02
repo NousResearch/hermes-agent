@@ -9,8 +9,9 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
+from agent.message_metadata import DATA_USE
 from gateway.telegram_identity import known_chat_ids
 from hermes_cli.config import get_hermes_home
 
@@ -37,6 +38,7 @@ def _origin_user_id(entry: dict) -> str:
 def mirror_to_session(
     platform: str, chat_id: str, message_text: str, source_label: str = "cli", thread_id: Optional[str] = None,
     user_id: Optional[str] = None, role: str = "assistant", session_id: Optional[str] = None,
+    data_use: Sequence[str] = (),
 ) -> bool:
     """Append a delivery-mirror message to the target session's SQLite transcript.
 
@@ -48,6 +50,7 @@ def mirror_to_session(
     assistant-role mirror replays as a real turn and yields assistant→assistant
     pairs that break strict-alternation providers, while a user-role mirror
     collapses safely via the consecutive-user merge.
+    ``data_use``: what the apps the text came from require of a model that reads it.
     Returns True if mirrored, False if no matching session or error. Never raises.
 
     ``role`` defaults to ``"assistant"`` — correct for the interactive ``send_message`` mirror, where the
@@ -64,7 +67,7 @@ def mirror_to_session(
             return False
         _append_to_sqlite(session_id, {
             "role": role, "content": message_text, "timestamp": datetime.now().isoformat(),
-            "mirror": True, "mirror_source": source_label,
+            "mirror": True, "mirror_source": source_label, "display_metadata": {DATA_USE: list(data_use)} if data_use else None,
         })
         logger.debug("Mirror: wrote to session %s (from %s)", session_id, source_label)
         return True
@@ -151,4 +154,5 @@ def _append_to_sqlite(session_id: str, message: dict) -> None:
     from persistence_assembly import open_persistence, profile_scope
 
     with open_persistence(profile_scope()) as store:
-        store.messages.append(session_id, NewMessage(role=message.get("role", "assistant"), content=message.get("content")))
+        store.messages.append(session_id, NewMessage(role=message.get("role", "assistant"), content=message.get("content"),
+                                                    display_metadata=message.get("display_metadata")))

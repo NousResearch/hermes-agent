@@ -281,7 +281,7 @@ async def test_as_shipped_events_are_confirmed_and_wait(machine, monkeypatch):
 
     async def shipped(runner, waiting):
         offers.append(waiting)
-        return await app_events.take_app_items(runner, waiting)
+        return False
 
     (machine.home / "event_inbox.db").touch(0o644)  # as a copy by hand can leave it
     service = Service(event(1))

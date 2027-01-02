@@ -4,7 +4,11 @@ A file of its own, not ``cron/executions.db``: these rows hold text from the use
 with every scheduler process, and turning the last account off can leave nothing of it behind.
 
 Item states: ``new`` (not sorted) -> ``now`` or ``digest`` (waiting to be told) -> ``handed`` (given to a run)
--> ``done``. Only a run that succeeded finishes its items; a failed one puts them back.
+-> ``done``. Only a run that succeeded finishes its items; a failed one puts them back. An event the user asked
+for in a chat is ``asked`` until a run tells it; its ``account`` is then that chat (``awareness/asked.py``).
+
+``push`` says what app events told about an account: ``due_at`` read it now, ``event_at`` the last event (NULL:
+events cannot be relied on), ``tried_at`` the last try to set its trigger up. ``triggers`` are the ones Hermes made.
 """
 
 from __future__ import annotations
@@ -15,12 +19,14 @@ import time
 from contextlib import closing, contextmanager
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
+from agent.message_sanitization import _sanitize_surrogates
 from cron import executions
 from cron.jobs import _ensure_cron_dir
 from hermes_cli.sqlite_util import open_db, transaction, write_txn
 from hermes_constants import get_hermes_home
 
-KEEP_SECONDS = 7 * 86400
+KEEP_SECONDS = 9 * 86400  # longer than an app event can wait to be delivered again
+ASKED = "asked:"  # starts the ``account`` of items that belong to a chat
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -35,6 +41,10 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, at REAL NOT NULL,
     PRIMARY KEY (id, kind));
+CREATE TABLE IF NOT EXISTS push (
+    account TEXT PRIMARY KEY, due_at REAL, event_at REAL, tried_at REAL);
+CREATE TABLE IF NOT EXISTS triggers (
+    id TEXT PRIMARY KEY, account TEXT NOT NULL, wanted INTEGER NOT NULL DEFAULT 1);
 """
 
 
@@ -65,6 +75,11 @@ def _erase() -> Iterator[sqlite3.Connection]:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
 
+def _json(value: Any) -> str:
+    """*value* as text SQLite takes: an app that cuts by UTF-16 length can leave half an emoji at the end."""
+    return _sanitize_surrogates(json.dumps(value, ensure_ascii=False))
+
+
 def _rows(sql: str, *args: Any) -> list[dict[str, Any]]:
     with transaction(_open()) as conn:
         return [dict(row) for row in conn.execute(sql, args)]
@@ -83,7 +98,7 @@ def commit_check(account: str, page: Any, day: str) -> None:
             "INSERT OR IGNORE INTO items (account, item_id, app, state, reason, summary, data_use, happened_at, seen_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
             [(account, item.id, page.app, "done" if item.skip else "digest" if item.unread else "new", item.skip,
-              "{}" if item.skip else json.dumps(item.summary, ensure_ascii=False), json.dumps(sorted(page.data_use)),
+              "{}" if item.skip else _json(item.summary), json.dumps(sorted(page.data_use)),
               item.at or now, now) for item in page.items])
         conn.execute(
             "INSERT INTO accounts (account, app, cursor, last_ok_at, last_check_at) VALUES (?,?,?,?,?)"
@@ -131,10 +146,15 @@ def open_run(run_id: str) -> Optional[str]:
     return next((row["kind"] for row in _rows("SELECT kind FROM runs WHERE id=? AND state='open'", run_id)), None)
 
 
-def items(state: str, limit: int, run_id: Optional[str] = None) -> list[dict[str, Any]]:
-    rows = _rows("SELECT * FROM items WHERE state=? AND (? IS NULL OR run_id=?) ORDER BY happened_at LIMIT ?",
-                 state, run_id, run_id, limit)
+def items(state: str, limit: int, run_id: Optional[str] = None, account: Optional[str] = None) -> list[dict[str, Any]]:
+    rows = _rows("SELECT * FROM items WHERE state=? AND (? IS NULL OR run_id=?) AND (? IS NULL OR account=?)"
+                 " ORDER BY happened_at LIMIT ?", state, run_id, run_id, account, account, limit)
     return [{**row, "summary": json.loads(row["summary"]), "data_use": json.loads(row["data_use"])} for row in rows]
+
+
+def run_data_use(run_id: str) -> set[str]:
+    """What the apps require of a model that reads what *run_id* was given, also after the run ended."""
+    return {use for row in _rows("SELECT data_use FROM items WHERE run_id=?", run_id) for use in json.loads(row["data_use"])}
 
 
 def count(state: str) -> int:
@@ -193,12 +213,13 @@ def runs(kind: str, day: str) -> dict[str, int]:
 
 
 def prune() -> None:
-    """Drop what is a week old. An item counts from its account's last good read, not from today: an app may list
+    """Drop what is old. An item counts from its account's last good read, not from today: an app may list
     it again after Hermes was off for long, and only its row says it was told."""
     before = time.time() - KEEP_SECONDS
     with _erase() as conn:
         conn.execute("DELETE FROM items WHERE state='done' AND seen_at <"
                      " (SELECT last_ok_at FROM accounts WHERE accounts.account = items.account) - ?", (KEEP_SECONDS,))
+        conn.execute("DELETE FROM items WHERE state='done' AND seen_at < ? AND account LIKE ?", (before, f"{ASKED}%"))
         conn.execute("DELETE FROM runs WHERE state != 'open' AND at < ?", (before,))
 
 
@@ -206,3 +227,78 @@ def forget(account: str) -> None:
     with _erase() as conn:
         conn.execute("DELETE FROM items WHERE account=?", (account,))
         conn.execute("DELETE FROM accounts WHERE account=?", (account,))
+        conn.execute("DELETE FROM push WHERE account=?", (account,))
+        conn.execute("UPDATE triggers SET wanted=0 WHERE account=?", (account,))
+
+
+# --- App events ----------------------------------------------------------------------------------
+
+
+def push_row(account: str) -> dict[str, Any]:
+    return next(iter(_rows("SELECT * FROM push WHERE account=?", account)), {})
+
+
+def mark_due(accounts: Iterable[str], *, event: bool = False) -> None:
+    """Read *accounts* at the next check. ``event``: an app event said so, which proves that they arrive."""
+    now = time.time()
+    with _write() as conn:
+        conn.executemany("INSERT INTO push (account, due_at, event_at) VALUES (?,?,?) ON CONFLICT(account) DO UPDATE"
+                         " SET due_at=excluded.due_at, event_at=COALESCE(excluded.event_at, event_at)",
+                         [(account, now, now if event else None) for account in accounts])
+
+
+def read_since(account: str, started: float) -> None:
+    """The account was read from *started* on; an event that came later still asks for another read."""
+    with _write() as conn:
+        conn.execute("UPDATE push SET due_at=NULL WHERE account=? AND due_at <= ?", (account, started))
+
+
+def distrust_events(account: str) -> None:
+    with _write() as conn:
+        conn.execute("UPDATE push SET event_at=NULL WHERE account=?", (account,))
+
+
+def note_access_lost(account: str, error: str) -> None:
+    """The app says the account's access is gone: as good as one failed read, so the next one tells the user."""
+    with _write() as conn:
+        conn.execute("INSERT INTO accounts (account, error, sign_in, failures) VALUES (?,?,1,1) ON CONFLICT(account)"
+                     " DO UPDATE SET error=excluded.error, sign_in=1, failures=MAX(failures, 1)", (account, error))
+
+
+def note_trigger_try(account: str) -> None:
+    with _write() as conn:
+        conn.execute("INSERT INTO push (account, tried_at) VALUES (?,?)"
+                     " ON CONFLICT(account) DO UPDATE SET tried_at=excluded.tried_at", (account, time.time()))
+
+
+def triggers() -> list[dict[str, Any]]:
+    return _rows("SELECT * FROM triggers")
+
+
+def save_trigger(trigger_id: str, account: str, wanted: bool = True) -> None:
+    with _write() as conn:
+        conn.execute("INSERT OR REPLACE INTO triggers VALUES (?,?,?)", (trigger_id, account, wanted))
+
+
+def drop_trigger(trigger_id: str) -> None:
+    with _write() as conn:
+        conn.execute("DELETE FROM triggers WHERE id=?", (trigger_id,))
+
+
+def note_sender(item: Mapping[str, Any]) -> None:
+    """Keep what *item*'s summary and ``data_use`` became once its sender was checked."""
+    with _write() as conn:
+        conn.execute("UPDATE items SET summary=?, data_use=? WHERE account=? AND item_id=?",
+                     (_json(item["summary"]), json.dumps(sorted(item["data_use"])),
+                      item["account"], item["item_id"]))
+
+
+def save_asked(rows: Iterable[tuple[str, str, str, str, Mapping[str, str], Iterable[str], float]]) -> None:
+    """``(chat, id, app, what the user asked, summary, data_use, when)`` each; one that is here already stays."""
+    now = time.time()
+    with _write() as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO items (account, item_id, app, state, reason, summary, data_use, happened_at, seen_at)"
+            " VALUES (?,?,?,'asked',?,?,?,?,?)",
+            [(chat, _sanitize_surrogates(item_id), app, _sanitize_surrogates(what), _json(summary), json.dumps(sorted(data_use)), at, now)
+             for chat, item_id, app, what, summary, data_use, at in rows])

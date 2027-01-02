@@ -42,6 +42,7 @@ class Page:
     cursor: str
     app: str = ""
     data_use: set[str] = field(default_factory=set)
+    rest: str = ""  # what this read left: "now" (go on at once) or "later" (it could not be read yet)
 
 
 def _payload(data: Any) -> dict[str, Any]:
@@ -146,12 +147,64 @@ def _is_bulk(labels: list[str], headers: Mapping[str, str], sender: str, mailbox
             or headers.get("precedence", "").strip().lower() in ("bulk", "junk"))
 
 
+# A one-time code is only of use where it was asked for, and is no model's business. All three must be there, the
+# number right beside the word for it, so a person's "the door code is 4821" and a warning that holds a year or a
+# card number still get sorted. So does a code that moves money: it can be the only sign of a theft.
+_CODE = re.compile(r"\b(?:(?:sign|log)[- ]?in|verification|one[- ]time|authentication|security) (?:pass)?code\b"
+                   r"|\bone[- ]time pass(?:word|code)\b|\bOTP\b", re.IGNORECASE)
+_DIGITS = r"(?<![\w$€£.,-])(?:[A-Z]{1,3}-)?\d(?:[ -]?\d){3,7}(?![\w,-]|\.\d)"
+_CODE_VALUE = re.compile(rf"\b(?:(?:pass)?code|password|OTP)\b(?: (?:to|for) [\w ]{{1,30}}?)?(?: is)?[\s:.]*{_DIGITS}"
+                         rf"|{_DIGITS} (?:is|as) your\b", re.IGNORECASE)
+_CODE_TERMS = re.compile(r"\b(?:expires? in|valid for|(?:did not|didn[’']t) (?:request|ask for|try to)"
+                         r"|(?:do not|don[’']t|never) share)\b", re.IGNORECASE)
+_MOVES_MONEY = re.compile(r"\b(?:wire|transfer|payment|purchase|transaction)\b", re.IGNORECASE)
+_CODE_MAIL_CHARS = 600
+
+
+def _is_code_mail(subject: str, text: str) -> bool:
+    both = f"{subject}\n{text}"
+    return len(text) <= _CODE_MAIL_CHARS and not _MOVES_MONEY.search(both) and all(
+        part.search(both) for part in (_CODE, _CODE_VALUE, _CODE_TERMS))
+
+
 def _user_wrote_in(read: Reader, thread_id: str) -> bool:
     try:
         thread = read("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", user_id="me", thread_id=thread_id)
     except ConnectorReadError as exc:
         return exc.code != "TOOL_NOT_FOUND"  # unknown: let the sorting see it rather than drop it
     return any("SENT" in (message.get("labelIds") or ()) for message in _list(thread.get("messages")))
+
+
+_RESULT_CHARS = 4000
+_DMARC = re.compile(r"\s*dmarc=(\w+)", re.IGNORECASE)
+_DOMAIN = re.compile(r"\bheader\.from=([\w.-]+)", re.IGNORECASE)
+
+
+def _clauses(result: str) -> list[str]:
+    """An Authentication-Results value split at ``;``, without quoted text and comments: Google repeats the sender's
+    own words there. Empty when they cannot be told apart."""
+    result = re.sub(r'"[^"]*"', "", re.sub(r"\\.", "", result)) if len(result) <= _RESULT_CHARS else "("
+    left = 1
+    while left:  # innermost first, so nested comments go too
+        result, left = re.subn(r"\([^()]*\)", " ", result)
+    return [] if re.search(r'["()]', result) else result.split(";")
+
+
+def sender_check(mail: Mapping[str, Any]) -> str:
+    """Google's own DMARC result. Google writes it above everything the sender sent, so only the first line counts:
+    a sender can add more, also in Google's name. No clear result is never a pass."""
+    first = next((str(h.get("value", "")) for h in _list(_dict(mail.get("payload")).get("headers"))
+                  if str(h.get("name", "")).lower() == "authentication-results"), "")
+    server, *clauses = _clauses(first) or [""]
+    if server.strip().lower() != "mx.google.com":
+        return "not checked"
+    results = [(found[1].lower(), clause) for clause in clauses if (found := _DMARC.match(clause))]
+    if any(result == "fail" for result, _ in results):
+        return "failed: may be forged"
+    if first.lower().count("dmarc=") != 1 or not results or results[0][0] != "pass":  # twice: one is the sender's text
+        return "not checked"
+    domain = _DOMAIN.search(results[0][1])
+    return f"verified {domain[1] if domain else ''}".strip()
 
 
 def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
@@ -166,11 +219,14 @@ def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
     if _is_bulk(labels, headers, sender, mailbox) and not (
             headers.get("in-reply-to") and _user_wrote_in(read, str(mail.get("threadId") or ""))):
         return Item(message_id, {}, skip="newsletter or bulk mail")
-    text = mail.get("messageText") or mail.get("snippet") or _dict(mail.get("preview")).get("body") or ""
+    text = clean_body(str(mail.get("messageText") or mail.get("snippet") or _dict(mail.get("preview")).get("body") or ""))
+    subject = str(mail.get("subject") or headers.get("subject") or "")[:200]
+    if _is_code_mail(subject, text):
+        return Item(message_id, {}, skip="sign-in code")
     return Item(message_id, {
         "from": sender[:200],
-        "subject": str(mail.get("subject") or headers.get("subject") or "")[:200],
-        "text": clean_body(str(text))}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
+        "sender_check": sender_check(mail),
+        "subject": subject, "text": text}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
 
 
 def _read_mail(read: Reader, message_id: str, listed: Mapping[str, Any]) -> Item:
@@ -212,7 +268,7 @@ def _mail_since(read: Reader, state: dict[str, Any]) -> Page:
         token = found.get("nextPageToken")
         if not token:
             return Page(items, state["then"])
-    return Page(items, json.dumps({**state, "page": token}))
+    return Page(items, json.dumps({**state, "page": token}), rest="now")
 
 
 def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
@@ -235,6 +291,8 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
         if not token:
             latest = str(page.get("historyId") or cursor)
             break
+    if token and not records:  # only other changes, such as archiving: read by date, or the next read ends here again
+        return _mail_since(read, {"query": f"in:inbox after:{int(since)}", "then": _mailbox_position(read)})
     items: dict[str, Item] = {}
     done = cursor
     for record in records:  # oldest first: the cursor only passes a record whose messages were all read
@@ -246,12 +304,12 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
         except ConnectorReadError:
             if done == cursor:
                 raise
-            return Page(list(items.values()), done)
+            return Page(list(items.values()), done, rest="later")
         done = str(record.get("id") or done)
         read.give_up = False  # the next one has not failed for long yet
         if len(items) >= _MAX_MESSAGES and record is not records[-1]:
-            return Page(list(items.values()), done)
-    return Page(list(items.values()), done if token else latest)
+            return Page(list(items.values()), done, rest="now")
+    return Page(list(items.values()), done if token else latest, rest="now" if token else "")
 
 
 # --- Google Calendar -----------------------------------------------------------------------------
@@ -329,7 +387,7 @@ def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
         if not token:
             return Page(items, json.dumps({"floor": state["floor"], "since": started}))
     # More pages than one check reads: the next one goes on with the same question.
-    return Page(items, json.dumps({**state, "query": query, "page": token, "started": started}))
+    return Page(items, json.dumps({**state, "query": query, "page": token, "started": started}), rest="now")
 
 
 # --- Slack ---------------------------------------------------------------------------------------
@@ -375,7 +433,7 @@ def slack(read: Reader, cursor: Optional[str], since: float) -> Page:
                 "text": clean_body(text)}, skip="" if direct or "<@" in text else "not to the user", at=ts))
         if number >= pages:
             return Page(items, _slack_cursor(floor, newest_seen))
-    return Page(items, f"{floor:.6f} {last:.6f} {number} {newest_seen:.6f}")
+    return Page(items, f"{floor:.6f} {last:.6f} {number} {newest_seen:.6f}", rest="now")
 
 
 FEEDS: Mapping[str, Callable[[Reader, Optional[str], float], Page]] = {

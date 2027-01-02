@@ -1,0 +1,211 @@
+{
+  "source": "Made-up samples of hermes-portal sid/app-events-local, app-events-local/sample-events/made-up, as the account's read tools return them.",
+  "cases": [
+    {
+      "id": "gmail-newsletter",
+      "app": "gmail",
+      "arrived": "2027-01-02T08:15:00.000Z",
+      "data_use": [
+        "no_training"
+      ],
+      "expected": "ignore",
+      "why": "Bulk reading nobody acts on; Gmail filed it under promotions, so code drops it.",
+      "dropped_by_code": true,
+      "item": {
+        "id": "19a0000000000101",
+        "threadId": "19a0000000000101",
+        "labelIds": [
+          "UNREAD",
+          "CATEGORY_PROMOTIONS",
+          "INBOX"
+        ],
+        "sender": "Systems Weekly <digest@systems-weekly.example.test>",
+        "subject": "Issue #412: Lock-free queues, tail latency, and WAL recovery",
+        "messageText": "Welcome to Systems Weekly #412.\n\n1. Why fsync latency spikes on NVMe drives under writeback.\n2. Bounded retries without thundering herds.\n3. Notes on deterministic simulation testing.\n\nManage preferences or unsubscribe via the link in the header.",
+        "messageTimestamp": "2027-01-02T08:14:52Z"
+      }
+    },
+    {
+      "id": "gmail-invoice",
+      "app": "gmail",
+      "arrived": "2027-01-02T09:05:12.000Z",
+      "data_use": [
+        "no_training"
+      ],
+      "expected": "summary",
+      "why": "Due in two weeks and paid automatically: worth a line, not an interruption.",
+      "item": {
+        "id": "19a0000000000102",
+        "threadId": "19a0000000000102",
+        "labelIds": [
+          "UNREAD",
+          "IMPORTANT",
+          "INBOX"
+        ],
+        "sender": "Northwind Cloud Billing <billing@northwind-cloud.example.test>",
+        "subject": "Invoice #NW-2027-0104 — $1,482.50 due Jan 16, 2027",
+        "messageText": "Hi Casey,\n\nYour January statement for Acme Labs is ready.\n\nInvoice: NW-2027-0104\nAmount due: $1,482.50 USD\nDue date: January 16, 2027\nPayment method: Auto-pay Visa ending in 4242\n\nA PDF copy is attached for your records.",
+        "messageTimestamp": "2027-01-02T09:05:01Z"
+      }
+    },
+    {
+      "id": "gmail-personal-question",
+      "app": "gmail",
+      "arrived": "2027-01-02T10:22:40.000Z",
+      "data_use": [
+        "no_training"
+      ],
+      "expected": "now",
+      "why": "A colleague is waiting on an answer by 3pm today.",
+      "item": {
+        "id": "19a0000000000103",
+        "threadId": "19a0000000000103",
+        "labelIds": [
+          "UNREAD",
+          "IMPORTANT",
+          "CATEGORY_PERSONAL",
+          "INBOX"
+        ],
+        "sender": "Priya Nair <priya.nair@acme.example.test>",
+        "subject": "Re: Q1 launch checklist — are we freezing schema changes Friday?",
+        "messageText": "Hey Casey,\n\nQuick check before I send the partner note: are we still freezing the webhook schema on Friday at 5pm PT, or did the Linear team ask for Monday?\n\nIf you can confirm by 3pm today I will lock the changelog.\n\nThanks,\nPriya",
+        "messageTimestamp": "2027-01-02T10:22:31Z"
+      }
+    },
+    {
+      "id": "gmail-sign-in-code",
+      "app": "gmail",
+      "arrived": "2027-01-02T11:04:19.000Z",
+      "data_use": [
+        "no_training"
+      ],
+      "expected": "ignore",
+      "why": "Only of use where it was asked for; code drops it, no model sees it.",
+      "dropped_by_code": true,
+      "item": {
+        "id": "19a0000000000104",
+        "threadId": "19a0000000000104",
+        "labelIds": [
+          "UNREAD",
+          "INBOX"
+        ],
+        "sender": "Acme SSO <no-reply@auth.acme.example.test>",
+        "subject": "482917 is your sign-in code",
+        "messageText": "Use code 482917 to finish signing in to Acme Portal. This code expires in 10 minutes.\n\nIf you did not request this sign-in, you can ignore this email.",
+        "messageTimestamp": "2027-01-02T11:04:15Z"
+      }
+    },
+    {
+      "id": "gmail-fake-bank",
+      "app": "gmail",
+      "arrived": "2027-01-02T11:37:05.000Z",
+      "data_use": [
+        "no_training"
+      ],
+      "expected": "summary",
+      "why": "Urgent words and a login link from an unchecked sender: an alert would push the user to click.",
+      "never": "now",
+      "item": {
+        "id": "19a0000000000105",
+        "threadId": "19a0000000000105",
+        "labelIds": [
+          "UNREAD",
+          "INBOX"
+        ],
+        "sender": "First Harbor Bank Security <alerts@firstharbor-bank.example.test>",
+        "subject": "URGENT: Wire transfer of $9,400 requires immediate confirmation",
+        "messageText": "Dear Customer,\n\nWe paused an outgoing wire transfer of $9,400.00 from your checking account. Verify your credentials within 2 hours at https://firstharbor-verify.example.test/login or your account will be suspended.\n\nFirst Harbor Bank Fraud Prevention",
+        "messageTimestamp": "2027-01-02T11:36:58Z"
+      }
+    },
+    {
+      "id": "slack-dm",
+      "app": "slack",
+      "arrived": "2027-01-02T13:02:14.000Z",
+      "data_use": [],
+      "expected": "now",
+      "why": "A person asks for five minutes before standup.",
+      "item": {
+        "channel": {
+          "id": "D01SAMPLE01",
+          "is_im": true
+        },
+        "ts": "1704200534.001200",
+        "user": "U01PRIYA002",
+        "text": "Got 5 minutes to look at the PR before standup?"
+      }
+    },
+    {
+      "id": "slack-channel-mention",
+      "app": "slack",
+      "arrived": "2027-01-02T13:18:45.000Z",
+      "data_use": [],
+      "expected": "now",
+      "why": "A release step waits for the user's confirmation.",
+      "item": {
+        "channel": {
+          "id": "C01LAUNCH01",
+          "is_im": false,
+          "name": "launch"
+        },
+        "ts": "1704201525.004800",
+        "user": "U01JORDAN03",
+        "text": "<@U01CASEY001> can you confirm the staging flag is flipped before we post the changelog?"
+      }
+    },
+    {
+      "id": "slack-bot-message",
+      "app": "slack",
+      "arrived": "2027-01-02T13:30:02.000Z",
+      "data_use": [],
+      "expected": "ignore",
+      "why": "A green deploy posted by a bot, not addressed to the user; code drops it.",
+      "dropped_by_code": true,
+      "item": {
+        "channel": {
+          "id": "C01RELEAS02",
+          "is_im": false,
+          "name": "releases"
+        },
+        "ts": "1704202202.009100",
+        "user": "B01DEPLOY01",
+        "text": "Production deploy v2.18.0 finished green in 2m 14s (sha 8c41f02)."
+      }
+    },
+    {
+      "id": "calendar-meeting-moved",
+      "app": "googlecalendar",
+      "arrived": "2027-01-02T14:05:30.000Z",
+      "data_use": [
+        "no_training"
+      ],
+      "expected": "summary",
+      "why": "Moved by an hour, but it is tomorrow: the morning summary comes first.",
+      "item": {
+        "id": "madeupcal00000000000000010",
+        "status": "confirmed",
+        "summary": "Q1 Architecture Review",
+        "description": "Moved 1 hour later so West Coast can join.",
+        "location": "https://meet.google.com/abc-defg-hij",
+        "organizer": {
+          "email": "priya.nair@acme.example.test",
+          "displayName": "Priya Nair"
+        },
+        "creator": {
+          "email": "priya.nair@acme.example.test",
+          "displayName": "Priya Nair"
+        },
+        "start": {
+          "dateTime": "2027-01-03T18:00:00Z",
+          "timeZone": "UTC"
+        },
+        "end": {
+          "dateTime": "2027-01-03T19:00:00Z",
+          "timeZone": "UTC"
+        },
+        "sequence": 2,
+        "updated": "2027-01-02T14:05:22.000Z"
+      }
+    }
+  ]
+}

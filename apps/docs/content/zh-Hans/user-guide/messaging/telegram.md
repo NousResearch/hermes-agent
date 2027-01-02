@@ -913,6 +913,19 @@ gateway:
 
 启用后，Hermes 为每条出站消息附加 Telegram 的 `LinkPreviewOptions(is_disabled=True)`，并在旧版 `python-telegram-bot` 版本上回退到旧版 `disable_web_page_preview` 参数。
 
+**附件准入（可选启用）。** 如果希望入站文档在到达缓存或模型上下文之前就被把关，请开启准入策略并写明允许的附件类型：
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        attachment_admission: true
+        attachment_admit_exts: "pdf, txt, text/"
+```
+
+`attachment_admission` 开启时，每个入站附件（直接发送的文档、语音/音频/视频、群组中未提到的媒体，以及回复消息中的媒体）都会在任何下载前由同一个准入检查裁决。原有的大小规则保持其数值和会话提示并首先生效；扩展名或 MIME 不在 `attachment_admit_exts` 中的附件会被会话提示拒绝——沿用“说明拒了什么而不是默默丢弃”的约定——且不会被下载、写入媒体缓存，（对文本文件）也不会内联进会话。开启且准入列表为空或缺失时是拒绝关闭（fail-closed）：每个附件都会被拒绝。仅有大小、无可解析名称或 MIME 的照片缓存（群组截图）保持今天仅按大小处理的方式。该门槛只作用于到达时点：已被准入并缓存过的附件，之后仍可能被普通文件工具读取，这属于单独的能力，不在本次覆盖范围内。
+
 ## 群组白名单
 
 Telegram 群组和论坛聊天有两个可配置的正交关卡：

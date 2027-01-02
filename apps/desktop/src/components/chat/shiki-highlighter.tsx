@@ -220,6 +220,10 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
 
 /** Convert URL references back to literal URLs for code-block clipboard text. */
 export function copyableCodeText(code: string): string {
+  if (!code.includes('@url:')) {
+    return code
+  }
+
   return code.replace(referenceRe(), (directive, kind: string, value: string) => {
     const url = unquoteReferenceValue(value)
 
@@ -254,7 +258,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
     <CodeCard data-streaming={streaming ? 'true' : undefined} dir="ltr">
       <CopyButton
         appearance="inline"
-        className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100"
+        className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 data-copy-feedback:opacity-100"
         iconClassName="size-3"
         label={t.assistant.tool.copyCode}
         showLabel={false}

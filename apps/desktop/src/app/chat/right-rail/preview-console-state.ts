@@ -84,6 +84,13 @@ export function createPreviewConsoleState() {
   const $open = atom(false)
   const $selectedLogIds = atom<ReadonlySet<number>>(new Set())
   let nextLogId = 0
+  let generation = 0
+
+  function clear() {
+    generation++
+    $logs.set([])
+    $selectedLogIds.set(new Set())
+  }
 
   return {
     $height,
@@ -116,9 +123,9 @@ export function createPreviewConsoleState() {
         }
       }
     },
-    clear() {
-      $logs.set([])
-      $selectedLogIds.set(new Set())
+    clear,
+    get generation() {
+      return generation
     },
     clearSelection() {
       if ($selectedLogIds.get().size === 0) {
@@ -129,8 +136,7 @@ export function createPreviewConsoleState() {
     },
     reset() {
       nextLogId = 0
-      $logs.set([])
-      $selectedLogIds.set(new Set())
+      clear()
     },
     setHeight(next: Updater<number>) {
       updateAtom($height, next)

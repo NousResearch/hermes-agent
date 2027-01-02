@@ -1671,6 +1671,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     <CopyButton
       appearance="icon"
       buttonSize="icon"
+      copyKey={messageId}
       label={copy.copy}
       onCopied={() => recordAction(DESKTOP_BUTTON_ACTIONS.messageCopy, 'click')}
       text={getMessageText}
@@ -1716,7 +1717,13 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
           )}
           {copyButton}
           {fullResponseAvailable && (
-            <CopyButton appearance="icon" buttonSize="icon" label={copy.copyFullResponse} text={getFullResponseText} />
+            <CopyButton
+              appearance="icon"
+              buttonSize="icon"
+              copyKey={messageId}
+              label={copy.copyFullResponse}
+              text={getFullResponseText}
+            />
           )}
           <ReadAloudButton action={readAloud} />
           <TooltipIconButton disabled={reloadDisabled} onClick={reload} tooltip={copy.refresh}>
@@ -1744,6 +1751,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
                   {fullResponseAvailable && (
                     <CopyButton
                       appearance={kit.copyAppearance}
+                      copyKey={messageId}
                       label={copy.copyFullResponse}
                       text={getFullResponseText}
                     />

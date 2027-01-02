@@ -216,6 +216,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
             <CopyButton
               appearance="inline"
               className="h-5 px-1 opacity-70 hover:opacity-100"
+              copyKey={`${artifactId}:${versionIndex}`}
               iconClassName="size-3"
               label={copy.copyContent}
               showLabel={false}

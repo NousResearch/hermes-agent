@@ -15,6 +15,62 @@ afterEach(() => {
 })
 
 describe('preview console frame coalescing', () => {
+  it.each(['clear', 'reset'] as const)('forgets copy-all feedback on %s, even when IDs repeat', async action => {
+    const pending = Promise.withResolvers<boolean>()
+    vi.stubGlobal('hermesDesktop', { writeClipboard: () => pending.promise })
+    const consoleState = createPreviewConsoleState()
+    consoleState.append(entry(1))
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <PreviewConsolePanel
+          consoleBodyRef={{ current: null }}
+          consoleShouldStickRef={{ current: false }}
+          consoleState={consoleState}
+          startConsoleResize={() => {}}
+        />
+      </I18nProvider>
+    )
+    const button = () => view.getByRole('button', { name: 'Copy all to clipboard' })
+    fireEvent.click(button())
+    act(() => consoleState.append(entry(2)))
+    expect(button().dataset.copyFeedback).toBe('copying')
+    act(() => {
+      consoleState[action]()
+      consoleState.append(entry(3))
+    })
+    await act(async () => pending.resolve(true))
+    expect(button().dataset.copyFeedback).toBeUndefined()
+  })
+
+  it('can copy a selection while the previous copy of all rows is pending', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+    vi.stubGlobal('hermesDesktop', { writeClipboard })
+    const consoleState = createPreviewConsoleState()
+    consoleState.append(entry(1))
+    consoleState.append(entry(2))
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <PreviewConsolePanel
+          consoleBodyRef={{ current: null }}
+          consoleShouldStickRef={{ current: false }}
+          consoleState={consoleState}
+          startConsoleResize={() => {}}
+        />
+      </I18nProvider>
+    )
+    fireEvent.click(view.getByRole('button', { name: 'Copy all to clipboard' }))
+    act(() => consoleState.toggleSelection(2))
+    const selected = view.getByRole('button', { name: 'Copy selected to clipboard' })
+    await act(async () => selected.click())
+    await act(async () => pending.resolve(true))
+    expect(writeClipboard).toHaveBeenCalledTimes(2)
+    expect(writeClipboard.mock.calls[0][0]).toContain('line-1')
+    expect(writeClipboard.mock.calls[1][0]).not.toContain('line-1')
+    expect(writeClipboard.mock.calls[1][0]).toContain('line-2')
+    expect(selected.dataset.copyFeedback).toBe('copied')
+  })
+
   it('renders once per frame for a burst of log appends', () => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {

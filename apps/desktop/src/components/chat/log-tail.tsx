@@ -18,6 +18,7 @@ interface LogTailProps {
   className?: string
   /** From useLogSearch: highlights every hit and parks the view on the active one. */
   search?: LogSearch
+  sourceKey?: readonly unknown[]
 }
 
 // A hairline in the gutter, not a tint on the text: the level word is already
@@ -36,7 +37,7 @@ const HOVER_CONTROL =
  *  up), and optional in-place search. One component behind every log pane —
  *  MCP stdio/agent, Command Center, hub action logs — so they all read, copy,
  *  search, and scroll identically. */
-export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) {
+export function LogTail({ className, emptyLabel, lines, search, sourceKey }: LogTailProps) {
   const { t } = useI18n()
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickRef = useRef(true)
@@ -115,7 +116,8 @@ export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) 
         })}
         <CopyButton
           appearance="inline"
-          className={cn(HOVER_CONTROL, 'gap-0')}
+          className={cn(HOVER_CONTROL, 'gap-0 data-copy-feedback:opacity-100')}
+          copyKey={lines ? (sourceKey ?? lines) : 'loading'}
           iconClassName="size-3"
           showLabel={false}
           text={() => (lines ?? []).join('\n')}

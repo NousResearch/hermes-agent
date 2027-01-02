@@ -1233,7 +1233,8 @@ function ToolEntryBody({
       {hasCopyableOutput && (
         <CopyButton
           appearance="inline"
-          className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-5 transition-opacity group-hover/tool-block:opacity-100 hover:opacity-100 focus-visible:opacity-100"
+          className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-5 transition-opacity group-hover/tool-block:opacity-100 hover:opacity-100 focus-visible:opacity-100 data-copy-feedback:opacity-100"
+          copyKey={part.toolCallId}
           iconClassName="size-3"
           label={copyAction.label}
           showLabel={false}

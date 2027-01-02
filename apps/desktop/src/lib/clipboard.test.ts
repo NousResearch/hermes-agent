@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createBrowserClipboardBridge } from './browser-clipboard'
-import { installClipboardShim, writeClipboardText } from './clipboard'
+import { copyClipboardPayload, installClipboardShim, writeClipboardText } from './clipboard'
 import { copySvgAsPng } from './svg-image'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -22,6 +22,19 @@ afterEach(() => {
 })
 
 describe('installClipboardShim', () => {
+  it('keeps empty writes a no-op for the API and shim', async () => {
+    const writeClipboard = vi.fn()
+    const native = vi.fn()
+    installClipboard(native)
+    desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
+    installClipboardShim()
+    await navigator.clipboard.writeText('')
+    await writeClipboardText('')
+    expect(await copyClipboardPayload('')).toBe(false)
+    expect(native).not.toHaveBeenCalled()
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
   it('routes an Electron write through IPC first', async () => {
     const nativeWrite = vi.fn().mockResolvedValue(undefined)
     const ipcWrite = vi.fn().mockResolvedValue(true)
@@ -50,6 +63,51 @@ describe('installClipboardShim', () => {
 })
 
 describe('writeClipboardText', () => {
+  it('does not fall back to an older IPC payload over a newer clipboard write', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(true)
+    const nativeWrite = vi.fn().mockResolvedValue(undefined)
+    installClipboard(nativeWrite)
+    desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
+    const old = writeClipboardText('old')
+    await writeClipboardText('new')
+    first.resolve(false)
+    await expect(old).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(writeClipboard.mock.calls).toEqual([['old'], ['new']])
+    expect(nativeWrite).not.toHaveBeenCalled()
+  })
+
+  it.each(['empty', 'unavailable'])('a later %s copy cannot discard a pending fetch or fallback', async mode => {
+    const payload = Promise.withResolvers<string>()
+    const ipc = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn(() => ipc.promise)
+    const native = vi.fn().mockResolvedValue(undefined)
+    installClipboard(native)
+    desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
+    async function skip() {
+      if (mode === 'empty') {
+        expect(await copyClipboardPayload('')).toBe(false)
+      } else {
+        await expect(
+          copyClipboardPayload(async () => {
+            throw new Error('missing')
+          })
+        ).rejects.toThrow('missing')
+      }
+    }
+
+    const old = copyClipboardPayload(() => payload.promise)
+    await skip()
+    payload.resolve('first')
+    await Promise.resolve()
+    expect(writeClipboard).toHaveBeenCalledWith('first')
+    await skip()
+    ipc.resolve(false)
+    expect(await old).toBe(true)
+    expect(native.mock.calls).toEqual([['first']])
+  })
+
   it('writes through Electron IPC first, so a copy from an unfocused document still lands', async () => {
     const nativeWrite = vi.fn().mockRejectedValue(new Error('Document is not focused'))
     const ipcWrite = vi.fn().mockResolvedValue(true)

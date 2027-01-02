@@ -165,7 +165,7 @@ function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: Console
           </span>
         )}
       </div>
-      <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100">
+      <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100 has-data-copy-feedback:opacity-100">
         <CopyButton
           appearance="inline"
           className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -273,6 +273,7 @@ export function PreviewConsolePanel({
           <CopyButton
             appearance="inline"
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+            copyKey={visibleSelection.length ? visibleSelection : [consoleState, consoleState.generation]}
             disabled={sendableLogs.length === 0}
             errorMessage={copy.copyFailed}
             iconClassName="size-3"

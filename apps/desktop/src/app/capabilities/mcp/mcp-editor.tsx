@@ -63,7 +63,7 @@ export function McpLogPane({ server }: McpLogPaneProps) {
   const m = t.settings.mcp
   const [source, setSource] = useState<McpLogSource>('stdio')
   const [query, setQuery] = useState('')
-  const lines = useMcpLogLines(server, source)
+  const { lines, sourceKey } = useMcpLogLines(server, source)
   const search = useLogSearch(lines, query)
 
   return (
@@ -93,7 +93,7 @@ export function McpLogPane({ server }: McpLogPaneProps) {
       id="mcp-logs"
       title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{server ?? m.allServers}</span>}
     >
-      <LogTail emptyLabel={m.noOutput} lines={lines} search={search} />
+      <LogTail emptyLabel={m.noOutput} lines={lines} search={search} sourceKey={sourceKey} />
     </DetailPane>
   )
 }

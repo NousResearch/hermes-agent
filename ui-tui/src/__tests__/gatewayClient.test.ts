@@ -97,14 +97,19 @@ const { FakeWebSocket } = vi.hoisted(() => {
 
 vi.mock('undici', () => ({ WebSocket: FakeWebSocket }))
 
+const lifecycle = vi.hoisted(() => [] as string[])
+
+vi.mock('../lib/parentLog.js', () => ({ recordParentLifecycle: (line: string) => lifecycle.push(line) }))
+
 import {
-  GatewayClient,
   RECONNECT_BASE_MS,
   RECONNECT_MAX_MS,
   WS_HEARTBEAT_DEAD_MS,
   WS_HEARTBEAT_INTERVAL_MS
-} from '../gatewayClient.js'
-import { t } from '../i18n/runtime.js'
+} from '@hermes/shared/gateway-client'
+
+import { GatewayClient } from '../gatewayClient.js'
+import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
 
 describe('GatewayClient websocket attach mode', () => {
   const originalWebSocket = globalThis.WebSocket
@@ -140,6 +145,80 @@ describe('GatewayClient websocket attach mode', () => {
     }
   })
 
+  it("hands Ink's locale pack and crash-log breadcrumbs to the shared client", async () => {
+    vi.useFakeTimers()
+    delete process.env.HERMES_TUI_GATEWAY_URL
+    delete process.env.HERMES_TUI_SIDECAR_URL
+    const gw = new GatewayClient(async () => ({ url: 'ws://gateway.test/api/ws', protocols: [], instance_id: 'owner', profile_id: 'fixture' }))
+
+    try {
+      gw.start(); gw.drain()
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]!
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+
+      const request = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
+        .find(frame => frame.method === 'runtime.describe')!
+
+      socket.message(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
+        session_create: { sources: ['tui'], parameters: ['source', 'request_id'] } } }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lifecycle.some(line => line.startsWith('[lifecycle] attached shared gateway '))).toBe(true)
+
+      applyLocale('xx', { lang: 'xx', surface: 'tui', messages: {
+        'canonical.launch.unsupportedOptions': 'XX-launch {0}', 'libText.gateway.closed': 'XX-closed' } })
+      await expect(gw.request('session.create', { yolo: true })).rejects.toThrow('XX-launch yolo')
+      const pending = gw.request('session.list', {})
+      await vi.advanceTimersByTimeAsync(0)
+      gw.kill()
+      await expect(pending).rejects.toThrow('XX-closed')
+    } finally { gw.kill(); resetLocale(); vi.useRealTimers() }
+  })
+
+  // Pins Ink's launch on the shared client: the exact session.create params (no client name, even to an
+  // owner that takes one) and its TUI-worded refusals. Passes unchanged on the tree before the
+  // shared client grew its source/client options.
+  it('launches Ink sessions with the same frame and refusals', async () => {
+    vi.useFakeTimers()
+    delete process.env.HERMES_TUI_GATEWAY_URL
+    delete process.env.HERMES_TUI_SIDECAR_URL
+    const clients: GatewayClient[] = []
+
+    const attach = async (sessionCreate: { parameters: string[]; sources: string[] }) => {
+      const gw = new GatewayClient(async () => ({ url: 'ws://gateway.test/api/ws', protocols: [], instance_id: 'owner', profile_id: 'fixture' }))
+      clients.push(gw)
+      gw.start(); gw.drain()
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances.at(-1)!
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      const frames = () => socket.sent.map(text => JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> })
+      const describe = frames().find(frame => frame.method === 'runtime.describe')!
+      socket.message(JSON.stringify({ jsonrpc: '2.0', id: describe.id, result: { session_create: sessionCreate } }))
+      await vi.advanceTimersByTimeAsync(0)
+
+      return { frames, gw }
+    }
+
+    const message = (promise: Promise<unknown>) => promise.then(() => '', (error: Error) => error.message)
+
+    try {
+      const { frames, gw } = await attach({ sources: ['cli', 'tui'], parameters: ['source', 'request_id', 'model', 'client'] })
+      void gw.request('session.create', { model: 'm', cols: 80 }).catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(0)
+      const create = frames().find(frame => frame.method === 'session.create')!
+      expect(Object.keys(create.params)).toEqual(['model', 'source', 'request_id'])
+      expect(create.params).toMatchObject({ model: 'm', source: 'tui' })
+      expect(create.params.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      expect(await message(gw.request('session.create', { yolo: true }))).toBe('gateway does not support TUI launch options: yolo')
+
+      const older = await attach({ sources: ['cli'], parameters: ['source', 'request_id'] })
+      expect(await message(older.gw.request('session.create', {})))
+        .toBe('gateway does not support tui session policy; update/restart the gateway')
+    } finally { clients.forEach(gw => gw.kill()); vi.useRealTimers() }
+  })
+
   it('publishes canonical readiness once after discovery and arms the negotiated heartbeat', async () => {
     vi.useFakeTimers()
     delete process.env.HERMES_TUI_GATEWAY_URL
@@ -158,10 +237,11 @@ describe('GatewayClient websocket attach mode', () => {
       socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { heartbeat: true } } }))
       await vi.advanceTimersByTimeAsync(0)
       expect(events.filter(event => event.type === 'gateway.ready')).toHaveLength(0)
-      // The wire's ready frame triggers the client.capabilities advertisement; discovery
-      // (runtime.describe) is the other frame and the one readiness waits on.
-      const sent = socket.sent.map(text => JSON.parse(text) as { id?: number; method: string })
-      expect(sent.map(frame => frame.method).sort()).toEqual(['client.capabilities', 'runtime.describe'])
+      // The wire's ready frame triggers the client.capabilities advertisement and, in a call of its
+      // own, this client's name; discovery (runtime.describe) is the one readiness waits on.
+      const sent = socket.sent.map(text => JSON.parse(text) as { id?: number; method: string; params: Record<string, unknown> })
+      expect(sent.map(frame => frame.method).sort()).toEqual(['client.capabilities', 'client.capabilities', 'runtime.describe'])
+      expect(sent.filter(frame => 'client' in frame.params).map(frame => frame.params)).toEqual([{ client: { kind: 'tui', name: 'hermes-tui' } }])
       const request = sent.find(frame => frame.method === 'runtime.describe')!
       socket.message(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
         session_create: { sources: ['tui'], parameters: ['source', 'request_id'] }
@@ -182,6 +262,7 @@ describe('GatewayClient websocket attach mode', () => {
     vi.useFakeTimers()
     delete process.env.HERMES_TUI_GATEWAY_URL
     delete process.env.HERMES_TUI_SIDECAR_URL
+
     const gw = new GatewayClient(async () => ({
       url: 'ws://127.0.0.1:9/api/ws?token=secret', protocols: [], instance_id: 'owner-1', profile_id: '/home/u/.hermes/profiles/work'
     }))
@@ -214,6 +295,7 @@ describe('GatewayClient websocket attach mode', () => {
       const socket = FakeWebSocket.instances[0]!
       socket.open()
       await vi.advanceTimersByTimeAsync(0)
+
       const request = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
         .find(frame => frame.method === 'runtime.describe')!
 
@@ -242,9 +324,9 @@ describe('GatewayClient websocket attach mode', () => {
       return socket
     }
 
-    const describe = async (socket: FakeWebSocket, capabilities?: string[]) => {
-      const request = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
-        .find(frame => frame.method === 'runtime.describe')!
+    const describe = async (socket: InstanceType<typeof FakeWebSocket>, capabilities?: string[]) => {
+      const request = socket.sent.map((text: string) => JSON.parse(text) as { id: number; method: string })
+        .find((frame: { id: number; method: string }) => frame.method === 'runtime.describe')!
 
       socket.message(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
         session_create: { sources: ['tui'], parameters: ['source', 'request_id'] }, capabilities } }))
@@ -789,7 +871,7 @@ describe('GatewayClient websocket attach mode', () => {
     const secretUrl = 'ws://gateway.test/api/ws?token=hunter2&channel=secret'
 
     process.env.HERMES_TUI_GATEWAY_URL = secretUrl
-    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket extends FakeWebSocket {
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket {
       constructor(url: string) {
         throw new TypeError(`Invalid URL: ${url}`)
       }
@@ -851,7 +933,7 @@ describe('GatewayClient websocket attach mode', () => {
     expect(() => new URL(fixture)).toThrow()
 
     process.env.HERMES_TUI_GATEWAY_URL = fixture
-    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket extends FakeWebSocket {
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket {
       constructor(url: string) {
         throw new TypeError(`Invalid URL: ${url}`)
       }

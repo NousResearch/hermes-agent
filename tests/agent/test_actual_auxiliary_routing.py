@@ -130,7 +130,7 @@ def test_actual_background_tasks_reach_chat_completions(
     stale_mode,
 ):
     from agent.auxiliary_client import async_call_llm
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.title_generator import generate_title
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
@@ -200,7 +200,7 @@ def test_actual_background_tasks_reach_chat_completions(
         quiet_mode=True,
     )
     assert (
-        compressor._call_summary_llm("Summarize this conversation.", time.monotonic())
+        compressor._call_summary_llm([{"role": "user", "content": "Summarize this conversation."}], time.monotonic())
         == "The task is complete."
     )
     response = asyncio.run(

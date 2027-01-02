@@ -10,6 +10,7 @@ const outDir = META.outDir ? join(here, META.outDir) : join(here, '..');
 
 // ---------- shared helpers ----------
 const Q = (c) => (typeof c === 'string' ? { q: c } : c);
+const entities = { nbsp: ' ', amp: '&', lt: '<', gt: '>' };
 const md = (s) =>
   String(s)
     .replace(/<code>(.*?)<\/code>/g, '`$1`')
@@ -18,10 +19,7 @@ const md = (s) =>
     .replace(/<b>(.*?)<\/b>/g, '**$1**')
     .replace(/<\/p>\s*<p>/g, '\n\n')
     .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+    .replace(/&(nbsp|amp|lt|gt);/g, (_, name) => entities[name])
     .trim();
 const groupTitle = Object.fromEntries(GROUPS.map((g) => [g.id, g.title]));
 const cnt = { open: 0, res: 0 };

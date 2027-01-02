@@ -2,7 +2,7 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type BackendLocaleRequest, syncBackendLocalePacks } from './backend-packs'
-import { TRANSLATIONS } from './catalog'
+import { EN_CATALOG } from './catalog'
 import { isSupportedLocaleValue, languageOptions } from './languages'
 import { isRegisteredLocale, registerAppLocale, resetAppLocaleRegistry, resolveTranslations } from './registry'
 
@@ -53,7 +53,7 @@ describe('syncBackendLocalePacks', () => {
     expect(languageOptions().find(option => option.id === 'pl')).toMatchObject({ endonym: 'Polski', source: 'backend' })
     expect(resolveTranslations('pl').common.save).toBe('Zapisz')
     expect(resolveTranslations('pl').connectorsPage.searchPlaceholder(5)).toBe('5 wyników')
-    expect(resolveTranslations('pl').common.cancel).toBe(TRANSLATIONS.en.common.cancel)
+    expect(resolveTranslations('pl').common.cancel).toBe(EN_CATALOG.common.cancel)
   })
 
   it('accepts a bare array from i18n.languages and skips the catalog call without a requested language', async () => {
@@ -120,7 +120,7 @@ describe('syncBackendLocalePacks', () => {
       throw new JsonRpcGatewayError('unknown method: i18n.languages', { code: -32601 })
     }
 
-    await expect(syncBackendLocalePacks(request, 'pl')).resolves.toBeUndefined()
+    await expect(syncBackendLocalePacks(request, 'pl')).resolves.toBe(false)
 
     expect(debug).not.toHaveBeenCalled()
     expect(isRegisteredLocale('pl')).toBe(true)

@@ -17,7 +17,7 @@ import {
   setSessions
 } from './session'
 import { clearAllSessionStates, publishSessionState, recordSessionEventScope } from './session-states'
-import { $sessionSeenCounts, $unreadFinishedMarkers } from './session-unread'
+import { $sessionSeenCounts, $unreadFinishedMarkers, markSessionUnreadFinished } from './session-unread'
 
 const session = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ id: 'live', ...over })
 
@@ -132,6 +132,20 @@ describe('profile rail dot state ($profileDotStateByScope)', () => {
     setSessions([session({ id: 's1', message_count: 5, profile: 'writer' })])
 
     expect(summaryFor(null, 'writer')?.unreadCount).toBe(1)
+  })
+
+  it('keeps a hidden Bot Chat on its own rail even when the gateway disappears', () => {
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'remote-1', connectionKind: 'ssh', connectionLabel: 'Box', handle: 'h1', profile: 'writer' }
+      ],
+      sources: []
+    })
+    markSessionUnreadFinished('chat', 'writer', 'remote-1')
+    expect(summaryFor('remote-1', 'writer')?.unreadCount).toBe(1)
+    expect(summaryFor(null, 'writer')).toBeUndefined()
+    $fleetRoster.set(null)
+    expect(summaryFor(null, 'writer')).toBeUndefined()
   })
 
   it('does not attribute ambiguous bare-profile markers when two gateways share the profile name', () => {

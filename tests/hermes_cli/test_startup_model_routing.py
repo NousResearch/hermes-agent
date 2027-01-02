@@ -186,14 +186,13 @@ def test_startup_route_decodes_custom_colon_qualified_model(tmp_path, monkeypatc
         user_providers=cfg.get("providers")) is None
 
 
-def test_oneshot_and_tui_qualified_model_never_reaches_default_provider(tmp_path, monkeypatch):
-    """``hermes -z -m custom:<name>:<model>`` and ``hermes --tui -m …`` route through the same
-    startup owner, so provider auto-detection never hands the qualified string to the configured
-    default (#73943)."""
-    from hermes_cli.oneshot import _resolve_model_and_provider
-
-    cfg = _write_named_provider(tmp_path, monkeypatch)
-    from tui_gateway import server as tui_server  # binds the config path at import: after HERMES_HOME
+def test_tui_qualified_model_never_reaches_default_provider(tmp_path, monkeypatch):
+    """``hermes --tui -m custom:<name>:<model>`` routes through the startup owner, so provider
+    auto-detection never hands the qualified string to the configured default (#73943)."""
+    _write_named_provider(tmp_path, monkeypatch)
+    from tui_gateway import server as tui_server
+    # The config path binds at FIRST import, possibly by an earlier test under its own home.
+    monkeypatch.setattr(tui_server, "_hermes_home", str(tmp_path / "hermes-home"))
     monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
     monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
     monkeypatch.setattr(
@@ -203,6 +202,122 @@ def test_oneshot_and_tui_qualified_model_never_reaches_default_provider(tmp_path
         "hermes_cli.models.detect_static_provider_for_model",
         lambda *_a, **_k: pytest.fail("auto-detection ran on a provider-qualified model"))
     monkeypatch.setenv("HERMES_INFERENCE_MODEL", "custom:jetson-vllm:nemotron-nano-30b")
-    choice = _resolve_model_and_provider(cfg, None, None)
-    assert (choice.provider, choice.model) == ("custom:jetson-vllm", "nemotron-nano-30b")
     assert tui_server._resolve_startup_runtime() == ("nemotron-nano-30b", "custom:jetson-vllm")
+
+
+def test_startup_route_pinned_provider_survives_prefix_alias(monkeypatch):
+    """A config-pinned ``custom:<name>`` provider must survive an ``hf:`` model prefix.
+
+    The upstream endpoint requires the prefix on the wire, so the alias must stay part of the
+    model id instead of rerouting startup to huggingface (fresh CLI sessions then failed auth
+    with "No usable credentials found for provider 'huggingface'"). See #125578."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash",
+        current_provider="custom:synthetic",
+        pinned_provider="custom:synthetic",
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}},
+    )
+    assert route == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
+
+
+def test_startup_route_prefix_matching_pin_still_consumed(monkeypatch):
+    """A prefix that normalizes to the pinned provider is not a conflict: the split still runs."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="huggingface")
+    assert route == model_switch.StartupModelRoute("zai-org/GLM-5.3-Flash", "huggingface")
+
+
+def test_startup_route_unpinned_prefix_alias_keeps_inference(monkeypatch):
+    """Without an explicit pin the alias inference stays the documented quick-switch syntax."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    assert model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash") == model_switch.StartupModelRoute(
+        "zai-org/GLM-5.3-Flash", "huggingface")
+    assert model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="auto") == model_switch.StartupModelRoute(
+        "zai-org/GLM-5.3-Flash", "huggingface")
+
+
+def test_startup_route_pin_keeps_custom_qualified_syntax(monkeypatch):
+    """The documented ``custom:<name>:<model>`` routing syntax still outranks the pin (#73943)."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "custom:jetson-vllm:nemotron-nano-30b", pinned_provider="anthropic",
+        user_providers={"jetson-vllm": {"base_url": "http://127.0.0.1:8000/v1"}})
+    assert route == model_switch.StartupModelRoute("nemotron-nano-30b", "custom:jetson-vllm")
+
+
+def test_startup_route_unknown_pin_still_keeps_prefix(monkeypatch):
+    """A pin naming no provider (``custom:typ0``) still keeps the prefix in the model id: the
+    runtime resolver then refuses the pin by name instead of the prompt going to the prefix's
+    vendor (``huggingface`` here), which the user never chose."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom:typ0",
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
+    assert route == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
+
+
+@pytest.mark.parametrize("pin", ["custom:synthetic", "synthetic", "anthropic", "gemini", "openai"])
+def test_startup_route_pin_keeps_prefix_for_every_pin_shape(monkeypatch, pin):
+    """Configured entries (``custom:<name>`` or the bare key) and built-in ids alike, including
+    ones outside the static catalog such as ``gemini`` / ``openai``, keep the prefix."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider=pin,
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
+    assert route == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
+    assert model_switch.resolve_startup_model_route(
+        "openai-api:gpt-4o", pinned_provider=pin) == model_switch.StartupModelRoute("openai-api:gpt-4o", "")
+
+
+@pytest.mark.parametrize(("raw", "pin", "expected"), [
+    # ``moa:<preset>`` is routing syntax, never a vendor prefix: MoA keeps it under any pin.
+    ("moa:default", "openrouter", ("default", "moa")),
+    # A runtime alias of the prefix's own provider (``or`` is OpenRouter's plugin alias) is no conflict.
+    ("openrouter:openai/gpt-4o", "or", ("openai/gpt-4o", "openrouter")),
+    # ``ollama``/``vllm``/``local`` normalize to ``custom`` but are vendor prefixes, not ``custom:`` syntax.
+    ("ollama:qwen2.5:7b", "custom:synthetic", ("ollama:qwen2.5:7b", "")),
+    ("vllm:qwen", "custom:synthetic", ("vllm:qwen", "")),
+    ("local:qwen", "custom:synthetic", ("local:qwen", "")),
+    ("custom:qwen", "custom:synthetic", ("qwen", "custom")),
+])
+def test_startup_route_pin_exemptions_follow_runtime_identity(monkeypatch, raw, pin, expected):
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        raw, pinned_provider=pin,
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
+    assert (route.model, route.provider) == expected
+
+
+def test_bare_custom_pin_counts_only_with_an_endpoint(monkeypatch):
+    """Bare ``custom`` with no endpoint is the credential ladder's OpenRouter rung, not a pinned
+    endpoint: the prefix keeps routing as on main. With ``CUSTOM_BASE_URL`` it is a real pin."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route("deepseek:deepseek-chat", pinned_provider="custom")
+    assert (route.model, route.provider) == ("deepseek-chat", "deepseek")
+    monkeypatch.setenv("CUSTOM_BASE_URL", "http://127.0.0.1:9/v1")
+    route = model_switch.resolve_startup_model_route("deepseek:deepseek-chat", pinned_provider="custom")
+    assert (route.model, route.provider) == ("deepseek:deepseek-chat", "")
+
+
+@pytest.mark.parametrize("pin", ["ollama", "vllm", "local", "llamacpp"])
+def test_local_server_pin_keeps_prefix_without_an_endpoint(monkeypatch, pin):
+    """Only a pin spelled ``custom`` falls back without an endpoint. A local-server pin goes to the
+    runtime as written: llamacpp's managed server, or the named missing-``base_url`` refusal."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route("hf:zai-org/GLM-5.3-Flash", pinned_provider=pin)
+    assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+
+
+def test_bare_custom_pin_with_a_providers_custom_endpoint_holds(monkeypatch):
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
+        user_providers={"custom": {"base_url": "http://127.0.0.1:9/v1"}})
+    assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")

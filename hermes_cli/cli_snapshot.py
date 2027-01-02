@@ -7,7 +7,7 @@ import os
 
 from hermes_cli.cli_commands_session_tools import _pr, _t
 from hermes_cli.gateway_client import GatewayClientError
-from hermes_cli.gateway_profile_lifecycle import ack_confirmed, ack_failure
+from hermes_cli.gateway_profile_lifecycle import ack_confirmed, ack_failure, serve_profile_hot
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,6 @@ def _pause_owner(home, control_home, identity):
 
 
 def _restore_gateway_snapshot(cli, store, snap_id):
-    from gateway.control_socket import request_serve_profile_hot
     from hermes_cli.backup import restore_quick_snapshot
     from hermes_cli.data_cleanup_holders import manual_gateway_identity
     from hermes_cli.gateway_connection import GatewayConnection
@@ -102,7 +101,7 @@ def _restore_gateway_snapshot(cli, store, snap_id):
     from hermes_cli.profiles import parked_marker_path
     from hermes_cli.profiles_remove import wait_profile_unowned
     from hermes_constants import get_hermes_home
-    from hermes_state_registry import close_all_under
+    from persistence_assembly import close_stores_under
     home = get_hermes_home().resolve()
     observed = discover_gateway_endpoint(home)
     if observed.state != "ready" or observed.endpoint is None:
@@ -116,7 +115,7 @@ def _restore_gateway_snapshot(cli, store, snap_id):
         except RuntimeError as exc:
             raise GatewayClientError(f"Nothing was restored: {exc}.") from exc
     store.close_reader()
-    close_all_under(home)
+    close_stores_under(home)
     # A final viewer cannot redial from an idle poll while maintenance is replacing its database.
     store.connection.close()
     unserved = False
@@ -129,7 +128,7 @@ def _restore_gateway_snapshot(cli, store, snap_id):
     finally:
         if unserved:
             parked_marker_path(home).unlink(missing_ok=True)  # serve-profile refuses a parked profile
-            ack = request_serve_profile_hot(control_home, home.name)
+            ack = serve_profile_hot(control_home, home.name)
             if not ack_confirmed(ack, "served", home.name):
                 logger.warning("Profile re-serve after snapshot restore: %s", ack)
                 print(f"  Profile '{home.name}' is not served again yet: {ack_failure(ack)}. "

@@ -120,7 +120,8 @@ def _linux_locale() -> str:
     return ""
 
 
-def _locale() -> str:
+def system_locale() -> str:
+    """The OS's language tag (``de-DE``), or ""."""
     try:
         if sys.platform == "darwin":
             return _darwin_locale()
@@ -143,6 +144,16 @@ def _machine_kind(os_family: str, nvidia: str | None) -> str:
 def _os_release(os_family: str) -> str:
     # On a Mac platform.release() is the Darwin kernel version (25.x), not the macOS version (26.x).
     return (platform.mac_ver()[0] if os_family == "darwin" else "") or platform.release()
+
+
+_OS_NAMES = {"darwin": "macOS", "win32": "Windows", "linux": "Linux"}
+
+
+def os_label() -> str:
+    """This host's OS as a person names it, with its release (``macOS 26.1``, ``Windows 11``,
+    ``Linux 6.8.0-44-generic``): the light part of :func:`summary`, nothing else measured."""
+    os_family = host.os_family()
+    return f"{_OS_NAMES.get(os_family, platform.system() or os_family)} {_os_release(os_family)}".strip()
 
 
 @functools.cache
@@ -168,6 +179,6 @@ def summary() -> dict:
         "machine_kind": _machine_kind(os_family, nvidia),
         "has_nvidia_gpu": gpu == "nvidia",
         "nvidia_platform": nvidia,
-        "locale": _locale() or None,
+        "locale": system_locale() or None,
         "full_name": full_name_from(*_account()),
     }

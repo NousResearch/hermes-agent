@@ -19,16 +19,17 @@
  */
 
 import type { LoginAttempt } from './oauth-login-flights'
+import { shellMessages } from './shell-wording'
 
 export interface OauthLoginWindowLike {
-  destroy: () => void
-  focus: () => void
-  isDestroyed: () => boolean
-  isVisible: () => boolean
-  loadURL: (url: string, options?: unknown) => Promise<unknown>
-  on: (event: 'closed', listener: () => void) => unknown
-  show: () => void
-  webContents: { on: (event: string, listener: (...args: any[]) => void) => unknown }
+  destroy(): void
+  focus(): void
+  isDestroyed(): boolean
+  isVisible(): boolean
+  loadURL(url: string, options?: unknown): Promise<unknown>
+  on(event: 'closed', listener: () => void): unknown
+  show(): void
+  webContents: { on(event: string, listener: (...args: any[]) => void): unknown }
 }
 
 export interface OauthLoginWindowDeps<S> {
@@ -54,6 +55,27 @@ export interface OauthLoginWindowRequest<S> {
 export type OauthLoginOutcome = { baseUrl: string; ok: boolean }
 
 const SIGN_IN_REQUIRED = 'Silent sign-in did not complete; sign-in required.'
+
+function signInRequiredError(): Error {
+  const error = new Error(SIGN_IN_REQUIRED) as Error & { interactiveSignInRequired?: boolean }
+  error.interactiveSignInRequired = true
+
+  return error
+}
+
+/** The attempt ran out of time on a sign-in provider's own page. Usually a login form no hidden window
+ *  can fill in, sometimes a slow provider: retried, but further and further apart. */
+function providerWaitError(): Error {
+  return Object.assign(new Error(SIGN_IN_REQUIRED), { waitedOnProvider: true })
+}
+
+function originOf(url: unknown): string {
+  try {
+    return new URL(String(url)).origin
+  } catch {
+    return ''
+  }
+}
 
 export function startOauthLoginWindow<S>(
   { baseUrl, session, silent, background }: OauthLoginWindowRequest<S>,
@@ -115,7 +137,7 @@ export function startOauthLoginWindow<S>(
     try {
       win = deps.createWindow({
         session,
-        title: silent ? 'Connecting to Hermes Cloud agent…' : 'Sign in to Hermes gateway',
+        title: silent ? 'Connecting to Hermes Cloud agent…' : shellMessages.oauthWindowTitle(),
         // Silent windows start hidden: the auto-SSO chain normally finishes
         // in well under a second and never needs to be seen.
         show: !silent && !hiddenRecovery
@@ -133,15 +155,21 @@ export function startOauthLoginWindow<S>(
     // app's Sign in prompt appears promptly.
     const chooserUrl = `${baseUrl.replace(/\/+$/, '')}/login`
 
+    const gatewayOrigin = originOf(baseUrl)
+    let onProviderPage = false
+
     // Re-check on every navigation (the callback redirect sets the cookies)
     // plus a slow poll for IdPs that finish via in-page JS.
-    live.webContents.on('did-navigate', (_event: unknown, url?: string) => {
+    live.webContents.on('did-navigate', (_event: unknown, url?: string, status?: number) => {
+      const origin = originOf(url)
+      onProviderPage = /^https?:/.test(origin) && origin !== gatewayOrigin && !(status && status >= 400)
+
       if (hiddenRecovery && typeof url === 'string' && url.split(/[?#]/)[0] === chooserUrl) {
         // A click may join while the check is pending; reveal() clears
         // hiddenRecovery, and the user's window must survive that race.
         void deps.hasSessionCookie().then(present => {
           if (present || hiddenRecovery) {
-            finish(present ? null : new Error(SIGN_IN_REQUIRED))
+            finish(present ? null : signInRequiredError())
           }
         })
 
@@ -170,7 +198,10 @@ export function startOauthLoginWindow<S>(
     }
 
     if (hiddenRecovery) {
-      deadlineTimer = setTimeout(() => finish(new Error(SIGN_IN_REQUIRED)), deadlineMs)
+      deadlineTimer = setTimeout(
+        () => finish(onProviderPage ? providerWaitError() : new Error(SIGN_IN_REQUIRED)),
+        deadlineMs
+      )
     }
 
     // The user's click joined this flow: show this window (a second one would

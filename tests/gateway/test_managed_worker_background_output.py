@@ -21,6 +21,7 @@ import threading
 import pytest
 
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND = 'sleep 2; echo FIRST_$((40+2)); sleep 1; echo SECOND_$((6*7)); (exit 7)'
@@ -37,7 +38,7 @@ def test_worker_spawned_process_output_and_exit_survive_the_spawner(tmp_path):
         import json, os
         from agent import runtime_session_store
         runtime_session_store._worker_process = True
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         session = process_registry.spawn_local({COMMAND!r}, cwd={str(tmp_path)!r})
         print(json.dumps(session.id), flush=True)
         os._exit(0)
@@ -46,7 +47,7 @@ def test_worker_spawned_process_output_and_exit_survive_the_spawner(tmp_path):
     session_id = json.loads(out.stdout.strip().splitlines()[-1])
     adopter = textwrap.dedent(f'''
         import json
-        from tools.process_registry import ProcessRegistry
+        from terminal_backends.process_registry import ProcessRegistry
         registry = ProcessRegistry()
         registry.recover_from_checkpoint()
         print(json.dumps(registry.wait({session_id!r}, timeout=30)))
@@ -108,7 +109,7 @@ def test_next_managed_turn_reads_the_previous_workers_background_output(tmp_path
         'model': {'provider': 'custom', 'default': 'm', 'base_url': url},
         'auxiliary': {'title_generation': {'enabled': False}}, 'approvals': {'mode': 'off'},
         'platform_toolsets': {'cli': ['terminal']}}))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(ROOT),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
 

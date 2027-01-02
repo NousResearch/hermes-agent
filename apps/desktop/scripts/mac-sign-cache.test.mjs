@@ -113,6 +113,40 @@ test('duplicate inputs with the same name are signed once and all receive the si
   }
 })
 
+// POSIX modes: Windows has no execute bit to keep.
+test.skipIf(process.platform === 'win32')('signed bytes never change a payload file\'s mode, whatever mode the cache entry has', async () => {
+  const f = fixture()
+  /** @param {string} file */
+  const mode = file => fs.statSync(file).mode & 0o777
+  try {
+    const put = (/** @type {string} */ relative, /** @type {string} */ marker, /** @type {number} */ bits) => {
+      const file = f.put(`Resources/agent-payload/${relative}`, machO(marker))
+      fs.chmodSync(file, bits)
+      return file
+    }
+    // Duplicates share a name and bytes, not necessarily a mode.
+    const files = () => [put('bin/tool', 'tool', 0o755), put('lib/_core.so', 'lib', 0o644),
+      put('venv/bin/python3', 'py', 0o755), put('uv-cache/python3', 'py', 0o644)]
+    const signed = files()
+    await signAll(f, signed)
+    expect(signed.map(mode)).toEqual([0o755, 0o644, 0o755, 0o644])
+
+    // An R2 restore writes each entry with the runner's default mode, not the payload's.
+    for (const policy of fs.readdirSync(f.opts.root)) {
+      for (const key of fs.readdirSync(path.join(f.opts.root, policy))) {
+        const entry = path.join(f.opts.root, policy, key, 'signed')
+        fs.chmodSync(entry, mode(entry) === 0o755 ? 0o644 : 0o755)
+      }
+    }
+    const restored = files()
+    const plan = await signAll(f, restored)
+    expect(plan.restored).toBe(4)
+    expect(restored.map(mode)).toEqual([0o755, 0o644, 0o755, 0o644])
+  } finally {
+    f.cleanup()
+  }
+})
+
 test('the file name, team, identity and entitlements are part of the key', async () => {
   const f = fixture()
   try {

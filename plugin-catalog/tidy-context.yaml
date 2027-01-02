@@ -1,0 +1,27 @@
+name: tidy-context
+title: "tidy-context"
+version: "0.2.3"
+repo: https://github.com/consilom-ai/tidy-context
+sha: "fc564d7cc10f9910831f31060a2cb5cb7b61429e"
+subdir: hermes/tidy-context
+description: "Token saving for long chats. Measures the prompt size from real provider token counts and, once per cycle, has the agent give the user one plain tip: compact now with /compress <focus>. The user types it; nothing happens by itself. /tidy-context switches lists Hermes' own saving switches (read-only). When the topic changes it may offer a handover file for a fresh chat (a safeguard, not a saving). No saving is promised: the repository documents short A/B tests (up to 90 % fewer input tokens when a long text is replaced by a short version, two constructed cases, one run each, one model) and the cases where tokens fell but price-weighted cost did not. Disclosure — pre_llm_call may add one instruction block to that turn (at most 2 per compaction chain; never in cron, kanban, delegated-child or forked runs). post_api_request and post_compaction store per-session token counts, model, surface and offer state in Hermes' plugin state under HERMES_HOME/plugin-data/, and append JSON event lines without message text to HERMES_HOME/plugin-data/tidy-context/events.log (rotated at 1 MB, not pruned by age). Both folders stay after hermes plugins remove. Reads compression settings from config.yaml read-only. The tool tidy_context_finish reads one .md handover file below the handover directory and scans it for credential patterns, reporting pattern name and line, never the value. No network calls, shell commands, background processes, credentials, telemetry or dependencies."
+maintainer: consilom-ai
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/consilom-ai/tidy-context#readme
+platforms: []
+capabilities:
+  provides_tools:
+    - tidy_context_finish
+  provides_hooks:
+    - pre_llm_call
+    - post_api_request
+    - post_compaction
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Needs Hermes 0.22.3 or newer: the hook post_compaction does not exist in earlier versions."
+  - "Run by us on Linux only (Hermes main and v0.22.3, isolated home, no model). Windows and macOS are untested for the plugin."
+  - "Versions 0.2.2 and 0.2.3 (text and metadata changes) were not run again with a real model."
+  - "Plugin data (events.log, state, handover files) stays after removal; delete the folders under HERMES_HOME/plugin-data/ yourself. The handover files can contain content from your chat."

@@ -15,12 +15,6 @@ def _load_with_yaml_dict(yaml_dict: dict, tmp_path):
 
 
 class TestStreamingConfigNested:
-    def test_top_level_streaming(self, tmp_path):
-        cfg = _load_with_yaml_dict({"streaming": {"enabled": True, "transport": "draft"}}, tmp_path)
-        assert cfg.streaming.enabled is True
-        assert cfg.streaming.transport == "draft"
-
-
     def test_top_level_takes_precedence(self, tmp_path):
         cfg = _load_with_yaml_dict({
             "streaming": {"enabled": True, "transport": "edit"},
@@ -45,15 +39,6 @@ class TestStreamingModeAlias:
         assert sc.enabled is True
         assert sc.transport == "auto"
 
-    def test_mode_edit_enables_streaming(self):
-        from gateway.config import StreamingConfig
-
-        sc = StreamingConfig.from_dict({"mode": "edit"})
-        assert sc.enabled is True
-        assert sc.transport == "edit"
-
-
-
     def test_explicit_enabled_overrides_mode(self):
         from gateway.config import StreamingConfig
 
@@ -75,14 +60,6 @@ class TestStreamingYamlBooleanQuirk:
     so streaming was enabled instead of honoring the advertised disable.
     """
 
-    def test_mode_bare_off_boolean_disables(self):
-        from gateway.config import StreamingConfig
-
-        # yaml.safe_load("off") -> False
-        sc = StreamingConfig.from_dict({"mode": False})
-        assert sc.enabled is False
-        assert sc.transport == "off"
-
     def test_mode_bare_on_boolean_enables(self):
         from gateway.config import StreamingConfig
 
@@ -102,4 +79,3 @@ class TestStreamingYamlBooleanQuirk:
             cfg = load_gateway_config()
         assert cfg.streaming.enabled is False
         assert cfg.streaming.transport == "off"
-

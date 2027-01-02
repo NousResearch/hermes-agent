@@ -7,15 +7,18 @@ line count, trailing newline), so each proves the compound reply carries
 that answer.
 """
 
+import ntpath
 import os
 import sys
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
-from tools.file_operations import ExecuteResult, ShellFileOperations
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files import models
+from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 
 pytestmark = pytest.mark.platforms("posix")  # POSIX shell probes
 
@@ -150,6 +153,22 @@ class TestReadFileNonTextPaths:
         assert r.error and "File not found" in r.error
         assert any(s.endswith("notes.txt") for s in r.similar_files)
 
+    def test_missing_folder_names_nearest_existing_one(self, shell, tmp_path):
+        # A removed worktree / moved folder: the miss names the folder, not just the file.
+        ops, _calls = shell
+        (tmp_path / "src").mkdir()
+        r = ops.read_file(str(tmp_path / "sr" / "deep" / "app.ts"))
+        assert r.not_found
+        assert f"The folder {tmp_path / 'sr'} does not exist" in r.error
+        assert f"nearest folder that does is {tmp_path}." in r.error
+        assert r.similar_files == [str(tmp_path / "src")]
+
+    def test_folder_suggestions_keep_the_searched_filesystems_path_syntax(self, monkeypatch):
+        """On a Windows host an SSH/Docker folder keeps "/", a local drive folder keeps "\\"."""
+        monkeypatch.setattr(models, "os", SimpleNamespace(path=ntpath))
+        assert models.similar_names(["src"], "sr", "/repo") == ["/repo/src"]
+        assert models.similar_names(["src"], "sr", "D:\\") == ["D:\\src"]
+
     def test_unicode_variant_retry_still_works(self, shell, tmp_path):
         ops, _calls = shell
         # A curly apostrophe vs the ASCII one: visually identical in a
@@ -202,6 +221,30 @@ class TestReadFileNonTextPaths:
         assert not t.is_alive(), "read_file blocked on a writer-less FIFO"
         assert "not a regular file" in box["r"].error
         assert len(calls) == 1
+
+    @pytest.mark.parametrize("fixture", ["shell", "native"])
+    def test_patch_on_fifo_fails_fast_with_reason(self, fixture, request, tmp_path):
+        # patch's byte-exact read went straight to ``base64 < fifo`` and sat out the exec timeout.
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no mkfifo")
+        ops, _calls = request.getfixturevalue(fixture)
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        box = {}
+        t = threading.Thread(target=lambda: box.update(r=ops.patch_replace(str(fifo), "a", "b")), daemon=True)
+        t.start()
+        t.join(20)
+        assert not t.is_alive(), "patch_replace blocked on a writer-less FIFO"
+        assert "not a regular file" in box["r"].error
+
+    def test_patch_error_never_carries_a_cut_off_transfer(self, shell, tmp_path, monkeypatch):
+        """A remote read stopped midway returns what arrived so far: the file itself, base64-encoded."""
+        ops, _calls = shell
+        target = _write(tmp_path, "a.txt", b"hello\n")
+        cut_off = ExecuteResult(stdout="__HERMES_RB_0__\naGVsbG8K\n[Command interrupted]", exit_code=130)
+        monkeypatch.setattr(ops, "_read_exact_bytes", lambda p: ops._read_exact_shell(p, None, None))
+        monkeypatch.setattr(ops, "_fenced_read", lambda *a: (None, None, cut_off))
+        assert ops.patch_replace(target, "hello", "bye").error == f"Failed to read file: {target}"
 
 class TestWriteFileRoundTrips:
     """write_file: one probe, one atomic write, one hash check (three calls)."""
@@ -341,7 +384,7 @@ class TestNativeRead:
         # file recovery's directory listing; the tilde probe is a fixed
         # ``echo $HOME`` that never embeds the path. Nothing else runs.
         for c in calls:
-            assert c == "echo $HOME" or c.startswith("ls -1 '~; echo PWNED"), c
+            assert c == "echo $HOME" or c.startswith("ls -1 -- '~; echo PWNED"), c
 
     def test_fifo_refused_without_a_shell_and_without_blocking(self, native, tmp_path):
         if not hasattr(os, "mkfifo"):

@@ -7,18 +7,25 @@ out of auto transitions, orthogonal to state."""
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance as catalog_provenance
+
 import json
 import logging
 import os
 import threading
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
+from agent import skill_utils
+from agent.skill_utils import (
+    external_skill_roots, is_excluded_skill_path, is_external_skill_path, iter_installed_skill_mds)
 from utils import atomic_write_text
+from utils.files import read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +66,12 @@ def _archive_dir() -> Path:
 def _flock(fd, lock: bool) -> None:
     if fcntl:
         return fcntl.flock(fd, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
-    fd.seek(0)
-    msvcrt.locking(fd.fileno(), msvcrt.LK_LOCK if lock else msvcrt.LK_UNLCK, 1)
+    if msvcrt is not None:
+        fd.seek(0)
+        locking = getattr(msvcrt, "locking", None)
+        if callable(locking):
+            mode = getattr(msvcrt, "LK_LOCK" if lock else "LK_UNLCK", 0)
+            locking(fd.fileno(), mode, 1)
 
 
 _held_locks = threading.local()  # per thread: flock is NOT re-entrant across separate fds
@@ -130,7 +141,7 @@ def latest_activity_at(record: dict[str, Any]) -> Optional[str]:
 def _int_or_zero(value: Any) -> int:
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -215,8 +226,9 @@ def _toggle_suppressed_name(skill_name: str, *, add: bool) -> None:
 def _iter_skill_mds(base: Path, *, local_only: bool) -> Iterator[tuple[str, Path]]:
     """``(frontmatter name, SKILL.md)`` under *base* minus metadata/VCS/venv/cache dirs; *local_only* also skips
     external skill dirs mounted below the tree (curation must not touch them)."""
-    for skill_md in base.rglob("SKILL.md"):
-        if not (is_excluded_skill_path(skill_md) or (local_only and is_external_skill_path(skill_md))):
+    roots = external_skill_roots() if local_only else []
+    for skill_md in iter_installed_skill_mds(base):
+        if not (local_only and is_external_skill_path(skill_md, roots)):
             yield read_skill_name(skill_md, fallback=skill_md.parent.name), skill_md
 
 
@@ -246,7 +258,7 @@ def list_archived_skill_names() -> list[str]:
 def read_skill_name(skill_md: Path, fallback: str) -> str:
     """The frontmatter ``name:`` field of a SKILL.md (first 4000 chars), else *fallback*."""
     try:
-        lines = [line.strip() for line in skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000].split("\n")]
+        lines = [line.strip() for line in read_regular_text(skill_md, errors="replace")[:4000].split("\n")]
     except OSError:
         return fallback
     if "---" not in lines:
@@ -275,12 +287,20 @@ def _external_read_only_message(skill_name: str) -> str:
     return f"skill '{skill_name}' lives in skills.external_dirs; external skills are read-only to the curator"
 
 
-def is_curation_eligible(skill_name: str, skill_path: Optional[Path] = None) -> bool:
+def is_curation_eligible(skill_name: str, skill_path: Optional[Path] = None, *,
+                         index: Optional[_ProvenanceIndex] = None) -> bool:
     """Agent-created: yes. Bundled: only with ``curator.prune_builtins``. Hub / external-dir / protected built-ins:
-    never (external owner)."""
+    never (external owner).
+
+    ``index`` is the per-report ``_provenance_index()``; without it the local/external check below re-walks
+    both trees, which is O(N) per name."""
     if ((skill_path is not None and is_external_skill_path(skill_path)) or is_protected_builtin(skill_name)
-            or is_hub_installed(skill_name)):
+            or (skill_name in index.hub if index is not None else is_hub_installed(skill_name))):
         return False
+    if index is not None:
+        if skill_name in index.bundled:
+            return _prune_builtins_enabled()
+        return skill_name in index.local or skill_name not in index.external
     if is_bundled(skill_name):
         return _prune_builtins_enabled()
     local_dir = _find_skill_dir(skill_name)
@@ -305,9 +325,11 @@ def list_unmanaged_skill_names() -> list[str]:
     """Curation-ELIGIBLE skills without a provenance marker (pre-``created_by`` records, or foreground creates that
     belong to the user). Invisible to ``curated_report()`` and auto transitions; only ``curator adopt`` hands
     them over — provenance is declared, never inferred from activity."""
+    index = _provenance_index()
+    # The scan already left out externally owned files, so eligibility needs the name alone.
     return _scan_local_skills(
-        lambda name, md, bundled, usage: name not in bundled and not _is_curator_managed_record(usage.get(name))
-        and is_curation_eligible(name, md))
+        lambda name, _md, bundled, usage: name not in bundled and not _is_curator_managed_record(usage.get(name))
+        and is_curation_eligible(name, index=index))
 
 
 def unmanaged_report() -> list[dict[str, Any]]:
@@ -318,30 +340,57 @@ def unmanaged_report() -> list[dict[str, Any]]:
             for n in list_unmanaged_skill_names()]
 
 
-def adopt_skill(skill_name: str) -> tuple[bool, str]:
+def _adoption_refusals(names: list[str]) -> dict[str, str]:
+    """Why each of *names* may not be adopted (absent = adoptable), from one read of the stores."""
+    hub, bundled, local = _read_hub_installed_names(), _read_bundled_names(), _local_skill_dirs()
+    roots, external = external_skill_roots(), None
+    refusals: dict[str, str] = {}
+    for name in names:
+        if not name:
+            refusals[name] = "no skill name given"
+        elif is_protected_builtin(name):
+            refusals[name] = f"'{name}' is a protected built-in; the curator never manages it"
+        elif name in hub:
+            refusals[name] = f"'{name}' is hub-installed; its upstream owns it"
+        elif name in bundled:  # governed by prune_builtins; stamping created_by=agent would change nothing
+            refusals[name] = f"'{name}' is a bundled built-in — it is governed by curator.prune_builtins, not by adoption"
+        elif name not in local:
+            external = _external_skill_names() if external is None else external
+            refusals[name] = (f"'{name}' lives in skills.external_dirs and is read-only to the curator"
+                              if name in external else f"skill '{name}' not found")
+        elif is_external_skill_path(local[name], roots):
+            refusals[name] = _external_read_only_message(name)
+    return refusals
+
+
+def adopt_skills(names: list[str]) -> list[tuple[bool, str]]:
     """User-declared handover: writes the ``created_by: agent`` marker (inactivity clock NOT reset). Refuses hub,
-    external, bundled and protected skills. Returns (ok, message)."""
-    if not skill_name:
-        return False, "no skill name given"
-    if is_protected_builtin(skill_name):
-        return False, f"'{skill_name}' is a protected built-in; the curator never manages it"
-    if is_hub_installed(skill_name):
-        return False, f"'{skill_name}' is hub-installed; its upstream owns it"
-    if is_bundled(skill_name):  # governed by prune_builtins; stamping created_by=agent would change nothing
-        return False, f"'{skill_name}' is a bundled built-in — it is governed by curator.prune_builtins, not by adoption"
-    skill_dir = _find_skill_dir(skill_name)
-    if skill_dir is None:
-        if _find_external_skill_dir(skill_name) is not None:
-            return False, f"'{skill_name}' lives in skills.external_dirs and is read-only to the curator"
-        return False, f"skill '{skill_name}' not found"
-    if is_external_skill_path(skill_dir):
-        return False, _external_read_only_message(skill_name)
-    if is_curator_managed(skill_name):
-        return True, f"'{skill_name}' is already curator-managed"
-    mark_agent_created(skill_name)
-    if is_curator_managed(skill_name):
-        return True, f"adopted '{skill_name}' into curator management"
-    return False, f"could not mark '{skill_name}' as curator-managed"
+    external, bundled and protected skills. One (ok, message) per name.
+
+    Ownership is read under the usage lock, right before the single save, never taken from the caller's
+    earlier listing: a skill can gain an owner while the user is at the confirmation prompt."""
+    def _adopt(data: dict[str, dict[str, Any]]) -> tuple[list[tuple[bool, str]], bool]:
+        refusals, results, dirty = _adoption_refusals(names), [], False
+        for name in names:
+            if name in refusals:
+                results.append((False, refusals[name]))
+            elif _is_curator_managed_record(data.get(name)):
+                results.append((True, f"'{name}' is already curator-managed"))
+            else:
+                data.setdefault(name, _empty_record())["created_by"] = "agent"
+                results.append((True, f"adopted '{name}' into curator management"))
+                dirty = True
+        return results, dirty
+    results = _locked_update(f"{len(names)} skill(s)", _adopt, "skill_usage.adopt_skills(%s) failed: %s")
+    if results is None:  # nothing landed (damaged or unwritable sidecar); refusals keep their own reason
+        refusals = _adoption_refusals(names)
+        results = [(False, refusals.get(n, f"could not mark '{n}' as curator-managed")) for n in names]
+    return results
+
+
+def adopt_skill(skill_name: str) -> tuple[bool, str]:
+    """:func:`adopt_skills` for one name."""
+    return adopt_skills([skill_name])[0]
 
 
 # --- Sidecar I/O ---
@@ -366,22 +415,31 @@ def _report_row(name: str, raw: Any, **extra: Any) -> dict[str, Any]:
     return row
 
 
+def _load_usage_strict() -> dict[str, dict[str, Any]]:
+    """The map, raising on an UNREADABLE sidecar (a missing file is still {}); non-dict values dropped.
+    A top-level value that is not an object is damage too, not "no records"."""
+    path = _usage_file()
+    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} holds a JSON {type(data).__name__}, not an object")
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
 def load_usage() -> dict[str, dict[str, Any]]:
     """The whole .usage.json map (non-dict values dropped); {} on missing/corrupt."""
-    path = _usage_file()
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-    except (OSError, json.JSONDecodeError) as e:
-        logger.debug("Failed to read %s: %s", path, e)
+        return _load_usage_strict()
+    except (OSError, ValueError) as e:  # json.JSONDecodeError subclasses ValueError
+        logger.debug("Failed to read %s: %s", _usage_file(), e)
         return {}
-    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
 def save_usage(data: dict[str, dict[str, Any]]) -> bool:
     """Write the usage map atomically; True when it committed."""
     path = _usage_file()
     try:
-        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False), tmp_prefix=".usage_")
+        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False),
+                          tmp_prefix=".usage_", create_mode=0o600)
         return True
     except Exception as e:
         logger.debug("Failed to write %s: %s", path, e, exc_info=True)
@@ -396,12 +454,13 @@ def get_record(skill_name: str) -> dict[str, Any]:
 def _locked_update(skill_name: str, op: Callable[[dict[str, dict[str, Any]]], tuple[Any, bool]], fail_log: str,
                    guard: Optional[Callable[[], bool]] = None) -> Any:
     """*op(data) -> (result, dirty)* under the file lock, saving only when dirty; *guard* runs before locking.
-    None when the guard failed, the save did not land, or anything raised (DEBUG-logged via *fail_log*)."""
+    None when the guard failed, the save did not land, or anything raised (DEBUG-logged via *fail_log*).
+    The read is strict: saving over a damaged record would erase the user's locks with it (#147986)."""
     try:
         if guard is not None and not guard():
             return None
         with _usage_file_lock():
-            data = load_usage()
+            data = _load_usage_strict()
             result, dirty = op(data)
             return None if dirty and not save_usage(data) else result
     except Exception as e:
@@ -412,7 +471,7 @@ def _locked_update(skill_name: str, op: Callable[[dict[str, dict[str, Any]]], tu
 def seed_record_if_missing(skill_name: str) -> None:
     """Baseline record for a curation-eligible skill so its inactivity clock starts at first sight, not epoch."""
     if skill_name and is_curation_eligible(skill_name):
-        # load_usage() already dropped non-dict values, so "missing" == key absent; dirty only when inserted.
+        # The load already dropped non-dict values, so "missing" == key absent; dirty only when inserted.
         def _seed(data):
             return None, skill_name not in data and data.setdefault(skill_name, {**_empty_record(), "first_seen_at": _now_iso()}) is not None
         _locked_update(skill_name, _seed, "skill_usage.seed_record_if_missing(%s) failed: %s")
@@ -494,9 +553,13 @@ def bump_view(skill_name: str) -> None:
     _mutate(skill_name, lambda rec: _bump(rec, "view_count", "last_viewed_at"))
 
 
-def bump_use(skill_name: str, *, task_id: Optional[str] = None, session_id: Optional[str] = None) -> None:
-    """Skill actively used (loaded into the prompt path / referenced from an assistant turn)."""
+def bump_use(skill_name: str, *, viewed: bool = False, task_id: Optional[str] = None,
+             session_id: Optional[str] = None) -> None:
+    """Skill actively used (loaded into the prompt path / referenced from an assistant turn).
+    *viewed* also counts a view in the same locked write, instead of a separate :func:`bump_view`."""
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
+        if viewed:
+            _bump(rec, "view_count", "last_viewed_at")
         uses = _non_negative_int(rec.get("use_count"))
         gen = _non_negative_int(rec.get("patch_generation"))
         last_reused = min(_non_negative_int(rec.get("last_reused_patch_generation")), gen)
@@ -589,17 +652,15 @@ def is_locked(skill_name: str) -> bool:
     """``locked`` flag of *skill_name*. Strict on purpose: a corrupt or unreadable sidecar RAISES
     instead of reading as "unlocked" (``load_usage`` returns {} there), so the write guard can fail
     closed rather than silently relax a lock the user set."""
-    path = _usage_file()
-    if not path.exists():
-        return False
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    rec = data.get(skill_name) if isinstance(data, dict) else None
-    return bool(rec.get("locked")) if isinstance(rec, dict) else False
+    return bool(_load_usage_strict().get(skill_name, {}).get("locked"))
 
 
-def locked_skill_names() -> list[str]:
-    """Names carrying ``locked: true`` (best-effort listing; empty on a corrupt sidecar)."""
-    return sorted(name for name, rec in load_usage().items() if rec.get("locked"))
+def locked_skill_names(strict: bool = False) -> list[str]:
+    """Names carrying ``locked: true``. Best-effort by default (a corrupt sidecar reads as []), because
+    listings and curator rows must not break; *strict* re-raises instead, for the write guards, which
+    cannot read an unknown lock set as "nothing is locked" (#147986)."""
+    data = _load_usage_strict() if strict else load_usage()
+    return sorted(name for name, rec in data.items() if rec.get("locked"))
 
 
 def forget(skill_name: str) -> None:
@@ -617,13 +678,20 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     except Exception:
         _ledger = _ledger_before = None  # type: ignore[assignment]
     try:
-        src.rename(dest)
-    except OSError:
-        import shutil
-        try:
-            shutil.move(str(src), str(dest))
-        except Exception as e:
-            return False, f"failed to {action}: {e}"
+        with skill_file_lock(catalog_provenance.lock_path()):
+            catalog_provenance.refuse(src, dest)
+            if dest.exists():
+                return False, f"destination already exists: {dest}"
+            try:
+                src.rename(dest)
+            except OSError:
+                import shutil
+                try:
+                    shutil.move(str(src), str(dest))
+                except Exception as e:
+                    return False, f"failed to {action}: {e}"
+    except catalog_provenance.CatalogError as exc:
+        return False, str(exc)
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an
@@ -704,8 +772,11 @@ def _find_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir by frontmatter ``name`` (flat or nested)."""
     from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
-    return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p)),
-                            skill_name) if base.exists() else None
+    if not base.exists():
+        return None
+    roots = external_skill_roots()
+    return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md")
+                             if not is_external_skill_path(p, roots)), skill_name)
 
 
 def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
@@ -717,16 +788,60 @@ def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
 
 
 # --- Reporting — for the curator CLI / slash command ---
+@dataclass(frozen=True)
+class _ProvenanceIndex:
+    """The four lookups ``provenance()`` needs, resolved once for a whole report.
+
+    Every row asks the same four questions — hub-installed? bundled? in the local store? external-dir
+    only? — and each one used to fetch its own answer per call: ``is_hub_installed`` re-parsed
+    ``.hub/lock.json`` and re-read every recorded ``install_path`` SKILL.md, ``is_bundled`` re-read
+    ``.bundled_manifest``, ``is_external_only`` re-walked the local tree and every external dir. A
+    report over N skills was therefore O(N²) in directory walks and file reads — measured 18.5 s for
+    189 rows over a 194-skill library. Resolving the four sets once per report makes it O(N).
+    ``external`` is read only when a name is not settled by the other three, as the per-name lookup does:
+    a report over local skills must not depend on an external mount."""
+
+    hub: frozenset
+    bundled: frozenset
+    local: frozenset
+
+    @cached_property
+    def external(self) -> frozenset:
+        return frozenset(_external_skill_names())
+
+
+def _local_skill_dirs() -> dict[str, Path]:
+    """Every local skill's dir by frontmatter name, first match winning — one walk, the map form of ``_find_skill_dir``."""
+    base = _skills_dir()
+    if not base.exists():
+        return {}
+    roots = external_skill_roots()
+    dirs: dict[str, Path] = {}
+    for p in skill_utils.iter_skill_index_files(base, "SKILL.md"):
+        if not is_external_skill_path(p, roots):
+            dirs.setdefault(read_skill_name(p, fallback=p.parent.name), p.parent)
+    return dirs
+
+
+def _provenance_index() -> _ProvenanceIndex:
+    """Every lookup ``provenance()`` needs, resolved in one pass."""
+    return _ProvenanceIndex(hub=frozenset(_read_hub_installed_names()),
+                            bundled=frozenset(_read_bundled_names()),
+                            local=frozenset(_local_skill_dirs()))
+
+
 def curated_report() -> list[dict[str, Any]]:
     """One backfilled row per curator-managed skill with ``provenance`` and ``_persisted`` (real record exists; fresh
     backfills get their inactivity clock seeded instead of counting as ancient)."""
     data = load_usage()
+    index = _provenance_index()
     names = set(list_agent_created_skill_names())
     # Pinned-but-unmanaged skills stay visible or their pin silently vanishes from `curator status`; the local-dir
     # guard keeps stale records for deleted dirs from rendering as ghost rows.
     names.update(name for name, rec in data.items()
-                 if rec.get("pinned") and is_curation_eligible(name) and _find_skill_dir(name) is not None)
-    return [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n)) for n in sorted(names)]
+                 if rec.get("pinned") and name in index.local and is_curation_eligible(name, index=index))
+    return [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n, index=index))
+            for n in sorted(names)]
 
 
 def is_external_only(skill_name: str) -> bool:
@@ -750,14 +865,22 @@ def _external_skill_names() -> set:
     return names
 
 
-def provenance(skill_name: str) -> str:
+def provenance(skill_name: str, *, index: Optional[_ProvenanceIndex] = None) -> str:
     """'hub' | 'bundled' | 'external' | 'agent'.
 
     'external' covers skills mounted from ``skills.external_dirs`` and absent from the local
     store — externally authored, not learned from the user (#108032). 'agent' keeps covering
     agent-authored AND local hand-made skills — the ones the user may edit/delete from the UI
     (external skills stay foreground-editable in place by design, commit 8c8fc6c1ec; the label
-    split is about origin, not mutability)."""
+    split is about origin, not mutability).
+
+    Pass ``index`` (``_provenance_index()``) when labelling a whole report: without it each call
+    re-reads the hub lock, the bundled manifest and both trees."""
+    if index is not None:
+        return ("hub" if skill_name in index.hub
+                else "bundled" if skill_name in index.bundled
+                else "external" if (skill_name not in index.local and skill_name in index.external)
+                else "agent")
     return ("hub" if is_hub_installed(skill_name)
             else "bundled" if is_bundled(skill_name)
             else "external" if is_external_only(skill_name)
@@ -765,9 +888,18 @@ def provenance(skill_name: str) -> str:
 
 
 def usage_report() -> list[dict[str, Any]]:
-    """Usage rows for EVERY skill on disk (built-ins and hub included); ``curated_report()`` is the managed subset."""
-    if not (base := _skills_dir()).exists():
-        return []
+    """Usage rows for EVERY skill on disk (built-ins and hub included) plus the enabled plugins' skills;
+    ``curated_report()`` is the managed subset."""
     data = load_usage()
-    return [_report_row(n, data.get(n), provenance=provenance(n), _persisted=n in data)
-            for n in sorted({name for name, _md in _iter_skill_mds(base, local_only=False)})]
+    index = _provenance_index()
+    names = ({name for name, _md in _iter_skill_mds(base, local_only=False)}
+             if (base := _skills_dir()).exists() else set())
+    rows = [_report_row(n, data.get(n), provenance=provenance(n, index=index), _persisted=n in data)
+            for n in names]
+    # Plugin skills live in the plugin's own directory and are counted under their qualified name
+    # ("meshy:meshy-3d"), so a walk of the skills directory never sees them.
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    discover_plugins()
+    rows += [_report_row(n, data.get(n), provenance="plugin", _persisted=n in data)
+             for n in (meta["name"] for meta in get_plugin_manager().list_plugin_skill_metadata()) if n not in names]
+    return sorted(rows, key=lambda r: r["name"])

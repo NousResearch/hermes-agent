@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 import gateway.run as gateway_run
-import tools.checkpoint_manager as cpm
+import agent.checkpoints.manager as cpm
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
@@ -62,7 +62,6 @@ def _enable_checkpoints(tmp_path, monkeypatch, enabled=True):
         f"checkpoints:\n  enabled: {str(enabled).lower()}\n", encoding="utf-8"
     )
     monkeypatch.setattr(gateway_run, "_hermes_home", home, raising=False)
-    monkeypatch.setattr(cpm, "CHECKPOINT_BASE", tmp_path / "checkpoints")
 
 # ---------------------------------------------------------------------------
 # Default (working-tree) mode
@@ -79,6 +78,20 @@ async def test_diff_long_output_truncated(repo):
     # own message-splitting limits (3-layer tool-progress-style truncation).
     assert "truncated" in result
     assert len(result) < 6000
+
+@pytest.mark.asyncio
+async def test_diff_shows_staged_section_before_unstaged_and_stat_drops_bodies(repo):
+    (repo / "main.py").write_text("print('staged')\n", encoding="utf-8")
+    _git(repo, "add", "main.py")
+    (repo / "main.py").write_text("print('unstaged')\n", encoding="utf-8")
+
+    full = await _runner()._handle_diff_command(_event("/diff"))
+    staged_at, unstaged_at = full.index("**Staged:**"), full.index("**Unstaged:**")
+    assert staged_at < full.index("+print('staged')") < unstaged_at < full.index("+print('unstaged')")
+
+    stat = await _runner()._handle_diff_command(_event("/diff --stat"))
+    assert "**Staged:**" in stat and "**Unstaged:**" in stat
+    assert "```diff" not in stat
 
 # ---------------------------------------------------------------------------
 # Session mode — checkpoint baseline

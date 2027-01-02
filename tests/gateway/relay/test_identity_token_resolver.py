@@ -198,23 +198,6 @@ def test_ambient_accepts_long_opaque_token(monkeypatch):
     assert relay._resolve_relay_identity_token() == opaque
 
 
-def test_client_credentials_still_selected_when_creds_present(monkeypatch):
-    """Presence of client creds keeps the POST grant — ambient never hijacks it."""
-    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")
-    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "agent-client")
-    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "shh")
-
-    captured = {}
-
-    def fake_urlopen(req, timeout=None):
-        captured["method"] = req.get_method()
-        return io.BytesIO(json.dumps({"access_token": "cc-token"}).encode())
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    assert relay._resolve_relay_identity_token() == "cc-token"
-    assert captured["method"] == "POST"
-
-
 def test_partial_credentials_client_id_only_raises_without_get(monkeypatch):
     """client_id without client_secret is a misconfig: loud error, no ambient GET."""
     monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")

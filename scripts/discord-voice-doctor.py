@@ -97,10 +97,13 @@ def check_packages():
 
     # Optional: local STT
     try:
-        import faster_whisper
-        check("faster-whisper (local STT)", True)
-    except ImportError:
-        warn("faster-whisper (local STT)", "not installed — local STT unavailable")
+        from speech.transcription.tinyasr import engine_path
+        if engine_path() is None:
+            warn("local speech-to-text", "not installed; run `hermes pm install hermes-asr`")
+        else:
+            check("local speech-to-text", True)
+    except ImportError as exc:
+        warn("local speech-to-text", str(exc))
 
     # Optional: TTS providers
     try:
@@ -189,7 +192,7 @@ def check_env_vars():
 
     token = os.getenv("DISCORD_BOT_TOKEN", "")
     if token:
-        check("DISCORD_BOT_TOKEN", True, mask(token))
+        check("DISCORD_BOT_TOKEN", True)
     else:
         check("DISCORD_BOT_TOKEN", False, "not set")
         ok = False
@@ -222,12 +225,12 @@ def check_env_vars():
     eleven_key = os.getenv("ELEVENLABS_API_KEY", "")
 
     if groq_key:
-        check("GROQ_API_KEY (STT)", True, mask(groq_key))
+        check("GROQ_API_KEY (STT)", True)
     else:
         warn("GROQ_API_KEY", "not set — Groq STT unavailable")
 
     if eleven_key:
-        check("ELEVENLABS_API_KEY (TTS)", True, mask(eleven_key))
+        check("ELEVENLABS_API_KEY (TTS)", True)
     else:
         warn("ELEVENLABS_API_KEY", "not set — ElevenLabs TTS unavailable")
 

@@ -1,10 +1,11 @@
-import type { FC } from 'react'
+import type { FC, ReactNode } from 'react'
 import { Fragment, useMemo } from 'react'
 
-import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { DirectiveBody, splitDirectiveContent } from '@/components/assistant-ui/directive-content'
 import { referenceRe } from '@/components/assistant-ui/reference-kinds'
+import { proseLanguage } from '@/lib/prose-language'
 import { cn } from '@/lib/utils'
-import { useForcedTextDirection } from '@/store/text-direction'
+import { useEditorTextDirection } from '@/store/text-direction'
 
 // User messages should render the bare-minimum of markdown: backtick `code`
 // spans and ``` fenced blocks. We deliberately don't pull in the full
@@ -119,60 +120,108 @@ interface UserMessageTextProps {
   className?: string
 }
 
-export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) => {
-  const top = useMemo(() => splitFences(text), [text])
+export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) =>
+  useMemo(() => renderUserMessageText({ className, text }).body, [className, text])
 
-  return (
+/**
+ * The prompt body plus, when `separateMedia` is set, the media rows it holds.
+ * A user bubble renders its text inside the edit button, so its photos and
+ * players have to come out of the text and render below the bubble instead:
+ * a thumbnail inside the button opens the editor, not the photo (#176926).
+ * Splitting here (on plain text, before code spans are cut away) keeps a ref
+ * written in a fence or inline code as code, never as an attachment.
+ */
+export function renderUserMessageText({
+  className,
+  separateMedia,
+  text
+}: UserMessageTextProps & { separateMedia?: boolean }): { body: ReactNode; media: ReactNode[] } {
+  const media: ReactNode[] = []
+
+  const body = (
     <span className={cn('block', className)} data-slot="aui_user-message-text">
-      {top.map((segment, segmentIndex) => {
+      {splitFences(text).map((segment, segmentIndex) => {
         if (segment.kind === 'fence') {
           return (
             <pre
               className="my-1.5 max-w-full overflow-x-hidden whitespace-pre-wrap wrap-anywhere rounded-md border border-(--ui-stroke-tertiary) bg-[color-mix(in_srgb,currentColor_5%,transparent)] px-2.5 py-2 font-mono text-[0.86em] leading-snug"
               data-slot="aui_user-fence"
+              dir="ltr"
               key={`fence-${segmentIndex}`}
             >
-              <code className="block whitespace-pre-wrap wrap-anywhere">{segment.code}</code>
+              <code className="block whitespace-pre-wrap wrap-anywhere" dir="ltr">
+                {segment.code}
+              </code>
             </pre>
           )
         }
 
         return (
-          <Fragment key={`inline-${segmentIndex}`}>
-            <InlineSegmentView text={segment.text} />
-          </Fragment>
+          <InlineSegmentView key={`inline-${segmentIndex}`} lang={proseLanguage(typedProse(segment.text))}>
+            {splitInlineCode(segment.text).map((node, nodeIndex) => {
+              if (node.kind === 'inline-code') {
+                return (
+                  <code
+                    className="mx-px rounded bg-[color-mix(in_srgb,currentColor_8%,transparent)] px-1 py-px font-mono text-[0.92em]"
+                    data-slot="aui_user-inline-code"
+                    dir="ltr"
+                    key={`code-${nodeIndex}`}
+                  >
+                    {node.code}
+                  </code>
+                )
+              }
+
+              const { media: row, segments } = splitDirectiveContent(node.text)
+
+              if (row) {
+                media.push(<Fragment key={`media-${segmentIndex}-${nodeIndex}`}>{row}</Fragment>)
+              }
+
+              // Pass plain-text bits through the directive body so @file:/@url:
+              // chips still render. It already preserves whitespace.
+              return (
+                <DirectiveBody key={`text-${nodeIndex}`} segments={segments}>
+                  {separateMedia ? undefined : row}
+                </DirectiveBody>
+              )
+            })}
+          </InlineSegmentView>
         )
       })}
     </span>
   )
+
+  return { body, media }
 }
 
-const InlineSegmentView: FC<{ text: string }> = ({ text }) => {
-  const nodes = useMemo(() => splitInlineCode(text), [text])
-  const textDirection = useForcedTextDirection()
+/** The words the user typed, line by line: no inline code, no reference chips. */
+const typedProse = (text: string): string[] =>
+  splitInlineCode(text).flatMap(node => {
+    if (node.kind === 'inline-code') {
+      return node.code.includes('\n') ? ['\n'] : []
+    }
+
+    const { media, segments } = splitDirectiveContent(node.text)
+
+    return [...segments.flatMap(segment => (segment.kind === 'text' ? [segment.text] : [])), media ? '\n' : '']
+  })
+
+const InlineSegmentView: FC<{ children: ReactNode; lang?: string }> = ({ children, lang }) => {
+  const textDirection = useEditorTextDirection()
 
   return (
-    // styles.css bidi hook (#44150); whitespace-pre-line makes each line its own
-    // UAX#9 paragraph so it resolves direction independently — unless the
-    // reader picked an explicit Text direction, which every line then follows.
-    <span className="wrap-anywhere block whitespace-pre-line" data-slot="aui_user-inline-text" dir={textDirection}>
-      {nodes.map((node, nodeIndex) =>
-        node.kind === 'inline-code' ? (
-          <code
-            className="mx-px rounded bg-[color-mix(in_srgb,currentColor_8%,transparent)] px-1 py-px font-mono text-[0.92em]"
-            data-slot="aui_user-inline-code"
-            key={`code-${nodeIndex}`}
-          >
-            {node.code}
-          </code>
-        ) : (
-          // Pass plain-text bits through DirectiveContent so @file:/@url: chips
-          // still render. DirectiveContent already preserves whitespace.
-          <Fragment key={`text-${nodeIndex}`}>
-            <DirectiveContent text={node.text} />
-          </Fragment>
-        )
-      )}
+    // Auto resolves each line from its first strong character (styles.css keeps
+    // `unicode-bidi: plaintext`); an explicit RTL/LTR reading choice stamps its
+    // own `dir` and every line follows it. Never undefined: `dir="auto"` is the
+    // attribute-level contract browsers use for the bubble's own box direction.
+    <span
+      className="wrap-anywhere block whitespace-pre-line"
+      data-slot="aui_user-inline-text"
+      dir={textDirection}
+      lang={lang}
+    >
+      {children}
     </span>
   )
 }

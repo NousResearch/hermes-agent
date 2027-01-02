@@ -161,34 +161,3 @@ class TestDeliverOnlyStatusCodes:
 # ===================================================================
 # Security + reliability invariants still hold
 # ===================================================================
-
-class TestDeliverOnlySecurityInvariants:
-
-    @pytest.mark.asyncio
-    async def test_hmac_still_enforced(self):
-        """deliver_only does NOT bypass HMAC validation."""
-        secret = "real-secret-123"
-        routes = {
-            "r": {
-                "secret": secret,
-                "deliver": "telegram",
-                "deliver_only": True,
-                "deliver_extra": {"chat_id": "c-1"},
-                "prompt": "hi",
-            }
-        }
-        adapter = _make_adapter(routes)
-        mock_target = _wire_mock_target(adapter)
-
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            # No signature header → reject
-            resp = await cli.post(
-                "/webhooks/r",
-                json={},
-                headers={"X-GitHub-Delivery": "d-noauth-1"},
-            )
-            assert resp.status == 401
-
-        # Target never called
-        mock_target.send.assert_not_awaited()

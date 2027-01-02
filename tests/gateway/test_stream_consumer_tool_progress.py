@@ -89,39 +89,6 @@ class TestToolProgressDrainLoop:
     """Integration tests for the drain loop + frame delivery."""
 
     @pytest.mark.asyncio
-    async def test_tool_progress_only_then_done(self):
-        """Pure tool-progress turn (no text): tool lines visible as mid-frame,
-        finalize uses placeholder since no accumulated text."""
-        consumer = _make_consumer()
-        consumer.on_tool_progress("🔍 Searching...")
-        consumer.on_tool_progress("💻 terminal: ls")
-
-        # Start consumer so it drains tool progress and sends mid-frames
-        task = asyncio.create_task(consumer.run())
-        await asyncio.sleep(0.3)
-
-        # Now finish — tool lines were already displayed as a frame
-        consumer.finish()
-        await asyncio.sleep(0.3)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-        frames = consumer.adapter.frames
-        # Should have: seed frame, at least one mid-frame with tool lines,
-        # and a finalize frame (✅ placeholder since no text)
-        assert len(frames) >= 2
-        # Find mid-frames that contain tool progress
-        non_finalize = [f for f in frames if not f["finalize"] and f["text"]]
-        assert any("Searching" in f["text"] or "terminal" in f["text"] for f in non_finalize), (
-            f"Expected tool progress in mid-frames, got: {[f['text'] for f in frames]}"
-        )
-
-
-
-    @pytest.mark.asyncio
     async def test_parallel_tool_calls_stacked(self):
         """Multiple tool.started back-to-back should stack in overlay."""
         consumer = _make_consumer()

@@ -67,7 +67,8 @@ def test_compute_host_turn_done_clears_pending_switch_on_success(monkeypatch):
     server._sessions["sid-done"] = session
     try:
         server._on_compute_host_turn_done(
-            "r1", "sid-done", session, {"type": "turn.end", "session_info_emitted": True})
+            "r1", "sid-done", session, {"type": "turn.end", "session_info_emitted": True},
+            session["pending_model_switch"])
         assert "pending_model_switch" not in session
         # An errored turn must KEEP the stash for the fail-open path.
         session["pending_model_switch"] = {"raw": "anthropic/claude-sonnet-4.6"}
@@ -78,3 +79,20 @@ def test_compute_host_turn_done_clears_pending_switch_on_success(monkeypatch):
         assert session["pending_model_switch"]["raw"] == "anthropic/claude-sonnet-4.6"
     finally:
         server._sessions.pop("sid-done", None)
+
+
+def test_compute_host_turn_keeps_a_pick_queued_while_it_ran(monkeypatch):
+    """The turn carried the older pick. The newer one goes out with the next turn's frame."""
+    monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
+    older, newer = {"raw": "older"}, {"raw": "newer"}
+    session = _session(running=True, pending_model_switch=older)
+
+    class _Host:
+        def submit_turn(self, frame, on_complete=None, **_kw):
+            assert frame["pending_model_switch"]["raw"] == "older"
+            session["pending_model_switch"] = newer
+            on_complete({"type": "turn.end", "session_info_emitted": True})
+            return True
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda *a, **k: _Host())
+    server._submit_prompt_to_compute_host("r1", "sid", session, "hello")
+    assert server._compute_host_turn_frame("r2", "sid", session, "PRIVATE")["pending_model_switch"] == newer

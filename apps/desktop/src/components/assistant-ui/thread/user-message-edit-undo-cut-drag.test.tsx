@@ -15,6 +15,7 @@ import {
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { composerPlainText } from '@/app/chat/composer/rich-editor'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
@@ -172,5 +173,32 @@ describe('edit composer undo — cut and drag coverage', () => {
 
     await undo(editor) // undo the cut — the gap reported in #115462
     expect(editor.textContent).toBe('one two three four')
+  })
+  it('Space after a typed link or path is one undo step, and other keys never read the draft for undo', async () => {
+    const editor = await openEditor()
+
+    for (const [typed, chipped] of [
+      ['go https://a.dev', 'go @url:`https://a.dev` '],
+      ['go @src/x', 'go @file:`src/x` ']
+    ] as const) {
+      await act(async () => {
+        editor.textContent = typed
+        fireEvent.input(editor)
+      })
+      window.getSelection()!.collapse(editor.firstChild, typed.length)
+
+      const getSelection = vi.spyOn(window, 'getSelection')
+      fireEvent.keyDown(editor, { key: 'a' })
+      expect(getSelection).not.toHaveBeenCalled()
+      getSelection.mockRestore()
+
+      await act(async () => {
+        fireEvent.keyDown(editor, { key: ' ' })
+      })
+      expect(composerPlainText(editor)).toBe(chipped)
+
+      await undo(editor)
+      expect(composerPlainText(editor)).toBe(typed)
+    }
   })
 })

@@ -8,6 +8,8 @@ imported late here, never at module level).
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import subprocess
 import threading
@@ -19,6 +21,9 @@ from typing import Callable, Optional
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text
+from utils.files import rmtree_readonly
+
+logger = logging.getLogger(__name__)
 
 
 def _pc():
@@ -41,7 +46,7 @@ def _read_install_metadata() -> dict[str, dict[str, object]]:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError: bad JSON and bytes that are not UTF-8
         raise _pc().PluginOperationError(f"Could not read plugin install metadata: {exc}") from exc
     if not isinstance(value, dict):
         raise _pc().PluginOperationError("Plugin install metadata must be a JSON object.")
@@ -215,6 +220,39 @@ def _restrict_checkout_to_subdir(repo: Path, git_exe: str, subdir: str) -> None:
     pattern_file.write_text(f"/{escaped}/\n", encoding="utf-8")
 
 
+def _fetch_only_revision(repo: Path, git_exe: str, git_url: str, revision: str, subdir: Optional[str],
+                         *, timeout: int) -> bool:
+    """Check out *revision* in a fresh *repo* without downloading the default branch first, which a pinned
+    install never uses. False leaves nothing behind: the ordinary clone then runs, and names whatever is
+    wrong with the source. A timeout is raised, not retried."""
+    local = [("init", "--quiet"), ("remote", "add", "origin", git_url)]
+    partial = []
+    if subdir:
+        partial = ["--filter=blob:none"]
+        local += [("config", "remote.origin.promisor", "true"),
+                  ("config", "remote.origin.partialclonefilter", "blob:none")]
+    try:
+        repo.mkdir()
+        for args in local:
+            _git_or_raise(git_exe, repo, *args, failure_prefix="", timeout=15, source_url=git_url)
+        _git_or_raise(git_exe, repo, "fetch", "--depth", "1", "--no-tags", *partial, "origin", revision,
+                      failure_prefix="", source_url=git_url, auth_url=git_url, timeout=timeout)
+        _scrub_cloned_origin(repo, git_exe, git_url)
+        if subdir:
+            _restrict_checkout_to_subdir(repo, git_exe, subdir)
+        _git_or_raise(git_exe, repo, "checkout", "--detach", revision,
+                      failure_prefix="", source_url=git_url, auth_url=git_url, timeout=timeout)
+        if _pc()._git_head_revision(repo, git_exe) == _git_resolve_commit(repo, git_exe, revision):
+            return True
+    except subprocess.TimeoutExpired as exc:
+        raise _pc().PluginOperationError(f"Git clone timed out after {timeout} seconds. {_pc()._CLONE_TIMEOUT_HINT}",
+                                         failure_class="clone_failed") from exc
+    except (OSError, _pc().PluginOperationError):
+        logger.debug("direct fetch of %s failed; cloning instead", revision, exc_info=True)
+    rmtree_readonly(repo, ignore_errors=True)
+    return False
+
+
 def _clone_plugin_repo(tmp_clone: Path, git_url: str, revision: Optional[str],
                        subdir: Optional[str] = None) -> str:
     """Shallow-clone *git_url* into *tmp_clone* (detached at *revision* when given), scrub any
@@ -227,6 +265,8 @@ def _clone_plugin_repo(tmp_clone: Path, git_url: str, revision: Optional[str],
     if not git_exe:
         raise _pc().PluginOperationError("git is not installed or not in PATH.", failure_class="git_missing")
     clone_timeout = _pc()._clone_timeout_seconds()
+    if revision and _fetch_only_revision(tmp_clone, git_exe, git_url, revision, subdir, timeout=clone_timeout):
+        return _pc()._git_head_revision(tmp_clone, git_exe)
     partial = ["--filter=blob:none"] if subdir else []
     no_checkout = ["--no-checkout"] if revision or subdir else []
     clone_args = ["clone", "--depth", "1", *partial, *no_checkout, git_url, str(tmp_clone)]
@@ -264,8 +304,12 @@ def _run_plugin_git(
     a network verb talks to; it runs anonymously first and a stored user credential for that host
     is attached only when the remote refuses anonymous access (private repos)."""
     from hermes_cli.git_credentials import run_git_with_credential_fallback
+    from hermes_cli.update_custody import GIT_NO_DETACH
+
+    # Fetches (including lazy ones during checkout) must not leave a repack writing
+    # into a staging or preview clone after its caller starts removing it.
     return run_git_with_credential_fallback(
-        [git_exe, *args], auth_url, env=noninteractive_git_env(), capture_output=True, text=True,
+        [git_exe, *GIT_NO_DETACH, *args], auth_url, env=noninteractive_git_env(), capture_output=True, text=True,
         encoding='utf-8', errors='replace', timeout=timeout, cwd=str(target))
 
 
@@ -297,16 +341,16 @@ def _autostash_dirty_tree(git_exe: str, target: Path) -> tuple[str, str]:
     """Stash local edits before a pull. Returns ``(stash_sha, error)``; *stash_sha* is empty when
     the tree was clean, and a non-empty error means the tree is dirty but nothing was saved, so
     the pull must not run."""
-    status = _pc()._run_plugin_git(git_exe, target, "status", "--porcelain", "-z")
+    status = _pc()._run_plugin_git(git_exe, target, "status", "--porcelain", "-z", "--no-renames")
     if status.returncode != 0 or not status.stdout.strip():
         return "", ""
     # `git add -N` entries make `git stash push` fail outright (see update_cmd_stash), so promote them
     # to real staged adds first; the checkout's own local edits are otherwise unstashable.
-    from hermes_cli.update_cmd_stash import _intent_to_add_paths
+    from hermes_cli.update_cmd_stash import _intent_to_add_paths, _literal
 
     intent_to_add = _intent_to_add_paths(status.stdout)
     if intent_to_add:
-        _pc()._run_plugin_git(git_exe, target, "add", "--", *intent_to_add)
+        _pc()._run_plugin_git(git_exe, target, "add", "--", *(_literal(p) for p in intent_to_add))
     pre_stash = _stash_ref(git_exe, target)
     push = _pc()._run_plugin_git(
         git_exe, target, "stash", "push", "--include-untracked", "-m", "hermes-plugin-update-autostash")
@@ -324,6 +368,26 @@ def _autostash_dirty_tree(git_exe: str, target: Path) -> tuple[str, str]:
     return post_stash, ""
 
 
+def _foreign_checkout_error(git_exe: str, target: Path) -> str:
+    """Why *target* is not its own git checkout, or "" when git resolves it to itself.
+
+    A damaged plugin .git makes git walk up to an enclosing repo (a git-managed home); stashing,
+    resetting or checking out there would act on the user's files, not the plugin (#146032)."""
+    top = _pc()._run_plugin_git(git_exe, target, "rev-parse", "--show-toplevel")
+    if top.returncode == 0 and os.path.normcase(os.path.realpath(top.stdout.strip())) == os.path.normcase(
+            os.path.realpath(target)):
+        return ""
+    return (f"{target} is not its own git checkout (git resolves it to "
+            f"{top.stdout.strip() or 'no repository'}); reinstall the plugin from its source.")
+
+
+def _refuse_foreign_checkout(git_exe: str, target: Path) -> None:
+    """Raise PluginOperationError unless git resolves *target* to itself."""
+    foreign = _foreign_checkout_error(git_exe, target)
+    if foreign:
+        raise _pc().PluginOperationError(foreign)
+
+
 def _git_pull_plugin_dir(target: Path) -> tuple[bool, str]:
     """``git pull --ff-only`` a plugin checkout, autostashing local edits (users patch installed
     plugins in place, and a plain ff-only pull would then refuse forever).
@@ -338,6 +402,9 @@ def _git_pull_plugin_dir(target: Path) -> tuple[bool, str]:
     if not git_exe:
         return False, "git is not installed or not in PATH."
     try:
+        foreign = _foreign_checkout_error(git_exe, target)
+        if foreign:
+            return False, foreign
         stash_sha, err = _autostash_dirty_tree(git_exe, target)
         if err:
             return False, err

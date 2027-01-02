@@ -126,10 +126,12 @@ export async function runPool(items, concurrency, worker) {
   await Promise.all(workers)
 }
 
+const SIGNABLE_PE_EXTENSIONS = ['.exe', '.dll', '.pyd', '.node']
+
 /**
- * Recursively collect every .exe/.dll under dir. Symbolic links are skipped
- * (the payload's materialized-link layout can contain them; the target is
- * collected on its own walk). Sorted for deterministic chunking.
+ * Recursively collect every .exe/.dll/.pyd/.node under dir. Symbolic links are
+ * skipped (the payload's materialized-link layout can contain them; the target
+ * is collected on its own walk). Sorted for deterministic chunking.
  *
  * @param {string} dir
  * @param {{ skip?: (file: string) => boolean }} [opts]
@@ -153,13 +155,44 @@ export function getBinaries(dir, opts = {}) {
       }
       if (!entry.isFile()) continue
       const lower = entry.name.toLowerCase()
-      if (lower.endsWith('.exe') || lower.endsWith('.dll')) {
+      if (SIGNABLE_PE_EXTENSIONS.some(ext => lower.endsWith(ext))) {
         if (opts.skip && opts.skip(full)) continue
         out.push(full)
       }
     }
   }
   walk(dir)
+  return out.sort()
+}
+
+/**
+ * Collect top-level PowerShell updater scripts shipped directly under
+ * `<appOutDir>/resources/*.ps1` (stage-msix-update.ps1,
+ * update-relaunch-waiter.ps1). Non-recursive on purpose: nested scripts under
+ * `resources/agent-payload/` include Python's `Activate.ps1` template (mutated
+ * by `python -m venv`, which would invalidate an embedded signature) and
+ * third-party tool shims.
+ *
+ * @param {string} appOutDir
+ * @param {{ skip?: (file: string) => boolean }} [opts]
+ * @returns {string[]}
+ */
+export function getUpdaterScripts(appOutDir, opts = {}) {
+  const resourcesDir = path.join(appOutDir, 'resources')
+  let entries
+  try {
+    entries = fs.readdirSync(resourcesDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const out = []
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isFile()) continue
+    if (!entry.name.toLowerCase().endsWith('.ps1')) continue
+    const full = path.join(resourcesDir, entry.name)
+    if (opts.skip && opts.skip(full)) continue
+    out.push(full)
+  }
   return out.sort()
 }
 
@@ -344,16 +377,17 @@ export async function batchSignAppTree(appOutDir, productExePath, opts = {}) {
   // on dead weight and can FAIL: locally the cache may hold files that
   // were removed between pm bundle staging and the afterPack walk.
   const inCache = (file) => /(^|[\\/])uv-cache[\\/]/.test(path.resolve(file))
-  console.log(`[batch-sign] collecting signable binaries in ${appOutDir} (excluding product exe and uv-cache)`)
-  const binaries = getBinaries(appOutDir, {
-    skip: (file) =>
-      inCache(file) || (productExe ? path.resolve(file) === productExe : false)
-  })
-  console.log(`[batch-sign] collected ${binaries.length} binaries`)
-  if (binaries.length === 0) return { signed: 0, chunks: 0, skipped: false }
-  const result = await batchSignBinaries(binaries, opts)
+  const skip = (file) =>
+    inCache(file) || (productExe ? path.resolve(file) === productExe : false)
+  console.log(`[batch-sign] collecting signable binaries and updater scripts in ${appOutDir} (excluding product exe and uv-cache)`)
+  const binaries = getBinaries(appOutDir, { skip })
+  const scripts = getUpdaterScripts(appOutDir, { skip })
+  const signables = [...binaries, ...scripts].sort()
+  console.log(`[batch-sign] collected ${signables.length} payloads (${binaries.length} binaries, ${scripts.length} updater scripts)`)
+  if (signables.length === 0) return { signed: 0, chunks: 0, skipped: false }
+  const result = await batchSignBinaries(signables, opts)
   console.log(
-    `[batch-sign] signed ${result.signed} payload binaries in ${result.chunks} signtool batch(es)` +
+    `[batch-sign] signed ${result.signed} payload files in ${result.chunks} signtool batch(es)` +
     ` (product exe excluded — signed per-file after rcedit)`
   )
   return result

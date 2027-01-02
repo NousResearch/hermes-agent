@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import base_url_host_matches, base_url_hostname
@@ -34,7 +34,7 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "openai-api": HermesOverlay(transport="codex_responses", base_url_override="https://api.openai.com/v1",
                                 base_url_env_var="OPENAI_BASE_URL"),
     "xai-oauth": HermesOverlay(transport="codex_responses", auth_type="oauth_external",
-                               base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
+                               base_url_override="https://cli-chat-proxy.grok.com/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
@@ -137,6 +137,9 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "custom": ("ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp"),
 }
 ALIASES: dict[str, str] = {alias: canon for canon, aliases in _ALIAS_GROUPS.items() for alias in aliases}
+# Legacy typed names that alias a provider other than the one whose host they name: ``openai``
+# still selects OpenRouter when typed, but a URL inferred as ``openai`` is api.openai.com.
+_HOST_IDENTITY_ALIAS_EXCEPTIONS = frozenset({"openai"})
 
 
 # -- Display labels for providers not in the models.dev catalog ---------------
@@ -220,6 +223,24 @@ def normalize_provider(name: str, overlay_profiles: Optional[list] = None) -> st
     return _profile_overlay_key(prof) if prof is not None else key
 
 
+def normalize_host_provider(name: str) -> str:
+    """Canonical id for a provider *inferred from an endpoint host* (``_infer_provider_from_url``).
+
+    Like :func:`normalize_provider`, except a legacy alias naming another provider's host keeps
+    its own identity, so api.openai.com never reads as OpenRouter's endpoint."""
+    key = name.strip().lower()
+    return key if key in _HOST_IDENTITY_ALIAS_EXCEPTIONS else normalize_provider(key)
+
+
+def overlay_profile_id(canonical: str) -> str:
+    """The provider id of the overlay profile *canonical* names (``github-copilot`` -> ``copilot``), else
+    *canonical*. ``normalize_provider`` keys an overlay by its models.dev id for catalog lookups, while
+    config, auth and the picker rows know the provider by its profile id (#157658)."""
+    key = canonical.strip().lower()
+    prof = None if _is_static_canonical(key) else _overlay_profile(key)
+    return prof.name if prof is not None else canonical
+
+
 def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:
     """``(overlay, label)`` for a canonical id: the static table, else a profile's ``provider_overlay``,
     labelled with the profile's ``display_name`` also when keyed by its models.dev id: without a
@@ -279,10 +300,16 @@ def _plugin_alias_owner(canonical: str) -> str:
     return owner.name
 
 
+def provider_identity(name: str) -> str:
+    """The provider id *name* resolves to, as :func:`get_provider` looks it up: static aliases, overlay
+    profiles and plugin-declared aliases (``or`` -> ``openrouter``). ``custom:<name>`` ids keep their own."""
+    return _plugin_alias_owner(normalize_provider(name))
+
+
 def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderDef]:
     """Look up a built-in provider by id or alias: models.dev catalog merged with the Hermes overlay;
     Hermes-only overlay (nous, openai-codex, …); plugin provider profiles with a concrete endpoint."""
-    canonical = _plugin_alias_owner(normalize_provider(name))
+    canonical = provider_identity(name)
     from hermes_cli.left_core_migration import provider_left_core
     if provider_left_core(canonical):  # its plugin is not loaded: models.dev must not stand in for it
         return None
@@ -291,6 +318,14 @@ def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderD
     if mdev_info is not None:
         ov = overlay or HermesOverlay()
         env_vars = list(mdev_info.env)
+        # A plugin profile's own credential/endpoint vars stay valid when models.dev lists the same
+        # id under different names (it keys meta-ai as META_MODEL_API_KEY; the profile reads
+        # META_API_KEY): the catalog entry adds names, it never retires Hermes's.
+        profile = _plugin_profile_pdef(canonical)
+        if profile is not None and profile.id == canonical:
+            env_vars += [ev for ev in profile.api_key_env_vars if ev not in env_vars]
+            if not ov.base_url_env_var:
+                ov = replace(ov, base_url_env_var=profile.base_url_env_var)
         for ev in ov.extra_env_vars:
             if ev not in env_vars:
                 env_vars.append(ev)
@@ -500,7 +535,14 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
     the built-in's real transport/base_url/auth_type with an empty ``openai_chat``/``api_key``
     stub, routing e.g. AWS Bedrock through the generic custom-endpoint ``/models`` probe (#110402).
     """
-    entry = user_config.get(name) if isinstance(user_config, dict) and user_config else None
+    if not isinstance(user_config, dict) or not user_config:
+        return None
+    # Callers lowercase the requested name; the config key keeps the user's case (``Axonhub``).
+    # The pdef id is the config key so later ``user_config[target_provider]`` reads still hit.
+    if name not in user_config:
+        wanted = str(name or "").strip().lower()
+        name = next((k for k in user_config if isinstance(k, str) and k.strip().lower() == wanted), name)
+    entry = user_config.get(name)
     if not isinstance(entry, dict):
         return None
     base_url = entry.get("api", "") or entry.get("url", "") or entry.get("base_url", "") or ""
@@ -626,19 +668,80 @@ def _llamacpp_pdef() -> Optional[ProviderDef]:
                        base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")
 
 
+def on_managed_local_route(requested: Any, base_url: Any) -> bool:
+    """A route asked for by the local alias, on this machine (an explicit ``--base-url`` elsewhere is its own route)."""
+    from agent.proxy_bypass import is_loopback_host
+    from utils import base_url_hostname
+    return (isinstance(requested, str) and requested.strip().lower() in LLAMACPP_ALIASES
+            and is_loopback_host(base_url_hostname(str(base_url or ""))))
+
+
+def moves_to_managed_local(current: str, target: str, user_providers: Optional[dict[str, Any]] = None,
+                           custom_providers: Optional[list[dict[str, Any]]] = None) -> bool:
+    """Whether a switch leaves another route for the local server Hermes runs (not an entry the user gave that name)."""
+    def managed(name: str) -> bool:
+        raw = name.strip().lower()
+        return (raw in LLAMACPP_ALIASES and resolve_custom_provider(name, custom_providers) is None
+                and (not user_providers or resolve_user_provider(raw, user_providers) is None))
+    return managed(target) and not managed(current)
+
+
+def pick_moves_to_local(model: str, provider: str, current: str, config: dict[str, Any]) -> bool:
+    """``moves_to_managed_local`` for a pick as it was made, before (or without) resolving it: a direct alias
+    (its name or its model id, matched as the switch does) stands for its own provider, ``reset`` for the configured one."""
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.model_switch import MODEL_SWITCH_RESET_TOKEN, _load_direct_aliases, match_direct_alias
+    providers, custom_providers = config.get("providers"), get_compatible_custom_providers(config)
+    name = model.strip().lower()
+    if name == MODEL_SWITCH_RESET_TOKEN:
+        block = config.get("model")
+        provider = str(block.get("provider") or "") if isinstance(block, dict) else ""
+    elif not provider:
+        match = match_direct_alias(name, current, _load_direct_aliases(config), providers, custom_providers)
+        provider = match[1].provider if match and not match[1].base_url else ""
+    return moves_to_managed_local(current, provider, providers, custom_providers)
+
+
+def managed_local_identity(provider: str, base_url: str, requested: Any = None) -> str:
+    """*provider*, or the name a bare ``custom`` route really runs on when the alias table folded it away:
+    ``llamacpp`` for the managed local server, ``custom:<name>`` for the user's own entry called ``llama-cpp``,
+    ``ollama``, ``vllm``... Read by name, ``custom`` is the ``providers.custom`` entry, so a model typed in the
+    chat went to that endpoint. *requested* is the chat's own record of the provider it runs on: it still answers
+    once the managed server stopped or came back on another port, or the entry it names got a new address."""
+    if (provider or "").strip().lower() != "custom" or not base_url:
+        return provider
+    from hermes_cli.runtime_provider_custom import _endpoint_identity, _get_named_custom_provider, named_entry_serving
+    name = requested.strip().lower() if isinstance(requested, str) else ""
+    if name.startswith("custom:") and normalize_provider(name[7:]) == "custom" and _get_named_custom_provider(
+            name, resolve_credentials=False):
+        return name
+    if name not in ("", "custom") and normalize_provider(name) == "custom":
+        entry = named_entry_serving(name, base_url)
+        if entry is not None:
+            return custom_provider_slug(entry["name"], entry.get("provider_key", ""))
+    if on_managed_local_route(requested, base_url):
+        return LLAMACPP_PROVIDER_ID
+    return LLAMACPP_PROVIDER_ID if _endpoint_identity(base_url) == LLAMACPP_PROVIDER_ID else provider
+
+
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
-    """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
-    (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
-    managed llamacpp -> models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
-    the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
-    be hijacked by the legacy "openai" -> "openrouter" alias."""
+    """Full resolution chain: user ``providers.<raw name>`` -> llamacpp aliases (a ``custom_providers``
+    entry of that name, else the managed server, and nothing after) -> lossy-alias registry id ->
+    built-in (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
+    models.dev directly. User-defined ``providers.<name>`` is tried FIRST on the raw (pre-alias) name:
+    a configured ``providers.openai`` pointing at api.openai.com must not be hijacked by the legacy
+    "openai" -> "openrouter" alias."""
     canonical = normalize_provider(name)
     raw = name.strip().lower()
     if user_providers:
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
+    if raw in LLAMACPP_ALIASES:
+        # The alias table folds these into "custom" for legacy configs. They mean the local server Hermes runs, or
+        # an entry the user gave that very name: never ``providers.custom``, which would receive the chat (#173185).
+        return resolve_custom_provider(name, custom_providers) or _llamacpp_pdef()
     if canonical != raw:
         pdef = _lossy_alias_registry_pdef(raw, canonical)
         if pdef is not None:
@@ -658,10 +761,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
     custom_pdef = resolve_custom_provider(name, custom_providers)
     if custom_pdef is not None:
         return custom_pdef
-    if raw in LLAMACPP_ALIASES:
-        pdef = _llamacpp_pdef()
-        if pdef is not None:
-            return pdef
     try:
         mdev_info = _models_dev_info(canonical)
         if mdev_info is not None:

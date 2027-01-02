@@ -12,19 +12,7 @@ import asyncio
 
 import pytest
 
-from gateway.config import Platform
-from gateway.session import SessionSource
-from gateway.wake import deliver_wake, adapter_supports_push
-
-
-class PushAdapter:
-    """Default adapter shape — no supports_async_delivery attribute."""
-
-    def __init__(self):
-        self.handled = []
-
-    async def handle_message(self, event):
-        self.handled.append(event)
+from gateway.wake import deliver_wake
 
 
 class ApiServerLikeAdapter:
@@ -38,19 +26,6 @@ class ApiServerLikeAdapter:
 
     async def handle_message(self, event):  # pragma: no cover — must NOT be hit
         raise AssertionError("non-push adapter must not receive handle_message wakes")
-
-
-def _source():
-    return SessionSource(
-        platform=Platform.TELEGRAM,
-        chat_id="chat-1",
-        chat_type="group",
-    )
-
-
-def test_adapter_supports_push_default_true():
-    assert adapter_supports_push(PushAdapter()) is True
-    assert adapter_supports_push(ApiServerLikeAdapter()) is False
 
 
 async def _serve(handler):
@@ -127,23 +102,28 @@ def test_deliver_wake_retries_429_then_succeeds(monkeypatch):
 
 def test_persist_delegation_delivery_appends_delivery_row(tmp_path):
     """#85957: the delegation completion lands in the session transcript as a
-    display_kind=async_delegation_complete delivery row (real SessionDB), and
+    display_kind=async_delegation_complete delivery row (real store), and
     NO self-post / agent turn is involved."""
     from pathlib import Path
 
     from gateway.wake import persist_delegation_delivery
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    db = SessionDB(db_path=Path(tmp_path) / "state.db")
+    store = open_persistence(profile_scope(home=Path(tmp_path)))
     sid = "raw-hq-sid"
-    db.create_session(sid, source="api_server")
-    db.append_message(sid, "user", content="please confirm before writing")
-    db.append_message(sid, "assistant", content="awaiting confirmation",
-                      finish_reason="stop")
+    seed_session(store, sid, "api_server")
+    seed_messages(store, sid, {"role": "user", "content": "please confirm before writing"},
+                  {"role": "assistant", "content": "awaiting confirmation",
+                   "finish_reason": "stop"})
 
     class DbAdapter(ApiServerLikeAdapter):
-        def _ensure_session_db(self):
-            return db
+        def _ensure_store(self):
+            return store
+
+        def _store_beside(self, _db):
+            return store
 
     evt = {
         "type": "async_delegation",
@@ -151,12 +131,15 @@ def test_persist_delegation_delivery_appends_delivery_row(tmp_path):
         "results": [{"status": "completed"}, {"status": "failed"}],
         "total_duration_seconds": 12.5,
     }
-    asyncio.run(persist_delegation_delivery(
-        DbAdapter(), text="[ASYNC DELEGATION BATCH COMPLETE — deleg_x]",
-        session_id=sid, evt=evt,
-    ))
+    try:
+        asyncio.run(persist_delegation_delivery(
+            DbAdapter(), text="[ASYNC DELEGATION BATCH COMPLETE — deleg_x]",
+            session_id=sid, evt=evt,
+        ))
+        rows = transcript_rows(store, sid)
+    finally:
+        store.close()
 
-    rows = db.get_messages(sid)
     assert len(rows) == 3
     delivery = rows[-1]
     assert delivery["role"] == "user"
@@ -173,7 +156,7 @@ def test_persist_delegation_delivery_raises_without_db():
     from gateway.wake import persist_delegation_delivery
 
     class NoDbAdapter(ApiServerLikeAdapter):
-        def _ensure_session_db(self):
+        def _ensure_store(self):
             return None
 
     with pytest.raises(RuntimeError, match="SessionDB unavailable"):
@@ -182,3 +165,38 @@ def test_persist_delegation_delivery_raises_without_db():
         ))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender, stored", [("http wake", "notice"), ("served-profile wake", "notice"), ("client", "user")])
+async def test_a_wake_is_stored_as_a_notice_and_a_client_prompt_as_the_users(api, owner, sender, stored):
+    """An empty answer to a wake means "nothing to say", while a caller waits for one: the stored row must
+    tell them apart, though both wake routes enter through the API server like a client's request."""
+    import aiohttp
+    from gateway.session_results import execution_result
+
+    seen = []
+
+    async def handle(event):
+        seen.append(event.metadata["presentation"])
+        execution_result.get()["result"] = {"final_response": "ok"}
+        return "ok"
+
+    owner.runner._handle_message = handle
+    api._api_key = "test-local-key"
+    runner, api._port = await _serve(api._handle_chat_completions)
+    api._host = "127.0.0.1"
+
+    async def post():
+        async with aiohttp.ClientSession() as http, http.post(
+                f"http://127.0.0.1:{api._port}/v1/chat/completions",
+                headers={"Authorization": "Bearer test-local-key", "X-Hermes-Session-Id": "sid"},
+                json={"messages": [{"role": "user", "content": "hello"}]}) as resp:
+            assert resp.status == 200, await resp.text()
+
+    try:
+        await post()
+        if sender != "client":
+            await deliver_wake(api, text="process finished", session_id="sid",
+                               profile="builder" if sender == "served-profile wake" else None)
+    finally:
+        await runner.cleanup()
+    assert seen[-1] == stored and len(seen) == (1 if sender == "client" else 2)

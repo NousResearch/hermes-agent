@@ -17,6 +17,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 
@@ -29,10 +30,10 @@ async def _authority_with_old_desktop_chat(tmp_path, monkeypatch, cwd=None):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'gui': []}})
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
-    db = store._db
-    db.create_session('old-desktop', source='desktop', model='old-model', cwd=str(cwd or tmp_path))
-    db.append_message('old-desktop', role='user', content='OLD-DESKTOP')
-    db.end_session('old-desktop', 'session_switch')
+    db = store.persistence
+    seed_session(db, 'old-desktop', 'desktop', model='old-model', cwd=str(cwd or tmp_path))
+    seed_messages(db, 'old-desktop', {'role': 'user', 'content': 'OLD-DESKTOP'})
+    db.sessions.end('old-desktop', 'session_switch')
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
                              _cached_agent_for=lambda route: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
@@ -86,7 +87,7 @@ async def owner(tmp_path, monkeypatch):
         return reply.get('result') or reply.get('error', {}).get('message')
 
     return SimpleNamespace(home=tmp_path, worker=worker, attachments=tmp_path / 'attachments', upload=upload,
-                           attach=attach, authority=authority, install_identity=install_identity)
+                           attach=attach, authority=authority, host=host, install_identity=install_identity)
 
 
 @pytest.mark.asyncio
@@ -97,7 +98,7 @@ async def test_a_staged_pick_is_copied_into_the_session_cache_without_retransmis
     assert isinstance(attached, dict) and attached['attached'] is True and attached['uploaded'] is True, attached
     stored = Path(attached['path'])
     # The cache directory container/SSH terminal backends mount.
-    from tools.credential_files import _CACHE_DIRS
+    from terminal_backends.credential_files import _CACHE_DIRS
     assert stored.parent == owner.attachments and stored.parent.name in {rel for rel, _ in _CACHE_DIRS}
     assert stored.read_bytes() == Path(receipt['path']).read_bytes() == b'browser payload'
     assert attached['ref_text'].startswith('@file:')
@@ -223,3 +224,42 @@ async def test_a_pick_in_a_workspace_holding_the_profile_home_outlives_upload_pr
 
     assert not Path(receipt['path']).exists()
     assert stored.read_bytes() == b'what the user picked'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('in_workspace', [False, True])
+async def test_unreadable_source_path_returns_permission_denied_on_path_not_storage_unavailable(
+    owner, tmp_path, monkeypatch, in_workspace,
+):
+    """Regression for #149139: source-file PermissionError (macOS TCC EPERM) maps to
+    permission_denied (field='path') instead of storage_unavailable—both outside workspace and
+    inside an ancestor workspace (e.g. cwd=~ containing ~/Downloads)."""
+    import errno
+    import sys
+    import types
+
+    source = (owner.home / 'workspace' / 'downloads' / 'recording.mov') if in_workspace else (tmp_path / 'downloads' / 'recording.mov')
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b'video-bytes')
+    fake_cli = types.ModuleType('cli')
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, '')
+    fake_cli._resolve_attachment_path = lambda raw: source
+    monkeypatch.setitem(sys.modules, 'cli', fake_cli)
+
+    original_open = Path.open
+
+    def tcc_eperm_open(path, mode='r', *args, **kwargs):
+        if Path(path).resolve() == source.resolve() and 'r' in mode:
+            raise PermissionError(errno.EPERM, 'Operation not permitted', str(path))
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', tcc_eperm_open)
+
+    reply = await owner.host.dispatch({'id': 'tcc-attach', 'method': 'file.attach', 'params': {
+        'session_id': 'old-desktop', 'name': source.name, 'path': str(source)}})
+    assert 'error' in reply, reply
+    assert reply['error']['message'] == 'permission_denied'
+    assert reply['error']['data']['reason'] == 'permission_denied'
+    assert reply['error']['data']['field'] == 'path'
+    assert not owner.attachments.exists()

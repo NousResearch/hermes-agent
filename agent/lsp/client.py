@@ -90,14 +90,28 @@ def _folder(root: str) -> dict[str, str]:
     return {"name": os.path.basename(root.rstrip(os.sep)) or root, "uri": file_uri(root)}
 
 
+def _windows_drive_path(raw: str, *, upper: bool = False) -> str:
+    """``/c:/foo`` → ``c:/foo`` for a DECODED ``file://`` URI body; anything else unchanged.
+
+    *upper* also upper-cases the drive. Servers that normalize URIs through vscode-uri send
+    ``/c%3A/...``: encoded colon, drive lowercased whatever the client opened. Document keys keep the
+    case the file was opened with, normally ``C:``.
+    """
+    if raw.startswith("/") and len(raw) > 2 and raw[2] == ":":
+        return (raw[1].upper() if upper else raw[1]) + raw[2:]
+    return raw
+
+
 def uri_to_path(uri: str) -> str:
     """Inverse of :func:`file_uri`."""
     if not uri.startswith("file://"):
         return uri
-    raw = uri[len("file://"):]
-    if os.name == "nt" and raw.startswith("/") and len(raw) > 2 and raw[2] == ":":
-        raw = raw[1:]  # strip leading slash before drive letter
-    return os.path.normpath(unquote(raw))
+    body = uri[len("file://"):]
+    raw = unquote(body)
+    if os.name == "nt":
+        # A literal colon is our own URI echoed back: keep its drive case, or a file opened as ``c:`` misses.
+        raw = _windows_drive_path(raw, upper=body[2:5].lower() == "%3a")
+    return os.path.normpath(raw)
 
 
 def _end_position(text: str) -> dict[str, int]:
@@ -250,8 +264,8 @@ class LSPClient:
             # CancelledError is a BaseException on supported Python versions, and cleanup
             # must outlive that cancellation or the spawned server escapes all tracking.
             await asyncio.shield(self._cleanup_process())
-            # Attach the details to the ORIGINAL exception rather than re-instantiating its
-            # type: LSPRequestError's ctor is (code, message, data), so ``type(e)(text)``
+            # Attach the details to the ORIGINAL exception rather than re-instantiating its type,
+            # because LSPRequestError's ctor is (code, message, data), so ``type(e)(text)``
             # would surface as a TypeError instead of the LSP error the caller logs.
             details = self.failure_details()
             if details and isinstance(e, Exception):
@@ -260,13 +274,14 @@ class LSPClient:
 
     async def _spawn(self) -> None:
         from agent.delegation_context import delegated_child_subprocess_env
-        from tools.environments.local import hermes_subprocess_env
+        from terminal_backends.local import hermes_subprocess_env
         cmd = self._command
         if sys.platform == "win32" and cmd[0].lower().endswith((".cmd", ".bat")):
-            cmd = ["cmd.exe", "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
+            from hermes_platform.resolver.windows_system import system_tool
+            cmd = [system_tool("cmd"), "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
         try:
             # start_new_session=True gives the server its own process group; otherwise it inherits
-            # the gateway's pgid and mcp_tool's orphan sweeper can killpg() the TUI parent with it.
+            # the gateway's pgid and tools.mcp's orphan sweeper can killpg() the TUI parent with it.
             # windows_hide_flags() suppresses the console window a .cmd shim would flash from a
             # console-less host (CREATE_NO_WINDOW; 0 on POSIX).
             # Language servers are third-party binaries a write_file can start: they get the
@@ -493,8 +508,28 @@ class LSPClient:
             raise LSPProtocolError(f"send failed for {method!r}: {e}") from e
         try:
             return await fut
+        except asyncio.CancelledError:
+            # The caller abandoned the request (wait_for timeout, or the pull/push race in
+            # wait_for_diagnostics cancelling the loser). Without $/cancelRequest the server
+            # keeps computing it and blocks the requests queued behind it. Written without
+            # drain: awaiting inside a cancelled task is unreliable.
+            self._notify_cancel_nowait(req_id)
+            raise
         finally:
             self._pending.pop(req_id, None)
+
+    def _notify_cancel_nowait(self, req_id: int) -> None:
+        """Best-effort ``$/cancelRequest``; a late answer to ``req_id`` is dropped by
+        ``_dispatch_response`` because the id is no longer pending."""
+        # LSP allows no notification but ``exit`` after ``shutdown``, and none before InitializeResult.
+        if self._stopping or self._state != "running":
+            return
+        if self._proc is None or self._proc.stdin is None or self._proc.stdin.is_closing():
+            return
+        try:
+            self._proc.stdin.write(encode_message(make_notification("$/cancelRequest", {"id": req_id})))
+        except _WRITE_ERRORS:
+            pass
 
     async def _send_request_with_retry(self, method: str, params: Any, *, timeout: float) -> Any:
         """Send a request, retrying ``ContentModified`` (-32801) with backoff; other errors propagate."""
@@ -694,7 +729,7 @@ class LSPClient:
         if not isinstance(result, dict):
             return
         related = result.get("relatedDocuments")
-        reports = [(abs_path, result, sent_version)]
+        reports: list[tuple[str, Any, Optional[int]]] = [(abs_path, result, sent_version)]
         if isinstance(related, dict):
             # Related docs get the same send-anchored tagging: fresh only if unchanged since.
             reports += [(uri_to_path(uri), sub, None) for uri, sub in related.items()]
@@ -825,9 +860,9 @@ def _dedupe(*lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _diagnostic_key(d: dict[str, Any]) -> str:
-    """Content-equality key: severity + code + source + message + range.  Shared with the manager's
-    cross-edit delta filter (``_diag_key``) so both layers agree on identity.  Range is included so an
-    identical error at a second site still surfaces as new (the manager line-shifts its baseline first)."""
+    """Content-equality key: severity + code + source + message + range.  Shared with the edit check's
+    cross-edit delta filter (``agent.lsp.edit_check``) so both layers agree on identity.  Range is included
+    so an identical error at a second site still surfaces as new (the check line-shifts its baseline first)."""
     rng = d.get("range") or {}
     start = rng.get("start") or {}
     end = rng.get("end") or {}

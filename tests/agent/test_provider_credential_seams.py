@@ -38,7 +38,7 @@ def _registry(monkeypatch):
 
 
 def test_profile_seeded_rows_land_in_the_pool_and_skip_the_generic_env_loop(monkeypatch):
-    from agent import credential_pool as cp
+    from agent.credential_pool import seeding as cp
 
     _registry(monkeypatch)
     monkeypatch.setattr(cp, "_is_source_suppressed_fn", lambda: lambda provider, source: False)

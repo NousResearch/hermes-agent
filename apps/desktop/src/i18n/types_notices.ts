@@ -7,6 +7,13 @@ export interface NoticeTranslations {
     message: (reason: string) => string
   }
 
+  /** "Discard unsaved changes?" for closing a file preview holding a draft. */
+  previewDraft: {
+    discardTitle: string
+    discardBody: (label: string) => string
+    discardConfirm: string
+  }
+
   butterbar: {
     goTo: (index: number, total: number) => string
     legal: { before: string; terms: string; between: string; privacy: string; after: string }
@@ -49,6 +56,8 @@ export interface SessionCommandNotices {
   busy: (command: string) => string
   /** The same refusal while another writer holds the compression lock: Stop does not end it, so wait. */
   busyCompressing: (command: string) => string
+  titleSet: (title: string, queued: boolean) => string
+  titleCleared: string
   steerUsage: string
   steerQueued: (preview: string) => string
   steerNoActiveTurn: (preview: string) => string

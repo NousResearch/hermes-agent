@@ -7,6 +7,7 @@ import json
 import logging
 
 from .method_ctx import bind_module
+from .store_handles import _persistence_for
 
 # Bound copies resolve these on server.py; the module's own (imported directly) needs them too.
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ def _tool_args_text(args: dict) -> str:
 
 def _tool_result_text(result: object) -> str:
     def render():
-        from agent.tool_dispatch_helpers import _multimodal_text_summary
+        from session_rules.turns import _multimodal_text_summary
         return _multimodal_text_summary(result)
 
     return _verbose_text(render, lambda: str(result))
@@ -74,7 +75,7 @@ def _fmt_tool_duration(seconds: float | None) -> str:
         return ""
     if seconds < 10:
         return f"{seconds:.1f}s"
-    if seconds < 60:
+    if round(seconds) < 60:
         return f"{round(seconds)}s"
     mins, secs = divmod(round(seconds), 60)
     return f"{mins}m {secs}s" if secs else f"{mins}m"
@@ -109,7 +110,9 @@ def _tool_summary(name: str, result: str, duration_s: float | None) -> str | Non
     if warning:
         return f"{warning}{suffix}"
     entry = _SUMMARY_COUNTERS.get(name)
-    n = entry[0](data) if entry else None
+    if entry is None:
+        return None
+    n = entry[0](data)
     return f"{entry[1]} {n} {entry[2] if n == 1 else entry[3]}{suffix}" if n is not None else None
 
 
@@ -164,19 +167,19 @@ def _attach_todo_state(payload: dict, session: dict) -> dict:
 def _todo_state_from_db(db, session_id: str) -> dict | None:
     """Cold-resume Todo snapshot without the REST page or model-history limits."""
     from tools.todo_tool import MAX_TODO_RESULT_CHARS
-    getter = getattr(db, "get_latest_todo_result", None)
-    if not callable(getter):
-        return None
-    try:
-        content = getter(session_id)
-        if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
+    with _persistence_for(db) as persistence:
+        if persistence is None:
             return None
-        return _normalize_todo_state(json.loads(content))
-    except (TypeError, ValueError):
-        return None
-    except Exception:
-        logger.debug("failed to read persisted todo state", exc_info=True)
-        return None
+        try:
+            content = persistence.messages.latest_todo_result(session_id, max_chars=MAX_TODO_RESULT_CHARS)
+            if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
+                return None
+            return _normalize_todo_state(json.loads(content))
+        except (TypeError, ValueError):
+            return None
+        except Exception:
+            logger.debug("failed to read persisted todo state", exc_info=True)
+            return None
 
 
 def _todo_state_from_history(history) -> dict | None:
@@ -273,10 +276,11 @@ def _emit_tool_lifecycle(event, sid, name, args, payload):
         if transport is None:
             transport = current_transport() or _stdio_transport
     frame = _event_frame(event, sid, payload)
-    _stamp_event(frame)
+    from tui_gateway.transport import write_stamped
+    line = _stamp_event(frame)
     from tui_gateway.hosted_room_member_activity import project_room_member_activity
     project_room_member_activity(frame, _sessions)
-    transport.write(frame)
+    write_stamped(transport, frame, line)
 
 
 def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
@@ -327,6 +331,19 @@ def _prepare_tool_result_metadata(sid: str, tool_call_id: str, name: str, args: 
     return {"tool_result_metadata": metadata} if metadata else {}
 
 
+def _has_rounded_int(value) -> bool:
+    """Whether a decoded JSON *value* holds an integer that a double cannot."""
+    left = [value]  # a loop: a result may nest deeper than Python recurses
+    while left:
+        item = left.pop()
+        if isinstance(item, (dict, list)):
+            left.extend(item.values() if isinstance(item, dict) else item)
+        # The part above its trailing zero bits is what a double's 53 bits must hold.
+        elif isinstance(item, int) and item != 0 and (item // (item & -item)).bit_length() > 53:
+            return True
+    return False
+
+
 def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result: str):
     session = _sessions.get(sid)
     prepared = session.setdefault("tool_result_metadata", {}) if session is not None else {}
@@ -353,11 +370,20 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
     summary = _tool_summary(name, result, duration_s)
     if summary:
         payload["summary"] = summary
+    from agent.display import _detect_tool_failure
+    from agent.terminal_image import tool_image_path
+    if image_path := tool_image_path(name, args, payload["result"], is_error=_detect_tool_failure(name, result)[0]):
+        payload["image_path"] = image_path
     if _session_verbose(sid) and (result_text := _tool_result_text(result)):
         payload["result_text"] = result_text
     from tools.todo_tool import is_todo_tool_name
 
     todo_state = _normalize_todo_state(payload.get("result")) if is_todo_tool_name(name) else None
+    # JavaScript clients read numbers as doubles, which turn a 64-bit chat id into another one: send
+    # such a result as the tool's own text, the form they already take a non-JSON result in. Connector
+    # results stay structured: their secret fields are masked by key.
+    if not _connector_tool_lifecycle(name, args) and _has_rounded_int(payload["result"]):
+        payload["result"] = result
     if todo_state is not None:
         payload.update(todo_state)
         if session is not None:
@@ -384,18 +410,29 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
 def _progress_tool_progress(sid, name, preview, kw):
     # Live MCP progress on a running tool row: tool chrome, so it follows display.tool_progress.
     if _tool_progress_enabled(sid):
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         _emit("tool.progress", sid, tool_progress_payload(name, preview, kw))
+
+
+def _output_risk_payload(name, kw) -> dict | None:
+    """The ``tool.output_risk`` payload for one progress callback, else ``None`` when it carries no risk metadata.
+
+    gateway/local_viewer_events.publish_progress reuses it so a gateway-owned run emits the identical shape.
+    """
+    metadata = kw.get("risk_metadata")
+    if not isinstance(metadata, dict):
+        return None
+    return {
+        "tool_id": str(kw.get("tool_call_id") or ""), "name": str(name), "risk": str(metadata.get("risk") or "low"),
+        "findings": [str(item) for item in metadata.get("findings", [])], "redacted": bool(metadata.get("redacted", False)),
+    }
 
 
 def _progress_output_risk(sid, name, preview, kw):
     # A risk badge on a tool row: tool chrome, so it follows display.tool_progress.
-    metadata = kw.get("risk_metadata")
-    if isinstance(metadata, dict) and _tool_progress_enabled(sid):
-        _emit("tool.output_risk", sid, {
-            "tool_id": str(kw.get("tool_call_id") or ""), "name": str(name), "risk": str(metadata.get("risk") or "low"),
-            "findings": [str(item) for item in metadata.get("findings", [])], "redacted": bool(metadata.get("redacted", False)),
-        })
+    payload = _output_risk_payload(name, kw)
+    if payload is not None and _tool_progress_enabled(sid):
+        _emit("tool.output_risk", sid, payload)
 
 
 def _progress_reasoning(sid, name, preview, kw):

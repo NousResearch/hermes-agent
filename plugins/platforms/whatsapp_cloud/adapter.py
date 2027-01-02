@@ -41,16 +41,19 @@ except ImportError:
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import config_connected_extra
+from gateway.platforms._shared import secrets_match
+from agent.context_references import inert_references
 from agent.i18n import t
-from gateway.platforms.base import BasePlatformAdapter, ExecApprovalPrompt, SendResult, transcode_to_ogg_opus
+from gateway.platforms.base import (
+    BasePlatformAdapter, ExecApprovalPrompt, SendResult, approval_expired_text, approval_kind_scope, transcode_to_ogg_opus)
 from gateway.platforms.base_exec_approval import ea_header_text
-from gateway.platforms.helpers import bounded_put
+from gateway.platforms.helpers import bounded_put, caption_is_command
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, _get_wsecret
 from gateway.platforms.access_policy_mixin import OPTIN_TRUTHY as _OPTIN_TRUTHY
 from gateway.platforms.media_cache import ext_for_mime
 from gateway import rich_sent_store
-from hermes_constants import get_hermes_dir
+from hermes_constants import get_hermes_dir, mkdir_under_hermes_home
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +106,9 @@ _MESSAGE_TYPE_BY_KIND = {
     "location": MessageType.TEXT, "contacts": MessageType.TEXT,
 }
 _HTTP_PREFIXES = ("http://", "https://")
+_PHONE_ALLOW_ID_RE = re.compile(r"^\+?[\d\s().-]+$")
+_PHONE_ALLOW_ID_DIGITS_RE = re.compile(r"^[1-9][0-9]{5,14}$")
+_BSUID_RE = re.compile(r"^[A-Z]{2}\.[A-Za-z0-9]{1,128}$")
 
 
 def _interactive_inner(raw_message: dict[str, Any]) -> dict[str, Any]:
@@ -205,9 +211,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             extra, ("group_allow_from", "groupAllowFrom"), ("WHATSAPP_CLOUD_GROUP_ALLOW_FROM",), _get_wsecret)
         self._group_allow_from: set[str] = self._normalize_allow_ids(self._coerce_allow_list(raw_groups))
         self._mention_patterns = self._compile_mention_patterns()
-        # Webhook dedup state (in-memory, FIFO-evicted) and counters.
+        # Webhook dedup state (in-memory, FIFO-evicted).
         self._seen_wamids: OrderedDict[str, bool] = OrderedDict()
-        self._duplicate_count = self._accepted_count = self._rejected_signature_count = 0
         self._warned_no_ffmpeg: bool = False
         # Latest inbound wamid per chat: Meta's typing/read-receipt API needs a
         # message_id to attach to, and the base send_typing contract has none.
@@ -239,16 +244,31 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return self._reply_prefix.replace("\\n", "\n") if self._reply_prefix is not None else ""
 
     @staticmethod
-    def _normalize_allow_ids(ids: set[str]) -> set[str]:
-        """Normalize allowlist entries to bare wa_id (digits): strip ``@...`` JID suffixes and non-digits."""
-        return {re.sub(r"\D", "", entry.split("@", 1)[0]) or entry for entry in ids}
+    def _normalize_allow_id(entry: str) -> str:
+        """Normalize a phone allowlist entry without collapsing non-phone principals.
+
+        Cloud senders can be business-scoped user IDs (BSUIDs), whose letters are
+        part of the principal and must not be discarded like phone punctuation.
+        """
+        bare = entry.split("@", 1)[0].strip()
+        if _PHONE_ALLOW_ID_RE.fullmatch(bare):
+            digits = re.sub(r"\D", "", bare)
+            if _PHONE_ALLOW_ID_DIGITS_RE.fullmatch(digits):
+                return digits
+        return bare if _BSUID_RE.fullmatch(bare) else entry.strip()
+
+    @classmethod
+    def _normalize_allow_ids(cls, ids: set[str]) -> set[str]:
+        return {cls._normalize_allow_id(entry) for entry in ids}
 
     def _entry_matches(self, entries, target: str) -> bool:
-        """Bare-wa_id membership first (Cloud senders are digits), then the shared WhatsApp matcher
-        so ``*`` and phone/LID aliases keep working for DM intake and groups as they always did."""
+        """Match phone aliases while treating Cloud BSUIDs as exact principals."""
         entries = set(entries or ())
-        bare = re.sub(r"\D", "", str(target).split("@", 1)[0]) or target
-        return bare in self._normalize_allow_ids(entries) or super()._entry_matches(entries, target)
+        target = str(target).strip()
+        normalized = self._normalize_allow_ids(entries)
+        if _BSUID_RE.fullmatch(target):
+            return target in normalized or "*" in normalized
+        return self._normalize_allow_id(target) in normalized or super()._entry_matches(entries, target)
 
     def _webhook_identity_matches(self, entry_id: Any, metadata: Any) -> bool:
         """Bind a signed callback to this adapter's configured Meta identities."""
@@ -466,7 +486,13 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Full choice text goes in the body so long options aren't lost to the
         # 20-char label cap; labels are just the option number.
         choices_list = [str(c).strip() for c in choices[:10] if str(c).strip()]
-        body_text = self._truncate_body(f"❓ {question}\n\n" + "\n".join(f"{i + 1}. {c}" for i, c in enumerate(choices_list)))
+        body_text = f"❓ {question}\n\n" + "\n".join(f"{i + 1}. {c}" for i, c in enumerate(choices_list))
+        if len(body_text) > 1024:
+            # Too long for a card body: the whole prompt goes first as a message, so no option is cut off.
+            sent = await self.send(chat_id, body_text, reply_to=_reply_to_from(metadata))
+            if not sent.success:
+                return sent
+            body_text = self._truncate_body(body_text)
         if len(choices_list) <= 3:
             interactive = self._button_interactive(
                 body_text, *((f"cl:{clarify_id}:{idx}", self._truncate_button_label(str(idx + 1))) for idx in range(len(choices_list)))
@@ -495,18 +521,31 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return f"⚠️ *{ea_header_text()}*\n\n"
 
     _EA_CODE_CLOSE = "\n```\n\n"
-    _EA_CMD_BUDGET = 800  # body caps at 1024; leave room for the framing prose
+    _EA_CARD_CAP = 1024  # interactive.body.text cap; past it _truncate_body would cut the deadline line
+
+    def _approval_kinds(self) -> OrderedDict[str, str]:
+        """approval_id → the card's kind when it is not a command (a job card's expiry is no command's)."""
+        return self.__dict__.setdefault("_exec_approval_kinds", OrderedDict())
+
+    def _approval_request_ids(self) -> OrderedDict[str, str]:
+        """approval_id → ``approval.gate`` request id; created on first use, like Telegram's
+        ``_approval_counter``, so adapters assembled without ``__init__`` still resolve."""
+        return self.__dict__.setdefault("_exec_approval_request_ids", OrderedDict())
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Approve / Deny buttons only (a 3-button cap leaves no room for the session/always
-        tiers); a tap resolves via ``tools.approval.resolve_gateway_approval``."""
+        tiers); a tap resolves via ``approval.gate.resolve_gateway_approval``."""
         approval_id = uuid.uuid4().hex[:12]
-        interactive = self._button_interactive(
-            self._truncate_body(prompt.text),
-            (f"appr:{approval_id}:approve", self._truncate_button_label(t("platform.whatsapp.approve_button"))),
-            (f"appr:{approval_id}:deny", self._truncate_button_label(t("platform.whatsapp.deny_button"))))
-        return await self._send_interactive(
+        buttons = [(f"appr:{approval_id}:{c}", self._truncate_button_label(t(f"platform.whatsapp.{c}_button")))
+                   for c in ("approve", "deny") if c == "deny" or "once" in prompt.choices]  # Deny-only: cut command
+        interactive = self._button_interactive(self._truncate_body(prompt.text), *buttons)
+        result = await self._send_interactive(
             prompt.chat_id, interactive, prompt.metadata, self._exec_approval_state, approval_id, prompt.session_key)
+        if result.success and prompt.request_id:
+            bounded_put(self._approval_request_ids(), approval_id, prompt.request_id, INTERACTIVE_STATE_CACHE_SIZE)
+        if result.success and prompt.kind != "command":  # the tap runs outside the send's kind binding
+            bounded_put(self._approval_kinds(), approval_id, prompt.kind, INTERACTIVE_STATE_CACHE_SIZE)
+        return result
 
     async def send_slash_confirm(
         self, chat_id: str, title: str, message: str, session_key: str, confirm_id: str, metadata: Optional[dict[str, Any]] = None,
@@ -688,9 +727,9 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         blob_resp = await self._graph_get(temp_url, headers, "bytes", media_id)
         if blob_resp is None:
             return None, None
-        _INBOUND_MEDIA_CACHE.mkdir(parents=True, exist_ok=True)
         out_path = _INBOUND_MEDIA_CACHE / f"{media_id}{ext_hint or _ext_for_mime(mime) or '.bin'}"
         try:
+            mkdir_under_hermes_home(_INBOUND_MEDIA_CACHE)  # a dead profile home drops the media
             out_path.write_bytes(blob_resp.content)
         except OSError:
             logger.exception("[whatsapp_cloud] failed to write cached media (id=%s)", media_id)
@@ -699,12 +738,11 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     # ------------------------------------------------------------------ inbound
     async def _handle_health(self, request: web.Request) -> web.Response:
+        """Unauthenticated and reachable through the webhook tunnel: only whether settings are present,
+        never their values or traffic counts (whatsapp-cloud.md § Security notes)."""
         return web.json_response({
-            "status": "ok", "platform": self.platform.value, "phone_number_id": self._phone_number_id,
-            "webhook_path": self._webhook_path, "verify_token_configured": bool(self._verify_token),
+            "status": "ok", "platform": self.platform.value, "verify_token_configured": bool(self._verify_token),
             "app_secret_configured": bool(self._app_secret), "ffmpeg_present": _FFMPEG_PATH is not None,
-            "accepted": self._accepted_count, "duplicates": self._duplicate_count,
-            "rejected_signature": self._rejected_signature_count,
         })
 
     async def _handle_verify(self, request: web.Request) -> web.Response:
@@ -716,8 +754,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         q = request.query
         if q.get("hub.mode", "") != "subscribe":
             return web.Response(status=400, text="bad mode")
-        # Compare as bytes: compare_digest raises TypeError on non-ASCII str.
-        if not hmac.compare_digest(q.get("hub.verify_token", "").encode(), self._verify_token.encode()):
+        if not secrets_match(q.get("hub.verify_token", ""), self._verify_token):
             return web.Response(status=403, text="verify_token mismatch")
         if not q.get("hub.challenge", ""):
             return web.Response(status=400, text="missing challenge")
@@ -741,7 +778,6 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return web.Response(status=503, text="app_secret not configured")
         signature_header = request.headers.get("X-Hub-Signature-256", "")
         if not self._verify_signature(raw, signature_header):
-            self._rejected_signature_count += 1
             logger.warning("[whatsapp_cloud] rejected webhook: invalid X-Hub-Signature-256 (header=%r, body_len=%d)", signature_header, len(raw))
             return web.Response(status=401)
         try:
@@ -759,14 +795,12 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not (self._app_secret and header and header.startswith("sha256=") and (expected_hex := header[7:].strip())):
             return False
         computed = hmac.new(self._app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-        # Compare as bytes: compare_digest raises TypeError on non-ASCII str.
-        return hmac.compare_digest(computed.lower().encode(), expected_hex.lower().encode())
+        return secrets_match(expected_hex.lower(), computed.lower())
 
     # ------------------------------------------------------------------ dispatch
     def _dedup_wamid(self, wamid: str) -> bool:
-        """True if this wamid is new; False (and count a duplicate) if already seen."""
+        """True if this wamid is new; False if already seen."""
         if wamid in self._seen_wamids:
-            self._duplicate_count += 1
             return False
         if wamid:  # can't dedup without an id — let it through
             bounded_put(self._seen_wamids, wamid, True, WAMID_DEDUP_CACHE_SIZE)
@@ -826,7 +860,6 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return
         if event is None:
             return
-        self._accepted_count += 1
         try:
             await self.handle_message(event)
         except Exception:
@@ -873,8 +906,18 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return None
         return session_key
 
+    async def _refused_tap(self, to: str, requester: Optional[str]) -> bool:
+        """Answer a tap ``gateway.approval_actor`` refused (left pending for its requester)."""
+        if requester:
+            from gateway.approval_actor import refusal_text
+            await self._reply_best_effort(to, refusal_text(requester), "[whatsapp_cloud] prompt refusal reply failed")
+        return bool(requester)
+
     async def _handle_clarify_tap(self, to: str, inner: dict[str, Any], parts: list) -> bool:
         _, clarify_id, choice = parts
+        from gateway.approval_actor import clarify_refusal
+        if await self._refused_tap(to, clarify_refusal(clarify_id, to, extra=self.config.extra)):
+            return True
         session_key = self._pop_tap_state(
             self._clarify_state, clarify_id,
             "[whatsapp_cloud] clarify tap with no matching state (clarify_id=%s) — likely stale; falling back to text",
@@ -882,7 +925,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not session_key:
             return False
         clarify_gateway = _optional_module(
-            "tools.clarify_gateway", "[whatsapp_cloud] clarify resolver unavailable; falling back to text dispatch"
+            "approval.clarify_gateway", "[whatsapp_cloud] clarify resolver unavailable; falling back to text dispatch"
         )
         if clarify_gateway is None:
             return False
@@ -891,7 +934,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # clarify with the next message; otherwise that text would hit the agent path while
             # it's still blocked in clarify ("Interrupting current task" loop).
             try:
-                flipped = clarify_gateway.mark_awaiting_text(clarify_id)
+                flipped = clarify_gateway.mark_awaiting_text(clarify_id, literal=True)
             except Exception:
                 logger.exception("[whatsapp_cloud] mark_awaiting_text failed for %s", clarify_id)
                 flipped = False
@@ -917,6 +960,10 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     async def _handle_approval_tap(self, to: str, inner: dict[str, Any], parts: list) -> bool:
         _, approval_id, choice = parts
+        from gateway.approval_actor import approval_refusal
+        if await self._refused_tap(to, approval_refusal(self._exec_approval_state.get(approval_id) or "", to, extra=self.config.extra,
+                                                        request_id=self._approval_request_ids().get(approval_id), choice=choice)):
+            return True
         session_key = self._pop_tap_state(
             self._exec_approval_state, approval_id,
             "[whatsapp_cloud] approval tap with no matching state (approval_id=%s) — likely stale; falling back to text",
@@ -924,22 +971,30 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         )
         if not session_key:
             return False
-        approval = _optional_module("tools.approval", "[whatsapp_cloud] approval resolver unavailable")
+        request_id = self._approval_request_ids().pop(approval_id, None)
+        kind = self._approval_kinds().pop(approval_id, "command")
+        approval = _optional_module("approval.gate", "[whatsapp_cloud] approval resolver unavailable")
         if approval is None:
             return False
-        count = approval.resolve_gateway_approval(session_key, choice)
+        count = approval.resolve_gateway_approval_card(session_key, choice, request_id, actor_id=to,
+                                                       extra=self.config.extra)
         # A tap after the wait timed out (count == 0) must not claim approval:
         # the command was already denied fail-closed.
         if count:
             confirm_text = t("platform.whatsapp.approved" if choice == "approve" else "platform.whatsapp.denied")
         else:
             logger.info("[whatsapp_cloud] approval resolver reported no waiter (session_key=%s) — likely already resolved", session_key)
-            confirm_text = t("platform.whatsapp.approval_expired")
+            with approval_kind_scope(kind):
+                confirm_text = approval_expired_text("platform.whatsapp.approval_expired")
         await self._reply_best_effort(to, confirm_text, "[whatsapp_cloud] approval confirm failed")
         return True
 
     async def _handle_slash_confirm_tap(self, to: str, inner: dict[str, Any], parts: list) -> bool:
         _, choice, confirm_id = parts
+        from gateway.approval_actor import slash_confirm_refusal
+        if await self._refused_tap(to, slash_confirm_refusal(self._slash_confirm_state.get(confirm_id) or "", confirm_id, to,
+                                                             extra=self.config.extra)):
+            return True
         session_key = self._pop_tap_state(
             self._slash_confirm_state, confirm_id,
             "[whatsapp_cloud] slash_confirm tap with no matching state (confirm_id=%s) — likely stale",
@@ -947,7 +1002,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         )
         if not session_key:
             return False
-        slash_confirm = _optional_module("tools.slash_confirm", "[whatsapp_cloud] slash_confirm resolver unavailable")
+        slash_confirm = _optional_module("approval.slash_confirm", "[whatsapp_cloud] slash_confirm resolver unavailable")
         if slash_confirm is None:
             return False
         try:
@@ -1031,14 +1086,19 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not self._should_process_message({"chatId": chat_id, "senderId": sender_id, "isGroup": False, "body": body}):
             return None
         media_urls, media_types, media_text_inlined = [], [], []
+        typed_text = body
         if msg_type_str in _INBOUND_MEDIA_KINDS:
             media_urls, media_types, body = await self._collect_inbound_media(msg_type_str, raw_message, body)
-            if msg_type_str == "document" and media_urls:
+            if msg_type_str == "document" and media_urls and not caption_is_command(body):
                 body, media_text_inlined = self._inject_document_text(media_urls, body)
+        context = raw_message.get("context") or {}
+        media_origin: dict[str, str] = {}
+        if context.get("forwarded") or context.get("frequently_forwarded"):
+            media_origin = dict.fromkeys(media_urls, "forwarded")
+            body = inert_references(body)  # somebody else's words (and file): ``@`` references stay literal
         # Meta's ``context`` gives only the quoted message's id (+ author), never its text or
         # bytes; resolve both from rich_sent_store so run.py can build "[Replying to: ...]" and
         # the quoted attachment reaches the vision/audio pipeline like a direct one.
-        context = raw_message.get("context") or {}
         reply_to_id = str(context.get("id") or "").strip() or None
         reply_to_text = rich_sent_store.lookup(chat_id, reply_to_id) if reply_to_id else None
         # context.from == our business number → user replied to the bot.
@@ -1058,8 +1118,12 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 if path not in media_urls:
                     media_urls.append(path)
                     media_types.append(mime)
+                    media_origin[path] = "quoted"
+        message_type = _MESSAGE_TYPE_BY_KIND.get(msg_type_str, MessageType.TEXT)
+        if msg_type_str == "audio" and (raw_message.get("audio") or {}).get("voice") is False:
+            message_type = MessageType.AUDIO  # an attached audio file, not a recorded voice message
         return MessageEvent(
-            text=body, message_type=_MESSAGE_TYPE_BY_KIND.get(msg_type_str, MessageType.TEXT),
+            text=body, message_type=message_type,
             source=self.build_source(
                 chat_id=chat_id, chat_name=sender_name or chat_id, chat_type="dm",
                 user_id=sender_id, user_name=sender_name or None,
@@ -1067,6 +1131,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             raw_message=raw_message, message_id=wamid, reply_to_message_id=reply_to_id,
             reply_to_text=reply_to_text, reply_to_is_own_message=reply_to_is_own,
             media_urls=media_urls, media_types=media_types, media_text_inlined=media_text_inlined,
+            typed_text=typed_text, media_origin=media_origin,
         )
 
 

@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ def _surviving_pre_update_serve_runtimes(plan) -> list[dict]:
         return []
     try:
         from hermes_cli.process_identity import ledger_entries
-        live: dict[int, float | None] = {
+        live: dict[int, float | None] | None = {
             entry["pid"]: _numeric(entry.get("create_time"))
             for entry in ledger_entries()
             if entry.get("purpose") in ("serve", "dashboard") and isinstance(entry.get("pid"), int)}
@@ -115,10 +116,14 @@ def _run_fresh_recovery_process(
             return None
         command = [systemd_run, "--user", "--scope", "--quiet", "--collect", "--", *command]
 
+    # The child inherits this environ's values but not their provenance: without it, a sibling's restart
+    # env keeps every name only a secret source (or a since-removed .env line) supplied (#135792).
+    from hermes_cli.env_loader import env_provenance
     kwargs = {
         "input": json.dumps({
             "profiles": profiles, "supervisors": candidates,
-            "serve_units": {"recover": recover_serve, "skip": _qualified_serve_skips(skip_units)}}),
+            "serve_units": {"recover": recover_serve, "skip": _qualified_serve_skips(skip_units)},
+            "env_provenance": env_provenance()}),
         "capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace",
         "env": env,
         # Gateway profiles run sequentially at up to 90s each, plus the serve pass's own
@@ -167,7 +172,7 @@ def _recover_gateway_restart_after_abort(
     profiles = sorted(candidates)
     recover_serve = _serve_unit_recovery_available()
 
-    def _result(requested, verified, relaunch_attempted, failed, serve_units=None) -> dict[str, list]:
+    def _result(requested, verified, relaunch_attempted, failed, serve_units=None) -> dict[str, Any]:
         return {
             "requested": requested, "verified": verified, "relaunch_attempted": relaunch_attempted,
             "failed": failed, "skipped": skipped,

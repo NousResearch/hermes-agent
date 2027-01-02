@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 
 def handlers(connection):
@@ -16,16 +16,16 @@ def handlers(connection):
 def _authorize(connection, ref, params):
     authority, actor = connection.authority, connection.actor
     if actor.profile_id != authority.profile_id:
-        raise RuntimeStoreError('profile_mismatch')
+        raise AuthorityRefusal('profile_mismatch')
     if 'session:read' not in actor.capabilities:
-        raise RuntimeStoreError('permission_denied')
+        raise AuthorityRefusal('permission_denied')
     for name in ('profile', 'session_id'):
         if name in params and not isinstance(params[name], str):
-            raise RuntimeStoreError('invalid_params')
+            raise AuthorityRefusal('invalid_params')
     if params.get('profile'):
         from hermes_cli.profiles import profile_matches_home
         if not profile_matches_home(params['profile'], Path(authority.profile_id)):
-            raise RuntimeStoreError('profile_mismatch')
+            raise AuthorityRefusal('profile_mismatch')
     if ref.session_id:
         authority.authorize(actor, ref, 'session:read')
         from gateway.session_policy import policy_for_source
@@ -57,23 +57,23 @@ def _client_config(cfg):
     # Allowlisted after redaction: ``record_key`` is a keybinding, not a credential, but the
     # structural masker treats every ``*_key`` leaf as one. The voice section's real secrets
     # (``api_key``) never enter the projection.
-    result['voice'] = {key: cfg.get('voice', {}).get(key) for key in ('record_key', 'submit_mode')
+    result['voice'] = {key: cfg.get('voice', {}).get(key) for key in ('record_key', 'submit_mode', 'auto_tts')
                        if key in cfg.get('voice', {})}
     return result
 
 
 async def config_get(connection, ref, params):
     if set(params) - {'session_id', 'profile', 'key', 'cwd'}:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     key = params.get('key')
     if not isinstance(key, str):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     if key in ('busy', 'verbose', 'yolo', 'show_reasoning'):
         from gateway.session_busy_controls import busy_config
         return await busy_config(connection, ref, params)
     policy = _authorize(connection, ref, params)
     if 'cwd' in params and (key != 'project' or not isinstance(params['cwd'], str)):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     if key == 'voice':
         return _voice(connection, ref)
     agent = connection.authority.agent(ref) if ref.session_id else None
@@ -84,11 +84,19 @@ async def config_get(connection, ref, params):
         from hermes_cli.config_backend import config_version_or_none, version_token
         from hermes_cli.config_effective import load_user_config_effective
         from hermes_constants import DEFAULT_INDICATOR_STYLE
-        from tools.approval_context import _get_approval_mode
+        from approval.context import _get_approval_mode
+        from hermes_cli.config_store import locked_config_keys
         home = Path(connection.authority.profile_id)
         with _profile_runtime_scope(home):
             cfg = load_config()
             display = cfg.get('display') or {}
+
+            def _approval_mode_payload():
+                payload = {'value': _get_approval_mode()}
+                if 'approvals.mode' in locked_config_keys(home, ('approvals.mode',)):  # a write here is refused
+                    payload['managed'] = True
+                return payload
+
             getters = {
                 # The user's own settings, not DEFAULT_CONFIG: clients read an absent key as their
                 # own default (the TUI streams unless display.streaming is explicitly false).
@@ -98,18 +106,19 @@ async def config_get(connection, ref, params):
                                  'mcp_rev': mcp_revision(policy, cfg)},
                 'reasoning': lambda: _reasoning(agent, policy, cfg, connection, ref),
                 'fast': lambda: _fast(connection, ref, policy, agent, cfg),
+                'service_tier': lambda: _service_tier(connection, ref, policy),
                 'daybreak': lambda: {'value': (cfg.get('agent') or {}).get('daybreak') is True},
                 'skin': lambda: {'value': display.get('skin', 'default')},
                 'theme': lambda: {'value': display.get('tui_theme', 'auto')},
                 'indicator': lambda: {'value': display.get('tui_status_indicator', DEFAULT_INDICATOR_STYLE)},
                 'details_mode': lambda: {'value': display.get('details_mode', 'collapsed')},
-                'approvals.mode': lambda: {'value': _get_approval_mode()},
-                'approval_mode': lambda: {'value': _get_approval_mode()},
+                'approvals.mode': _approval_mode_payload,
+                'approval_mode': _approval_mode_payload,
                 'project': lambda: _project(params, policy, cfg),
                 'profile': lambda: {'home': str(home), 'display': str(home)},
             }
             if key not in getters:
-                raise RuntimeStoreError('invalid_params')
+                raise AuthorityRefusal('invalid_params')
             return getters[key]()
     return await asyncio.to_thread(read)
 
@@ -173,7 +182,7 @@ def _voice(connection, ref):
     """The session's own ``/voice`` mode, so Ink mirrors the gateway's per-session state instead of
     the sidecar's process-global ``HERMES_VOICE`` (T9)."""
     if not ref.session_id:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     return {'value': session_voice_mode(connection, ref)}
 
 
@@ -187,6 +196,15 @@ def _fast(connection, ref, policy, agent, cfg):
     return {'value': {'priority': 'fast', 'ultrafast': 'ultrafast'}.get(tier, 'normal')}
 
 
+def _service_tier(connection, ref, policy):
+    from agent.fast_mode import service_tier_word
+    from gateway.session_tui_config import current_tier, service_tier_options
+    if not ref.session_id:
+        raise AuthorityRefusal('invalid_params')
+    return {'value': service_tier_word(current_tier(connection, ref, policy)),
+            'options': service_tier_options(connection, ref, policy)}
+
+
 def _reasoning(agent, policy, cfg, connection=None, ref=None):
     from hermes_constants import resolve_reasoning_config
     value = getattr(agent, 'reasoning_config', None)
@@ -197,6 +215,13 @@ def _reasoning(agent, policy, cfg, connection=None, ref=None):
     elif not isinstance(value, dict):
         value = resolve_reasoning_config(cfg, '')
     effort = 'none' if value and value.get('enabled') is False else (value or {}).get('effort', 'medium')
+    if effort == 'persistent' and connection is not None and ref is not None and ref.session_id:
+        # A selection the current model does not offer: say what is sent, as the CLI's /reasoning does (#172185).
+        from agent.reasoning_effort import persistent_status_label
+        from gateway.session_local import _resolve_session_effort_fields
+        authority = connection.authority
+        fields = _resolve_session_effort_fields(authority, authority.sessions[ref.session_id], agent, policy)
+        effort = persistent_status_label(fields.get('reasoning_effort_wire', effort))
     from gateway.display_config import local_display_config
     shown = local_display_config(cfg.get('display')).get('show_reasoning', True)
     return {'value': effort, 'display': 'show' if shown else 'hide'}
@@ -212,26 +237,17 @@ def _project(params, policy, cfg):
 
 
 async def model_options(connection, ref, params):
-    flags = {'explicit_only', 'include_unconfigured', 'refresh'}
+    flags = {'explicit_only', 'include_unconfigured', 'refresh', 'picker_usage'}
     if (set(params) - flags - {'profile', 'session_id'}
             or any(type(params[k]) is not bool for k in flags & params.keys())):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     policy = _authorize(connection, ref, params)
     agent = connection.authority.agent(ref) if ref.session_id else None
-    provider = getattr(agent, 'provider', None) or (policy.provider if policy else None)
-    model = getattr(agent, 'model', None) or (policy.model if policy else None)
-    base_url = getattr(agent, 'base_url', None) or (policy.base_url if policy else None)
 
     def discover():
         from gateway.run import _profile_runtime_scope
-        from hermes_cli.inventory import load_picker_context, build_model_options_payload
+        from hermes_cli.inventory import build_model_options_payload, session_picker_context
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
-            ctx = load_picker_context()
-            selected = provider
-            if selected == 'custom':
-                from hermes_cli.runtime_provider import canonical_custom_identity
-                selected = canonical_custom_identity(base_url=base_url, config_provider=ctx.current_provider, model=model,
-                                                     requested=getattr(agent, 'requested_provider', None)) or selected
-            return build_model_options_payload(ctx.with_overrides(current_provider=selected,
-                current_model=model, current_base_url=base_url), **{k: params[k] for k in flags & params.keys()})
+            ctx = session_picker_context(agent, policy=policy, session_requested=bool(ref.session_id))
+            return build_model_options_payload(ctx, **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)

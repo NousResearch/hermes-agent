@@ -2,7 +2,7 @@
  * Tests for electron/gateway-ws-probe.ts.
  *
  * Run with: node --test electron/gateway-ws-probe.test.ts
- * (Wired into npm test:desktop:platforms in package.json.)
+ * (Wired into pnpm run test:desktop:platforms in package.json.)
  *
  * The probe drives a real WebSocket handshake for the "Test remote" button.
  * Here we inject a fake socket so we can deterministically replay each handshake
@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test, vi } from 'vitest'
 
 import {
+  checkGatewayWebSocket,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_PROGRESS_CHECK_INTERVAL_MS,
   probeGatewayWebSocket,
@@ -24,7 +25,7 @@ import {
 // Minimal WebSocket double: records listeners synchronously (the probe attaches
 // them in its executor) and exposes emit() so the test can replay events.
 function makeFakeWs(): { FakeWs: new (url: string) => any; instances: any[] } {
-  const instances = []
+  const instances: FakeWs[] = []
 
   class FakeWs {
     url: string
@@ -107,6 +108,48 @@ test('probe fails when the gateway accepts then immediately closes (auth rejecte
   assert.match(result.reason, /credential rejected/)
   assert.match(result.reason, /4403/)
   assert.match(result.reason, /forbidden/)
+})
+
+const authAdvice = /credential|auth|firewall|rejected/i
+
+test.each([
+  { code: 4513, reason: 'gateway_unavailable: dial_failed', message: /sign-in accepted, but that machine could not reach this agent's gateway/i, omit: authAdvice },
+  { code: 4514, reason: 'gateway_lost', message: /sign-in accepted, but that machine lost its connection/i, omit: authAdvice },
+  { code: 4403, reason: 'forbidden', message: /credential rejected.*firewall/i, omit: /sign-in accepted/i }
+])('connection test distinguishes relay and credential failures ($code)', async ({ code, reason, message, omit }) => {
+  const { FakeWs, instances } = makeFakeWs()
+  vi.stubGlobal('WebSocket', FakeWs)
+  try {
+    const pending = checkGatewayWebSocket('ws://host/api/ws', {})
+    instances[0].emit('open')
+    instances[0].emit('close', { code, reason })
+    await assert.rejects(pending, (error: Error) => {
+      assert.match(error.message, message)
+      assert.ok(error.message.includes(`code ${code}: ${reason}`))
+      assert.doesNotMatch(error.message, omit)
+      return true
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a long relay reason still leaves the explanation short enough for a notice to show it', async () => {
+  const { FakeWs, instances } = makeFakeWs()
+  vi.stubGlobal('WebSocket', FakeWs)
+
+  try {
+    const pending = checkGatewayWebSocket('ws://host/api/ws', {})
+    instances[0].emit('close', { code: 4513, reason: 'gateway_unavailable: gateway_incompatible:session_authority_unavailable' })
+    await assert.rejects(pending, (error: Error) => {
+      assert.match(error.message, /^Sign-in accepted, .*code 4513: gateway_unavailable: gateway_incompatible/)
+      assert.ok(error.message.length <= 180, `${error.message.length} characters`)
+
+      return true
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 test('probe times out when the socket never opens', async () => {

@@ -75,7 +75,7 @@ def _reasoning_mutation(ref, row, effort):
     """The owner's fenced ``reasoning`` mutation of a ``/reasoning`` command, on *row*'s current fences."""
     import uuid
     return {'session_id': ref.session_id, 'request_id': 'reasoning-command:' + uuid.uuid4().hex,
-            'expected_revision': row['runtime_revision'], 'expected_generation': row['runtime_generation'],
+            'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
             'operation': 'reasoning', 'payload': {'effort': effort}}
 
 
@@ -89,9 +89,9 @@ async def commit_reasoning_command(authority, actor, ref, value, persist_global)
     import asyncio
     from gateway.config import Platform
     from gateway.session_mutations import mutate_session
+    from gateway.session_persistence import authority_persistence
     from hermes_constants import parse_reasoning_effort
-    from hermes_state_mutation_guards import MUTATION_GUARD_REFUSALS
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
     if value == 'reset' and not persist_global:  # ``reset --global`` is the handler's named refusal
         effort = None
     elif value != 'reset' and parse_reasoning_effort(value) is not None:
@@ -105,13 +105,13 @@ async def commit_reasoning_command(authority, actor, ref, value, persist_global)
     # (``revision_conflict``) is no verdict on this command, so it re-reads them. A fence that keeps
     # moving defers to the turn boundary like a busy session, as main always applied the command.
     for _attempt in range(_FENCE_ATTEMPTS):
-        row = await asyncio.to_thread(authority.db.get_session, ref.session_id)
+        row = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
         if row is None:
-            raise RuntimeStoreError('not_found')
+            raise AuthorityRefusal('not_found')
         try:
             await mutate_session(authority, actor, ref, _reasoning_mutation(ref, row, effort))
             return
-        except (RuntimeStoreError, *MUTATION_GUARD_REFUSALS) as exc:
+        except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
             reason = getattr(exc, 'reason', 'session_busy')
             if reason == 'revision_conflict':
                 continue
@@ -126,15 +126,15 @@ async def apply_pending_reasoning(authority, ref, live):
     under the claim gate and mutation lock, before a deferred model pick (whose level wins, as on main)."""
     import asyncio
     from gateway.session_mutations import write_mutation
-    from hermes_state_mutation_guards import MUTATION_GUARD_REFUSALS
-    from hermes_state_runtime import RuntimeStoreError
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
     pending, live.pending_reasoning = live.pending_reasoning, None
     if pending is None:
         return
     try:
-        row = await asyncio.to_thread(authority.db.get_session, ref.session_id)
+        row = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
         await write_mutation(authority, ref, _reasoning_mutation(ref, row, pending[1]), None, principal_id=pending[0])
-    except (RuntimeStoreError, *MUTATION_GUARD_REFUSALS) as exc:
+    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
         if getattr(exc, 'reason', 'session_busy') in ('session_busy', 'unknown_execution'):
             live.pending_reasoning = live.pending_reasoning or pending  # a worker still runs: the next boundary
         else:
@@ -142,6 +142,44 @@ async def apply_pending_reasoning(authority, ref, live):
     except Exception:
         # Before the claim: escaping would kill or wedge the drain (the in-memory level still applies).
         logger.exception('Reasoning command on %s failed to commit', ref.session_id)
+
+
+def leave_rejected_persistent(runner, source, session_key, model, result, session_reasoning):
+    """A turn that ended because the endpoint refused Persistent (``failure_reason`` ``persistent_rejected``):
+    the chat's level becomes its ordinary effort, so the resent message is not refused again. Only when
+    Persistent is the chat's own level (*session_reasoning*, what the turn started from before a one-turn
+    level or a request option): a refused Persistent that only this turn asked for changes nothing stored,
+    and the resent message runs at the level the chat has. The chat gives
+    its level back to the profile, as ``/reasoning reset`` does; a profile that itself says ``persistent``
+    cannot take it back, so that chat is set to ``medium`` (what an unset effort sends where Persistent
+    runs). A local session's drain commits it to the policy at the turn boundary, so a restart keeps it; a
+    messaging chat holds it as its session override. The profile's config file is never written."""
+    from agent.codex_persistent_turn import PERSISTENT_REJECTED
+    if not isinstance(result, dict) or result.get('failure_reason') != PERSISTENT_REJECTED:
+        return
+    from hermes_cli.reasoning_persistent import is_persistent
+    if not (isinstance(session_reasoning, dict) and session_reasoning.get('enabled') is not False
+            and is_persistent(session_reasoning.get('effort'))):
+        return
+    try:
+        from gateway.run import _load_gateway_config
+        from gateway.session_persistence import authority_persistence
+        from gateway.session_policy import profile_config
+        from hermes_cli.reasoning_persistent import ordinary_reasoning_config
+        from hermes_constants import resolve_reasoning_config
+        authority, live = local_authority_live(runner, source)
+        profile = profile_config(authority) if live is not None else _load_gateway_config()
+        # The profile's level is the ordinary one unless the helper had to leave ``persistent`` out of it.
+        reset = ordinary_reasoning_config(profile, model) == resolve_reasoning_config(profile, model or '')
+        if live is None:
+            runner._set_session_reasoning_override(session_key, None if reset else {'enabled': True, 'effort': 'medium'})
+            runner._evict_cached_agent(session_key)
+        elif live.pending_reasoning is None:  # a level typed while the turn ran is the newer choice
+            owner = authority_persistence(authority).bindings.receipt(source.chat_id).principal_id
+            live.pending_reasoning = (owner, None if reset else 'medium')
+    except Exception:
+        # The turn already ended with its notice; a level that could not be stored is refused once more.
+        logger.exception('Could not turn Persistent off after its refusal on %s', session_key)
 
 
 def defer_local_model_pick(authority, live, result, effort=''):
@@ -152,9 +190,9 @@ def defer_local_model_pick(authority, live, result, effort=''):
     import uuid
     from gateway.session_contract import SessionRef
     from gateway.session_deferred_pick import defer_pick
-    from hermes_state_local import local_receipt
+    from gateway.session_persistence import authority_persistence
     sid = live.source.chat_id
-    owner = SimpleNamespace(subject=local_receipt(authority.db, sid)['principal_id'])
+    owner = SimpleNamespace(subject=authority_persistence(authority).bindings.receipt(sid).principal_id)
     # The alias the user typed, not the bare model it names: two aliases may name one model on one
     # provider at different endpoints, and re-resolving the bare id picks the first such alias.
     payload = {'model': result.resolved_via_alias or result.new_model}

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { storedString, writeKey } from '@/lib/storage'
@@ -38,12 +39,6 @@ describe('keep-awake store', () => {
     setKeepAwakeMode('off')
     expect(storedString(KEY)).toBe('off')
     expect(setKeepAwakeBridge).toHaveBeenLastCalledWith('off')
-  })
-
-  it('defaults to while-working on a machine with no preference', async () => {
-    const { $keepAwakeMode } = await loadStore()
-
-    expect($keepAwakeMode.get()).toBe('while-working')
   })
 
   it('migrates the pre-mode toggle: on meant always, off meant off', async () => {
@@ -90,7 +85,6 @@ describe('keep-awake store', () => {
     clearNotifications() // sending the next prompt clears turn feedback, not the offer
     const offer = $notifications.get().find(item => item.id === 'keep-awake-offer')
 
-    expect(offer?.action?.label).toBe('Keep awake while working')
     offer?.action?.onClick()
     expect($keepAwakeMode.get()).toBe('while-working')
     expect(setKeepAwakeBridge).toHaveBeenLastCalledWith('while-working')

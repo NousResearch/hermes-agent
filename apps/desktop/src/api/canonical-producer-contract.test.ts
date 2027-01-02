@@ -90,19 +90,6 @@ const MUTATIONS: Record<string, Record<string, unknown>> = {
 // [label, Desktop method, exact producer params, expected: wire methods sent (after attach) or a named refusal]
 const SITES: Array<[string, string, Record<string, unknown>, string[] | RegExp]> = [
   [
-    'hermes-bots/relay.ts relayDeliverParams',
-    'bot_relay.deliver',
-    {
-      id: 'e',
-      profile: 'ops',
-      message: 'Message from 🤖 S (@s): hi',
-      from_profile: 's',
-      from_handle: 's',
-      from_connection: 'c'
-    },
-    ['bot_relay.deliver']
-  ],
-  [
     'reasoning-slash.ts /reasoning --global',
     'config.set',
     { key: 'reasoning', session_id: 's', value: 'high', scope: 'global' },
@@ -169,9 +156,10 @@ const SITES: Array<[string, string, Record<string, unknown>, string[] | RegExp]>
     'use-prompt-actions /handoff',
     'handoff.request',
     { session_id: 's', platform: 'telegram' },
-    /handoff\.request is not available/
+    ['handoff.request']
   ],
-  ['use-prompt-actions handoff poll', 'handoff.state', { session_id: 's' }, /handoff\.state is not available/],
+  ['use-prompt-actions handoff poll', 'handoff.state', { session_id: 's' }, ['handoff.state']],
+  ['use-prompt-actions handoff fail', 'handoff.fail', { session_id: 's', error: 'boom' }, ['handoff.fail']],
   [
     'use-preview-routing restart',
     'preview.restart',

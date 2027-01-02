@@ -71,14 +71,6 @@ def test_source_with_existing_bom_not_doubled(tmp_path):
     assert stale.read_bytes() == BOM + b"WRITE-HOST current\n"
 
 
-def test_commit_sha_entries_left_alone(tmp_path):
-    home, root = _setup(tmp_path)
-    pinned = home / "bootstrap-cache" / ("install-" + "a" * 40 + ".ps1")
-    pinned.write_bytes(b"pinned bytes")
-    _run(home, root)
-    assert pinned.read_bytes() == b"pinned bytes"
-
-
 def test_abbreviated_commit_pin_left_alone(tmp_path):
     # install_script.rs::is_valid_commit() accepts 7-40 hex chars — an
     # abbreviated pin like install-4ce1994.ps1 is immutable too, and must

@@ -219,40 +219,6 @@ def test_interim_message_plugin_hook_does_not_count_as_stream_consumer(monkeypat
     assert agent._has_stream_consumers() is False
 
 
-def test_stream_lifecycle_plugin_hooks_are_queued(monkeypatch):
-    from agent.plugin_stream_hooks import shutdown_plugin_stream_hook_dispatcher
-
-    shutdown_plugin_stream_hook_dispatcher()
-    calls = []
-
-    def on_stream_start(**kwargs):
-        calls.append(("on_stream_start", kwargs))
-
-    def on_stream_end(**kwargs):
-        calls.append(("on_stream_end", kwargs))
-
-    monkeypatch.setattr(
-        "hermes_cli.plugins.iter_hook_callbacks",
-        _callbacks({"on_stream_start": [on_stream_start], "on_stream_end": [on_stream_end]}),
-    )
-
-    agent = _agent()
-    agent._emit_stream_start()
-    agent._emit_stream_end(final_text="done", finished=True, error=None)
-    _wait_for(lambda: len(calls) == 2)
-    shutdown_plugin_stream_hook_dispatcher()
-
-    # start/end are delivered by separate per-callback workers; cross-hook
-    # arrival order is not guaranteed. Assert content, not interleaving.
-    assert sorted(call[0] for call in calls) == ["on_stream_end", "on_stream_start"]
-    start_call = next(call for call in calls if call[0] == "on_stream_start")
-    end_call = next(call for call in calls if call[0] == "on_stream_end")
-    assert start_call[1]["model"] == "test/model"
-    assert end_call[1]["final_text"] == "done"
-    assert end_call[1]["finished"] is True
-    assert end_call[1]["error"] is None
-
-
 @patch("run_agent.AIAgent._create_request_openai_client")
 @patch("run_agent.AIAgent._close_request_openai_client")
 def test_chat_completion_stream_emits_lifecycle_hooks(_mock_close, mock_create, monkeypatch):

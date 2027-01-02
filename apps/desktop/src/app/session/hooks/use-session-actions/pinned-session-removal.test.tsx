@@ -5,7 +5,8 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { deleteSession, type SessionInfo, setSessionArchived, setSessionPinnedRemote } from '@/hermes'
 import { $pinnedSessionIds } from '@/store/layout'
-import { $sessions, setSessions } from '@/store/session'
+import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
+import { $sessions, setConnection, setSessions } from '@/store/session'
 import { resetSessionPinMirror, watchSessionPins } from '@/store/session-pin-sync'
 import { $removedSessionIds, $sessionMutationsInFlight } from '@/store/session-removal'
 
@@ -57,6 +58,9 @@ beforeAll(() => {
 
 beforeEach(() => {
   resetSessionPinMirror()
+  // Pin sync only reconciles for a published connection whose scope the
+  // connection-scoped stores are on; the local connection is the bare key.
+  setConnection({ mode: 'local' } as never)
   setSessions([])
   $pinnedSessionIds.set([])
   $removedSessionIds.set(new Set())
@@ -83,6 +87,11 @@ afterEach(() => {
   resetSessionPinMirror()
   setSessions([])
   $pinnedSessionIds.set([])
+  // That clear journals an unpin for a pin whose row is gone; with no row to name its owner it is
+  // never sent (flushUnpinIntents), so drop it rather than leak it into the next case.
+  for (const id of Object.keys(readPinIntents())) {
+    updatePinIntent(id, null)
+  }
   $removedSessionIds.set(new Set())
   $sessionMutationsInFlight.set(new Set())
 })

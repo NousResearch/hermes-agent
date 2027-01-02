@@ -47,18 +47,6 @@ _OWNERS = {
         "from plugins.platforms.whatsapp.adapter import _spawn_bridge_process\n"
         "_spawn_bridge_process(child, open(out / 'bridge.log', 'a', encoding='utf-8'), dict(os.environ))\n"
     ),
-    # `raft` on PATH is a wrapper that execs the child; the adapter appends its own bridge argv.
-    "raft-bridge": (
-        "bindir = out / 'bin'; bindir.mkdir()\n"
-        "(bindir / 'raft').write_text('#!/bin/sh\\nexec ' + child_cmd + '\\n', encoding='utf-8')\n"
-        "(bindir / 'raft').chmod(0o755)\n"
-        "os.environ['PATH'] = str(bindir) + os.pathsep + os.environ['PATH']\n"
-        "os.environ['RAFT_PROFILE'] = 'test'\n"
-        "from plugins.platforms.raft.adapter import RaftAdapter\n"
-        "a = RaftAdapter.__new__(RaftAdapter)\n"
-        "a._host, a._path, a._bridge_token, a._bridge_process = '127.0.0.1', '/wake', 't', None\n"
-        "a._spawn_bridge(1)\n"
-    ),
     # A dev server that never answers readiness: the owner dies mid-poll.
     "verify-app": (
         "from agent.verify import runner\n"
@@ -92,7 +80,7 @@ _OWNERS = {
     ),
     # A command provider that stalls: the owner dies inside its 120 s idle timeout.
     "tts-command": (
-        "from tools.tts_command_provider import run_command_provider\n"
+        "from speech.command_provider import run_command_provider\n"
         "threading.Thread(target=run_command_provider, args=(child_cmd, 120.0), daemon=True).start()\n"
     ),
 }
@@ -209,22 +197,6 @@ async def test_whatsapp_disconnect_releases_the_bridge_it_stopped(monkeypatch):
         _reap(bridge)
 
 
-def test_raft_stop_releases_the_bridge_it_stopped(monkeypatch):
-    from plugins.platforms.raft import adapter as raft
-
-    released = []
-    monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: released.append(list(pgids)))
-    bridge = _sleeper()
-    a = raft.RaftAdapter.__new__(raft.RaftAdapter)
-    a._bridge_process = bridge
-    try:
-        a._stop_bridge()
-        assert bridge.poll() is not None, "_stop_bridge() left the bridge running"
-        assert released == [[bridge.pid]]
-    finally:
-        _reap(bridge)
-
-
 def test_verify_start_phase_owns_then_releases_the_app_group(monkeypatch, tmp_path, owned):
     from agent.verify import runner
     from agent.verify.recipes import Recipe
@@ -237,7 +209,7 @@ def test_verify_start_phase_owns_then_releases_the_app_group(monkeypatch, tmp_pa
 
 
 def test_tts_command_owns_then_releases_its_group_after_success_and_idle_kill(monkeypatch, owned):
-    from tools import tts_command_provider as tts
+    from speech import command_provider as tts
 
     released = []
     monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: released.extend(pgids))
@@ -261,33 +233,20 @@ def test_whatsapp_pairing_terminate_releases_the_process_it_stopped(monkeypatch)
         _reap(pairing)
 
 
-def test_a_stopped_bridge_whose_child_survived_stays_covered(monkeypatch, tmp_path):
+def test_a_stopped_child_whose_helper_survived_stays_covered(monkeypatch, tmp_path):
     """Leader exit is not proof the group is empty: a helper that ignores TERM keeps it alive, and
     releasing that group would let the helper outlive a later kill -9 of this process."""
-    from plugins.platforms.raft import adapter as raft
-
-    released, release_timeouts = [], []
+    released = []
     monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: released.append(list(pgids)))
-    real_release = raft.release_process_group_once_empty
-
-    def recording_release(pgid, **kwargs):
-        release_timeouts.append(kwargs.get("timeout"))
-        return real_release(pgid, **kwargs)
-
-    monkeypatch.setattr(raft, "release_process_group_once_empty", recording_release)
     receipt = tmp_path / "helper.pid"
     bridge = subprocess.Popen(  # detached-spawn: ok — test bridge stand-in; its group is killed in finally
         ["sh", "-c", f"(trap '' TERM; echo $(exec sh -c 'echo $PPID') > {receipt}; exec sleep 60) & exec sleep 60"],
         stdin=subprocess.DEVNULL, start_new_session=True)
-    a = raft.RaftAdapter.__new__(raft.RaftAdapter)
-    a._bridge_process = bridge
     try:
         wait_until(receipt.exists, what="helper receipt")
-        a._stop_bridge()
-        # disconnect() runs this on the event loop: the release must probe once (timeout=0), not
-        # sleep out the default wait on the surviving helper.
-        assert release_timeouts == [0], "_stop_bridge() would block the event loop on the surviving helper"
-        assert bridge.poll() is not None, "_stop_bridge() left the bridge running"
+        bridge.terminate()
+        bridge.wait(timeout=5)
+        process_identity.release_process_group_once_empty(bridge.pid, proc=bridge, timeout=0)
         assert released == [], "a group with a live helper was released from the owner-death supervisor"
     finally:
         with contextlib.suppress(ProcessLookupError):

@@ -31,14 +31,6 @@ class TestCLIQuickCommands:
         cli.session_id = "test-session"
         return cli
 
-    def test_exec_command_runs_and_prints_output(self):
-        cli = self._make_cli({"dn": {"type": "exec", "command": "echo daily-note"}})
-        result = cli.process_command("/dn")
-        assert result is True
-        cli.console.print.assert_called_once()
-        printed = self._printed_plain(cli.console.print.call_args[0][0])
-        assert printed == "daily-note"
-
     def test_exec_command_uses_chat_console_when_tui_is_live(self):
         cli = self._make_cli({"dn": {"type": "exec", "command": "echo daily-note"}})
         cli._app = object()
@@ -52,6 +44,18 @@ class TestCLIQuickCommands:
         printed = self._printed_plain(live_console.print.call_args[0][0])
         assert printed == "daily-note"
         cli.console.print.assert_not_called()
+
+    @pytest.mark.parametrize("typed, expected", [
+        ("/report_now", "underscore"), ("/report-now", "hyphen"), ("/deploy-app", "deploy"), ("/DEPLOY_APP", "deploy"),
+    ])
+    def test_typed_spelling_runs_its_own_quick_command_before_separator_folding(self, typed, expected):
+        cli = self._make_cli({
+            "report-now": {"type": "exec", "command": "echo hyphen"},
+            "report_now": {"type": "exec", "command": "echo underscore"},
+            "deploy_app": {"type": "exec", "command": "echo deploy"},
+        })
+        assert cli.process_command(typed) is True
+        assert [self._printed_plain(c[0][0]) for c in cli.console.print.call_args_list] == [expected]
 
 
 
@@ -89,19 +93,6 @@ class TestGatewayQuickCommands:
         event.source.chat_type = "dm"
         event.source.chat_id = "123"
         return event
-
-    @pytest.mark.asyncio
-    async def test_exec_command_returns_output(self):
-        from gateway.run import GatewayRunner
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner.config = {"quick_commands": {"limits": {"type": "exec", "command": "echo ok"}}}
-        runner._running_agents = {}
-        runner._pending_messages = {}
-        runner._is_user_authorized = MagicMock(return_value=True)
-
-        event = self._make_event("limits")
-        result = await runner._handle_message(event)
-        assert result == "ok"
 
     @pytest.mark.asyncio
     async def test_exec_command_does_not_leak_credentials(self):

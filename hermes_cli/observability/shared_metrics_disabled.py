@@ -13,7 +13,7 @@ the TUI gateway. A process with no surface (setup wizard, updates) records nothi
 Hermes makes itself inside a surfaced process (migrations, under :func:`hermes_applied_write`): those
 are Hermes applying choices, not a user turning something off.
 
-``save_config``'s callers may hold their own write lock (the dashboard's ``_CONFIG_MUTATION_LOCK``), so
+``save_config``'s callers may hold their own write lock (``config_backend.CONFIG_MUTATION_LOCK``), so
 the hook only runs the cheap gate inline; the diff and the record run on a thread bound to the owning
 profile.
 """
@@ -69,9 +69,9 @@ def current_surface() -> str | None:
 
 @functools.cache
 def _bundled_plugin_names() -> frozenset[str]:
-    from .shared_metrics_catalog import _REPO_ROOT
+    from hermes_cli.plugins import get_bundled_plugins_dir
 
-    root = _REPO_ROOT / "plugins"
+    root = get_bundled_plugins_dir()
     try:
         return frozenset(
             p.parent.name.lower() for p in [*root.glob("*/plugin.yaml"), *root.glob("*/*/plugin.yaml")]
@@ -178,7 +178,7 @@ def _toolset_transitions(old: dict, new: dict) -> Iterable[tuple[str, str, str]]
 
     if scope(old) == scope(new):
         return
-    from hermes_cli.tools_config import _configurable_keys, _get_platform_tools
+    from tools.toolsets import _configurable_keys, _get_platform_tools
 
     platforms = {"cli"}
     for config in (old, new):
@@ -266,20 +266,27 @@ def record_config_saved(old_raw: Any, new_config: Any) -> None:
         logger.debug("Feature-disabled not recorded", exc_info=True)
 
 
+def snapshot_before_write(config_path: Any) -> dict[str, Any] | None:
+    """Best-effort raw snapshot before a direct config write; ``None`` when telemetry is off."""
+    if _process_surface is None or _hermes_write.get():
+        return None
+    try:
+        from .relay_shared_metrics import enabled
+
+        if not enabled():
+            return None
+        from hermes_cli.config import read_user_config_raw
+
+        return read_user_config_raw(config_path)
+    except Exception:
+        logger.debug("Config snapshot for feature-disabled skipped", exc_info=True)
+        return None
+
+
 def recording_raw_config_write(config_path: Any, user_config: Any, write) -> None:
     """``hermes config set/unset`` write the raw file directly (not via ``save_config``): diff the file
     they replace against what they write. The write itself runs unguarded, so its errors are the caller's."""
-    before = None
-    if _process_surface is not None:
-        try:
-            from .relay_shared_metrics import enabled
-
-            if enabled():
-                from hermes_cli.config import read_user_config_raw
-
-                before = read_user_config_raw(config_path)
-        except Exception:
-            logger.debug("Config snapshot for feature-disabled skipped", exc_info=True)
+    before = snapshot_before_write(config_path)
     write(config_path, user_config)
     if before is not None:
         record_config_saved(before, user_config)

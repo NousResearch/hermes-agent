@@ -1,9 +1,15 @@
+import base64
+import itertools
+import json
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from agent.message_sanitization import coerce_tool_name
 from agent.codex_responses_adapter import (
+    CitationStreamScrubber,
     _chat_content_to_responses_parts,
     _chat_messages_to_responses_input,
     _classify_responses_issuer,
@@ -11,6 +17,7 @@ from agent.codex_responses_adapter import (
     _neutralize_harmony_tokens,
     _preflight_codex_api_kwargs,
     _preflight_codex_input_items,
+    strip_citation_markers,
 )
 
 
@@ -129,6 +136,29 @@ def test_unsupported_inline_image_downgrades_to_text_in_message_and_tool_output(
     assert jpg == [{"type": "input_image", "image_url": "data:image/jpg;base64,/9j/4AAQ"}]
 
 
+def test_xai_gif_is_reencoded_to_png_and_other_backends_keep_it():
+    """xAI decodes only JPG/PNG/WebP/ICO: a GIF 400s ``invalid_image``, the corrupt-image recovery
+    strips it, and the model answers as if nothing was attached. On the xAI issuer every GIF carrier
+    (user turn, tool result) goes out as PNG; backends that decode GIF still receive the original."""
+    import base64, io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (0, 0, 255)).save(buf, format="GIF")
+    gif = "data:image/gif;base64," + base64.b64encode(buf.getvalue()).decode()
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": gif}}]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_v1", "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_v1", "content": [{"type": "image_url", "image_url": {"url": gif}}]},
+    ]
+    xai = _chat_messages_to_responses_input(messages, current_issuer_kind="xai_responses")
+    sent = [xai[0]["content"][0]["image_url"], xai[-1]["output"][0]["image_url"]]
+    assert all(url.startswith("data:image/png;base64,") for url in sent), sent
+    assert Image.open(io.BytesIO(base64.b64decode(sent[0].partition(",")[2]))).convert("RGB").getpixel((0, 0)) == (0, 0, 255)
+    other = _chat_messages_to_responses_input(messages, current_issuer_kind="codex_backend")
+    assert other[0]["content"][0]["image_url"] == gif
+
+
 def test_inline_svg_is_rasterized_to_png_when_a_rasterizer_exists(monkeypatch):
     """#29711 follow-up: with a rasterizer installed the model still sees the drawing — the SVG part
     goes out as a PNG input_image instead of the text placeholder; the SVG itself is never sent."""
@@ -168,6 +198,101 @@ def test_chat_content_rejects_video_instead_of_sending_text_only(part_type):
     ]
     with pytest.raises(ValueError, match=f"does not support {part_type} input"):
         _chat_messages_to_responses_input([{"role": "user", "content": content}])
+
+
+_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode()
+_WAV_DATA_URL = f"data:audio/wav;base64,{_WAV_B64}"
+_CODEX_BACKEND_URL = "https://chatgpt.com/backend-api/codex"
+
+
+def _audio_turn(audio_part, tool_parts=None):
+    """A user clip plus a tool result carrying one: the two carriers the Codex backend accepts audio on."""
+    return [
+        {"role": "user", "content": [{"type": "text", "text": "Describe this."}, audio_part]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_a1", "type": "function", "function": {"name": "get_clip", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_a1", "content": tool_parts or [audio_part]},
+    ]
+
+
+def _main_transport_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    """The main loop's request for ``messages``, built and preflighted the way ``AIAgent`` does for the route."""
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    route = {"base_url": base_url, "is_codex_backend": base_url == _CODEX_BACKEND_URL}
+    return transport.preflight_kwargs(transport.build_kwargs("gpt-6.3-astra", messages, **route))["input"]
+
+
+def _auxiliary_adapter_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    from agent.auxiliary_client import _CodexCompletionsAdapter
+
+    adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url=base_url), "gpt-6.3-astra")
+    return adapter._build_responses_kwargs({"model": "gpt-6.3-astra", "messages": messages})[0]["input"]
+
+
+def _user_and_tool_output(items):
+    user = next(item for item in items if item.get("role") == "user")
+    return user["content"], next(item for item in items if item.get("type") == "function_call_output")["output"]
+
+
+@pytest.mark.parametrize("wire_input", [_main_transport_input, _auxiliary_adapter_input], ids=["main_transport", "auxiliary"])
+@pytest.mark.parametrize(("audio_part", "expected"), [
+    ({"type": "input_audio", "input_audio": {"data": _WAV_B64, "format": "wav"}},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ({"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+], ids=["inline_clip", "uploaded_file"])
+def test_audio_reaches_the_codex_wire_in_user_content_and_tool_results(wire_input, audio_part, expected):
+    """#168365: GPT-6.3 Astra takes ``input_audio`` on the Codex backend in user content and in a
+    function_call_output. Both production entry points must carry the clip there, through the preflight."""
+    user_content, tool_output = _user_and_tool_output(wire_input(_audio_turn(audio_part)))
+    assert user_content == [{"type": "input_text", "text": "Describe this."}, expected]
+    assert tool_output == [expected]
+
+
+def test_tool_result_audio_is_an_omission_off_the_codex_backend_and_keeps_its_place():
+    """Only the Codex backend is proven to take audio in a tool result; the public Responses API documents
+    it for user messages only. Elsewhere the user clip still goes out and the tool clip says it was left out,
+    in its place among the other parts, instead of a part that could 400 every later turn."""
+    tool_parts = [
+        {"type": "text", "text": "before"},
+        {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+    ]
+    turn = _audio_turn({"type": "input_audio", "audio_url": _WAV_DATA_URL}, tool_parts)
+    for wire_input in (_main_transport_input, _auxiliary_adapter_input):
+        user_content, tool_output = _user_and_tool_output(wire_input(turn, base_url="https://api.openai.com/v1"))
+        assert user_content[1] == {"type": "input_audio", "audio_url": _WAV_DATA_URL}
+        assert [part["type"] for part in tool_output] == ["input_text", "input_text", "input_image"]
+        assert tool_output[1]["text"] == "[audio omitted: this endpoint takes audio only in user messages]"
+
+
+@pytest.mark.parametrize(("role", "part", "expected"), [
+    ("user", {"type": "input_audio", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ("user", {"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+    ("user", {"type": "input_audio", "audio_url": "https://example.invalid/clip.wav"},
+     {"type": "input_text", "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}),
+    ("assistant", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+     {"type": "output_text", "text": "[audio omitted: only user messages can carry audio]"}),
+    ("developer", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+     {"type": "input_text", "text": "[audio omitted: only user messages can carry audio]"}),
+], ids=["user_inline", "user_file", "user_remote_url", "assistant", "developer"])
+def test_preflight_role_message_carries_audio_or_names_the_omission(role, part, expected):
+    """The last seam before the wire: a Responses-shaped audio part is validated like the history converter
+    does, instead of raising ``unsupported type 'input_audio'`` and failing the whole request."""
+    assert _preflight_codex_input_items([{"role": role, "content": [part]}])[0]["content"] == [expected]
+
+
+def test_preflight_function_call_output_keeps_audio_instead_of_dropping_it():
+    """A tool result's clip used to vanish silently here; a part with a non-string type is still dropped."""
+    output = [
+        {"type": "INPUT_AUDIO", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+        {"type": ["input_audio"], "audio_url": _WAV_DATA_URL},
+        {"type": "input_text", "text": "after"},
+    ]
+    item = _preflight_codex_input_items([{"type": "function_call_output", "call_id": "call_a1", "output": output}])[0]
+    assert item["output"] == [{"type": "input_audio", "audio_url": _WAV_DATA_URL}, {"type": "input_text", "text": "after"}]
 
 
 def test_preflight_rewrites_raw_assistant_images_to_text_markers():
@@ -395,20 +520,6 @@ def test_normalize_codex_response_treats_summary_only_reasoning_as_incomplete():
     assert assistant_message.content == ""
     assert assistant_message.reasoning == "still thinking"
     assert assistant_message.codex_reasoning_items is None
-
-
-# ---------------------------------------------------------------------------
-# Server-side built-in tool calls (xAI native web_search, code interpreter,
-# etc.) come back as discrete ``*_call`` output items that xAI's
-# /v1/responses surface routinely leaves at ``status="in_progress"`` even
-# when the overall ``response.status == "completed"``.  These must NOT mark
-# the turn incomplete — otherwise grok-composer-2.5-fast research queries
-# (which invoke server-side web_search) get misclassified as
-# ``finish_reason="incomplete"`` and burn 3 fruitless continuation retries
-# before failing with "Codex response remained incomplete after 3
-# continuation attempts".  Observed live against grok-composer-2.5-fast on
-# SuperGrok OAuth (2026-06).
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -724,6 +835,44 @@ def test_chat_messages_to_responses_input_drops_foreign_id_for_codex_backend():
     assert xai_message["id"] == _FOREIGN_ITEM_ID
 
 
+@pytest.mark.parametrize("persisted_flag", [True, False], ids=["tagged", "content_only"])
+def test_responses_replays_merged_assistant_summary(persisted_flag):
+    from agent.compaction.context_compressor import (
+        COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER,
+        _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+    )
+    from agent.transports.codex import ResponsesApiTransport
+
+    def cached_reply(text, item_id):
+        return {
+            "role": "assistant", "content": text,
+            "codex_message_items": [{
+                "type": "message", "role": "assistant", "status": "completed", "phase": "final_answer",
+                "id": item_id, "content": [{"type": "output_text", "text": text}],
+            }],
+        }
+
+    ordinary = cached_reply("first answer", "msg_first")
+    carrier = cached_reply("old reply", "msg_old")
+    merged = (
+        f"{_MERGED_PRIOR_CONTEXT_HEADER}\nold reply\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+        f"{SUMMARY_PREFIX}\nKeep the middle code LOTUS-17.\n\n{_SUMMARY_END_MARKER}"
+    )
+    carrier["content"] = merged
+    if persisted_flag:
+        carrier[COMPRESSED_SUMMARY_METADATA_KEY] = True
+
+    history = [{"role": "user", "content": "First question"}, ordinary,
+               {"role": "user", "content": "Second question"}, carrier,
+               {"role": "user", "content": "What was the code?"}]
+    wire = ResponsesApiTransport().convert_messages(history, base_url="http://127.0.0.1:8787/v1")
+    replies = [item for item in wire if item.get("role") == "assistant"]
+    assert len(replies) == 2
+    assert replies[0] == ordinary["codex_message_items"][0]
+    assert replies[1]["content"] == merged
+    assert "id" not in replies[1]
+
+
 def test_message_id_is_dropped_when_its_turn_replays_reasoning_without_id():
     """#97427/#97442: a ``msg_*`` id bound to a stripped ``rs_*`` id is an orphan the API rejects with 400;
     the message survives as content/status/phase. A reasoning-free turn keeps its id (prefix-cache affinity)."""
@@ -878,17 +1027,6 @@ def test_preflight_passes_native_web_search_tool_through():
     assert any(t.get("type") == "function" and t.get("name") == "read_file" for t in tools)
 
 
-# ---------------------------------------------------------------------------
-# _format_responses_error — adapted from anomalyco/opencode#28757.
-# Provider failures should surface BOTH the code (rate_limit_exceeded /
-# context_length_exceeded / internal_error / server_error) and the message,
-# so consumers can tell rate limits apart from context-length failures and
-# both apart from generic stream drops.
-# ---------------------------------------------------------------------------
-
-
-
-
 def _final_text_response(text):
     return SimpleNamespace(
         status="completed", incomplete_details=None, output_text=text,
@@ -956,31 +1094,6 @@ def test_normalize_codex_response_failed_includes_code_in_error():
         _normalize_codex_response(response)
 
 
-# ---------------------------------------------------------------------------
-# Reasoning-channel answer salvage (xAI grok) — grok-4.x on the xAI
-# /v1/responses surface sometimes emits its final answer inside the
-# reasoning item, delimited by grok's internal "<response>" tag, with no
-# ``message`` output item at all.  Because those reasoning items carry no
-# encrypted_content, the interim message replays as nothing and every
-# continuation request is byte-identical — the turn burns 3 retries and
-# fails even though the answer was produced.  Observed live with grok-4.20
-# on xai-oauth (2026-07-13).
-# ---------------------------------------------------------------------------
-
-
-def _xai_reasoning_only_response(reasoning_text):
-    return SimpleNamespace(
-        status="completed",
-        output=[
-            SimpleNamespace(
-                type="reasoning",
-                id="rs_1",
-                encrypted_content=None,
-                summary=[SimpleNamespace(text=reasoning_text)],
-            )
-        ],
-    )
-
 def test_codex_preflight_passes_text_verbosity_through():
     """The preflight whitelist must let the Responses ``text`` block reach the wire (#20203).
 
@@ -1047,3 +1160,108 @@ def test_role_message_phase_is_kept_only_for_assistant_values_the_api_accepts():
     ])
 
     assert [item.get("phase") for item in wire] == ["final_answer", None, None, None]
+
+
+def test_preflight_accepts_developer_role_and_omitted_instructions():
+    with_developer = _preflight_codex_api_kwargs({
+        "model": "gpt-6.2-sol",
+        "input": [
+            {"role": "developer", "content": "Be exact."},
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Extra."}]},
+            {"role": "user", "content": "Hi"},
+        ],
+        "store": False,
+    })
+
+    assert "instructions" not in with_developer
+    assert with_developer["input"][0] == {"type": "message", "role": "developer", "content": "Be exact."}
+    assert with_developer["input"][1] == {
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": "Extra."}],
+    }
+
+    with pytest.raises(ValueError, match="missing required field\\(s\\): instructions"):
+        _preflight_codex_api_kwargs({
+            "model": "gpt-6.1-sol",
+            "input": [{"role": "user", "content": "Hi"}],
+            "store": False,
+        })
+
+    with pytest.raises(ValueError, match="unsupported item shape"):
+        _preflight_codex_api_kwargs({
+            "model": "gpt-6.2-sol",
+            "instructions": "stub",
+            "input": [{"role": "system", "content": "bad"}],
+            "store": False,
+        })
+
+
+_CITE = "\ue200cite\ue202turn0search1\ue201"
+_CITED = f"Price is 89 EUR {_CITE} today.\nSee the table{_CITE}.\n    {_CITE}indented\nglyph \ue0a0 kept"
+_CITE_CLEAN = "Price is 89 EUR today.\nSee the table.\n    indented\nglyph \ue0a0 kept"
+
+
+def test_chatgpt_citation_tokens_never_reach_content_stored_items_or_replay():
+    """#168151: the tokens are dropped from the answer and its replay items, and history stored
+    before the fix replays clean (the model otherwise copies its own markers into later answers)."""
+    part = SimpleNamespace(type="output_text", text=_CITED, annotations=[])
+    item = SimpleNamespace(type="message", role="assistant", status="completed", phase="final_answer", id="msg_1", content=[part])
+    msg, _ = _normalize_codex_response(
+        SimpleNamespace(status="completed", output=[item], output_text=_CITED, incomplete_details=None, error=None),
+        issuer_kind="codex_backend",
+    )
+    assert msg.content == _CITE_CLEAN
+    assert msg.codex_message_items[0]["content"][0]["text"] == _CITE_CLEAN
+    stored = {"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": _CITED}]}
+    history = [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": _CITED, "codex_message_items": [stored]},
+        {"role": "assistant", "content": _CITED}, {"role": "user", "content": "q2"},
+    ]
+    wire = json.dumps(_chat_messages_to_responses_input(history, current_issuer_kind="codex_backend"), ensure_ascii=False)
+    assert "\ue200" not in wire and "\ue201" not in wire and "\ue0a0" in wire
+
+
+_CITED_TEXT = st.lists(st.one_of(
+    st.text(alphabet="ab \t\n\ue200\ue201\ue202\ue002\ue0a0", max_size=6),
+    st.just(_CITE), st.just("\ue200citeturn0search0\ue201"), st.just("\ue002REFab12\ue003"),
+), max_size=6).map("".join)
+
+
+@given(text=_CITED_TEXT, cuts=st.lists(st.integers(0, 80), max_size=6))
+@example(text=_CITED, cuts=[3, 17, 30])
+@example(text=f"two {_CITE} {_CITE} done", cuts=[5, 6, 20])
+@example(text=f"{_CITE} {_CITE}x", cuts=[len(_CITE)])
+@example(text="lone \ue200 opener\nmore", cuts=[6])
+def test_citation_stream_scrubber_matches_whole_text_strip_for_any_split(text, cuts):
+    edges = [0, *sorted(min(cut, len(text)) for cut in cuts), len(text)]
+    scrubber = CitationStreamScrubber()
+    streamed = "".join(scrubber.feed(text[i:j]) for i, j in itertools.pairwise(edges)) + scrubber.flush()
+    assert streamed == strip_citation_markers(text)
+
+
+@given(text=st.text(alphabet=st.characters(blacklist_characters="\ue201\ue003", blacklist_categories=("Cs",))))
+@example(text="icon \ue200 and \ue202, tabs\t and  spaces ")
+def test_text_without_a_whole_citation_token_loses_no_character(text):
+    assert strip_citation_markers(text) == text
+    scrubber = CitationStreamScrubber()
+    assert "".join(map(scrubber.feed, text)) + scrubber.flush() == text
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_codex_commentary_reaches_the_display_as_it_is_stored(streamed):
+    """A raw live copy next to a cleaned stored one showed the citation code, then the same message again."""
+    from agent.codex_runtime import _consume_codex_event_stream
+
+    text = f"Found it {_CITE}."
+    done = {"type": "message", "role": "assistant", "phase": "commentary", "id": "c1", "status": "completed",
+            "content": [{"type": "output_text", "text": text}]}
+    events = [{"type": "response.output_item.added", "output_index": 0, "item": {**done, "content": []}}]
+    if streamed:
+        events += [{"type": "response.output_text.delta", "output_index": 0, "item_id": "c1", "delta": piece}
+                   for piece in (text[:14], text[14:])]
+    events += [{"type": "response.output_item.done", "output_index": 0, "item": done},
+               {"type": "response.completed", "response": {"id": "r", "status": "completed"}}]
+    live: list[str] = []
+    _consume_codex_event_stream(iter(events), model="m", on_commentary_message=live.append)
+    assert live == [strip_citation_markers(text)] == ["Found it."]

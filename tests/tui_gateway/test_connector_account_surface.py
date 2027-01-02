@@ -4,9 +4,11 @@ cloud backend the app attached to)."""
 
 import pytest
 
+from tests.hermes_cli.anon_portal import install_portal
 from tools.connectors import live
 from tools.managed_gateway_identity import user_agent
 from tui_gateway import server
+from tui_gateway.contracts.connectors import ConnectorsListResult
 
 
 @pytest.fixture
@@ -15,9 +17,9 @@ def remote_backend(monkeypatch):
     monkeypatch.setattr("tools.connectors.connectors_available", lambda: True)
     monkeypatch.setattr("tools.connectors.ensure_guest_identity", lambda: None)
     monkeypatch.setattr("tools.connectors.managed.ensure_guest_identity", lambda: None)
-    live.reset_for_tests()
+    live._open.clear()
     yield
-    live.reset_for_tests()
+    live._open.clear()
 
 
 def _dispatch(method, params):
@@ -50,3 +52,29 @@ def test_account_reads_and_connects_name_the_desktop(remote_backend, monkeypatch
     assert "result" in connected, connected
     assert user_agent().split(" (")[1].startswith("cli;")  # nothing leaks out of the request
     assert [agent.split(" (")[1].split(";")[0] for agent in agents] == ["desktop", "desktop"]
+
+
+@pytest.mark.parametrize("token, reason", [(None, "NEEDS_NOUS_AUTH"), ("bearer", None)])
+def test_a_closed_gate_asks_a_signed_out_user_to_sign_in(remote_backend, monkeypatch, token, reason):
+    """Shipped Desktops need the successful empty list; the sign-in signal is an extra field they ignore."""
+    monkeypatch.setattr("tools.connectors.connectors_available", lambda: False)
+    monkeypatch.setattr("tools.managed_tool_gateway.peek_nous_access_token", lambda: token)
+
+    response = _dispatch("connectors.list", {"owner": {"type": "account"}})
+
+    result = ConnectorsListResult.model_validate(response["result"]).model_dump(mode="json")
+    assert result == {"available": False, "connectors": [], "reason": reason}
+
+
+@pytest.mark.parametrize("guest", [True, False])
+def test_sign_in_is_asked_only_where_a_guest_is_not_allowed(monkeypatch, tmp_path, guest):
+    """A signed-out user who may still get a guest identity keeps the public catalog."""
+    install_portal(monkeypatch, tmp_path)
+    monkeypatch.setattr("hermes_cli.anon_auth.guest_allowed", lambda *_a, **_k: guest)
+
+    response = _dispatch("connectors.list", {"owner": {"type": "account"}})
+
+    if guest:
+        assert response["result"]["available"] is True
+    else:
+        assert response["result"]["reason"] == "NEEDS_NOUS_AUTH"

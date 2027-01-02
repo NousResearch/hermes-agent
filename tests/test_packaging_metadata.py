@@ -25,7 +25,7 @@ def test_core_and_optional_speech_dependencies():
     assert "packaging" in core  # Runtime code imports it directly, not transitively.
     assert "faster-whisper" not in core
     assert "faster-whisper" in {
-        Requirement(dep).name for dep in project["optional-dependencies"]["stt-whisper"]
+        Requirement(dep).name for dep in project["optional-dependencies"]["whisper"]
     }
 
 
@@ -54,6 +54,12 @@ def test_starlette_server_pins_and_lock_exclude_cve_2026_48710():
 
 
 CA_TRUST_PACKAGES = {"certifi"}
+# Temporary quarantine exemptions for reviewed releases inside the 3-day window.
+# Each entry maps package -> (reviewed_version, fixed_utc_cutoff_rfc3339).
+# Pinning a fixed cutoff right after the reviewed upload-time (never `false`)
+# ensures uv rejects any newer release until the exemption is removed.
+# Remove each entry once its release is >= 3 days old.
+TEMPORARY_RELEASE_AGE_EXEMPTIONS: dict[str, tuple[str, str]] = {}
 
 
 def test_every_dependency_is_held_to_one_three_day_release_age():
@@ -61,15 +67,24 @@ def test_every_dependency_is_held_to_one_three_day_release_age():
 
     A per-package exemption or date would quietly let a fresh release into the lock; the
     check runs at lock time only, so users never need a mirror that serves upload times.
-    The sole exception is CA trust stores: a CA revocation must ship the day it is released.
+    The permanent exception is CA trust stores: a CA revocation must ship the day it is released.
+    Temporary exemptions for reviewed releases are pinned to an exact version and a fixed UTC
+    cutoff right after that upload, so no subsequent release can bypass the 3-day window.
     """
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     uv = manifest["tool"]["uv"]
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     assert uv["exclude-newer"] == "3 days"
     exempt = uv.get("exclude-newer-package", {})
-    assert set(exempt) <= CA_TRUST_PACKAGES, exempt
-    assert all(value is False for value in exempt.values()), exempt
+    assert set(exempt) <= (CA_TRUST_PACKAGES | set(TEMPORARY_RELEASE_AGE_EXEMPTIONS)), exempt
+    for pkg, value in exempt.items():
+        if pkg in CA_TRUST_PACKAGES:
+            assert value is False, (pkg, value)
+        else:
+            approved_version, expected_cutoff = TEMPORARY_RELEASE_AGE_EXEMPTIONS[pkg]
+            assert value == expected_cutoff, (pkg, value, expected_cutoff)
+            locked_versions = [row["version"] for row in lock["package"] if row["name"] == pkg]
+            assert locked_versions == [approved_version], (pkg, locked_versions, approved_version)
     assert lock["options"].get("exclude-newer-span") == "P3D"
     assert lock["options"].get("exclude-newer-package", {}) == exempt
 
@@ -96,3 +111,17 @@ def test_httpx2_pins_and_lock_exclude_ghsa_7mj9_2mp8_4m2p_family():
     for name in ("httpx2", "httpcore2"):
         versions = [Version(row["version"]) for row in lock["package"] if row["name"] == name]
         assert versions and all(version >= floor for version in versions), (name, versions)
+
+
+def test_core_multipart_range_and_lock_exclude_releases_with_known_advisories():
+    # 0.0.31 is the first python-multipart release clear of GHSA-5rvq-cxj2-64vf and
+    # GHSA-v9pg-7xvm-68hf. The core range must refuse older releases by itself, without
+    # relying on today's lock or on the exact pin in the `web` extra.
+    metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    core = [req for req in map(Requirement, metadata["project"]["dependencies"])
+            if req.name == "python-multipart"]
+    assert len(core) == 1
+    assert "0.0.30" not in core[0].specifier
+    versions = [row["version"] for row in lock["package"] if row["name"] == "python-multipart"]
+    assert versions and all(version in core[0].specifier for version in versions)

@@ -72,7 +72,10 @@ async def probe(peer):
     web_server.app.state.auth_required = True
     async def connect():
         ticket = mint_ticket(user_id='creator', provider='fixture')
-        return await websockets.connect(f'ws://127.0.0.1:{api.socket.getsockname()[1]}/api/ws?ticket={ticket}')
+        # Unbounded queue: rpc() reads only replies, and past max_queue (16) unread event frames the
+        # client stops reading, misses the server's close frame and close() waits its 10 s timeout.
+        return await websockets.connect(f'ws://127.0.0.1:{api.socket.getsockname()[1]}/api/ws?ticket={ticket}',
+                                        max_queue=None)
     async def rpc(ws, method, **params):
         await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
         async with asyncio.timeout(20):
@@ -100,13 +103,13 @@ async def probe(peer):
             sessions.append(sid)
             created_ids[sid] = created['result']['stored_session_id']
             from gateway.session_policy import policy_for_source
-            from hermes_state_runtime import RuntimeStoreError
+            from persistence.core.errors import AuthorityRefusal
             live_source = authority.sessions[sid].source
             adapter = runner._adapter_for_source(live_source)
             saved_policy = adapter.policies.pop(live_source.chat_id)
             try:
                 policy_for_source(runner, live_source)
-            except RuntimeStoreError as exc:
+            except AuthorityRefusal as exc:
                 assert exc.reason == 'storage_unavailable'
             else:
                 raise AssertionError('missing recovered policy silently selected CLI')
@@ -143,7 +146,7 @@ async def probe(peer):
             names = {t['function']['name'] for t in requests[0]['tools']}
             assert 'terminal' in names
             assert ('desktop_ui' in agent.enabled_toolsets) == (source == 'gui')
-            from toolsets import resolve_toolset
+            from tools.toolsets import resolve_toolset
             desktop_names = resolve_toolset('desktop_ui')
             surface_on_wire = any(name in json.dumps(requests[0]['tools']) for name in desktop_names)
             assert surface_on_wire == (source == 'gui'), (source, desktop_names, names)

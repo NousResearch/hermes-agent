@@ -3,12 +3,13 @@ patchable helpers resolve through ``_ss()`` at call time so ``tools.skills_sync`
 
 import json
 import logging
-from contextlib import suppress
+import tempfile
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-from agent.skill_utils import is_excluded_skill_path
+from agent.skill_utils import RESTORE_BACKUPS_DIR, RESTORE_BACKUPS_RECORD, is_excluded_skill_path
 from utils import atomic_write_text
 
 logger = logging.getLogger("tools.skills_sync")
@@ -71,11 +72,15 @@ def _skill_file_list(skill_dir: Path) -> list[str]:
 
 
 def _load_hub_lock() -> Optional[dict]:
-    """Parse the skills-hub lock; None when missing or unreadable."""
+    """Parse the skills-hub lock; empty when missing or blank, None when damaged or unreadable."""
     try:
-        return json.loads((_ss()._skills_dir() / ".hub" / "lock.json").read_text(encoding="utf-8-sig"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        text = (_ss()._skills_dir() / ".hub" / "lock.json").read_text(encoding="utf-8-sig")
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return None
+    return data if isinstance(data, dict) and isinstance(data.get("installed", {}), dict) else None
 
 
 def _hub_lock_entries(data: Optional[dict]) -> list[dict]:
@@ -113,8 +118,19 @@ def _optional_skill_index() -> dict[str, tuple[str, str, Path]]:
     return index
 
 
-def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
-    """Move an existing skill directory into a restore backup, preserving rel path."""
+def _record_replaced(backups: list[Path]) -> None:
+    """Publish all replaced roots for this skill together, or leave the old record intact."""
+    root = _ss()._skills_dir() / RESTORE_BACKUPS_DIR
+    record = root / RESTORE_BACKUPS_RECORD
+    previous = record.read_text(encoding="utf-8-sig").splitlines() if record.exists() else []
+    previous.extend(path.relative_to(root).as_posix() for path in backups)
+    atomic_write_text(record, "\n".join(previous) + "\n")
+
+
+def _move_to_restore_backup(path: Path, backup_root: Path, names: set[str], replaced: list[Path],
+                            undo: ExitStack) -> str:
+    """Move an existing skill directory into a restore backup, preserving rel path. It counts as
+    ``replaced`` only when it declares one of *names*: a skill the user renamed stays loadable."""
     ss = _ss()
     rel = path.relative_to(ss._skills_dir())
     target, suffix = backup_root / rel, 0
@@ -122,6 +138,9 @@ def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
         suffix += 1
         target = (backup_root / rel).with_name(f"{rel.name}-{suffix}")
     ss._move_dir(path, target)
+    undo.callback(ss._move_dir, target, path)
+    if ss.read_skill_name(target / "SKILL.md", path.name) in names:
+        replaced.append(target)
     return rel.as_posix()
 
 
@@ -141,27 +160,43 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
     restored: list[str] = []
     backed_up: list[str] = []
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    backup_root = ss._skills_dir() / ".restore-backups" / f"official-optional-{timestamp}"
+    backup_root = ss._skills_dir() / RESTORE_BACKUPS_DIR / f"official-optional-{timestamp}"
     for folder_name, install_path, src in targets if restore else []:
         dest = ss._skills_dir() / Path(*install_path.split("/"))
         canonical_ok = dest.exists() and ss.dir_hash(dest) == ss.dir_hash(src)
         # Active copies by frontmatter name or folder slug (the curator may have moved the skill
         # into another category); ``dest`` itself is handled below.
         names = {folder_name, ss.read_skill_name(src / "SKILL.md", folder_name)}
-        for md in ss._iter_active_skill_mds(sort=True):
-            match = md.parent
-            if match != dest and match.exists() and (
-                    match.name == folder_name or ss.read_skill_name(md, match.name) in names):
-                backed_up.append(_move_to_restore_backup(match, backup_root))
-        if dest.exists() and not canonical_ok:
-            backed_up.append(_move_to_restore_backup(dest, backup_root))
-        if not dest.exists():
-            ss._copy_dir(src, dest)
-            restored.append(folder_name)
+        replaced: list[Path] = []
+        with tempfile.TemporaryDirectory(dir=ss._skills_dir().parent) as staging, ExitStack() as undo:
+            staged = Path(staging) / "skill"
+            if not canonical_ok:
+                ss._copy_dir(src, staged)  # Finish copying before touching the user's files.
+            for md in ss._iter_active_skill_mds(sort=True):
+                match = md.parent
+                archived = match.is_relative_to(backup_root.parent)
+                # Inside a backup only the declared name counts: a skill the user named themselves can
+                # sit in a folder called like an official one.
+                if match != dest and match.exists() and (
+                        (match.name == folder_name and not archived) or ss.read_skill_name(md, match.name) in names):
+                    if archived:
+                        replaced.append(match)  # already archived; never move it again
+                        backed_up.append(match.relative_to(ss._skills_dir()).as_posix())
+                    else:
+                        backed_up.append(_move_to_restore_backup(match, backup_root, names, replaced, undo))
+            if dest.exists() and not canonical_ok:
+                backed_up.append(_move_to_restore_backup(dest, backup_root, names, replaced, undo))
+            if not dest.exists():
+                ss._move_dir(staged, dest)
+                undo.callback(ss._move_dir, dest, staged)
+                restored.append(folder_name)
+            if replaced:
+                _record_replaced(replaced)
+            undo.pop_all()
     return {
         "ok": True, "message": "Official optional skill repair complete.", "restored": restored,
         "backfilled": _backfill_optional_provenance(quiet=True), "backed_up": backed_up,
-        "backup_dir": str(backup_root) if backed_up else ""}
+        "backup_dir": str(backup_root if backup_root.exists() else backup_root.parent) if backed_up else ""}
 
 
 def _index_installed_skill_dirs_by_name() -> dict[str, list[Path]]:
@@ -199,9 +234,10 @@ def _backfill_optional_provenance(quiet: bool = False) -> list[str]:
     if not optional_dir.exists():
         return []
     data = _load_hub_lock()
-    if data is None:
-        data = {"version": 1, "installed": {}}
-    installed = data.setdefault("installed", {})
+    if data is None:  # damaged: writing would drop every record still in it
+        return []
+    data.setdefault("version", 1)
+    installed: dict[str, Any] = data.setdefault("installed", {})
     existing_paths = {entry.get("install_path") for entry in _hub_lock_entries(data)}
     backfilled: list[str] = []
     installed_dir_index: Optional[dict[str, list[Path]]] = None

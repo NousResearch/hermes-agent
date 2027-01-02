@@ -1,4 +1,4 @@
-"""Tests: cross-connection bot relay (tools/bot_relay.py + message_agent route).
+"""Tests: cross-connection bot relay (bots/relay.py + message_agent route).
 
 Connections ARE the peer set: every Desktop-connected gateway must be
 message_agent-reachable. These tests pin the gateway-side plumbing —
@@ -15,11 +15,12 @@ relay adds to message_agent:
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tools import bot_relay
-from tools.bot_mode_dm import (
+from bots import relay as bot_relay
+from tools.message_agent_tool import (
     MESSAGE_AGENT_TOOL_NAME,
     ensure_message_agent_tool,
     message_agent_tool,
@@ -105,6 +106,183 @@ def test_resolve_ambiguous_handle_across_connections(root):
     assert "hermes" in forms  # unique handle stays bare
 
 
+DESKTOP_A = "a" * 32
+DESKTOP_B = "b" * 32
+
+
+def _local_row(title):
+    """What every Desktop publishes for its OWN machine: the id is the registry constant `local`."""
+    return {"profile": "default", "handle": "hermes", "connection_id": "local",
+            "connection_label": "This device", "title": title}
+
+
+def test_two_desktops_on_one_gateway_keep_their_own_rosters_and_envelopes(root):
+    """A shared gateway with two Desktops attached. Each publishes the agents on ITS other
+    connections under ITS registry ids, and every Desktop calls its own machine `local`, so a
+    whole-file roster let the second erase the first's fleet, and an envelope addressed through one
+    Desktop was claimed by whichever drained first — which then resolved `local` to its OWN machine
+    and ran the turn there. Rosters are per publisher, and an envelope is claimable only by the
+    Desktop that addressed it."""
+    bot_relay.write_remote_roster(root, [_local_row("A's Mac"), _rows()[0]], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [_local_row("B's Mac")], DESKTOP_B)
+    roster = bot_relay.read_remote_roster(root)
+
+    assert sorted(r["title"] for r in roster if r["handle"] == "hermes" and r["connection_id"] == "local") == [
+        "A's Mac", "B's Mac"], "one Desktop's sync erased the other's"
+
+    for desktop, title in ((DESKTOP_A, "A's Mac"), (DESKTOP_B, "B's Mac")):
+        target = next(r for r in roster if r["title"] == title)
+        bot_relay.enqueue_envelope(root, target=target, message=f"for {title}",
+                                   sender_profile="reviewer", sender_handle="reviewer")
+    # A Desktop that predates the field publishes unowned rows; its envelopes carry no identity
+    # and stay claimable by anyone, which is the single-Desktop behaviour.
+    bot_relay.write_remote_roster(root, [{"profile": "legacy", "handle": "legacy",
+                                          "connection_id": "old-box", "connection_label": "Old box"}])
+    legacy_target = next(r for r in bot_relay.read_remote_roster(root) if r["handle"] == "legacy")
+    bot_relay.enqueue_envelope(root, target=legacy_target, message="legacy",
+                               sender_profile="reviewer", sender_handle="reviewer")
+
+    claimed_a = bot_relay.claim_pending_envelopes(root, DESKTOP_A)
+
+    assert sorted(e["message"] for e in claimed_a) == ["for A's Mac", "legacy"]
+    # A claimed envelope is replayed on every drain until its reply lands; A's own stays with A
+    # even unanswered, while the unowned one is anyone's until its reply is written.
+    legacy_id = next(e["id"] for e in claimed_a if e["message"] == "legacy")
+    bot_relay.write_reply(root, legacy_id, reply="done")
+    assert [e["message"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_B)] == ["for B's Mac"]
+    assert [e["message"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_B)] == ["for B's Mac"]
+    assert [e["message"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_A)] == ["for A's Mac"]
+
+
+def test_one_name_published_by_two_desktops_is_ambiguous_not_a_guess(root):
+    """`local` names a different machine in each Desktop's registry, so the same target string can
+    name two agents. Refuse, as a handle on two connections is refused: a message delivered to the
+    wrong person's machine is strictly worse than an error."""
+    bot_relay.write_remote_roster(root, [_local_row("A's Mac")], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [_local_row("B's Mac")], DESKTOP_B)
+    roster = bot_relay.read_remote_roster(root)
+
+    assert bot_relay.resolve_remote_target("hermes", roster) == "ambiguous"
+    assert bot_relay.resolve_remote_target("hermes@local", roster) == "ambiguous"
+    # One Desktop alone still resolves, exactly as before.
+    only_a = [r for r in roster if r["desktop"] == DESKTOP_A]
+    assert bot_relay.resolve_remote_target("hermes", only_a)["title"] == "A's Mac"
+
+
+def test_a_desktop_that_starts_naming_itself_keeps_its_targets_addressable(root):
+    """A Desktop update is the ordinary way a publisher changes: the old build synced with no
+    identity, the new one syncs the same fleet with one. The unowned copy must not make every
+    target a duplicate of itself."""
+    bot_relay.write_remote_roster(root, _rows())
+    bot_relay.write_remote_roster(root, _rows(), DESKTOP_A)
+
+    roster = bot_relay.read_remote_roster(root)
+
+    assert [(r["connection_id"], r["desktop"]) for r in roster] == [("cloud-1", DESKTOP_A), ("ssh-vps", DESKTOP_A)]
+    assert bot_relay.resolve_remote_target("researcher", roster)["connection_id"] == "ssh-vps"
+
+
+def test_two_desktops_reaching_one_machine_share_the_target(root):
+    """One person's laptop and desktop both register the team's cloud box as `cloud-1`. The rows
+    carry the same machine hash, so the bots see one agent and either Desktop may deliver to it;
+    the same id over two different machines stays a refusal."""
+    row = {**_rows()[0], "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [row], DESKTOP_B)
+
+    target = bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+
+    assert env["target_desktops"] == [DESKTOP_A, DESKTOP_B]
+    assert bot_relay.claim_pending_envelopes(root, "d" * 32) == []
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_B)] == [env["id"]]
+    # Claimed, it is B's alone: A naming the sender's connection its own way would be refused as a
+    # different admission of the same id, and could report that before B's delivery answers.
+    assert bot_relay.claim_pending_envelopes(root, DESKTOP_A) == []
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_B)] == [env["id"]]
+
+    bot_relay.write_remote_roster(root, [{**row, "install": "e" * 32}], DESKTOP_B)
+    assert bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root)) == "ambiguous"
+
+    # A third Desktop reaching A's machine folds with A; B's different machine stays its own row.
+    bot_relay.write_remote_roster(root, [row], "d" * 32)
+    assert [r.get("desktops", [r["desktop"]]) for r in bot_relay.read_remote_roster(root)] == [
+        [DESKTOP_A, "d" * 32], [DESKTOP_B]]
+
+
+def test_a_claim_cut_short_is_finished_by_the_next_of_its_desktops(root):
+    """Claiming a shared envelope is a rename and then a write. A gateway that stopped between the
+    two leaves it claimed but still stamped for both: the next of them to drain becomes its
+    courier, a Desktop it was never addressed through still gets nothing."""
+    row = {**_rows()[0], "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [row], DESKTOP_B)
+    target = bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+    base = Path(root) / "bot_relay"
+    (base / "outbox" / f"{env['id']}.json").rename(base / "claimed" / f"{env['id']}.json")
+
+    assert bot_relay.claim_pending_envelopes(root, "d" * 32) == []
+    assert [e["target_desktops"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_A)] == [[DESKTOP_A]]
+    assert bot_relay.claim_pending_envelopes(root, DESKTOP_B) == []
+
+
+def test_a_reply_stamp_two_desktops_rows_share_names_neither(root):
+    """Two Desktops each publish `hermes@local` for their own machine. A DM relayed from one is
+    stamped for the reply; picking either row's form would address the other Desktop's bot."""
+    bot_relay.write_remote_roster(root, [_local_row("Ana's Mac")], DESKTOP_A)
+    message = "Message from 🤖 Hermes (@hermes): hi"
+
+    one = bot_relay.qualify_sender_stamp(message, "hermes", "local", bot_relay.read_remote_roster(root), {"hermes"})
+    bot_relay.write_remote_roster(root, [_local_row("Bo's Mac")], DESKTOP_B)
+    two = bot_relay.qualify_sender_stamp(message, "hermes", "local", bot_relay.read_remote_roster(root), {"hermes"})
+
+    assert "(@ana-s-mac)" in one
+    assert "(@hermes@local)" in two
+
+
+def test_a_desktop_that_stopped_syncing_leaves_the_roster(root, monkeypatch):
+    """Rows are only ever replaced by their own publisher, so a Desktop that closed for good (or
+    was reinstalled under a new identity) would otherwise be listed forever, and messages to its
+    agents would queue where nobody may drain them."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(bot_relay.time, "time", lambda: now[0])
+    bot_relay.write_remote_roster(root, [_local_row("A's Mac")], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [_rows()[1]], DESKTOP_B)
+
+    now[0] += bot_relay.ROSTER_FRESH_SECONDS - 1
+    bot_relay.write_remote_roster(root, [_rows()[1]], DESKTOP_B)
+    assert len(bot_relay.read_remote_roster(root)) == 2
+
+    now[0] += 2
+    bot_relay.write_remote_roster(root, [_rows()[1]], DESKTOP_B)
+    assert [r["desktop"] for r in bot_relay.read_remote_roster(root)] == [DESKTOP_B]
+
+
+def test_a_profile_named_roster_holding_its_turn_lock_does_not_stall_the_sync(root):
+    """`locks/` holds one turn lock per profile name, held for a whole turn; the roster's own lock
+    must not be a name a profile can take."""
+    with bot_relay.acquire_turn_lock(root, "roster", timeout_seconds=1):
+        assert bot_relay.write_remote_roster(root, _rows(), DESKTOP_A) == 2
+
+
+def test_a_claim_its_desktop_abandoned_still_times_out_for_the_sender(root, monkeypatch):
+    """Desktop A claims its envelope and never comes back. Another Desktop must not deliver it,
+    but its drain still settles the wait, or the sender's waiter never learns."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(bot_relay.time, "time", lambda: now[0])
+    bot_relay.write_remote_roster(root, [_local_row("A's Mac")], DESKTOP_A)
+    target = bot_relay.resolve_remote_target("hermes", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_A)] == [env["id"]]
+
+    now[0] += bot_relay.REPLY_WAIT_SECONDS + 1
+    assert bot_relay.claim_pending_envelopes(root, DESKTOP_B) == []
+
+    reply = json.loads((bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{env['id']}.json").read_text())
+    assert reply["reason"] == "delivery_timeout"
+
+
 # ── outbox / replies ─────────────────────────────────────────────────────────
 
 
@@ -184,14 +362,15 @@ def test_waiter_is_a_runner_entrypoint_the_approval_gate_lets_through(root):
     refused exactly when bots talked to each other, and the reply never woke the sender."""
     import shlex
 
-    from tools.approval import detect_dangerous_command
+    from approval.gate import detect_dangerous_command
+    from bots.dm_delivery import runner_script
 
     env = {"id": "b" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     cmd = bot_relay.waiter_command(root, env)
     parts = shlex.split(cmd)
 
     assert detect_dangerous_command(cmd)[0] is False, cmd
-    assert parts[1].endswith("bot_mode_dm.py") and parts[2] == "--wait-reply"
+    assert parts[1].endswith(Path(runner_script()).name) and parts[2] == "--wait-reply"
     assert parts[3] == str(bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{'b' * 32}.json")
     assert parts[4:] == ["@researcher on ssh-vps", str(bot_relay.REPLY_WAIT_SECONDS)]
 
@@ -227,7 +406,7 @@ def test_waiter_outlives_the_desktop_deliver_deadline():
 def test_waiter_prints_the_completion_notification_the_sender_wakes_on(root, capsys, reply_file, expected_code, expected_tokens):
     """The waiter's stdout IS the sender's completion notification: the reply, a typed failure the
     sender can branch on without parsing prose (#93091), or an honest give-up that names the budget."""
-    from tools import bot_mode_dm
+    from bots import dm_delivery as bot_mode_dm
 
     env = {"id": "d" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     reply_path = bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{env['id']}.json"
@@ -311,18 +490,25 @@ def _managed_home(tmp_path, *, legacy_soul=False):
     return home
 
 
-class _FakeDB:
-    def __init__(self, home, title):
-        self.db_path = str(home / "state.db")
+class _FakeSessions:
+    def __init__(self, title):
         self._title = title
 
-    def get_session_title(self, _sid):
+    def get_title(self, _sid):
         return self._title
+
+
+class _FakePersistence:
+    """The agent's storage interface handle: its profile scope and the session title verb."""
+
+    def __init__(self, home, title):
+        self.scope = SimpleNamespace(profile_dir=home)
+        self.sessions = _FakeSessions(title)
 
 
 class _FakeAgent:
     def __init__(self, home, title="Bot Chat"):
-        self._session_db = _FakeDB(home, title)
+        self.persistence = _FakePersistence(home, title)
         self.session_id = "sess-1"
         self._session_title_hint = None
         self._bot_mode_protocol = True
@@ -332,7 +518,7 @@ class _FakeAgent:
 
 @pytest.fixture(autouse=True)
 def _fresh_probe_cache():
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     bot_mode_probe._reset_cache_for_tests()
     yield
@@ -342,7 +528,7 @@ def _fresh_probe_cache():
 def test_tool_injects_despite_legacy_soul_protocol(tmp_path):
     """A SOUL.md still carrying the plugin-appended protocol must not cost the TOOL (nor,
     since load-time stripping, the live section)."""
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path, legacy_soul=True)
     assert bot_mode_probe.get_bot_mode_protocol_section(home) != ""
@@ -365,7 +551,7 @@ def test_relay_route_queues_envelope_and_spawns_waiter(tmp_path, monkeypatch):
         spawned["label"] = label
         return json.dumps({"status": "queued", "to": label})
 
-    monkeypatch.setattr("tools.bot_mode_dm._spawn_delivery", _fake_spawn)
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery", _fake_spawn)
     agent = _FakeAgent(home)
     out = json.loads(message_agent_tool(target="hermes", message="ping", agent=agent))
     assert out.get("status") == "queued"
@@ -387,7 +573,7 @@ def test_relay_route_ambiguous_target_errors_with_forms(tmp_path, monkeypatch):
         {"profile": "scout", "handle": "scout", "connection_id": "ssh-vps"},
     ])
     monkeypatch.setattr(
-        "tools.bot_mode_dm._spawn_delivery",
+        "bots.dm_delivery._spawn_delivery",
         lambda *a, **k: json.dumps({"status": "queued"}),
     )
     agent = _FakeAgent(home)
@@ -398,11 +584,91 @@ def test_relay_route_ambiguous_target_errors_with_forms(tmp_path, monkeypatch):
     assert out2.get("status") == "queued"
 
 
+def test_two_desktops_rows_for_one_name_are_told_apart_by_the_bots_own_names(tmp_path, monkeypatch):
+    """Connection ids are fixed per Desktop (`local` is always `local`), so rows two Desktops publish
+    for one (connection, profile) differ only by the bot's own name. Named alike, the refusal says so
+    instead of offering one form twice; named apart, each is addressed by its name and checked
+    against ITS publisher's liveness. Two profiles of one Desktop sharing a title keep their forms."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home)
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
+    bot_relay.write_remote_roster(home, [_local_row("Mac")], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [_local_row("Mac")], DESKTOP_B)
+
+    alike = json.loads(message_agent_tool(target="hermes@local", message="hi", agent=agent))["error"]
+
+    assert "different name" in alike and "disambiguate" not in alike
+
+    bot_relay.write_remote_roster(home, [{**_local_row("Ana's Mac"), "online": True}], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [{**_local_row("Bo's Mac"), "online": False}], DESKTOP_B)
+
+    apart = json.loads(message_agent_tool(target="hermes@local", message="hi", agent=agent))["error"]
+
+    assert "ana-s-mac" in apart and "bo-s-mac" in apart
+    assert json.loads(message_agent_tool(target="ana-s-mac", message="hi", agent=agent)).get("status") == "queued"
+    assert json.loads(message_agent_tool(target="bo-s-mac", message="hi", agent=agent)).get("reason") == "runtime_offline"
+
+    bot_relay.write_remote_roster(home, [], DESKTOP_B)
+    bot_relay.write_remote_roster(home, [
+        {"profile": "scout", "handle": "scout", "connection_id": "cloud-1", "title": "Ops Bot"},
+        {"profile": "scout2", "handle": "scout2", "connection_id": "cloud-1", "title": "Ops Bot"},
+    ], DESKTOP_A)
+
+    twins = json.loads(message_agent_tool(target="ops-bot", message="hi", agent=agent))["error"]
+
+    assert "different name" not in twins and "scout" in twins and "scout2" in twins
+
+    # A clashing pair does not hide the form that already works.
+    bot_relay.write_remote_roster(home, [_local_row("Mac"), {**_rows()[0], "title": "Cloud"}], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [_local_row("Mac")], DESKTOP_B)
+
+    mixed = json.loads(message_agent_tool(target="hermes", message="hi", agent=agent))["error"]
+
+    assert "different name" in mixed and "cloud" in mixed
+
+    # One named, one not: the unnamed row's `hermes@local` matches both, so it is not offered.
+    bot_relay.write_remote_roster(home, [_local_row("Alpha")], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [_local_row("")], DESKTOP_B)
+
+    half = json.loads(message_agent_tool(target="hermes@local", message="hi", agent=agent))["error"]
+
+    assert "different name" in half and "alpha" in half and "hermes@local." not in half
+
+
+def test_a_mailbox_lock_that_cannot_be_taken_says_why(root, monkeypatch):
+    """The session door reports this error as busy and logs the start of its text: the lock's own
+    failure has to lead it, or a lock that can never be taken reads as one that is merely held."""
+    base = Path(root) / "bot_relay"
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "roster.json.lock").mkdir()  # the real lock cannot open this
+    (base / "outbox.lock").mkdir()
+
+    with pytest.raises(bot_relay.MailboxBusyError, match="^IsADirectoryError taking roster.json.lock"):
+        bot_relay.write_remote_roster(root, _rows(), DESKTOP_A)
+    with pytest.raises(bot_relay.MailboxBusyError, match="^IsADirectoryError taking outbox.lock"):
+        bot_relay.claim_pending_envelopes(root, DESKTOP_A)
+
+    class _Denied:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            try:
+                raise PermissionError("denied")
+            except PermissionError as exc:
+                raise RuntimeError("file lock unavailable") from exc
+
+    monkeypatch.setattr(bot_relay, "_FileLock", _Denied)
+
+    with pytest.raises(bot_relay.MailboxBusyError, match="^PermissionError"):
+        bot_relay.write_remote_roster(root, _rows(), DESKTOP_A)
+
+
 def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
     """A remote ``default`` is ``@hermes`` like every gateway's own, so its Bot Mode title is the only
     bare form that singles it out: ``message_agent`` accepts the slug, the prompt roster offers it
     (never bare ``@hermes``, which is the LOCAL default), and the form does not depend on roster order."""
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path)
     rows = [
@@ -410,7 +676,7 @@ def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
         {"profile": "default", "handle": "hermes", "connection_id": "cloud-1", "title": "Ops Bot"},
         {"profile": "cos-bot", "handle": "cos-bot", "connection_id": "cloud-1", "title": "Other"},
     ]
-    monkeypatch.setattr("tools.bot_mode_dm._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
     agent = _FakeAgent(home)
     for order in (rows, rows[::-1]):
         bot_relay.write_remote_roster(home, order)
@@ -434,7 +700,7 @@ def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
 
 
 def test_protocol_section_lists_remote_teammates(tmp_path):
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path)
     bot_relay.write_remote_roster(home, [
@@ -447,7 +713,7 @@ def test_protocol_section_lists_remote_teammates(tmp_path):
 
 
 def test_capability_fingerprint_changes_with_relay_roster(tmp_path):
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path)
     before = bot_mode_probe.capability_fingerprint(home)
@@ -542,24 +808,14 @@ def test_enqueue_fails_open_when_liveness_unknown(root):
         sender_profile="default", sender_handle="hermes",
     )
     assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env['id']}.json").exists()
-    # 2. stale roster missing the target → unknown → enqueue
-    bot_relay.write_remote_roster(root, _rows())
-    roster_path = bot_relay.relay_root(root) / bot_relay.ROSTER_FILE
-    old = _time2.time() - bot_relay.ROSTER_FRESH_SECONDS - 5
-    _os2.utime(roster_path, (old, old))
-    env2 = bot_relay.enqueue_envelope(
-        root, target=_target(), message="hi again",
-        sender_profile="default", sender_handle="hermes",
-    )
-    assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env2['id']}.json").exists()
-    # 3. fresh roster listing the target without an online flag → enqueue
+    # 2. fresh roster listing the target without an online flag → enqueue
     bot_relay.write_remote_roster(root, _rows())
     target = bot_relay.read_remote_roster(root)[1]  # researcher@ssh-vps
-    env3 = bot_relay.enqueue_envelope(
+    env2 = bot_relay.enqueue_envelope(
         root, target=target, message="hello",
         sender_profile="default", sender_handle="hermes",
     )
-    assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env3['id']}.json").exists()
+    assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env2['id']}.json").exists()
 
 
 def test_drain_expires_old_envelope_with_queued_expired_reply(root):
@@ -640,7 +896,7 @@ def test_pre_upgrade_claim_settles_unknown_instead_of_stranding_its_waiter(root)
     """A claimed envelope from the old lane (no ``canonical_delivery_v1``) is never replayed into the
     authority, but its waiter must still resolve: once the old drain's re-offer point passes it gets
     a terminal ``unknown`` reply (not auto-retryable) and is never handed out again."""
-    from tools.bot_failure_reasons import UNKNOWN, is_auto_retryable
+    from bots.failure_reasons import UNKNOWN
 
     base = bot_relay._ensure_dirs(root)
     legacy = {"id": "a" * 32, "created_at": int(_time2.time()) - 60, "from_profile": "default",
@@ -658,7 +914,7 @@ def test_pre_upgrade_claim_settles_unknown_instead_of_stranding_its_waiter(root)
     _os2.utime(path, (claimed_at, claimed_at))
     assert bot_relay.claim_pending_envelopes(root) == []
     reply = json.loads(reply_path.read_text(encoding="utf-8"))
-    assert reply["reason"] == UNKNOWN and not is_auto_retryable(reply["reason"])
+    assert reply["reason"] == UNKNOWN
     assert reply["error"] and not reply["reply"]
 
 
@@ -703,7 +959,7 @@ def test_message_agent_surfaces_runtime_offline_refusal(tmp_path, monkeypatch):
          "connection_label": "Hermes Cloud", "online": False},
     ])
     monkeypatch.setattr(
-        "tools.bot_mode_dm._spawn_delivery",
+        "bots.dm_delivery._spawn_delivery",
         lambda *a, **k: json.dumps({"status": "queued"}),
     )
     agent = _FakeAgent(home)
@@ -712,6 +968,37 @@ def test_message_agent_surfaces_runtime_offline_refusal(tmp_path, monkeypatch):
     assert "offline" in out.get("error", "")
     # fail-fast means no envelope was queued
     assert bot_relay.claim_pending_envelopes(home) == []
+
+
+@pytest.mark.parametrize(
+    ("age_s", "refused"), [(bot_relay.ROSTER_FRESH_SECONDS + 5, True), (30, False)], ids=["stale", "fresh"])
+def test_message_agent_refuses_a_stale_roster_instead_of_queueing_undrained(tmp_path, monkeypatch, age_s, refused):
+    """The Desktop re-pushes the roster to every route it relays every 60 s and drains the same routes.
+    A roster nobody refreshed for ROSTER_FRESH_SECONDS (the folder of a profile no Desktop route serves,
+    left behind by an earlier route) still lists the teammate, but nothing drains the outbox: a queued
+    DM would leave the sender's waiter running REPLY_WAIT_SECONDS with no reply. Refuse it at once.
+    A fresh roster listing the same teammate still queues and starts one waiter."""
+    home = _managed_home(tmp_path)
+    bot_relay.write_remote_roster(home, [
+        {"profile": "scout", "handle": "scout", "connection_id": "cloud-1", "connection_label": "Laptop"},
+    ])
+    then = _time2.time() - age_s
+    _os2.utime(bot_relay.relay_root(home) / bot_relay.ROSTER_FILE, (then, then))
+    spawned = []
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
+                        lambda *a, **k: spawned.append(a) or json.dumps({"status": "queued"}))
+    out = json.loads(message_agent_tool(target="scout", message="ping", agent=_FakeAgent(home)))
+    if not refused:
+        assert out == {"status": "queued"}
+        assert len(spawned) == 1
+        assert [e["target_profile"] for e in bot_relay.claim_pending_envelopes(home)] == ["scout"]
+        return
+    assert out.get("reason") == "runtime_offline"
+    assert "this profile's relay roster hasn't refreshed" in out.get("error", "")
+    assert "Bot Mode is on" in out["error"]
+    assert spawned == []
+    outdir = bot_relay.relay_root(home) / bot_relay.OUTBOX_DIR
+    assert not outdir.exists() or list(outdir.glob("*.json")) == []
 
 
 # ── delivery turn author (HERMES_TURN_AUTHOR on the recipient turn) ──────────

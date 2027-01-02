@@ -7,7 +7,7 @@
 # Debian sshd on 127.0.0.1:<port> (default 2222) that accepts only that key for
 # user `hermes`, waits until it answers, and prints the HERMES_TEST_SSH_*
 # variables tests/tools/test_ssh_environment.py reads (appended to $GITHUB_ENV
-# too when it is set). `docker rm -f hermes-test-sshd` stops it.
+# too when it is set). `docker rm -f -v hermes-test-sshd` stops it.
 #
 # The image is a plain Debian (13, current stable) with GNU tar and bash, the shape of a real remote
 # host (the backend's file sync uses `tar --no-overwrite-dir`). Container-side setup lives in
@@ -25,7 +25,7 @@ state_dir="$(cd "$state_dir" && pwd)"
 [ -f "$state_dir/host_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C hermes-test-host -f "$state_dir/host_ed25519"
 cp "$state_dir/id_ed25519.pub" "$state_dir/authorized_keys"
 
-docker rm -f "$name" >/dev/null 2>&1 || true
+docker rm -f -v "$name" >/dev/null 2>&1 || true
 setup="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_sshd_container_setup.sh"
 docker run -d --name "$name" -p "127.0.0.1:${port}:22" \
   -v "$state_dir:/keys:ro" -v "$setup:/setup/setup.sh:ro" \

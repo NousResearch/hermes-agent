@@ -16,9 +16,11 @@ import textwrap
 import threading
 import time
 from contextlib import contextmanager, suppress
+from agent.dsml_markup import strip_dsml_markup
 from agent.i18n import t
 from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli.banner import format_banner_version_label
+from hermes_cli.cli_stream_output import defer_paint
 from rich.console import Console
 from rich.text import Text as _RichText
 from typing import Any
@@ -33,7 +35,7 @@ def _cli():
 _REASONING_TAGS = THINK_TAG_NAMES
 
 
-_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls")
+_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls", "toolcall")
 
 
 def _strip_reasoning_tags(text: str) -> str:
@@ -65,7 +67,7 @@ def _strip_reasoning_tags(text: str) -> str:
     from agent.agent_runtime_helpers import _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN
     cleaned = _STRAY_TOOL_CALL_CLOSER_PATTERN.sub('', cleaned)
     cleaned = _UNTERMINATED_TOOL_CALL_PATTERN.sub('', cleaned)
-    return cleaned.strip()
+    return strip_dsml_markup(cleaned).strip()
 
 
 def _assistant_content_as_text(content: Any) -> str:
@@ -142,12 +144,14 @@ def _query_osc11_background() -> str | None:
     Fenced with a DA1 sentinel (``ESC[c``): terminals answer in order and virtually all
     answer DA1, so its reply proves our OSC 11 was processed — otherwise a late reply
     leaks into prompt_toolkit's stdin as typed text. Skipped over SSH (round-trip too
-    slow; a late BEL reads as Ctrl+G). A 50 ms drain after TCSAFLUSH catches stragglers.
+    slow; a late BEL reads as Ctrl+G). A 50 ms drain before the restore catches stragglers, a race
+    observed on VPS and container terminals under load (#40250).
 
-    After the main read + TCSAFLUSH, a short drain window (50 ms) catches late-arriving bytes that slipped
-    past the flush — a race observed on VPS and container terminals under load (#40250).
+    Never flushes the tty (``TCSAFLUSH``): what the user typed since launch is in the same queue, so
+    everything read here goes to ``end_probe``, and only the terminal's replies are dropped later.
     """
     from cli import _DA1_REPLY_RE
+    from hermes_cli.cli_typeahead import end_probe
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return None
     if any(os.environ.get(v) for v in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
@@ -160,9 +164,10 @@ def _query_osc11_background() -> str | None:
         old = termios.tcgetattr(fd)
     except Exception:
         return None
+    buf = b""
     try:
         try:
-            tty.setcbreak(fd)
+            tty.setcbreak(fd, termios.TCSANOW)
         except Exception:
             return None
         try:
@@ -173,7 +178,6 @@ def _query_osc11_background() -> str | None:
             return None
         # Read until the DA1 fence closes; the 1s deadline only covers terminals ignoring DA1.
         deadline = time.monotonic() + 1.0
-        buf = b""
         while time.monotonic() < deadline:
             r, _, _ = select.select([fd], [], [], deadline - time.monotonic())
             if not r:
@@ -199,17 +203,17 @@ def _query_osc11_background() -> str | None:
         r, g, b = norm(m.group(1)), norm(m.group(2)), norm(m.group(3))
         return f"#{r:02X}{g:02X}{b:02X}"
     finally:
-        # TCSAFLUSH discards unread input, scrubbing a partial reply before prompt_toolkit reads it.
-        with suppress(Exception):
-            termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        # Still in cbreak: in line mode a reply without a newline is invisible to select().
         try:
             drain_deadline = time.monotonic() + 0.05
-            while time.monotonic() < drain_deadline:
-                r, _, _ = select.select([fd], [], [], drain_deadline - time.monotonic())
-                if not r or not os.read(fd, 64):
+            while (left := drain_deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+                if not (chunk := os.read(fd, 64)):
                     break
+                buf += chunk
         except Exception:
             pass
+        finally:  # also on Ctrl-C in the drain, or the shell is left without echo and line editing
+            end_probe(fd, old, buf)
 
 
 def _heal_cooked_mode_drift(fd: int) -> bool:
@@ -434,23 +438,38 @@ def _terminal_width_for_streaming() -> int:
 def _render_final_assistant_content(text: str, mode: str = "render"):
     """Render final assistant content as markdown, stripped text, or raw text."""
     from cli import _preserve_windows_dot_segments_for_markdown, _rich_text_from_ansi, _strip_markdown_syntax, _terminal_columns, realign_markdown_tables
+    from agent.markdown_tables import mark_line_breaks
     from rich.markdown import Markdown
 
     # 1 border cell each side + margin so resize races don't push a borderline table into soft-wrap.
     panel_width = max(20, _terminal_columns() - 4)
 
     normalized_mode = str(mode or "render").strip().lower()
+    if normalized_mode != "raw":
+        text = math_as_unicode(text or "")
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
-        return _RichText(realign_markdown_tables(_strip_markdown_syntax(text), panel_width))
+        return _RichText(realign_markdown_tables(_strip_markdown_syntax(mark_line_breaks(text or "")), panel_width))
     if normalized_mode == "raw":
         return _rich_text_from_ansi(text or "")
 
     # Normalising under-padded tables up front gives narrow-panel fallbacks consistent input.
     plain = _rich_text_from_ansi(text or "").plain
     plain = _preserve_windows_dot_segments_for_markdown(plain)
-    plain = realign_markdown_tables(plain, panel_width)
+    # Rich drops <br> and glues the words around it; two trailing spaces are a Markdown line break.
+    plain = realign_markdown_tables(mark_line_breaks(plain, "  \n"), panel_width)
     return Markdown(plain)
+
+
+def math_as_unicode(text: str) -> str:
+    """A whole answer with its ``$...$`` math as symbols; code rows stay as written."""
+    from agent.latex_macros import math_row_as_unicode
+    from hermes_cli.cli_modern_layout import _next_fence
+    rows, fence = [], None
+    for row in text.split("\n"):
+        is_code, fence = _next_fence(row, fence)
+        rows.append(row if is_code else math_row_as_unicode(row))
+    return "\n".join(rows)
 
 
 def _post_stream_transform_output(response: str, result: dict | None) -> str:
@@ -521,7 +540,9 @@ def _record_output_history(text: str, *, force: bool = False) -> None:
         _cli()._OUTPUT_HISTORY.extend(lines)
 
 
-_ANSI_SEQUENCE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+# prompt_toolkit's zero-width ``\001…\002`` brackets first: a crop that split one would leak its
+# escape to the ANSI parser (which quantizes an inline image's id color) or as text.
+_ANSI_SEQUENCE_RE = re.compile(r"\001[^\002]*\002|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 
 
 def _ansi_drop_cells(line: str, cells: int) -> str:
@@ -638,15 +659,24 @@ def _output_history_rows(limit: int, columns: int, painted: bool):
     return total
 
 
-def _pt_print_ansi(text: str) -> None:
+def _ansi_with_raw(text: str, raw: str = ""):
+    """``ANSI(text)``, then *raw* as one zero-width fragment prompt_toolkit writes verbatim."""
+    from cli import _PT_ANSI
+    if not raw:
+        return _PT_ANSI(text)
+    from prompt_toolkit.formatted_text import to_formatted_text
+    return [*to_formatted_text(_PT_ANSI(text)), ("[ZeroWidthEscape]", raw)]
+
+
+def _pt_print_ansi(text: str, raw: str = "") -> None:
     """``_pt_print(ANSI(text))``, falling back to ``print`` when stdout is not a real console."""
-    from cli import _PT_ANSI, _pt_print
+    from cli import _pt_print
     try:
-        _pt_print(_PT_ANSI(text))
+        _pt_print(_ansi_with_raw(text, raw))
     except Exception:
         # NoConsoleScreenBufferError (Windows) / OSError when stdout is e.g. a worker log file.
         with suppress(Exception):
-            print(text)
+            print(text + raw)
 
 
 _HELD_PAINTS: list | None = None
@@ -733,14 +763,28 @@ def _paint_held(seq: int, paint, app=None) -> bool:
         return True
 
 
-def _cprint(text: str):
+def _cprint(text: str, *, raw: str = "", _recording: bool | None = None):
     """Print ANSI text through prompt_toolkit's renderer (patch_stdout swallows raw ANSI).
 
     From a background thread while an Application runs, a direct print races the input
     redraw and gets buried, so those are painted on the app's loop via ``call_soon_threadsafe``.
+
+    *raw* is an escape sequence written verbatim right after *text* (an inline image's
+    transmit): never parsed as ANSI, counted as zero cells, and kept out of the output
+    history, so a resize replay repaints *text* alone and never crops or re-sends it.
+
+    While the worker of an interrupted turn still owes its reply box's footer, a line from
+    any other thread prints right after that footer, in order (``defer_paint``). Whether it
+    is recorded is decided at the request: *_recording* is that decision, passed back when
+    the deferred line paints (``_suspend_output_history`` may have ended by then).
     """
-    from cli import _PT_ANSI, _output_history_recording, _pt_print, _pt_print_ansi, _record_output_history
-    recording = _output_history_recording()
+    from cli import _output_history_recording, _pt_print, _pt_print_ansi, _record_output_history
+    if _recording is None:
+        recording = _output_history_recording()
+        if defer_paint(lambda: _cprint(text, raw=raw, _recording=recording)):
+            return
+    else:
+        recording = _recording
     seq = next(_PAINT_SEQ)
 
     def _painted(paint):
@@ -751,8 +795,8 @@ def _cprint(text: str):
                 _record_output_history(text, force=True)
             paint()
         return _paint
-    paint_pt = _painted(lambda: _pt_print(_PT_ANSI(text)))
-    paint_fallback = _painted(lambda: _pt_print_ansi(text))
+    paint_pt = _painted(lambda: _pt_print(_ansi_with_raw(text, raw)))
+    paint_fallback = _painted(lambda: _pt_print_ansi(text, raw))
 
     try:
         from prompt_toolkit.application import get_app_or_none, run_in_terminal
@@ -793,7 +837,7 @@ def _cprint(text: str):
         from prompt_toolkit.formatted_text import to_formatted_text
         from prompt_toolkit.renderer import print_formatted_text as _paint_formatted_text
         from prompt_toolkit.styles import Style
-        _paint_formatted_text(app.output, to_formatted_text(_PT_ANSI(text)) + [("", "\n")], Style([]))
+        _paint_formatted_text(app.output, to_formatted_text(_ansi_with_raw(text, raw)) + [("", "\n")], Style([]))
     paint_now = _painted(_print_now)
 
     def _schedule():
@@ -887,12 +931,15 @@ class ChatConsole:
         self._inner = Console(file=self._buffer, force_terminal=True, color_system="truecolor", highlight=False)
 
     def print(self, *args, **kwargs):
-        from cli import _OSC_ESCAPE_RE, _cprint
+        from cli import _cprint
+        # pt's ANSI parser drops an OSC's ESC (e.g. an OSC-8 link) and shows the payload as text.
+        from utils.text import CONTROL_STRING_RE
+
         self._buffer.seek(0)
         self._buffer.truncate()
         self._inner.width = shutil.get_terminal_size((80, 24)).columns
         self._inner.print(*args, **kwargs)
-        for line in _OSC_ESCAPE_RE.sub("", self._buffer.getvalue()).rstrip("\n").split("\n"):
+        for line in CONTROL_STRING_RE.sub("", self._buffer.getvalue()).rstrip("\n").split("\n"):
             _cprint(line)
 
     @contextmanager
@@ -923,10 +970,9 @@ def _build_compact_banner() -> str:
     line1 = t("cli.render.banner_tagline", name=tiny_line)
 
     if os.environ.get("HERMES_FAST_STARTUP_BANNER") == "1":
-        from hermes_cli import __release_date__ as _release_date
-        from hermes_cli.version_info import get_version_info
+        from hermes_cli.version_info import get_version_info, release_date_text
 
-        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=_release_date)
+        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=release_date_text())
     else:
         version_line = format_banner_version_label()
 
@@ -957,20 +1003,78 @@ def _panel_box_width(title: str, content_lines: list[str], min_width: int = 46, 
     return inner + 2  # leading/trailing space inside the borders
 
 
-def _wrap_panel_text(text: str, width: int, subsequent_indent: str = "", *, keep_ws: bool = False) -> list[str]:
-    """Wrap panel text; ``keep_ws`` preserves whitespace (command/detail previews). Each source
-    line wraps on its own: a newline inside a row would break the panel's right border."""
-    kw = dict(replace_whitespace=False, drop_whitespace=False) if keep_ws else dict(break_long_words=False, break_on_hyphens=False)
-    wrapped = [row for part in (text.expandtabs(4).splitlines() if keep_ws else [text])
-               for row in (textwrap.wrap(part, width=max(8, width), subsequent_indent=subsequent_indent, **kw) or [""])]
-    return wrapped or [""]
+def _cells(text: str) -> int:
+    """Terminal cells ``text`` takes: a CJK or emoji character is two, a combining mark none."""
+    from prompt_toolkit.utils import get_cwidth
+    return get_cwidth(text)
+
+
+def _clip_cells(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` terminal cells, ending in ``…`` when cut."""
+    if _cells(text) <= limit:
+        return text
+    out, used = [], 0
+    for ch in text:
+        used += _cells(ch)
+        if used > max(0, limit - 1):
+            break
+        out.append(ch)
+    return "".join(out) + "…"
+
+
+def _wrap_cells(part: str, width: int, indent: str, keep_ws: bool) -> list[str]:
+    """Greedy wrap by terminal cells, for text holding wide characters: CJK text has no spaces to
+    break at, so a word wider than the row is split wherever the row ends, never between a base
+    character and the combining marks after it. One pass that reads each character's width once,
+    so a long prompt wraps in linear time."""
+    indent_cells = _cells(indent)
+    rows, row, used = [], "", 0
+    for token in re.findall(r"\s+|\S+", part):
+        sizes = [_cells(ch) for ch in token]
+        if used + sum(sizes) > width and row.strip():
+            rows.append(row if keep_ws else row.rstrip())
+            if not keep_ws:
+                kept = token.lstrip()
+                token, sizes = kept, sizes[len(sizes) - len(kept):]
+            row, used = indent, indent_cells
+        for ch, size in zip(token, sizes):
+            if size and row and used + size > width:
+                rows.append(row)
+                row, used = indent, indent_cells
+            row += ch
+            used += size
+    return [*rows, row] if row.strip() or not rows else rows
+
+
+def _wrap_panel_text(text: str, width: int, subsequent_indent: str = "", *, keep_ws: bool = False,
+                     break_long_words: bool = False) -> list[str]:
+    """Wrap panel text to ``width`` terminal cells; ``keep_ws`` preserves whitespace (command/detail
+    previews). Each source line wraps on its own: a newline inside a row would break the panel's
+    right border. ``break_long_words`` hard-splits a word wider than the row (a URL or hash), for
+    panels that never clip their rows."""
+    width = max(8, width)
+    kw = (dict(replace_whitespace=False, drop_whitespace=False) if keep_ws
+          else dict(break_long_words=break_long_words, break_on_hyphens=False))
+    rows = []
+    for part in (text.expandtabs(4).splitlines() if keep_ws else [text]):
+        # Wide characters, wide spaces (U+3000) included, take the cell path. Other whitespace never
+        # does: get_cwidth counts \n and \t as 0, which would send plain ASCII there and keep a raw
+        # newline inside the row.
+        if any(_cells(ch) > 1 if ch.isspace() else _cells(ch) != 1 for ch in part):
+            if not keep_ws:
+                part = " ".join(part.split())  # textwrap's whitespace collapse
+            rows.extend(_wrap_cells(part, width, subsequent_indent, keep_ws) or [""])
+        else:
+            rows.extend(textwrap.wrap(part, width=width, subsequent_indent=subsequent_indent, **kw) or [""])
+    return rows or [""]
 
 
 _wrap_panel_text_keep_ws = functools.partial(_wrap_panel_text, keep_ws=True)
 
 
 def _append_panel_line(lines, border_style: str, content_style: str, text: str, box_width: int) -> None:
-    lines.extend(((border_style, "│ "), (content_style, text.ljust(max(0, box_width - 2))), (border_style, " │\n")))
+    pad = " " * max(0, box_width - 2 - _cells(text))  # by cells: a CJK row would push the border out
+    lines.extend(((border_style, "│ "), (content_style, text + pad), (border_style, " │\n")))
 
 
 def _append_blank_panel_line(lines, border_style: str, box_width: int) -> None:

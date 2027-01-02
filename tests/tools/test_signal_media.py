@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from contextlib import asynccontextmanager
 from types import ModuleType
 
 import pytest
@@ -18,8 +19,9 @@ def _make_httpx_mock():
 
     class MockResp:
         status_code = 200
-        def json(self):
-            return {"timestamp": 1234567890}
+        headers: dict[str, str] = {}
+        async def aiter_bytes(self):
+            yield b'{"timestamp": 1234567890}'
         def raise_for_status(self):
             pass
 
@@ -28,8 +30,9 @@ def _make_httpx_mock():
             return self
         async def __aexit__(self, *a):
             pass
-        async def post(self, *args, **kwargs):
-            return MockResp()
+        @asynccontextmanager
+        async def stream(self, *args, **kwargs):
+            yield MockResp()
 
     httpx_mock = ModuleType("httpx")
     httpx_mock.AsyncClient = lambda timeout=None: MockClient()

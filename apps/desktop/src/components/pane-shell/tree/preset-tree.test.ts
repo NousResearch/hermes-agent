@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { allPaneIds, group, split } from './model'
-import { isPresetExcludedPaneId, PRESET_EXCLUDED_PANE_PREFIXES, stripPresetLivePanes } from './preset-tree'
+import { stripPresetLivePanes } from './preset-tree'
 
 describe('stripPresetLivePanes', () => {
   it('drops session tiles and keeps the structural rails', () => {
@@ -52,12 +52,6 @@ describe('stripPresetLivePanes', () => {
     expect(allPaneIds(next!)).not.toContain('route-tile:skills')
   })
 
-  it('re-points `active` at a surviving tab when the active one is a tile', () => {
-    const tree = group(['files', 'session-tile:gone'], { active: 'session-tile:gone', id: 'grp-x' })
-
-    expect(stripPresetLivePanes(tree)).toMatchObject({ active: 'files', panes: ['files'] })
-  })
-
   it('returns the SAME reference when the tree is already clean', () => {
     const tree = group(['workspace', 'files'], { active: 'workspace', id: 'grp-main' })
 
@@ -68,15 +62,5 @@ describe('stripPresetLivePanes', () => {
     const tree = group(['session-tile:abc', 'preview-tile:file:/tmp/x'], { active: 'session-tile:abc', id: 'only' })
 
     expect(stripPresetLivePanes(tree)).toBeNull()
-  })
-
-  it('classifies the prefixes the field report baked into user-jrl', () => {
-    expect(PRESET_EXCLUDED_PANE_PREFIXES).toEqual(['session-tile:', 'preview-tile:', 'route-tile:'])
-    expect(isPresetExcludedPaneId('session-tile:20260823_193634_728a24')).toBe(true)
-    expect(isPresetExcludedPaneId('preview-tile:undefined')).toBe(true)
-    expect(isPresetExcludedPaneId('route-tile:page')).toBe(true)
-    expect(isPresetExcludedPaneId('workspace')).toBe(false)
-    expect(isPresetExcludedPaneId('hermes-bots:pane')).toBe(false)
-    expect(isPresetExcludedPaneId('terminal')).toBe(false)
   })
 })

@@ -1,10 +1,13 @@
 """Read-only canonical admission fences for dispatcher reclaim paths."""
-from contextlib import closing
 import json
 from pathlib import Path
-import sqlite3
 import time
 import psutil
+
+# The submitter's exit when its gateway never answered (74 == BSD EX_IOERR).
+HOST_STALL_EXIT_CODE = 74
+# Free stalls in a row; the next one counts, so a card on a dead gateway ends up blocked.
+_FREE_HOST_STALLS = 6
 
 
 def _owner_receipt(conn, task_id):
@@ -33,13 +36,23 @@ def _admission_row(receipt):
     """
     if not receipt:
         return None
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
+
     try:
-        with closing(sqlite3.connect(Path(receipt['db']).as_uri() + '?mode=ro', uri=True)) as owner:
-            row = owner.execute('SELECT status,outcome FROM session_admissions WHERE target_session_id=? AND request_id=?',
-                                (receipt['session_id'], receipt['request_id'])).fetchone()
-    except (OSError, KeyError, TypeError, ValueError, sqlite3.Error):
+        session_id, request_id = receipt['session_id'], receipt['request_id']
+        if session_id is None or request_id is None:
+            return None  # a NULL identity names no row, while match() drops a None filter
+        with open_persistence_reader(Path(receipt['db'])) as owner:
+            rows = owner.admissions.match(session_id=session_id, request_id=request_id)
+    except (OSError, KeyError, TypeError, ValueError, *STORE_FAILURES):
         return None
-    return (row[0], row[1]) if row is not None else None
+    return (rows[0].status, rows[0].outcome) if rows else None
+
+
+def _has_worker_pid(conn, task_id) -> bool:
+    row = conn.execute("SELECT worker_pid FROM tasks WHERE id=?", (task_id,)).fetchone()
+    return row is not None and row['worker_pid'] is not None
 
 
 def owner_reclaim_paused(conn, task_id):
@@ -54,6 +67,10 @@ def owner_reclaim_paused(conn, task_id):
             # when nothing can still be running it.
             return row[1] == 'interrupted'
         if row is None or row[0] in {'queued', 'unknown'}:
+            return True
+        if not _has_worker_pid(conn, task_id):
+            # Without a submitter pid to extend or signal, release_stale_claims cannot tell a live
+            # started admission from a stranded claim; hold until adopted or settled.
             return True
         from hermes_cli.process_identity import worker_birth
         return worker_birth(psutil.Process(receipt['pid'])) != receipt['birth']
@@ -212,16 +229,45 @@ def reclaim_error(conn, task_id, claim_lock) -> str:
     return f"stale_lock={claim_lock}" + (f" [{note}]" if note else "")
 
 
-def apply_attempt_note(conn, task_id, pid, dead) -> None:
+def _gateway_never_answered(conn, task_id, board) -> bool:
+    """Whether the current run ended on a host stall: its own part of the log says so (the log also
+    holds older runs' exits) and the board shows no ``owner_admitted`` for it, which the gateway can
+    write before it stalls."""
+    from hermes_cli.kanban_db_dispatch import _EXIT_TRAILER_RE
+    from hermes_cli.kanban_db_respawn_guard import _attempt_log_text
+
+    run = conn.execute("SELECT current_run_id FROM tasks WHERE id=?", (task_id,)).fetchone()[0]
+    exits = _EXIT_TRAILER_RE.findall(_attempt_log_text(conn, task_id, run, None, board=board))
+    return exits[-1:] == [str(HOST_STALL_EXIT_CODE)] and _owner_receipt(conn, task_id) is None
+
+
+def _free_stalls_used_up(conn, task_id) -> bool:
+    """Whether the card's last ``_FREE_HOST_STALLS`` ended runs were all free stalls."""
+    rows = conn.execute(
+        "SELECT outcome, metadata FROM task_runs WHERE task_id=? AND ended_at IS NOT NULL "
+        "ORDER BY id DESC LIMIT ?", (task_id, _FREE_HOST_STALLS)).fetchall()
+    return len(rows) == _FREE_HOST_STALLS and all(
+        row["outcome"] == "crashed" and json.loads(row["metadata"] or "{}").get("infrastructure") for row in rows)
+
+
+def apply_attempt_note(conn, task_id, pid, dead, board=None) -> None:
     """Fold the owner's own record of how the attempt ended into ONE dead worker's booking.
 
     A bound interpreter whose ``worker_result`` says exit 0 after its managed execution was
     lost reads as a protocol violation. The owner's ``worker_lost`` evidence outranks it: the
     turn never finished, so it books as a crash and charges the breaker, and the
     protocol-violation streak (which reads the persisted payload) does not count it.
+
+    A submitter whose gateway never answered costs the card no retry, ``_FREE_HOST_STALLS`` times in
+    a row. The next one is an ordinary crash that names the gateway and keeps the cooldown.
     """
     lost = _latest_run_event(conn, task_id, "worker_lost")
     note = owner_attempt_note(conn, task_id, lost)
+    if dead.code == HOST_STALL_EXIT_CODE and _gateway_never_answered(conn, task_id, board):
+        used_up = _free_stalls_used_up(conn, task_id)
+        dead.event_payload["infrastructure_exhausted" if used_up else "infrastructure"] = True
+        if used_up:
+            note = f"the gateway did not answer {_FREE_HOST_STALLS + 1} attempts in a row"
     if not note:
         return
     dead.event_payload["attempt_note"] = note

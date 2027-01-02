@@ -19,7 +19,7 @@ import pytest
 from agent.prompt_builder import hud_surface_note
 from tui_gateway import server
 
-FULL_KIT = {"read_window_below", "computer_use", "browser_navigate"}
+FULL_KIT = {"read_window_below", "computer_use", "browser_exec"}
 
 
 def _session(*, tools=FULL_KIT, **extra):
@@ -41,7 +41,7 @@ class TestNoteContents:
 
 
     def test_no_note_at_all_without_the_tool_it_rests_on(self):
-        assert hud_surface_note({"computer_use", "browser_navigate"}) == ""
+        assert hud_surface_note({"computer_use", "browser_exec"}) == ""
 
     def test_identifies_the_app_even_when_it_cannot_drive_it(self):
         note = hud_surface_note({"read_window_below"})
@@ -53,7 +53,29 @@ class TestNoteContents:
         note = hud_surface_note({"read_window_below", "computer_use"})
 
         assert "computer_use" in note
-        assert "browser_navigate" not in note
+        assert "rather than opening yours" not in note
+
+    @pytest.mark.parametrize("own", ["browser_exec", "browser_navigate", "desktop_preview"])
+    def test_browser_preference_names_only_the_surface_this_agent_has(self, own):
+        """With browser_exec turned off the preview pane is still a browser of the agent's own."""
+        note = hud_surface_note({"tool_call", "read_window_below", "computer_use"}, {own})
+
+        assert f"rather than opening yours with {own}." in note
+
+    def test_browser_preference_names_camofox_alongside_the_preview_pane(self):
+        """The Camofox plugin turns browser_exec off and brings browser_navigate."""
+        note = hud_surface_note({"read_window_below", "computer_use", "browser_navigate", "desktop_preview"})
+
+        assert "rather than opening yours with browser_navigate or desktop_preview." in note
+
+    def test_browser_preference_fires_for_the_registered_browser_tools(self):
+        """The preference is gated on tool names, so they have to be ones Hermes really registers."""
+        from tools.registry import discover_builtin_tools, registry
+
+        discover_builtin_tools()
+        note = hud_surface_note(set(registry.get_all_tool_names()))
+
+        assert "driving the user's browser rather than opening yours with browser_exec or desktop_preview." in note
 
     def test_no_tools_at_all(self):
         assert hud_surface_note(None) == ""

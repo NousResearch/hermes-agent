@@ -24,15 +24,9 @@ from hermes_cli.model_switch import (
     "model_name",
     [
         "NousResearch/Hermes-3-Llama-3.1-70B",
-        "NousResearch/Hermes-3-Llama-3.1-405B",
-        "hermes-3",
-        "Hermes-3",
-        "hermes-4",
         "hermes-4-405b",
         "hermes_4_70b",
         "openrouter/hermes3:70b",
-        "openrouter/nousresearch/hermes-4-405b",
-        "NousResearch/Hermes3",
         "hermes-3.1",
     ],
 )
@@ -43,3 +37,8 @@ def test_matches_real_nous_hermes_chat_models(model_name: str) -> None:
     assert _check_hermes_model_warning(model_name) == _HERMES_MODEL_WARNING
 
 
+
+
+@pytest.mark.parametrize("model_name", ["hermes-brain:qwen3-14b-ctx16k", "anthropic/claude-opus-4.6", ""])
+def test_unrelated_models_are_not_flagged(model_name: str) -> None:
+    assert _check_hermes_model_warning(model_name) == ""

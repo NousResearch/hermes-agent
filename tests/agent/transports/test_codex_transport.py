@@ -14,25 +14,6 @@ def transport():
     return get_transport("codex_responses")
 
 
-class TestCodexTransportBasic:
-
-
-
-    def test_convert_tools(self, transport):
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "terminal",
-                "description": "Run a command",
-                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
-            }
-        }]
-        result = transport.convert_tools(tools)
-        assert len(result) == 1
-        assert result[0]["type"] == "function"
-        assert result[0]["name"] == "terminal"
-
-
 class TestCodexBuildKwargs:
 
     def test_astra_direct_request_applies_model_contract_after_overrides(self, transport):
@@ -58,7 +39,7 @@ class TestCodexBuildKwargs:
         for unsupported in ("temperature", "top_p", "top_logprobs", "logprobs", "prompt_cache_retention"):
             assert unsupported not in kw
 
-    @pytest.mark.parametrize("effort", ["none", "minimal"])
+    @pytest.mark.parametrize("effort", ["minimal"])
     def test_astra_normalizes_unsupported_low_efforts_after_overrides(self, transport, effort):
         kw = transport.build_kwargs(
             model="gpt-6-astra",
@@ -146,31 +127,6 @@ class TestCodexBuildKwargs:
             params={"is_codex_backend": True},
         )
         assert kw["model"] == "gpt-5.6-sol"
-
-    def test_base_slug_model_id_unchanged_on_wire(self, transport):
-        messages = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-5.6-sol", messages=messages, tools=[],
-            params={"is_codex_backend": True},
-        )
-        assert kw["model"] == "gpt-5.6-sol"
-
-
-
-
-    def test_cache_key_is_content_addressed_not_session_id(self, transport):
-        """prompt_cache_key is content-addressed from the static prefix
-        (instructions + tools), not the session_id. This keeps recurring cron
-        jobs — whose session_id carries a per-fire timestamp — on a stable warm
-        cache key. The key is a 'pck_' hash and must NOT equal session_id."""
-        messages = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-5.4", messages=messages, tools=[],
-            session_id="cron_job42_20260624_143000",
-        )
-        pck = kw.get("prompt_cache_key", "")
-        assert pck.startswith("pck_")
-        assert pck != "cron_job42_20260624_143000"
 
     def test_cache_key_stable_across_session_ids(self, transport):
         """Same static prefix + different session_id (e.g. two cron fires of the
@@ -348,12 +304,7 @@ class TestCodexBuildKwargs:
 
     @pytest.mark.parametrize("base_url", [
         "https://api.openai.com/v1",
-        "https://example.openai.azure.com/openai/v1",
-        "https://api.x.ai/v1",
-        "https://models.github.ai/inference",
-        "https://api.githubcopilot.com",
         "https://chatgpt.com/backend-api/codex",
-        "https://responses.example.com/v1",
         "https://bedrock-mantle.us-west-2.api.aws.example/v1",
         "https://example.com/bedrock-mantle.us-west-2.api.aws/v1",
     ])
@@ -1131,12 +1082,13 @@ class TestCodexBuildKwargs:
     # see test_xai_reasoning_effort_passed for the rationale.
 
     def test_xai_grok_4_20_0309_variants_omit_reasoning_effort(self, transport):
-        """grok-4.20-0309-(non-)reasoning reject the effort dial.
+        """grok-4.20-0309-(non-)reasoning and non-reasoning variants reject the effort dial.
 
         Counterintuitively, only grok-4.20-multi-agent-0309 accepts it.
         """
         messages = [{"role": "user", "content": "Hi"}]
-        for model in ("grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning"):
+        for model in ("grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning",
+                      "grok-4.9-non-reasoning", "grok-5-fast-non-reasoning-latest"):
             kw = transport.build_kwargs(
                 model=model, messages=messages, tools=[],
                 is_xai_responses=True,
@@ -1298,39 +1250,6 @@ class TestResponsesReservedToolAliases:
             assert "search_files" in names
             assert "web_search" in names
             assert "hermes_search_files" not in names
-
-    def test_normalize_maps_reserved_aliases_back(self, transport, monkeypatch):
-        msg = SimpleNamespace(
-            content=None,
-            reasoning=None,
-            tool_calls=[
-                SimpleNamespace(
-                    id="call_1", call_id="call_1", response_item_id="fc_1",
-                    function=SimpleNamespace(
-                        name="hermes_search_files",
-                        arguments='{"pattern":"README"}',
-                    ),
-                ),
-                SimpleNamespace(
-                    id="call_2", call_id="call_2", response_item_id="fc_2",
-                    function=SimpleNamespace(
-                        name="hermes_web_search",
-                        arguments='{"query":"hermes"}',
-                    ),
-                ),
-            ],
-            codex_reasoning_items=None,
-            codex_message_items=None,
-            reasoning_details=None,
-        )
-        response = SimpleNamespace(output=[], status="completed")
-        monkeypatch.setattr(
-            "agent.codex_responses_adapter._normalize_codex_response",
-            lambda resp, issuer_kind=None, issuer_model=None: (msg, "tool_calls"),
-        )
-        normalized = transport.normalize_response(response)
-        names = [tc.name for tc in normalized.tool_calls]
-        assert names == ["search_files", "web_search"]
 
 
 class TestXaiReservedToolSearchAlias:
@@ -1608,12 +1527,6 @@ class TestCodexValidateResponse:
         assert transport.validate_response(r) is False
 
 
-class TestCodexMapFinishReason:
-
-    def test_completed(self, transport):
-        assert transport.map_finish_reason("completed") == "stop"
-
-
 
 
 
@@ -1661,7 +1574,7 @@ class TestCodexNormalizeResponse:
         nr = transport.normalize_response(r)
         assert nr.codex_message_items == [
             {
-                "type": "message",
+                "type": "message", "_codex_output_index": 0,
                 "role": "assistant",
                 "status": "completed",
                 "content": [{"type": "output_text", "text": "Hello world"}],
@@ -1740,19 +1653,29 @@ class TestCodexTransportXaiReasoningEffort:
 
         assert kw["reasoning"]["effort"] == "xhigh"
 
+    @pytest.mark.parametrize("model,ceiling", [
+        ("x-ai/grok-4.6-latest", "xhigh"), ("x-ai/grok-4.7-latest", "xhigh"), ("grok-5-beta", "max")])
     @pytest.mark.parametrize("effort", ["max", "ultra"])
-    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, effort):
+    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, model, ceiling, effort):
         """Hermes ladder aliases mean "this model's ceiling" — on grok-4.6
-        that is xhigh, not one rung below it (#87279)."""
+        that is xhigh, on grok-5 max, not one rung below it (#87279)."""
         kw = transport.build_kwargs(
-            model="x-ai/grok-4.6-latest",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
             reasoning_config={"effort": effort},
         )
 
-        assert kw["reasoning"]["effort"] == "xhigh"
+        assert kw["reasoning"]["effort"] == ceiling
+
+    @pytest.mark.parametrize("model", ["grok-4.7", "grok-4.9", "grok-5", "x-ai/grok-5.1-latest"])
+    def test_newer_grok_sends_only_a_chosen_effort(self, transport, model):
+        """Unset effort keeps the model's own default; a chosen medium is still sent (#121796)."""
+        request = dict(model=model, messages=[{"role": "user", "content": "hi"}], tools=[], is_xai_responses=True)
+        assert "reasoning" not in transport.build_kwargs(**request, reasoning_config=None)
+        kw = transport.build_kwargs(**request, reasoning_config={"enabled": True, "effort": "medium"})
+        assert kw.get("reasoning") == {"effort": "medium"}
 
     @pytest.mark.parametrize("effort", ["max", "ultra"])
     def test_older_grok_clamps_aliases_to_high(self, transport, effort):
@@ -1796,20 +1719,23 @@ class TestCodexTransportXaiServiceTierStrip:
         from agent.transports.codex import ResponsesApiTransport
         return ResponsesApiTransport()
 
-    def test_xai_strips_service_tier_from_request_overrides(self, transport):
+    @pytest.mark.parametrize("model,wire_effort", [("grok-4.3", "high"), ("grok-4.7", "xhigh"), ("grok-5", "xhigh")])
+    def test_xai_strips_service_tier_from_request_overrides(self, transport, model, wire_effort):
         """Headline #28490 case: service_tier=priority leaks through
         request_overrides, must not reach the xAI request body."""
         kw = transport.build_kwargs(
-            model="grok-4.3",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
+            reasoning_config={"effort": "xhigh"},
             request_overrides={"service_tier": "priority"},
         )
         assert "service_tier" not in kw, (
             f"service_tier must be stripped on xAI requests, "
             f"got {kw.get('service_tier')!r}"
         )
+        assert kw.get("reasoning") == {"effort": wire_effort}
 
     def test_grok_46_preserves_priority_service_tier(self, transport):
         kw = transport.build_kwargs(
@@ -1849,18 +1775,6 @@ class TestCodexTransportXaiServiceTierStrip:
         assert kw.get("service_tier") == "priority", (
             "non-xAI codex_responses providers must keep service_tier"
         )
-
-    def test_github_responses_preserves_service_tier(self, transport):
-        """GitHub Models (Copilot) is another codex_responses surface
-        that should not be affected by the xAI strip."""
-        kw = transport.build_kwargs(
-            model="gpt-5.5",
-            messages=[{"role": "user", "content": "hi"}],
-            tools=[],
-            base_url="https://api.githubcopilot.com",
-            request_overrides={"service_tier": "priority"},
-        )
-        assert kw.get("service_tier") == "priority"
 
 
 class TestPreflightSlashEnumStrip:

@@ -18,6 +18,13 @@ export const frLocalModels: TranslationOverride<Translations['settings']['localM
   installing: 'Installation du moteur…',
   installFailed: "Échec de l'installation du moteur",
   hardwareTitle: 'Cette machine',
+  hardwareTitleOn: machine => `Matériel de ${machine}`,
+  installDetailOn: machine =>
+    `Télécharge le moteur d’inférence llama.cpp (quelques centaines de Mo) sur ${machine}. Les modèles téléchargés s’exécutent entièrement sur ${machine}, sans compte.`,
+  quickstartDetailOn: (model, size, machine) =>
+    `Un clic configure tout sur ${machine} : le moteur local, ${model} (téléchargement de ${size}) et votre modèle par défaut pour les nouvelles conversations.`,
+  quickstartDetailReadyOn: (model, machine) =>
+    `Un clic définit ${model} comme modèle par défaut pour les nouvelles conversations. Tout s’exécute sur ${machine}.`,
   hardwareLoading: 'Analyse de votre matériel…',
   vram: label => `${label} de mémoire GPU`,
   ram: label => `${label} de RAM`,
@@ -57,6 +64,8 @@ export const frLocalModels: TranslationOverride<Translations['settings']['localM
   updateTitle: 'Mise à jour du moteur disponible',
   updateDetail: (next, current) =>
     `Une nouvelle build llama.cpp (${next}) est prête à être installée. Vous utilisez ${current}. Les modèles continuent de fonctionner pendant le téléchargement.`,
+  updateSameBuildDetail: tag =>
+    `Hermes fournit désormais llama.cpp ${tag} avec des fichiers nécessaires à son exécution. La mise à jour retélécharge le moteur. Les modèles continuent de fonctionner pendant le téléchargement.`,
   updateAction: 'Mettre à jour le moteur',
   updating: 'Mise à jour du moteur…',
   upToDateTitle: 'Moteur à jour',

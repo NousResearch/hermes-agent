@@ -347,19 +347,15 @@ def test_continuation_turn_records_attempt_and_original_prompt(
     agent = types.SimpleNamespace(
         session_id="session-key", run_conversation=_run, clear_interrupt=lambda: None
     )
-    session = _session(
-        agent=agent,
-        running=True,
-        _auto_continue_attempt=2,
-        _auto_continue_prompt="the original prompt",
-    )
+    claim = server.TurnClaim()
+    claim.auto_continue = (2, "the original prompt")  # the kickoff's claim owns the marker inputs
+    session = _session(agent=agent, running=True, _turn_claim=claim)
 
     server._run_prompt_submit("rid", "sid", session, server._auto_continue_note("the original prompt"))
 
     assert [(m["attempts"], m["prompt"]) for m in seen] == [(2, "the original prompt")]
-    # Consumed, so the NEXT user turn starts from a clean slate.
-    assert "_auto_continue_attempt" not in session
-    assert "_auto_continue_prompt" not in session
+    # Owned by the finished turn's claim, so the NEXT user turn starts from a clean slate.
+    assert session.get("_turn_claim") is None
 
 
 def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home):
@@ -367,7 +363,7 @@ def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home
     original behavior — the row is typed once the turn concludes."""
     stamped: list = []
 
-    class _LegacyDB:
+    class _Messages:
         def set_latest_matching_message_display_kind(self, session_id, **kwargs):
             stamped.append((session_id, kwargs["display_kind"]))
             return True
@@ -379,7 +375,7 @@ def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home
         session_id="session-key",
         run_conversation=_run,
         clear_interrupt=lambda: None,
-        _session_db=_LegacyDB(),
+        persistence=types.SimpleNamespace(messages=_Messages()),
     )
     note = server._auto_continue_note("the original prompt")
 
@@ -418,7 +414,7 @@ def test_fresh_marker_schedules_continuation(emits, schedule_env, marker_home):
     assert result is not None
     assert result["attempt"] == 1
     assert session["running"] is True
-    assert session["_auto_continue_attempt"] == 1
+    assert session["_turn_claim"].auto_continue == (1, "fix the flaky test")
     (text, kwargs), = schedule_env
     assert text.startswith("[System note: Your previous turn was interrupted")
     assert "fix the flaky test" in text
@@ -513,8 +509,7 @@ def test_running_session_wins_over_continuation(emits, schedule_env, marker_home
     assert session["_auto_continue_scheduled"] is False
     assert read_turn_marker(marker_home, "session-key") is not None
     # Nothing left behind for the racing user turn to inherit.
-    assert "_auto_continue_attempt" not in session
-    assert "_auto_continue_prompt" not in session
+    assert session.get("_turn_claim") is None
 
 
 def test_double_schedule_is_guarded(emits, schedule_env, marker_home):

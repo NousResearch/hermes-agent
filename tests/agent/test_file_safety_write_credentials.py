@@ -18,6 +18,7 @@ import agent.file_safety as fs
 
 SECRET_STORES = (
     "auth/google_oauth.json", "cache/bws_cache.json", "vault/vault.key", "browser-profile/Default/Cookies",
+    "google_token.json", "google_client_secret.json", "google_oauth_pending.json",
 )
 WRITABLE_CONTROL_FILES = ("auth.json", "config.yaml", "webhook_subscriptions.json")
 
@@ -77,7 +78,8 @@ class TestProfileHomeProcessHome:
         import pwd
 
         real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        for rel in (".aws/credentials", ".ssh/id_ed25519", ".netrc", ".config/gh/hosts.yml"):
+        for rel in (".aws/credentials", ".ssh/id_ed25519", ".netrc", ".config/gh/hosts.yml",
+                    "AppData/Roaming/gcloud/credentials.db", "AppData/Roaming/GitHub CLI/hosts.yml", "AppData/Roaming/gnupg/x"):
             assert fs.is_write_denied(str(real_home / rel)), rel
             assert fs.is_write_denied(str(profile_home_env / "home" / rel)), rel
         assert fs.is_write_denied("~/.aws/credentials")

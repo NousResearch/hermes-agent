@@ -168,22 +168,6 @@ describe('dedupeGeneratedImageEchoesInParts', () => {
     expect(dedupeGeneratedImageEchoesInParts(parts)).toEqual(parts)
   })
 
-  it('keeps the MEDIA: attachment link when it references a different file than the generation (#80621)', () => {
-    const parts = [
-      {
-        text: 'Here is the rendered proof:\n[Image: render-proof.jpg](#media:%2Ftmp%2Frender-proof.jpg)\nIt should show the layout correctly.',
-        type: 'text' as const
-      },
-      {
-        result: { host_image: '/tmp/other-generated.png', image: '/tmp/other-generated.png', success: true },
-        toolName: 'image_generate',
-        type: 'tool-call' as const
-      }
-    ]
-
-    expect(dedupeGeneratedImageEchoesInParts(parts)).toEqual(parts)
-  })
-
   it('does not drop a message whose only content was a MEDIA: link to a different file (#80621)', () => {
     const parts = [
       { text: '[Image: render-proof.jpg](#media:%2Ftmp%2Frender-proof.jpg)', type: 'text' as const },

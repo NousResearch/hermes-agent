@@ -18,7 +18,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import _profile_runtime_scope
 from gateway.run_inbound import GatewayInboundMixin
 from gateway.run_inbound_media import rehome_inbound_media
-from tools.credential_files import from_agent_visible_cache_path, get_cache_directory_mounts
+from terminal_backends.credential_files import from_agent_visible_cache_path, get_cache_directory_mounts
 
 
 @pytest.fixture

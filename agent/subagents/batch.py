@@ -318,7 +318,7 @@ def _never_started_unit(batch: _Batch, why: str) -> dict:
         update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
     finish_delegation_unit(batch.task_list, results, background=True)
     combined: dict[str, Any] = {"results": results, "error": why,
-                                "total_duration_seconds": round(time.monotonic() - batch.overall_start, 2)}
+                                "total_duration_seconds": 0}
     if batch.live_deleg_id:
         combined["delegation_id"] = batch.live_deleg_id
     if batch.group is not None:

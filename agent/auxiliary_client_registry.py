@@ -23,8 +23,15 @@ _LOGGED_MINIMAX_UNEXPECTED_KEYS: set = set()
 
 
 def _resolve_vertex_arm(req: _ResolveRequest) -> _ResolveResult:
+    """Vertex serves two wires, chosen by model like the main agent's: Claude → AnthropicVertex, else Gemini."""
+    from agent.anthropic_vertex_adapter import build_vertex_claude_auxiliary_client, is_anthropic_vertex_model
     from agent.auxiliary_client import _build_vertex_client, _route_client
-    client, final_model = _build_vertex_client(req.provider, req.model)
+    # Unlike the strict main-agent classifier, a bare ``claude-*`` (an aux model override, a legacy
+    # runtime model) is accepted here, as Bedrock does.
+    if is_anthropic_vertex_model(req.model) or (req.model or "").strip().lower().startswith("claude-"):
+        client, final_model = build_vertex_claude_auxiliary_client(req.provider, req.model)
+    else:
+        client, final_model = _build_vertex_client(req.provider, req.model)
     return _route_client(req, client, final_model) if client is not None else (None, None)
 
 

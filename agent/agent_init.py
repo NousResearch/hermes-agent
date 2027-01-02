@@ -640,6 +640,9 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     agent.client = None
     agent._client_kwargs = {}
     agent._anthropic_base_url = base_url
+    if agent.provider == "vertex":
+        from agent.client_lifecycle import init_vertex_claude_client
+        return init_vertex_claude_client(agent, _provider_timeout)
     if agent.provider == "bedrock":
         # AnthropicBedrock SDK for full feature parity (prompt caching, thinking budgets).
         from agent.bedrock_adapter import bind_bedrock_runtime
@@ -648,8 +651,7 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
             print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock + AnthropicBedrock SDK, {agent._bedrock_region})")
         return
     # ANTHROPIC_TOKEN fallback only for native Anthropic — other anthropic_messages providers
-    # must use their own key or Anthropic credentials leak to third-party endpoints.
-    # Falling back would send Anthropic credentials to third-party endpoints (Fixes #1739, #minimax-401).
+    # must use their own key or Anthropic credentials leak to third-party endpoints (#1739, #minimax-401).
     _is_native_anthropic = agent.provider == "anthropic"
     effective_key = api_key or (native_anthropic_fallback_token(base_url, model=getattr(agent, "model", None)) if _is_native_anthropic else None) or ""
 
@@ -663,12 +665,9 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
         except Exception as _mm_exc:
             logging.getLogger(__name__).warning(
                 "MiniMax OAuth: failed to install per-request token provider "
-                "(%s); falling back to static bearer that will expire ~15min in.",
-                _mm_exc,
-            )
+                "(%s); falling back to static bearer that will expire ~15min in.", _mm_exc)
 
-    agent.api_key = effective_key
-    agent._anthropic_api_key = effective_key
+    agent.api_key = agent._anthropic_api_key = effective_key
     # OAuth only for native Anthropic routes (the anthropic provider, or a custom provider whose host
     # is exactly api.anthropic.com, incl. a key_cmd callable token — #114967). Third-party
     # providers (MiniMax, Kimi, GLM, LiteLLM proxies) that accept the Anthropic protocol must never

@@ -27,6 +27,7 @@
     "aws-bedrock",
     "google-gemini",
     "google-vertex",
+    "anthropic-vertex",
     "azure-foundry",
     "xai-grok-oauth",
     "oauth-over-ssh",

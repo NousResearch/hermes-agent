@@ -92,7 +92,10 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
             from agent.moa_loop import bind_moa_runtime
             bind_moa_runtime(agent, fb["model"])
             return InitFallbackPick(bound=True, index=index)
-        agent.provider = agent.requested_provider = fb["provider"]
+        from hermes_cli.runtime_provider import _VERTEX_NAMES
+        # Client dispatch and token renewal compare the canonical Vertex name, not its aliases.
+        is_vertex = fb_provider.strip().lower() in _VERTEX_NAMES
+        agent.provider = agent.requested_provider = "vertex" if is_vertex else fb["provider"]
         agent.model = fb_model or fb["model"]
         recompute_init_fallback_api_mode(agent, fb_client, fb)
         return InitFallbackPick(client=fb_client, index=index)

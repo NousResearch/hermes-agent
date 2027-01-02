@@ -214,6 +214,30 @@ def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
     return profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
 
 
+def _bind_vertex_claude_client(agent, timeout) -> None:
+    """Install AnthropicVertex on an agent running Claude-on-Vertex (construction, ``/model`` switch, fallback).
+
+    Vertex authenticates through ADC, and its base_url is display-only: a direct Anthropic client would
+    POST to ``…/publishers/anthropic/v1/messages`` and 404. Project and region come from the shared
+    vertex config chain, so this works when the session started on another provider."""
+    from agent.anthropic_vertex_adapter import build_anthropic_vertex_client, get_anthropic_vertex_config
+    project_id, region = get_anthropic_vertex_config()
+    agent._vertex_project_id = project_id or getattr(agent, "_vertex_project_id", None)
+    agent._vertex_region = region or getattr(agent, "_vertex_region", None) or "global"
+    agent._anthropic_client = build_anthropic_vertex_client(
+        agent._vertex_project_id, agent._vertex_region, timeout=timeout)
+
+
+def init_vertex_claude_client(agent, timeout) -> None:
+    """Agent construction on Claude-on-Vertex. ``vertex-adc`` is a placeholder: the SDK mints its own tokens."""
+    _bind_vertex_claude_client(agent, timeout)
+    agent.api_key = agent._anthropic_api_key = "vertex-adc"
+    agent._is_anthropic_oauth = False
+    if not agent.quiet_mode:
+        print(f"🤖 AI Agent initialized with model: {agent.model} "
+              f"(Anthropic on Vertex AI, {agent._vertex_project_id}/{agent._vertex_region})")
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -239,7 +263,12 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
                                        if is_anthropic else None) or ""
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
-        agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout, provider=fb_provider)
+        # Vertex Claude uses AnthropicVertex (ADC); a direct Anthropic client
+        # would POST to .../publishers/anthropic/v1/messages and 404.
+        if fb_provider == "vertex":
+            _bind_vertex_claude_client(agent, timeout)
+        else:
+            agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout, provider=fb_provider)
         agent._is_anthropic_oauth = anthropic_route_is_oauth(fb_base_url, effective_key, provider=fb_provider)
         agent.client, agent._client_kwargs = None, {}
         return
@@ -660,10 +689,28 @@ class ClientLifecycleMixin:
         self._abort_request_slot_client(_OPENAI_SLOT, client, reason=reason)
 
     def _request_anthropic_client_key(self) -> tuple:
-        """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag, provider."""
-        if getattr(self, "provider", None) == "bedrock":
+        """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag, provider.
+
+        ``key[0]`` is the provider discriminator that ``_build_anthropic_client_for_key``
+        dispatches on, so every provider needing a non-default SDK MUST have a branch here
+        as well as there. A provider missing from this function silently keys as ``"direct"``
+        and gets a direct-Anthropic client pointed at a non-Anthropic base_url.
+        """
+        _provider = getattr(self, "provider", None)
+        if _provider == "bedrock":
             return ("bedrock", getattr(self, "_bedrock_region", "us-east-1") or "us-east-1",
                     get_provider_request_timeout(self.provider, self.model))
+        if _provider == "vertex":
+            # Claude-on-Vertex. The timeout belongs in the key because
+            # ``build_anthropic_vertex_client`` bakes it into the client (a
+            # ``/model`` switch changes it); project and region because they
+            # decide the publisher route. No API key — ADC, not a bearer.
+            return (
+                "vertex",
+                getattr(self, "_vertex_project_id", None),
+                getattr(self, "_vertex_region", None) or "global",
+                get_provider_request_timeout(_provider, getattr(self, "model", None)),
+            )
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
@@ -672,6 +719,8 @@ class ClientLifecycleMixin:
 
     def _build_direct_anthropic_client(self, token: str, base_url: Any) -> Any:
         """Native Anthropic client for ``token``/``base_url`` with the provider/model request timeout."""
+        if getattr(self, "provider", None) == "vertex":  # ADC-only: a pool key never authenticates Claude-on-Vertex
+            return self._build_anthropic_client_for_key(self._request_anthropic_client_key())
         from agent.anthropic_adapter import build_anthropic_client
         # Only a named route passes its name (it binds that entry's extra_headers); a bare route stays URL-matched.
         named = {"requested_provider": rp} if (rp := getattr(self, "requested_provider", None)) else {}
@@ -684,9 +733,28 @@ class ClientLifecycleMixin:
         return anthropic_route_is_oauth(getattr(self, "_anthropic_base_url", None), token, provider=self.provider)
 
     def _build_anthropic_client_for_key(self, key: tuple) -> Any:
+        """Construct the SDK client for a ``_request_anthropic_client_key()`` tuple.
+
+        Dispatch MUST stay in sync with ``_request_anthropic_client_key``: this client
+        carries every in-flight request and is also what ``_rebuild_anthropic_client``
+        swaps in, so a provider special-cased in the key function but not here (or the
+        reverse) silently regresses to a direct-Anthropic client on a non-Anthropic URL.
+        """
         from agent.anthropic_adapter import build_anthropic_bedrock_client, build_anthropic_client
         if key[0] == "bedrock":
             return build_anthropic_bedrock_client(key[1], timeout=key[2])
+        if key[0] == "vertex":
+            # Claude-on-Vertex. Only reachable when api_mode resolved to
+            # anthropic_messages (Gemini on Vertex uses chat_completions and never
+            # builds an Anthropic client). Project + region were stashed on the agent
+            # during init from the runtime dict and travel in the cache key.
+            #
+            # Without this branch the fallthrough below builds a direct Anthropic
+            # client whose base_url is the display-only Vertex publisher URL, so the
+            # SDK POSTs to ``…/publishers/anthropic/v1/messages`` instead of
+            # ``…/publishers/anthropic/models/<model>:rawPredict`` and every call 404s.
+            from agent.anthropic_vertex_adapter import build_anthropic_vertex_client
+            return build_anthropic_vertex_client(key[1], key[2], timeout=key[3])
         return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4], provider=key[5],
                                       requested_provider=key[6])
 
@@ -1418,5 +1486,10 @@ class ClientLifecycleMixin:
         )
 
     def _rebuild_anthropic_client(self) -> None:
-        """Rebuild the Anthropic client after an interrupt/stale call (Bedrock SDK for bedrock; honors 1M-beta flag)."""
+        """Rebuild the Anthropic client after an interrupt/stale call.
+
+        Per-provider SDK selection (Bedrock, Claude-on-Vertex, direct + 1M-beta flag) lives
+        entirely in ``_request_anthropic_client_key`` / ``_build_anthropic_client_for_key``,
+        so this path and the request-local client can never drift apart.
+        """
         self._anthropic_client = self._build_anthropic_client_for_key(self._request_anthropic_client_key())

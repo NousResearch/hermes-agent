@@ -20,6 +20,7 @@ from gateway.status import (
 
 
 ACCEPT = [
+    "/opt/hermes/.venv/bin/python3 /opt/hermes/.venv/bin/hermes.upstream gateway run --replace",
     "pythonw.exe -m hermes_cli.main gateway run",
     r"C:\Users\me\hermes\venv\Scripts\pythonw.exe -m hermes_cli.main gateway run",
     "python -m hermes_cli.main --profile work gateway run",
@@ -64,6 +65,13 @@ REJECT = [
 @pytest.mark.parametrize("cmd", ACCEPT)
 def test_accepts_real_gateway_run(cmd):
     assert matches(cmd) is True
+    assert matches_runtime(cmd) is True
+
+
+def test_rejects_upstream_management_command():
+    cmd = "hermes.upstream gateway status"
+    assert matches(cmd) is False
+    assert matches_runtime(cmd) is False
 
 
 @pytest.mark.parametrize("cmd", REJECT)

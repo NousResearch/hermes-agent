@@ -786,15 +786,19 @@ def _render_tool_calls(tool_calls: Any) -> str:
     return "\n".join(lines)
 
 
-# Cached guidance (user_turn / off-cadence every_n fanout) is reused on later iterations of the
-# same turn, where it predates the tool results the acting model now sees. Without this line the
-# block reads as fresh instruction and an advisor's suggested tool call gets replayed after it
-# already ran.
+# A guidance block stays where it was first sent (see ``_place_guidance``), so later tool results and
+# newer blocks end up below it. Without this line it reads as fresh instruction and an advisor's
+# suggested tool call gets replayed after it already ran. Always present: adding it only once the block
+# is stale would change bytes the provider has already cached.
 _STALE_GUIDANCE_NOTE = (
-    "This guidance was produced earlier in this turn, before the tool results below it. "
-    "Check the transcript before acting on it: a step it suggests may already have run, and "
-    "repeating a completed tool call is never the next step.\n"
+    "This guidance was produced at this point of the conversation. Any tool results or newer guidance "
+    "below it take precedence. Check the transcript before acting on it: a step it suggests may already "
+    "have run, and repeating a completed tool call is never the next step.\n"
 )
+
+# Guidance kept in the replayed transcript, in characters. Past this only the newest block stays, which
+# costs one cache rewrite instead of letting old advice fill the acting model's context.
+_MAX_REPLAYED_GUIDANCE_CHARS = 60_000
 
 
 _ADVISORY_INSTRUCTION = (
@@ -998,19 +1002,147 @@ def _completed_response_as_stream_chunk(response: Any) -> Any:
     )
 
 
-def _attach_reference_guidance(agg_messages: list[dict[str, Any]], guidance: str) -> None:
-    """Attach the per-turn reference block as its OWN trailing user message.
+@dataclass(frozen=True)
+class PlacedGuidance:
+    """A guidance block and the transcript prefix (without guidance) it was first sent after."""
 
-    The block varies per turn; appending keeps ``[system][task][tool-history]``
-    cache-stable. It is never merged into a trailing user turn: iteration 1 of a
-    tool loop ends on ``user(task)``, and a merged ``user(task + guidance)`` byte-differs
-    from the ``user(task)`` every later iteration replays, so the provider prefix cache
-    collapsed to the system prompt on iteration 2 of every turn (#112358). Converters
-    that require strict alternation (Anthropic Messages, Converse, native Gemini) merge
-    the two user turns as SEPARATE content blocks, so the task block stays byte-stable
-    there too; on the OpenAI-compatible wire the request ends ``user(task), user(guidance)``,
-    which a chat template that enforces strict user/assistant alternation rejects.
+    position: int
+    prefix_digest: str
+    text: str
+
+
+def _undecorated(value: Any) -> Any:
+    """``value`` without cache_control markers, at any depth."""
+    if isinstance(value, dict):
+        return {key: _undecorated(item) for key, item in value.items() if key != "cache_control"}
+    return [_undecorated(item) for item in value] if isinstance(value, list) else value
+
+
+def _canonical_content(content: Any) -> Any:
+    """Message content as sent, with a string and its cache-decorated single text part equal."""
+    content = _undecorated(content)
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and set(content[0]) == {"type", "text"}:
+        content = content[0]["text"]
+    return content or ""
+
+
+def _prefix_digests(messages: list[dict[str, Any]]) -> list[str]:
+    """Digest of ``messages[:n]`` for every ``n``: full content (images included) and tool calls, blind
+    only to cache_control decoration."""
+    running = hashlib.sha256()
+    digests = [running.hexdigest()]
+    for msg in messages:
+        calls = [(call.get("id"), call.get("function")) for call in msg.get("tool_calls") or [] if isinstance(call, dict)]
+        fields = [msg.get("role"), _canonical_content(msg.get("content")), msg.get("tool_call_id"), calls]
+        running.update(json.dumps(fields, sort_keys=True, default=str).encode("utf-8", "replace"))
+        digests.append(running.hexdigest())
+    return digests
+
+
+def _place_guidance(
+    placed: list[PlacedGuidance], messages: list[dict[str, Any]], guidance: str | None, *, fresh: bool,
+) -> list[PlacedGuidance]:
+    """Where each guidance block goes in this request, oldest first.
+
+    Providers cache an exact prefix, so a block that moves to the new tail on every tool step makes each
+    request diverge where the previous one ended (#148675). Blocks therefore keep the position they were
+    first sent at, across tool steps and turns, and a newer block is appended after them. A block whose
+    prefix was rewritten (compression, undo) is dropped with everything after it: that cache is gone anyway.
+    Current guidance is never lost; without a surviving position it goes right after the latest user turn,
+    or at the tail when ``fresh`` (the advisors saw everything above it).
     """
+    digests = _prefix_digests(messages)
+    kept: list[PlacedGuidance] = []
+    for block in placed:
+        if block.position >= len(digests) or digests[block.position] != block.prefix_digest:
+            break
+        kept.append(block)
+    if guidance:
+        turn_start = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), len(messages))
+        if not (kept and kept[-1].text == guidance and kept[-1].position >= turn_start):
+            position = len(messages) if fresh else turn_start
+            kept = [block for block in kept if block.position < position]
+            kept.append(PlacedGuidance(position, digests[position], guidance))
+        if sum(len(block.text) for block in kept) > _MAX_REPLAYED_GUIDANCE_CHARS:
+            kept = kept[-1:]
+    return kept
+
+
+def _insert_guidance(messages: list[dict[str, Any]], blocks: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """``messages`` with each ``(position, message)`` inserted; positions count guidance-free messages.
+
+    A block is its OWN user message, never merged into the user turn before it: a merged
+    ``user(task + guidance)`` byte-differs from the ``user(task)`` the history replays (#112358).
+    Converters that require strict alternation (Anthropic Messages, Converse, native Gemini) merge
+    the two user turns as SEPARATE content blocks, so the task block stays byte-stable there too; on
+    the OpenAI-compatible wire ``user(task), user(guidance)`` is adjacent, which a chat template that
+    enforces strict user/assistant alternation rejects (``agent.moa_alternation``).
+    """
+    out: list[dict[str, Any]] = []
+    start = 0
+    for position, message in blocks:
+        out.extend(messages[start:position])
+        out.append(message)
+        start = position
+    out.extend(messages[start:])
+    return out
+
+
+def _with_guidance(
+    facade: Any, messages: list[dict[str, Any]], guidance: str | None, *, fresh: bool,
+) -> dict[str, Any]:
+    """A prepared request's ``messages`` and ``guidance_rows`` (the ``(index, text)`` of each block in them);
+    ``facade`` remembers where each block went."""
+    # Facades built via __new__ (tests, swaps) have no __init__ state.
+    placed = _place_guidance(getattr(facade, "_placed_guidance", []), messages, guidance, fresh=fresh)
+    facade._placed_guidance = placed
+    blocks = [(block.position, {"role": "user", "content": block.text}) for block in placed]
+    return {
+        "messages": _insert_guidance([dict(message) for message in messages], blocks),
+        "guidance_rows": [(block.position + earlier, block.text) for earlier, block in enumerate(placed)],
+    }
+
+
+def _guidance_rows(prepared: dict[str, Any], messages: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """``(index, text)`` of every guidance block in a prepared request. One without ``guidance_rows``
+    (a catalog plugin's) carries a single trailing block."""
+    rows = prepared.get("guidance_rows")
+    if rows is None:
+        rows = [(len(messages) - 1, str(prepared["guidance"]))] if prepared.get("guidance") else []
+    return rows
+
+
+def split_reference_guidance(
+    messages: list[dict[str, Any]], rows: list[tuple[int, str]],
+) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
+    """``(messages without guidance, [(position, guidance message)])``, the inverse of ``_insert_guidance``.
+
+    Each row takes out one user message with exactly its text: the one at its index, or the nearest one
+    if the request was edited since. Other messages with the same text stay.
+    """
+    taken: set[int] = set()
+    for index, text in rows:
+        matches = [
+            i for i, message in enumerate(messages)
+            if i not in taken and isinstance(message, dict) and message.get("role") == "user"
+            and _canonical_content(message.get("content")) == text
+        ]
+        if matches:
+            taken.add(min(matches, key=lambda i: abs(i - index)))
+    rest: list[dict[str, Any]] = []
+    blocks: list[tuple[int, dict[str, Any]]] = []
+    for i, message in enumerate(messages):
+        if i in taken:
+            blocks.append((len(rest), message))
+        else:
+            rest.append(message)
+    return rest, blocks
+
+
+# This module no longer uses ``_attach_reference_guidance``, ``peel_reference_guidance`` or
+# ``_tool_activity_since_last_user``. The pinned catalog plugin hermes-council imports all three.
+def _attach_reference_guidance(agg_messages: list[dict[str, Any]], guidance: str) -> None:
+    """Append ``guidance`` as its own trailing user message."""
     agg_messages.append({"role": "user", "content": guidance})
 
 
@@ -1060,6 +1192,8 @@ class MoAChatCompletions:
         self._accounting_lock = threading.Lock()
         # Real aggregator slot so cost accounting prices the acting turn at its model.
         self.last_aggregator_slot: Any = None
+        # Guidance blocks already sent, replayed in place so requests only ever append.
+        self._placed_guidance: list[PlacedGuidance] = []
         # Resolved aggregator destination + the cache facts of the payload sent (prompt-cache clock).
         self.last_aggregator_route: Any = None
         self.last_aggregator_attempt: Any = None
@@ -1217,23 +1351,22 @@ class MoAChatCompletions:
     def rebase_prepared_request(self, prepared: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
         """Re-attach already-generated guidance to a rebuilt (compressed) transcript."""
         guidance = prepared.get("guidance")
-        agg_messages = [dict(message) for message in messages]
-        if guidance:
-            _attach_reference_guidance(agg_messages, str(guidance))
-        return {**prepared, "messages": agg_messages}
+        return {**prepared, **_with_guidance(self, messages, str(guidance) if guidance else None, fresh=False)}
 
     def _plan_aggregator_cache(
-        self, agg_messages: list[dict[str, Any]], tools: Any, guidance: Any, agg_runtime: dict[str, Any],
+        self, agg_messages: list[dict[str, Any]], tools: Any, guidance_rows: list[tuple[int, str]] | str | None, agg_runtime: dict[str, Any],
     ) -> tuple[list[dict[str, Any]], Any]:
         """Cache-breakpoint the aggregator request for its destination.
 
-        Guidance is peeled before planning and re-attached after so a breakpoint never
-        lands on the turn-varying block. Any error → undecorated request (warning, not
+        Guidance is peeled before planning and re-inserted in place after, so a breakpoint
+        never lands on it. Any error → undecorated request (warning, not
         debug: this is the aggregator's ONLY decoration path).
         """
         try:
             from agent.agent_runtime_helpers import plan_cache_sections_for_destination
-            planning_messages = peel_reference_guidance(agg_messages, str(guidance)) if guidance else agg_messages
+            if isinstance(guidance_rows, str):  # hermes-council passes its one trailing block as text
+                guidance_rows = [(len(agg_messages) - 1, guidance_rows)] if guidance_rows else []
+            planning_messages, blocks = split_reference_guidance(agg_messages, guidance_rows or [])
             # Tri-state cache_disabled: facades built via __new__ have no _agent; forcing
             # False would suppress the planner's config fallback.
             # plan_cache_sections_for_destination never mutates its inputs and always returns request-local
@@ -1242,14 +1375,15 @@ class MoAChatCompletions:
             _agent = getattr(self, "_agent", None)
             cache_disabled, cache_ttl, cache_ttl_auto = _agent_cache_opts(_agent)
             # Agent TTL + stable system prefix so MoA does not regress 1h → 5m.
-            agg_messages, tools = plan_cache_sections_for_destination(
+            planned, planned_tools = plan_cache_sections_for_destination(
                 planning_messages, tools, provider=agg_runtime.get("provider") or "",
                 base_url=agg_runtime.get("base_url") or "", api_mode=agg_runtime.get("api_mode") or "",
                 model=agg_runtime.get("model") or "", cache_disabled=cache_disabled, cache_ttl=cache_ttl,
                 cache_ttl_auto=cache_ttl_auto, static_system_prefix=getattr(_agent, "_cached_system_prompt_static", None),
             )
-            if guidance:
-                _attach_reference_guidance(agg_messages, str(guidance))
+            if len(planned) != len(planning_messages):
+                raise ValueError("cache planning changed the message count")
+            agg_messages, tools = _insert_guidance(planned, blocks), planned_tools
         except Exception as exc:  # pragma: no cover - cache planning must not block MoA
             logger.warning(
                 "MoA aggregator cache plan failed — sending undecorated "
@@ -1264,7 +1398,7 @@ class MoAChatCompletions:
             raise RuntimeError("MoA aggregator cannot be another MoA preset")
         agg_runtime = _slot_runtime(aggregator)
         agg_messages, tools = self._plan_aggregator_cache(
-            prepared["messages"], api_kwargs.get("tools"), prepared.get("guidance"), agg_runtime
+            prepared["messages"], api_kwargs.get("tools"), _guidance_rows(prepared, prepared["messages"]), agg_runtime
         )
         # The prompt-cache clock reads the resolved destination and the payload actually sent, not the
         # configured slot (which has no base_url/api_mode) or the virtual preset's request.
@@ -1471,7 +1605,6 @@ class MoAChatCompletions:
 
     def _build_guidance(
         self, reference_outputs: list[tuple[str, str, Any]], aggregator: dict[str, Any], degraded_reference_policy: str,
-        stale: bool = False,
     ) -> str | None:
         """Render the reference block attached to the aggregator prompt (None = nothing)."""
         agg_refs, degraded, all_failed = _guidance_inputs(
@@ -1503,7 +1636,7 @@ class MoAChatCompletions:
                 f"References: {', '.join(label for label, _, _ in agg_refs)}\n\n"
                 "Use the reference responses below as private context. You are the aggregator and acting model: "
                 "answer the user directly or call tools as needed.\n"
-                f"{_STALE_GUIDANCE_NOTE if stale else ''}\n"
+                f"{_STALE_GUIDANCE_NOTE}\n"
                 f"{_join_reference_outputs(agg_refs, degraded)}"
             )
         return None
@@ -1523,6 +1656,8 @@ class MoAChatCompletions:
         reference_models = [
             slot for slot in (preset.get("reference_models") or []) if slot.get("enabled", True)
         ] if preset.get("enabled", True) else []
+        if not reference_models:
+            self._placed_guidance = []
         aggregator = preset.get("aggregator") or {}
         # The MoA path's virtual model/provider have no pricing entry; expose the real slot.
         self.last_aggregator_slot = dict(aggregator) if aggregator else None
@@ -1543,16 +1678,12 @@ class MoAChatCompletions:
         else:
             reference_outputs = self._run_fanout(preset, ref_messages, reference_models, aggregator, aggregator_temperature, cache_key)
 
-        agg_messages = [dict(m) for m in messages]
         guidance = self._build_guidance(
             reference_outputs, aggregator, str(preset.get("degraded_reference_policy") or "loud"),
-            stale=cache_hit and _tool_activity_since_last_user(messages),
         )
-        if guidance:
-            _attach_reference_guidance(agg_messages, guidance)
 
         prepared_request = {
-            "messages": agg_messages, "guidance": guidance, "aggregator": aggregator,
+            **_with_guidance(self, messages, guidance, fresh=not cache_hit), "guidance": guidance, "aggregator": aggregator,
             "aggregator_temperature": aggregator_temperature,
         }
         if api_kwargs.pop("_moa_prepare_only", False):

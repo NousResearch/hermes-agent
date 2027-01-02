@@ -1235,10 +1235,10 @@ def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
     reconstruct_static_prefix(agent, system_message=system_message, log_label="failover redecoration")
 
 
-def _peel_moa_guidance(messages: list[dict[str, Any]], guidance: Any) -> list[dict[str, Any]]:
-    """Remove MoA reference guidance attached by ``_attach_reference_guidance``."""
-    from agent.moa_loop import peel_reference_guidance
-    return peel_reference_guidance(messages, guidance)
+def _peel_moa_guidance(messages: list[dict[str, Any]], prepared: dict[str, Any]) -> list[dict[str, Any]]:
+    """Remove every MoA guidance block a prepared request carries."""
+    from agent.moa_loop import _guidance_rows, split_reference_guidance
+    return split_reference_guidance(messages, _guidance_rows(prepared, messages))[0]
 
 
 def _redecorate_prompt_cache_for_provider(
@@ -1249,9 +1249,8 @@ def _redecorate_prompt_cache_for_provider(
     ``continue`` paths reuse ``api_messages`` (#72626). MoA guidance is peeled and rebased."""
     messages: list[dict[str, Any]] = [dict(m) if isinstance(m, dict) else m for m in (api_messages or [])]
     prepared = moa_prepared
-    guidance = prepared.get("guidance") if isinstance(prepared, dict) else None
-    if guidance:
-        messages = _peel_moa_guidance(messages, guidance)
+    if isinstance(prepared, dict):
+        messages = _peel_moa_guidance(messages, prepared)
 
     strip_anthropic_cache_control(messages)
     tools = tools_for_api if tools_for_api is not None else request_tools(agent, getattr(agent, "tools", []))

@@ -231,10 +231,7 @@ class TestRedecoratePromptCacheOnPolicyChange:
 
         class _Completions:
             def rebase_prepared_request(self, prepared, messages):
-                from agent.moa_loop import _attach_reference_guidance
-
-                out = [dict(m) for m in messages]
-                _attach_reference_guidance(out, prepared["guidance"])
+                out = [*(dict(m) for m in messages), {"role": "user", "content": prepared["guidance"]}]
                 return {**prepared, "messages": out}
 
         agent = _cache_agent(use_caching=True, native=True, prompt=prompt, provider="moa")
@@ -267,7 +264,7 @@ class TestRedecoratePromptCacheOnPolicyChange:
 
 
 class TestPeelReferenceGuidanceRoundTrip:
-    """peel must invert every attach shape — the two live adjacent in
+    """split must invert every insert shape — the two live adjacent in
     moa_loop.py precisely so this contract can't drift silently."""
 
     _GUIDANCE = "[Mixture of Agents reference context]\nAdvice body."
@@ -275,12 +272,12 @@ class TestPeelReferenceGuidanceRoundTrip:
     def _round_trip(self, base):
         import copy
 
-        from agent.moa_loop import _attach_reference_guidance, peel_reference_guidance
+        from agent.moa_loop import _insert_guidance, split_reference_guidance
 
-        attached = copy.deepcopy(base)
-        _attach_reference_guidance(attached, self._GUIDANCE)
+        block = {"role": "user", "content": self._GUIDANCE}
+        attached = _insert_guidance(copy.deepcopy(base), [(len(base), block)])
         assert attached != base, "attach must change the transcript"
-        return peel_reference_guidance(attached, self._GUIDANCE)
+        return split_reference_guidance(attached, [(len(base), self._GUIDANCE)])[0]
 
 
     def test_list_part_shape(self):
@@ -297,7 +294,7 @@ class TestPeelReferenceGuidanceRoundTrip:
     def test_guidance_only_part_drops_message_not_empty_residue(self):
         # If the guidance part is the only content left after peeling, the
         # whole message goes — an empty-content user turn must never remain.
-        from agent.moa_loop import peel_reference_guidance
+        from agent.moa_loop import split_reference_guidance
 
         messages = [
             {"role": "user", "content": "task"},
@@ -307,5 +304,5 @@ class TestPeelReferenceGuidanceRoundTrip:
                 "content": [{"type": "text", "text": self._GUIDANCE}],
             },
         ]
-        peeled = peel_reference_guidance(messages, self._GUIDANCE)
+        peeled, _blocks = split_reference_guidance(messages, [(len(messages) - 1, self._GUIDANCE)])
         assert peeled == messages[:-1]

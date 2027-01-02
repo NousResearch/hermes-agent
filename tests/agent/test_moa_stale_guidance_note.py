@@ -70,24 +70,22 @@ def _prepared(monkeypatch, tmp_path, fanout="user_turn"):
     return first, second, ref_runs
 
 
-def test_reused_guidance_is_marked_as_predating_the_tool_results(monkeypatch, tmp_path):
+def test_reused_guidance_says_later_results_take_precedence(monkeypatch, tmp_path):
     from agent.moa_loop import _STALE_GUIDANCE_NOTE
 
     first, second, ref_runs = _prepared(monkeypatch, tmp_path)
 
     assert len(ref_runs) == 1, "user_turn fanout reuses the first run's advisors"
-    assert _STALE_GUIDANCE_NOTE not in first["guidance"]
     assert _STALE_GUIDANCE_NOTE in second["guidance"]
-    # The advice itself is still handed over unchanged.
     assert "call the clarify tool with three questions" in second["guidance"]
+    # The note cannot appear only once the block is stale: that rewrites cached bytes.
+    assert second["guidance"] == first["guidance"]
+    # The answered tool call now sits below the advice that suggested it.
+    assert [m["role"] for m in second["messages"]] == ["user", "user", "assistant", "tool"]
 
 
-def test_fresh_guidance_carries_no_note(monkeypatch, tmp_path):
-    """per_iteration advisors see the tool result themselves, so nothing is stale."""
-    from agent.moa_loop import _STALE_GUIDANCE_NOTE
-
+def test_refreshed_guidance_follows_the_results_its_advisors_saw(monkeypatch, tmp_path):
     first, second, ref_runs = _prepared(monkeypatch, tmp_path, fanout="per_iteration")
 
     assert len(ref_runs) == 2
-    assert _STALE_GUIDANCE_NOTE not in first["guidance"]
-    assert _STALE_GUIDANCE_NOTE not in second["guidance"]
+    assert second["messages"][: len(first["messages"])] == first["messages"]

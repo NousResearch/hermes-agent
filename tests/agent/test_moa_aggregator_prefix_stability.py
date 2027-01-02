@@ -11,14 +11,14 @@ from agent import moa_loop
 from agent.anthropic_message_convert import convert_messages_to_anthropic
 
 
-def test_attach_reference_guidance_never_mutates_the_trailing_user_turn():
+def test_guidance_never_mutates_the_user_turn_it_follows():
     task = {"role": "user", "content": "ORIGINAL TASK"}
     messages = [{"role": "system", "content": "sys"}, task]
-    moa_loop._attach_reference_guidance(messages, "REFERENCE BLOCK")
+    block = {"role": "user", "content": "REFERENCE BLOCK"}
+    attached = moa_loop._insert_guidance(messages, [(2, block)])
 
-    assert messages[1] == {"role": "user", "content": "ORIGINAL TASK"}
-    assert messages[-1] == {"role": "user", "content": "REFERENCE BLOCK"}
-    assert moa_loop.peel_reference_guidance(messages, "REFERENCE BLOCK") == messages[:-1]
+    assert attached == [*messages, block]
+    assert moa_loop.split_reference_guidance(attached, [(2, "REFERENCE BLOCK")]) == (messages, [(2, block)])
 
 
 def test_prepared_aggregator_requests_share_a_byte_identical_prefix_across_iterations(monkeypatch):
@@ -46,29 +46,24 @@ def test_prepared_aggregator_requests_share_a_byte_identical_prefix_across_itera
         facade._call_prepared_aggregator(prepared, {"tools": [{"type": "function", "function": {"name": "lookup"}}]})
 
     first, second = (c["messages"] for c in calls)
-    assert second[: len(first) - 1] == first[:-1]
-    assert second[-1] == first[-1] == {"role": "user", "content": guidance}
+    assert second[: len(first)] == first
+    assert first[-1] == {"role": "user", "content": guidance}
+    assert second[-1]["role"] == "tool"
 
 
 def test_anthropic_wire_keeps_the_task_block_byte_stable_with_guidance_as_its_own_block():
     """Anthropic Messages merges adjacent user turns; the merge must keep ``user(task)`` as an
-    unchanged text block and add the guidance AFTER it, never fold both into one string
-    (``"task\\n<guidance>"``) — otherwise the prefix diverges at the task on iteration 1 of every turn."""
-    guidance = "[Mixture of Agents reference context]\nadvice"
+    unchanged text block and add the guidance AFTER it, and the next tool step must replay both."""
+    guidance = {"role": "user", "content": "[Mixture of Agents reference context]\nadvice"}
     history = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"}]
-    iteration_1 = [*history]
-    moa_loop._attach_reference_guidance(iteration_1, guidance)
-    iteration_2 = [
-        *history,
+    tool_round = [
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "1", "content": "result"},
     ]
-    moa_loop._attach_reference_guidance(iteration_2, guidance)
 
-    _, first = convert_messages_to_anthropic(iteration_1)
-    _, second = convert_messages_to_anthropic(iteration_2)
+    _, first = convert_messages_to_anthropic(moa_loop._insert_guidance(history, [(2, guidance)]))
+    _, second = convert_messages_to_anthropic(moa_loop._insert_guidance([*history, *tool_round], [(2, guidance)]))
 
-    assert first[0]["content"] == [{"type": "text", "text": "task"}, {"type": "text", "text": guidance}]
-    assert second[0]["content"] == "task"
-    assert first[0]["content"][0]["text"] == second[0]["content"]
+    assert first[0]["content"] == [{"type": "text", "text": "task"}, {"type": "text", "text": guidance["content"]}]
+    assert second[0] == first[0]

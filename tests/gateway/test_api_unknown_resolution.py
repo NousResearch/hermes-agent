@@ -314,3 +314,156 @@ async def test_http_poll_reports_unknown_head_as_non_terminal_until_resolved(
         assert after["status"] in TERMINAL_STATUSES, after
     finally:
         await _close_fixture(client, adapters, store, tasks)
+
+
+def _assert_storage_unavailable(response, body):
+    assert response.status == 503, body
+    assert response.content_type == "application/json", response.content_type
+    assert body["error"]["code"] == "storage_unavailable", body
+    assert response.headers.get("Retry-After") == "1", response.headers
+
+
+@pytest.mark.asyncio
+async def test_http_resolve_unknown_store_contention_returns_503_and_retries(
+    tmp_path, monkeypatch
+):
+    from persistence import StoreContention
+
+    client, adapters, store, owner, unknown, _follower, executed, tasks = (
+        await _restarted_api_runs(tmp_path, monkeypatch)
+    )
+    try:
+        path = "/v1/runs/" + unknown["request_id"] + "/resolve-unknown"
+        body = {
+            "admission_id": unknown["admission_id"],
+            "execution_generation": unknown["generation"],
+        }
+        real_resolve = owner.resolve_unknown
+
+        async def fail_once(*args, **kwargs):
+            owner.resolve_unknown = real_resolve
+            raise StoreContention("database is locked")
+
+        owner.resolve_unknown = fail_once
+        refused = await client.post(path, json=body, headers=_AUTH_HEADERS)
+        _assert_storage_unavailable(refused, await refused.json())
+
+        retried = await client.post(path, json=body, headers=_AUTH_HEADERS)
+        assert retried.status == 200, await retried.text()
+        assert (await retried.json())["outcome"] == "interrupted"
+        await owner.sessions["api-session"].task
+        assert executed == ["FOLLOWER"]
+    finally:
+        await _close_fixture(client, adapters, store, tasks)
+
+
+@pytest.mark.asyncio
+async def test_http_resolve_unknown_locked_db_matches_run_creation_503(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    from tests.fixtures.storage_holder import raw_holder
+
+    client, adapters, store, owner, unknown, _follower, _executed, tasks = (
+        await _restarted_api_runs(tmp_path, monkeypatch)
+    )
+    monkeypatch.setattr(raw_holder(owner.persistence), "_WRITE_PATIENCE_S", 0.2)
+    holder = sqlite3.connect(tmp_path / "state.db", isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        path = "/v1/runs/" + unknown["request_id"] + "/resolve-unknown"
+        body = {
+            "admission_id": unknown["admission_id"],
+            "execution_generation": unknown["generation"],
+        }
+        resolve_resp = await client.post(path, json=body, headers=_AUTH_HEADERS)
+        create_resp = await client.post(
+            "/v1/runs",
+            json={"input": "LOCKED", "session_id": "api-session"},
+            headers={**_AUTH_HEADERS, "Idempotency-Key": "locked-compare"},
+        )
+        _assert_storage_unavailable(resolve_resp, await resolve_resp.json())
+        _assert_storage_unavailable(create_resp, await create_resp.json())
+
+        holder.execute("ROLLBACK")
+        retried = await client.post(path, json=body, headers=_AUTH_HEADERS)
+        assert retried.status == 200, await retried.text()
+        assert (await retried.json())["outcome"] == "interrupted"
+    finally:
+        holder.close()
+        await _close_fixture(client, adapters, store, tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    ["contention", "sqlite"],
+    ids=["StoreContention", "OperationalError"],
+)
+async def test_run_controls_map_store_failures_to_503_storage_unavailable(
+    tmp_path, monkeypatch, exc
+):
+    import sqlite3
+
+    from persistence import StoreContention
+
+    error = (
+        StoreContention("database is locked")
+        if exc == "contention"
+        else sqlite3.OperationalError("database is locked")
+    )
+    client, adapters, store, _owner, unknown, _follower, _executed, tasks = (
+        await _restarted_api_runs(tmp_path, monkeypatch)
+    )
+    try:
+        base = "/v1/runs/" + unknown["request_id"]
+
+        async def _boom(*_args, **_kwargs):
+            raise error
+
+        def _sync_boom(*_args, **_kwargs):
+            raise error
+
+        monkeypatch.setattr(
+            "gateway.platforms.api_server_runs.cancel_queued_run", _boom
+        )
+        cancel_resp = await client.post(base + "/cancel", headers=_AUTH_HEADERS)
+        _assert_storage_unavailable(cancel_resp, await cancel_resp.json())
+
+        monkeypatch.setattr(
+            "gateway.platforms.api_server_authority_runs.stop_run", _boom
+        )
+        stop_resp = await client.post(base + "/stop", headers=_AUTH_HEADERS)
+        _assert_storage_unavailable(stop_resp, await stop_resp.json())
+
+        monkeypatch.setattr(
+            "gateway.platforms.api_server_authority_runs.respond_run", _boom
+        )
+        approval_resp = await client.post(
+            base + "/approval",
+            json={
+                "request_id": "req-1",
+                "execution_generation": unknown["generation"],
+                "choice": "once",
+            },
+            headers=_AUTH_HEADERS,
+        )
+        _assert_storage_unavailable(approval_resp, await approval_resp.json())
+
+        clarify_resp = await client.post(
+            base + "/clarify",
+            json={
+                "request_id": "req-2",
+                "execution_generation": unknown["generation"],
+                "answer": "yes",
+            },
+            headers=_AUTH_HEADERS,
+        )
+        _assert_storage_unavailable(clarify_resp, await clarify_resp.json())
+
+        monkeypatch.setattr(adapters[-1], "_durable_run_status", _sync_boom)
+        get_resp = await client.get(base, headers=_AUTH_HEADERS)
+        _assert_storage_unavailable(get_resp, await get_resp.json())
+    finally:
+        await _close_fixture(client, adapters, store, tasks)

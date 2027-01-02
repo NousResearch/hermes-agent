@@ -265,3 +265,25 @@ def test_save_table_round_trips_with_lf_and_keeps_row_order(tmp_path):
     assert b"\r\n" not in path.read_bytes()
     assert termux_libs.load_table(path) == table
     assert list(termux_libs.load_table(path)) == ["licenses", "libs"]
+
+
+def test_load_table_raises_controlled_error_on_corrupt_or_missing_file(tmp_path):
+    from pm.package import InstallError
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{bad", encoding="utf-8")
+    with pytest.raises(InstallError) as exc_info:
+        termux_libs.load_table(corrupt)
+    assert str(corrupt) in str(exc_info.value)
+    assert "corrupt runtime libs table" in str(exc_info.value)
+
+    non_dict = tmp_path / "array.json"
+    non_dict.write_text("[]", encoding="utf-8")
+    with pytest.raises(InstallError, match="expected a JSON object"):
+        termux_libs.load_table(non_dict)
+
+    missing = tmp_path / "missing.json"
+    with pytest.raises(InstallError) as missing_exc:
+        termux_libs.load_table(missing)
+    assert str(missing) in str(missing_exc.value)
+    assert "cannot read runtime libs table" in str(missing_exc.value)

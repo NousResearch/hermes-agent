@@ -47,7 +47,20 @@ def table_path() -> Path:
 
 
 def load_table(path: Optional[Path] = None) -> dict:
-    return json.loads(Path(path or table_path()).read_text(encoding="utf-8-sig"))
+    from pm.package import InstallError
+
+    target = Path(path or table_path())
+    try:
+        raw = target.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise InstallError("termux-libs", f"cannot read runtime libs table {target}: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise InstallError("termux-libs", f"corrupt runtime libs table {target}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InstallError("termux-libs", f"invalid runtime libs table {target}: expected a JSON object")
+    return data
 
 
 def save_table(table: dict, path: Optional[Path] = None) -> None:

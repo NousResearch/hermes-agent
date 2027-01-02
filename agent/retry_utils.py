@@ -498,6 +498,17 @@ def retry_error_source(error: Any) -> Any:
     return source if _status_of(source) == 429 else error
 
 
+# ``error.code`` values a gateway sends when the model itself ended without a usable answer: the identical
+# request ends the same way and is billed again. The code decides, never the message wording.
+_DETERMINISTIC_FAILURE_CODES = frozenset({"empty_answer"})
+
+
+def provider_forbids_retry(headers: Any, code: str) -> bool:
+    """The response rules out replaying the identical request: ``x-should-retry: false``, or a deterministic code."""
+    refused = headers and str(headers.get("x-should-retry") or "").strip().lower() == "false"
+    return bool(refused) or code.lower() in _DETERMINISTIC_FAILURE_CODES
+
+
 def unwrap_error_list(body: Any) -> Any:
     """``[{"error": {...}}]`` -> ``{"error": {...}}``: Google's OpenAI-compatible endpoints list-wrap every error."""
     if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict) and "error" in body[0]:

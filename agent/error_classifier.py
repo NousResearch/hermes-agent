@@ -21,8 +21,8 @@ from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
-    reset_envelope, unwrap_error_list, zero_model_allowance,
+    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, provider_forbids_retry,
+    reset_delay_from_message, reset_envelope, unwrap_error_list, zero_model_allowance,
 )
 
 logger = logging.getLogger(__name__)
@@ -1241,8 +1241,8 @@ def classify_api_error(
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     hooked = stage in (_plugin_verdict, _profile_verdict)
-    if verdict["reason"] in _REPLAY_ONLY_REASONS and _header_forbids_retry(c.headers):
-        # The header forbids replay, but a provider's hook still owns fallback and context.
+    if verdict["reason"] in _REPLAY_ONLY_REASONS and provider_forbids_retry(c.headers, c.code):
+        # A provider's hook still owns fallback and context.
         verdict = {**verdict, "reason": _R.server_error, "retryable": False} if hooked else _V_SERVER_REFUSED_RETRY
     extra = _shape_context(c, verdict, hooked=hooked)
     if extra:
@@ -1902,20 +1902,16 @@ def _headers_of(exc: Any) -> Any:
     return headers if headers and hasattr(headers, "get") else None
 
 
-# Verdicts whose only recovery is replaying the identical request, which ``x-should-retry: false`` rules out
-# (the SDKs honour it, but our loop sets their ``max_retries=0``). Other verdicts change the next request.
+# These verdicts recover by replaying the identical request, so a provider can rule out their retry.
+# The SDKs honor ``x-should-retry`` but Hermes sets their ``max_retries=0`` and owns the loop.
 _REPLAY_ONLY_REASONS = frozenset({_R.overloaded, _R.server_error, _R.timeout, _R.unknown})
 # Not ``overloaded``: the loop backs off on ``RETRYABLE_CLIENT_REASONS`` even when ``retryable`` is False.
 _V_SERVER_REFUSED_RETRY = _v(_R.server_error, **_ABORT_FALLBACK)
 
 
-def _header_forbids_retry(headers: Any) -> bool:
-    return bool(headers) and str(headers.get("x-should-retry") or "").strip().lower() == "false"
-
-
 def server_forbids_retry(error: Exception) -> bool:
-    """True when the response behind ``error`` (or its cause chain) carries ``x-should-retry: false``."""
-    return _header_forbids_retry(_from_cause_chain(error, _headers_of, None))
+    """True when the response behind ``error`` rules out replay (:func:`provider_forbids_retry`)."""
+    return provider_forbids_retry(_from_cause_chain(error, _headers_of, None), _extract_error_code(_extract_error_body(error)))
 
 
 def _status_code_from_body(body: Any) -> Optional[int]:

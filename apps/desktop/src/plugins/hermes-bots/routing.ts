@@ -35,18 +35,21 @@ interface BotRouteResolution {
  *  on `resolved | owner_removed | not_scoped` rather than catching whatever
  *  exception the strict wrapper below happens to throw. */
 export function resolveBotConnectionRoute(bot: Partial<RosterRow> | null | undefined): BotRouteResolution {
-  if (!bot?.sourceScoped && !bot?.remoteSource) {
+  // Older rows can lose their source flags. A captured ID still owns the row,
+  // including 'local' when the active gateway is remote.
+  if (!bot?.route && !bot?.sourceScoped && !bot?.remoteSource &&
+      bot?.connectionKind !== 'remote' && !bot?.connectionId?.trim()) {
     return {
       status: 'not_scoped',
       route: null
     }
   }
 
-  const candidate = bot.route || {
-    connectionId: bot.connectionId,
-    mode: bot.connectionKind === 'local' ? 'local' : 'remote',
-    profile: bot.name,
-    targetProfile: bot.targetProfile || bot.name
+  const candidate = bot?.route || {
+    connectionId: bot?.connectionId,
+    mode: bot?.connectionKind === 'local' ? 'local' : 'remote',
+    profile: bot?.name,
+    targetProfile: bot?.targetProfile || bot?.name
   }
 
   const connectionId = String(candidate?.connectionId || '').trim()

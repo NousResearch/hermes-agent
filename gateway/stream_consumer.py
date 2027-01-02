@@ -63,6 +63,15 @@ _FUTURE_TYPES = (asyncio.Future, concurrent.futures.Future)
 # Boundary finalize text when nothing has accumulated yet (overridable per boundary).
 _DEFAULT_BOUNDARY_PLACEHOLDER = "⏸ 等待审批中..."
 
+# Appended to the accumulated partial when finish(incomplete=True) seals a turn that
+# ended without an authoritative final (the worker died before _finish_stream_consumer,
+# so the turn's finally found the consumer unfinished). It rides the normal finalize
+# path — never a separate send — so a failed edit still falls back to _send_fallback_final.
+STREAM_INCOMPLETE_NOTICE = (
+    "⚠️ Incomplete response: the reply was interrupted before it finished. "
+    "Showing partial content above."
+)
+
 
 
 @dataclass
@@ -88,6 +97,7 @@ class StreamConsumerConfig:
 class _Tick:
     """Everything one drain of the queue decided."""
     got_done: bool = False
+    got_final_text: bool = False  # an authoritative _FINAL_TEXT drained this tick
     got_segment_break: bool = False
     got_flush: bool = False
     flush_event: Any = None
@@ -175,6 +185,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # _DONE is queued and not drained yet: a drain that stopped at an earlier control item
         # (segment break, commentary, flush, approval boundary) must not sleep before reaching it.
         self._done_queued = False
+        # finish() is idempotent: the runner's normal finish and the turn-cleanup safety
+        # finish (the worker died before _finish_stream_consumer) must not double-finalize.
+        self._finished = False
+        self._finish_incomplete = False
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -322,6 +336,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     # Read-only views for the gateway (flag semantics: see _clear_turn_final_flags).
     already_sent = property(lambda self: self._already_sent)
+    finished = property(lambda self: self._finished)
     final_response_sent = property(lambda self: self._final_response_sent)
     message_id = property(lambda self: self._message_id)
     final_content_delivered = property(lambda self: self._final_content_delivered)
@@ -631,10 +646,16 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         elif text is None:
             self.on_segment_break()
 
-    def finish(self, final_text: Optional[str] = None) -> None:
+    def finish(self, final_text: Optional[str] = None, *, incomplete: bool = False) -> None:
         """Signal stream completion.  ``final_text`` is the AUTHORITATIVE completed
         final_response (incl. post-stream augmentation the accumulator never saw); the drain
-        loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
+        loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare.
+        ``incomplete=True``: the turn ended without an authoritative final (its worker died);
+        the accumulated partial is sealed with ``STREAM_INCOMPLETE_NOTICE``.  Idempotent:
+        a later call (e.g. the turn cleanup after the runner already finished) is a no-op."""
+        if self._finished:
+            return
+        self._finish_incomplete = incomplete
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
         self._done_queued = True  # before the put: the drain that takes _DONE clears it
@@ -642,6 +663,18 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if (loop := self._run_loop_ref) is not None:
             with contextlib.suppress(RuntimeError):  # the loop already closed: nothing waits on the tick
                 loop.call_soon_threadsafe(self._done_wake.set)
+        # Last, so a finish() that raised before the signal was queued can still be retried.
+        self._finished = True
+
+    def _append_incomplete_notice(self, tick: _Tick) -> None:
+        """Seal an ``finish(incomplete=True)`` partial with the notice (got_done path).
+
+        The turn's finally found this consumer unfinished (the worker died before the
+        runner's finish call). The notice rides the normal finalize below, so a failed
+        edit still falls back to a send. An authoritative final_text wins and never
+        carries the notice."""
+        if self._finish_incomplete and not tick.got_final_text and self._accumulated:
+            self._append_accumulated("\n\n" + STREAM_INCOMPLETE_NOTICE)
 
     async def _tick(self) -> None:
         """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
@@ -696,6 +729,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # Drop a closing marker before any overflow split: cut off on its own, it
                     # would read as a bare marker the cleaner keeps. The transcript keeps it.
                     self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+                    self._append_incomplete_notice(tick)
 
                 if self._should_edit(tick) and (
                     self._accumulated or (self._use_native_streaming and self._tool_progress_active)
@@ -815,6 +849,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 return tick
             kind = item[0] if isinstance(item, tuple) and item else None
             if kind is _FINAL_TEXT:
+                tick.got_final_text = True
                 self._adopt_final_text(item[1])
             elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines
                 if self._use_native_streaming:

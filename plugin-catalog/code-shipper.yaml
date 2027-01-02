@@ -10,6 +10,8 @@ requires_hermes: ">=1.1.0"
 docs_url: https://github.com/Sahil-SS9/code-shipper
 version: "0.2.0"
 platforms: [linux]
+known_issues:
+  - "The fix step is not yet proven end to end with a real model (see the README)."
 capabilities:
   provides_tools: []
   provides_hooks: []

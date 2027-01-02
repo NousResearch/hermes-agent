@@ -965,6 +965,42 @@ class Searcher:
             out.extend(["--glob", self.shell.quote(f"!{item}/**")])
         return out
 
+    def list_documents(self, path: str, extensions: frozenset[str], limit: int,
+                       file_glob: Optional[str] = None) -> tuple[list[str], bool, bool]:
+        """Files under ``path`` with one of ``extensions`` (case-insensitive), walked with
+        the content search's own ignore/hidden/protected-dir rules and its own
+        ``file_glob`` semantics, so document search covers exactly the tree ``rg``
+        covered. Returns ``(paths, more_exist, listing_failed)``."""
+        path = self.shell.expand_path(path)
+        # Without a caller glob the extensions are the name filter; with one, list by it
+        # and filter here (rg ORs name filters, so the two cannot be combined).
+        any_case = ["".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in ext.lstrip("."))
+                    for ext in sorted(extensions)]
+        fetch = 20_000
+        if self.shell.has_command("rg"):
+            rg = self._quote_executable(self.shell.resolve_command("rg") or "rg")
+            words = [rg, "--files", *_rg_name_filter_words(file_glob or f"*.{{{','.join(any_case)}}}", self.shell.quote),
+                     *self._rg_exclusion_globs(path), "--", self.shell.quote_native(path)]
+            result = self._run_rg_bounded(words, fetch, timeout=30)
+        elif self.shell.has_command("find"):
+            root = self.shell.quote(f"./{path}" if path.startswith("-") else path)
+            protected = self._protected_prune_paths(path)
+            prune = f" {self._prune_expr(protected)} -o" if protected else ""
+            terms = " -o ".join(f"-name {self.shell.quote(name)}"
+                                for name in ([file_glob] if file_glob else [f"*.{ext}" for ext in any_case]))
+            result = self.shell.run(
+                f"find -H {root}{prune} {self._hidden_prune_expr([root])} -o -type f \\( {terms} \\) "
+                f"-print 2>/dev/null | head -n {fetch}", timeout=30)
+        else:
+            return [], False, True
+        lines = [line for line in result.stdout.splitlines()
+                 if line and not line.startswith("[Command ")]
+        # A type filter also lists hidden files; the text search shows them only for a caller's glob.
+        files = [line for line in lines if os.path.splitext(line)[1].lower() in extensions
+                 and (file_glob or line == path or not os.path.basename(line).startswith("."))]
+        full = len(lines) >= fetch
+        return files[:limit], len(files) > limit or full, not full and result.exit_code not in (0, 1)
+
     def _path_exists_probe(self, path: str) -> ExecuteResult:
         """Existence probe; stdout contains "exists" or "not_found" (or the probe's
         ``cwd_error`` when the exec wrapper itself failed)."""

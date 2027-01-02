@@ -28,6 +28,7 @@ from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.document_search import search_documents
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -1449,6 +1450,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 f"You have requested this exact search {count} times consecutively. "
                 "Change the query or proceed with your task instead of repeating it.")
 
+        _add_document_matches(result_dict, paths, task_id, pattern=pattern, target=target, path=path,
+                              file_glob=file_glob, offset=offset, output_mode=output_mode)
+
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message
         # providers) — #90322.
@@ -1466,13 +1470,27 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         return tool_error(str(e))
 
 
+def _add_document_matches(result_dict: dict, paths: ResultPaths, task_id: str, *, pattern: str, target: str,
+                          path: str, file_glob: str | None, offset: int, output_mode: str) -> None:
+    """rg skips binary files: search the extracted text of the PDFs/Office documents in scope with the same
+    pattern (first page only: document hits are not paginated)."""
+    if target != "content" or offset != 0 or result_dict.get("error"):
+        return
+    result_dict.update(search_documents(
+        _get_file_ops(task_id), path, pattern, file_glob, output_mode,
+        admit=lambda p: not paths.blocked(p),
+        redact=lambda p, text: redact_sensitive_text(
+            text, file_read=True, secret_file=_is_secret_file_arg(paths.resolved(p)))))
+
+
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,
                           file_glob: str | None, output_mode: str, task_id: str) -> None:
     """State that a first-page, untruncated content search is the whole answer, and whether the
     hidden/gitignored files it skips hold more: in the live routing eval Opus re-ran every
     correct search with grep for exactly that reason. A warning means paths were skipped or
-    errored, so no claim is made then; a failed hidden-file probe leaves that part unverified."""
-    if result_dict.get("error") or result_dict.get("warning") or result_dict.get("_omitted"):
+    errored, or documents went unread, so no claim is made then; a failed hidden-file probe leaves
+    that part unverified."""
+    if any(map(result_dict.get, ("error", "warning", "_omitted", "_documents_not_searched"))):
         return
     if output_mode == "count":
         # Highest first, so the per-file counts read as the ranking they are asked for.
@@ -1500,6 +1518,8 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
                  + ("none match among the additional files checked." if not skipped else
                     f"{len(skipped)} more file(s) match there, not shown: "
                     + ", ".join(skipped[:5]) + (" (+more)" if len(skipped) > 5 else "")))
+    if "document_matches_note" in result_dict:
+        note += " PDF/Office documents that match are listed separately in this result."
     result_dict["complete"] = note
 
 

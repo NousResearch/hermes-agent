@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import NoReturn, Optional
 
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env, windows_hide_flags
-from hermes_cli.update_cmd_common import _record_stop
+from hermes_cli.update_cmd_common import _record_stop, strip_url_credentials
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
 
@@ -824,7 +824,10 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: 
         if refused:
             raise subprocess.CalledProcessError(1, "merge", stderr=refused)  # no marker, no move
         with (checkout_move or _no_move)(upstream):
-            run_git(git_cmd, ["merge", "--ff-only", upstream], cwd=cwd, check=True, **_no_prompt_git_kwargs())
+            # Captured: a partial clone may fetch a missing file here, and a refused fetch prints origin's URL,
+            # token included. Only what goes through our own streams is cleaned (_UpdateOutputStream).
+            run_git(git_cmd, ["merge", "--ff-only", upstream], cwd=cwd, check=True, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", **_no_prompt_git_kwargs())
     except (OSError, subprocess.SubprocessError) as exc:  # CustodyRefused is an OSError; a timeout too
         if refused or _commit.settle_failed_tree_move(cwd):
             # Back at ``pre``; that is still new code when the origin pull moved first, and disarm
@@ -1016,7 +1019,8 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
     git rejects (no fetch can ever work; the ZIP fallback cannot tell user edits apart) gets the
     installer repair instead. An ``updating`` run GitHub never answered ends on
     :data:`GITHUB_UNREACHABLE_NOTICE` (the line the Desktop window shows)."""
-    stderr = (stderr or "").strip()
+    # A refused token-only URL comes back as "could not read Password for 'https://TOKEN@host'".
+    stderr = strip_url_credentials((stderr or "").strip())
     damaged = root is not None and _checkout_rejected_by_git(stderr, git_cmd, Path(root))
     print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
     if stderr:

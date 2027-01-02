@@ -21,7 +21,7 @@ from typing import NoReturn
 from hermes_cli._subprocess_compat import no_prompt_git_kwargs as _no_prompt_git_kwargs
 from hermes_cli.config import get_hermes_home
 from hermes_cli import update_handoff as _update_handoff
-from hermes_cli.update_cmd_common import _best_effort, _record_stop
+from hermes_cli.update_cmd_common import _best_effort, _record_stop, strip_url_credentials
 # Captured BEFORE a checkout swap: parent transport/lifecycle never imports new code.
 from hermes_cli.update_completion import run_completion
 from hermes_cli.update_channel import adopt_retired_channel
@@ -1626,7 +1626,7 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
 
     if is_fork:
         print("⚠ Updating from fork:")
-        print(f"  {origin_url}")
+        print(f"  {strip_url_credentials(origin_url or '')}")
         print()
     return use_zip_update, git_cmd, is_fork
 

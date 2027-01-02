@@ -1,11 +1,20 @@
 """Shared leaf helpers for the ``hermes update`` modules (no Hermes imports; no cycle)."""
 
 import logging
+import re
 import sys
 from contextlib import contextmanager
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.update_cmd")
+
+# An apostrophe is legal in a password, so git's quote around a URL never ends the match: ``/`` or a space does.
+_HTTP_USERINFO_RE = re.compile(r"(https?://)[^/\s\"]*@", re.IGNORECASE)
+
+
+def strip_url_credentials(text: str) -> str:
+    """*text* with ``user:token@`` / ``token@`` cut out of every http(s) URL in it (ssh's ``git@`` stays)."""
+    return _HTTP_USERINFO_RE.sub(r"\1", text) if "@" in text else text
 
 
 def _record_stop(reason: str, *, without_receipt: str | None = None) -> None:

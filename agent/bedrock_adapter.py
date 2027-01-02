@@ -24,6 +24,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from utils import base_url_host_matches
+
 from agent.errors import EmptyStreamError
 from session_rules.tool_call_entries import is_no_arguments
 from agent.tool_history_as_text import tool_history_for_request
@@ -31,17 +33,14 @@ from session_rules.replay_blocks import compaction_handoff_id, without_closed_su
 
 logger = logging.getLogger(__name__)
 
-# Keyed by (region, read_timeout): boto3 freezes its Config into the client, so two models with
-# different ``timeout_seconds`` overrides in one region need two clients (None = botocore default).
-_bedrock_runtime_client_cache: dict[tuple[str, Optional[float]], Any] = {}
-_bedrock_control_client_cache: dict[tuple[str, Optional[float]], Any] = {}
+# Keyed by (region, read_timeout[, endpoint]): boto3 freezes both into the client, so each needs a slot.
+_bedrock_runtime_client_cache: dict[tuple, Any] = {}
+_bedrock_control_client_cache: dict[tuple, Any] = {}
 # Mantle SigV4: one boto3 Session per profile home, reused while its credential inputs are unchanged.
 _bedrock_openai_session_cache: dict[str, tuple[tuple[tuple[str, str], ...], tuple, Any]] = {}
 _bedrock_openai_session_lock = threading.Lock()  # guards the per-home lock table only
 _bedrock_openai_session_locks: dict[str, threading.Lock] = {}
-# Routed multiplex profiles: one client per (profile home, service, region, read_timeout). boto3 freezes
-# the credential chain into the client too, so a region-only slot would sign profile B's calls with A's keys.
-_bedrock_clients_by_home: dict[tuple[str, str, str, Optional[float]], Any] = {}
+_bedrock_clients_by_home: dict[tuple, Any] = {}
 # botocore's own connect default, set explicitly so a long read budget never stretches the TCP/TLS
 # connect wait: a 600s ``request_timeout_seconds`` is for slow generations, not unreachable endpoints.
 _BOTO_CONNECT_TIMEOUT_SECONDS = 60
@@ -143,33 +142,32 @@ def _require_boto3():
 
 
 def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[float], *,
-                signature_version: Optional[str] = None):
-    """``factory.client(...)`` with botocore's own timeouts (60s read / 60s connect) unless a
-    request timeout is configured. The model-call client makes one attempt per call: Hermes's
-    retry loop owns retries and backoff (throttles classify as rate_limit there), and botocore's
-    default of 5 attempts re-sends a read timeout, so a hung call took ~5x the timeout to fail.
-    ``total_max_attempts`` counts the first request; ``max_attempts`` would count retries only."""
+                signature_version: Optional[str] = None, endpoint_url: str = ""):
+    """``factory.client(...)`` with botocore's own timeouts unless a request timeout is configured:
+    one attempt per call, so botocore never re-sends a read timeout or throttle."""
     from botocore.config import Config
     config = Config(retries={"total_max_attempts": 1}) if service == "bedrock-runtime" else Config()
     if read_timeout is not None:
         config = config.merge(Config(read_timeout=read_timeout, connect_timeout=_BOTO_CONNECT_TIMEOUT_SECONDS))
     if signature_version is not None:
         config = config.merge(Config(signature_version=signature_version))
-    return factory.client(service, region_name=region, config=config)
+    endpoint = {"endpoint_url": endpoint_url} if endpoint_url else {}
+    return factory.client(service, region_name=region, config=config, **endpoint)
 
 
-def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, region: str, *,
+def _cached_client(cache: dict[tuple, Any], service: str, region: str, *,
                    read_timeout: Optional[float] = None):
-    """Get or create a boto3 client per (region, read timeout). Unscoped: the default credential
-    chain. Routed profile: one client per (home, service, region, read timeout), built from that
-    profile's scoped ``AWS_*`` (falling back to the default chain only for what the profile does not set)."""
+    """Get or create a boto3 client per (region, read_timeout[, endpoint]) and home: unscoped uses the
+    default chain, a routed profile its scoped ``AWS_*``; only the runtime takes an endpoint override."""
+    endpoint_url = bedrock_base_url_override(region) if service == "bedrock-runtime" else ""
     from hermes_constants import get_hermes_home_override, hermes_home_key
     if get_hermes_home_override() is None:
-        key = (region, read_timeout)
+        key = (region, read_timeout) if not endpoint_url else (region, read_timeout, endpoint_url)
         if key not in cache:
-            cache[key] = _new_client(_require_boto3(), service, region, read_timeout)
+            cache[key] = _new_client(_require_boto3(), service, region, read_timeout, endpoint_url=endpoint_url)
         return cache[key]
-    home_key = (hermes_home_key(), service, region, read_timeout)
+    base_key = (hermes_home_key(), service, region, read_timeout)
+    home_key = base_key if not endpoint_url else (*base_key, endpoint_url)
     client = _bedrock_clients_by_home.get(home_key)
     if client is None:
         # Scope check first: a cred-less multiplex profile must hit the ambient-chain
@@ -187,9 +185,10 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
             scoped.register_component("token_provider", botocore.tokens.ScopedEnvTokenProvider(
                 scoped, environ={"AWS_BEARER_TOKEN_BEDROCK": bearer}))
             client = _new_client(boto3.Session(botocore_session=scoped), service, region, read_timeout,
-                                 signature_version="bearer")
+                                 signature_version="bearer", endpoint_url=endpoint_url)
         else:
-            client = _new_client(boto3.Session(**kwargs), service, region, read_timeout, signature_version="v4")
+            client = _new_client(boto3.Session(**kwargs), service, region, read_timeout, signature_version="v4",
+                                 endpoint_url=endpoint_url)
         _bedrock_clients_by_home[home_key] = client
     return client
 
@@ -283,6 +282,38 @@ def bedrock_openai_base_url(region: str) -> str:
     """Return Bedrock Mantle's OpenAI-compatible base URL for *region*."""
     resolved = (region or "").strip() or resolve_bedrock_runtime_region()
     return f"https://bedrock-mantle.{resolved}.api.aws/openai/v1"
+
+
+def _scoped_or_ambient_env(name: str) -> str:
+    """*name* trimmed from the profile secret scope when one is active, else the process env."""
+    from agent.secret_scope import current_secret_scope, get_secret_str
+    from hermes_constants import get_hermes_home_override
+    return (get_secret_str(name, "") if get_hermes_home_override() is not None or current_secret_scope() is not None
+            else os.environ.get(name, "") or "").strip().rstrip("/")
+
+
+def bedrock_base_url_override(region: str | None = None) -> str:
+    """The documented ``BEDROCK_BASE_URL`` override, trimmed, else ``""``. With *region*, an AWS host
+    for another region is skipped so host and SigV4 region always match; relays always apply."""
+    override = _scoped_or_ambient_env("BEDROCK_BASE_URL")
+    if region is not None and bedrock_region_from_runtime_url(override, fallback=False) not in ("", region.strip()):
+        return ""
+    return override
+
+
+def bedrock_runtime_default_base_url(region: str) -> str:
+    """The regional ``bedrock-runtime`` host for *region* (``us-east-1`` when none resolves)."""
+    return f"https://bedrock-runtime.{(region or '').strip() or resolve_bedrock_runtime_region()}.amazonaws.com"
+
+
+def bedrock_runtime_base_url(region: str) -> str:
+    """Non-Mantle Bedrock calls start here: ``BEDROCK_BASE_URL`` when set, else the regional host."""
+    return bedrock_base_url_override() or bedrock_runtime_default_base_url(region)
+
+
+def bedrock_anthropic_base_url(region: str) -> str:
+    """Endpoint ``AnthropicBedrock`` is pinned to: ``ANTHROPIC_BEDROCK_BASE_URL`` > ``BEDROCK_BASE_URL`` > regional."""
+    return _scoped_or_ambient_env("ANTHROPIC_BEDROCK_BASE_URL") or bedrock_base_url_override(region) or bedrock_runtime_default_base_url(region)
 
 
 def _mantle_url_parts(base_url: str) -> tuple[Optional[str], str]:
@@ -564,10 +595,13 @@ def resolve_bedrock_runtime_region(config: Optional[dict[str, Any]] = None) -> s
     return cfg_region or resolve_bedrock_region()
 
 
-def bedrock_region_from_runtime_url(base_url: str) -> str:
-    """AWS region from a ``bedrock-runtime.<region>.amazonaws.com`` URL (default us-east-1)."""
-    m = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url or "")
-    return m.group(1) if m else "us-east-1"
+def bedrock_region_from_runtime_url(base_url: str, fallback: bool = True) -> str:
+    """The region an AWS ``bedrock-runtime`` host names (VPC included): "" for a relay, or the
+    configured region when *fallback* is set."""
+    host = urlparse(base_url or "").hostname or ""
+    m = re.search(r"bedrock-runtime(?:-fips)?\.([a-z0-9-]+)\.", host)
+    aws = base_url_host_matches(host, "amazonaws.com") or base_url_host_matches(host, "amazonaws.com.cn")
+    return (m.group(1) if m and aws else "") or (resolve_bedrock_runtime_region() if fallback else "")
 
 
 def bedrock_guardrail_config(config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
@@ -625,7 +659,10 @@ def bind_bedrock_runtime(agent, base_url: str, api_mode: str) -> None:
     agent.client = None
     agent._client_kwargs = {}
     agent.api_key = agent._anthropic_api_key = "aws-sdk"
-    agent._anthropic_base_url = base_url
+    # Policy URL, not destination: thinking replay/caps key off a runtime host; clients carry the endpoint.
+    agent._anthropic_base_url = bedrock_runtime_default_base_url(agent._bedrock_region)
+    if (compressor := getattr(agent, "context_compressor", None)) is not None:
+        compressor._anthropic_base_url = agent._anthropic_base_url
     agent._is_anthropic_oauth = False
     if api_mode == "anthropic_messages":
         from agent.anthropic_adapter import build_anthropic_bedrock_client

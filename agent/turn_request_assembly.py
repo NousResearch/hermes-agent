@@ -294,11 +294,10 @@ def assemble_api_request(
 
     if _agent_stale_thinking_on_wire(agent):
         if getattr(agent, "api_mode", "") == "anthropic_messages":
+            from agent.anthropic_endpoints import anthropic_policy_base_url
             from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
 
-            if native_anthropic_preserves_prior_thinking(
-                getattr(agent, "base_url", ""), getattr(agent, "model", "")
-            ):
+            if native_anthropic_preserves_prior_thinking(anthropic_policy_base_url(agent), agent.model):
                 approx_tokens = estimate_native_anthropic_messages_tokens_rough(api_messages)
             else:
                 approx_tokens = estimate_messages_tokens_rough(api_messages)

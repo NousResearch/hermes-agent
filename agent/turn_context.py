@@ -107,11 +107,10 @@ def _preflight_request_tokens(
     charge_stale_thinking = _agent_stale_thinking_on_wire(agent)
     estimate_messages = messages
     if charge_stale_thinking and getattr(agent, "api_mode", "") == "anthropic_messages":
+        from agent.anthropic_endpoints import anthropic_policy_base_url
         from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
 
-        if native_anthropic_preserves_prior_thinking(
-            getattr(agent, "base_url", ""), getattr(agent, "model", "")
-        ):
+        if native_anthropic_preserves_prior_thinking(anthropic_policy_base_url(agent), agent.model):
             from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
 
             # Preflight runs on canonical history, while the eventual request is a
@@ -135,10 +134,11 @@ def _agent_stale_thinking_on_wire(agent: Any) -> bool:
     """Whether the active route replays stale thinking text; ``True`` (conservative full
     charge) when route facts are unavailable."""
     try:
+        from agent.anthropic_endpoints import anthropic_policy_base_url
         from agent.message_sanitization import stale_thinking_reaches_wire
 
         return stale_thinking_reaches_wire(
-            *(_str_attr(agent, k) for k in ("api_mode", "provider", "model", "base_url"))
+            *(_str_attr(agent, k) for k in ("api_mode", "provider", "model")), anthropic_policy_base_url(agent),
         )
     except Exception:
         return True

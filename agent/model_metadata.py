@@ -1925,7 +1925,8 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     or runtime error are reused. The table answers a call, never the cache. Keys use base_url,
     or synthetic bedrock:// when absent, consistently with provider-error writers."""
     try:
-        from agent.bedrock_adapter import get_bedrock_context_length, probe_bedrock_context_length, resolve_bedrock_region
+        from agent.bedrock_adapter import (bedrock_region_from_runtime_url, get_bedrock_context_length,
+                                           probe_bedrock_context_length)
     except ImportError:
         return None  # boto3 not installed — fall through to generic resolution
     cache_key_url = base_url or "bedrock://"
@@ -1937,12 +1938,10 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     # Legacy scalars have no trustworthy source. Ignore them until a successful
     # probe replaces them; deleting here could erase a concurrent confirmed write
     # or reset the failure cooldown repeatedly when the cache is read-only.
-    # Region from the base_url host first, then the standard AWS chain. An empty region disables probing (table only).
-    _m = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url) if base_url else None
-    region = _m.group(1) if _m else ""
-    if not region:
-        with contextlib.suppress(Exception):
-            region = resolve_bedrock_region()
+    # Region from the base_url host first, then the configured runtime region (bedrock.region in
+    # config.yaml → AWS env/chain): a BEDROCK_BASE_URL relay need not name one, and defaulting the
+    # probe to us-east-1 would query the wrong region.
+    region = bedrock_region_from_runtime_url(base_url)
     from hermes_constants import hermes_home_key
     memo_key = (hermes_home_key(), cache_key_url.rstrip('/'), model, region)
     if region and not _bedrock_probe_failed_recently(memo_key):

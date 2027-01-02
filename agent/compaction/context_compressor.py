@@ -987,6 +987,7 @@ class ContextCompressor(
         self._session_db: Any = None
         self._persistence: Any = None
         self._session_id: str = ""
+        self._anthropic_base_url: str | None = None  # policy URL: the Bedrock wire behind a BEDROCK_BASE_URL relay
         # Per-session state (also reset by /new, /reset and session end).
         self._reset_session_compaction_state()
         # Terminal summary failures (access/quota, network, empty content, finish_reason=length): compress()

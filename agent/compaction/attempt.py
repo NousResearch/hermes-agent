@@ -464,10 +464,11 @@ def native_anthropic_tail_prices(compressor: Any):
     None. That route replays exactly the projected carriers minus this session's rejected signatures —
     what the preflight estimate prices — never the canonical ``reasoning`` keys. Priced over the whole
     list: whether a row's signed thinking survives conversion depends on its neighbours."""
+    from agent.anthropic_endpoints import anthropic_policy_base_url
     from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
 
     if (compressor.api_mode or "") != "anthropic_messages" or not native_anthropic_preserves_prior_thinking(
-        compressor.base_url, compressor.model
+        anthropic_policy_base_url(compressor), compressor.model
     ):
         return None
     from agent.anthropic_thinking_replay import session_rejected_thinking, strip_rejected_thinking

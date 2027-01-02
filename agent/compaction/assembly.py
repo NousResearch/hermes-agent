@@ -917,9 +917,10 @@ class HandoffAndInflightMixin:
     def _stale_thinking_on_wire(self) -> bool:
         """Whether the route replays stale thinking every turn; tail walks and preflight MUST agree or compaction loops."""
         try:
+            from agent.anthropic_endpoints import anthropic_policy_base_url
             from agent.message_sanitization import stale_thinking_reaches_wire
             return stale_thinking_reaches_wire(
-                self.api_mode or "", self.provider or "", self.model or "", self.base_url or "",
+                self.api_mode or "", self.provider or "", self.model or "", anthropic_policy_base_url(self),
             )
         except Exception:
             return False

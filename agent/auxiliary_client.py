@@ -4495,13 +4495,13 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
 
 
 def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: bool) -> tuple[Optional[Any], Optional[str]]:
-    """AWS Bedrock: Claude → Anthropic Bedrock SDK (prompt caching, thinking); bare in-Region OpenAI IDs
-    → Mantle Responses; everything else, incl. OpenAI ``us.``/``global.`` profiles, → Converse API."""
+    """AWS Bedrock: Claude → AnthropicBedrock; Mantle for bare OpenAI ids; else Converse (us./global. profiles too)."""
     try:
         from agent.bedrock_adapter import (
             has_aws_credentials, is_anthropic_bedrock_model, resolve_bedrock_runtime_region,
-            bedrock_openai_uses_mantle, bedrock_openai_base_url, resolve_bedrock_bearer_token,
-            configure_bedrock_openai_client_kwargs,
+            bedrock_openai_uses_mantle, bedrock_openai_base_url, bedrock_runtime_base_url,
+            bedrock_runtime_default_base_url, bedrock_region_from_runtime_url,
+            resolve_bedrock_bearer_token, configure_bedrock_openai_client_kwargs,
         )
         from agent.anthropic_adapter import build_anthropic_bedrock_client
     except ImportError:
@@ -4510,9 +4510,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
     if not has_aws_credentials():
         logger.debug("resolve_provider_client: bedrock requested but no AWS credentials found")
         return None, None
-    # Region must match the main runtime's resolution (bedrock.region in config first, then
-    # env/profile) so aux calls never leave the primary runtime's configured region.
-    # See #53880, #65076.
+    # Region must match the main runtime: an AWS override host names its own, else config/env (#53880, #65076).
     region = resolve_bedrock_runtime_region()
     default_model = "anthropic.claude-haiku-4-5-20251001-v1:0"
     final_model = _normalize_resolved_model(model or default_model, provider) or default_model
@@ -4526,7 +4524,9 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
         client = install_llm_response_hook(OpenAI(**client_kwargs))
         logger.debug("resolve_provider_client: bedrock-openai (%s, %s)", final_model, region)
         return (client if raw_codex else CodexAuxiliaryClient(client, final_model)), final_model
-    base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
+    # Host and SigV4 must agree: an AWS BEDROCK_BASE_URL's host region wins, a relay falls back to config.
+    region = bedrock_region_from_runtime_url(bedrock_runtime_base_url(region))
+    base_url = bedrock_runtime_default_base_url(region)  # policy URL: thinking replay/caps key off a runtime host
     if is_anthropic_bedrock_model(final_model):
         try:
             real_client = build_anthropic_bedrock_client(region)

@@ -1352,6 +1352,18 @@ class TestBedrockContextCachePersistence:
             assert get_cached_context_length(model, "bedrock://") == 1_000_000
         assert mock_probe.call_count == 2
 
+    @patch("agent.bedrock_adapter.probe_bedrock_context_length", return_value=1_000_000)
+    @patch("agent.bedrock_adapter.resolve_bedrock_runtime_region", return_value="ap-south-1")
+    @patch("agent.bedrock_adapter.resolve_bedrock_region", return_value="us-east-1")
+    def test_custom_base_url_probes_the_configured_region(self, mock_region, mock_runtime_region, mock_probe, tmp_path):
+        """A BEDROCK_BASE_URL relay names no region, so the probe must use the configured runtime
+        region (bedrock.region in config.yaml) rather than AWS_REGION/us-east-1."""
+        model = "amazon.future-model-v1:0"
+        cache_file = tmp_path / "context_length_cache.yaml"
+        with patch("agent.model_metadata._get_context_cache_path", return_value=cache_file):
+            get_model_context_length(model, provider="bedrock", base_url="http://127.0.0.1:18744/bedrock/api")
+        mock_probe.assert_called_once_with(model, "ap-south-1")
+
 
 # =========================================================================
 # _strip_provider_prefix — Ollama model:tag vs provider:model

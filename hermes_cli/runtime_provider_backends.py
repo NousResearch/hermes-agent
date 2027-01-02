@@ -309,12 +309,14 @@ def _resolve_openrouter_runtime(
 
 
 def _bedrock_endpoint(bedrock_cfg: Any, model: str) -> tuple[str, str]:
-    """``(region, base_url)`` startup calls *model* at: ``bedrock.region`` in config.yaml → env → us-east-1 (the adapter's
-    order), on Mantle for bare in-Region OpenAI ids and on bedrock-runtime for the rest."""
-    from agent.bedrock_adapter import bedrock_openai_base_url, bedrock_openai_uses_mantle, resolve_bedrock_runtime_region
+    """``(region, base_url)`` startup calls *model* at: ``bedrock.region`` in config.yaml → region, and the adapter's
+    endpoint for that region — Mantle for bare in-Region OpenAI ids, else ``bedrock-runtime`` with the documented
+    ``BEDROCK_BASE_URL`` override applied."""
+    from agent.bedrock_adapter import (bedrock_openai_base_url, bedrock_openai_uses_mantle, bedrock_runtime_base_url,
+                                       resolve_bedrock_runtime_region)
     region = resolve_bedrock_runtime_region({"bedrock": bedrock_cfg})
     return region, (bedrock_openai_base_url(region) if bedrock_openai_uses_mantle(model)
-                    else f"https://bedrock-runtime.{region}.amazonaws.com")
+                    else bedrock_runtime_base_url(region))
 
 
 def _resolve_bedrock_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: Optional[str]) -> dict[str, Any]:
@@ -441,7 +443,8 @@ def own_endpoints(requested: str, model: str, config: dict[str, Any]) -> set[str
 
 def _stored_endpoints(rp, requested: str) -> set[str]:
     """The endpoints of a provider whose key, account or region picks one, from what is already stored."""
-    from agent.bedrock_adapter import resolve_bedrock_runtime_region
+    from agent.bedrock_adapter import (bedrock_runtime_base_url, bedrock_runtime_default_base_url,
+                                       resolve_bedrock_runtime_region)
     from hermes_cli.auth_declared_providers import resolve_provider_base_url
     from hermes_cli.auth_zai_kimi import cached_zai_base_url
     from hermes_cli.config import get_env_value_prefer_dotenv
@@ -451,7 +454,9 @@ def _stored_endpoints(rp, requested: str) -> set[str]:
     if registered is None:
         return set()
     if route == "bedrock":
-        return {f"https://bedrock-runtime.{resolve_bedrock_runtime_region()}.amazonaws.com"}
+        region = resolve_bedrock_runtime_region()
+        # A configured BEDROCK_BASE_URL is bedrock's own endpoint too, alongside the regional default.
+        return {bedrock_runtime_default_base_url(region), bedrock_runtime_base_url(region)}
     key = next((value for name in registered.api_key_env_vars if (value := get_env_value_prefer_dotenv(name))), "")
     default, env_url = registered.inference_base_url or "", rp.provider_env_base_url(registered)
     derived = (cached_zai_base_url(key, default) if route == "zai" and key and not env_url

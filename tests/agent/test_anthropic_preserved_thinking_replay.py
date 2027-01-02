@@ -16,6 +16,8 @@ ANTHROPIC = ("anthropic", "https://api.anthropic.com")
 NOUS = ("nous", "https://inference-api.nousresearch.com/v1/messages")
 OPENROUTER = ("openrouter", "https://openrouter.ai/api/v1")
 KIMI = ("anthropic", "https://api.kimi.com/coding")
+BEDROCK_RELAY = ("bedrock", "http://127.0.0.1:18744/bedrock/api")
+BEDROCK_POLICY = "https://bedrock-runtime.us-west-2.amazonaws.com"
 
 
 def _signed_turn(question, answer, sig, *, thinking=None):
@@ -409,3 +411,59 @@ def test_a_resumed_compressor_prices_no_stored_rejected_thinking_in_its_tail(tmp
         return compressor._walk_tail_budget(history, 0, 10**9, 0, cut_at_break=False)[1]
 
     assert tail_tokens(8000) == tail_tokens(1)
+
+
+def _bedrock_relay_agent(db, model="claude-opus-4-6"):
+    agent = _agent(db, model=model, route=BEDROCK_RELAY)
+    agent._anthropic_base_url = BEDROCK_POLICY
+    return agent
+
+
+def _stock_compressor(agent):
+    from agent.agent_init import CompressionSettings
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.context_engine.host import build_stock_compressor
+
+    agent.quiet_mode = True
+    settings = CompressionSettings(
+        threshold=0.8, protect_first=2, protect_last=2, target_ratio=0.2, min_tail_users=1,
+        tail_mode="lean", abort_on_summary_failure=False, model_thresholds=None, threshold_tokens=None,
+        proactive_prune_tokens=None, proactive_prune_min_chars=None, proactive_prune_min_reclaim=None,
+    )
+    return build_stock_compressor(
+        agent, settings, None, 200_000, max_tokens=lambda _owner: None, compressor_cls=ContextCompressor,
+    )
+
+
+def test_bedrock_relay_keeps_the_signed_replay_route_and_signature_recovery(tmp_path):
+    """A ``BEDROCK_BASE_URL`` relay changes the destination, never the wire: signed thinking still replays
+    and a 400 ``thinking_signature`` takes the native strip/persist branch instead of dropping only
+    ``reasoning_details`` (#179819)."""
+    from agent.anthropic_thinking_replay import session_rejected_thinking, tracks_rejected_thinking
+    from agent.turn_context import _agent_stale_thinking_on_wire
+
+    db = _session_db(tmp_path, "s1")
+    agent = _bedrock_relay_agent(db)
+
+    assert tracks_rejected_thinking(agent) is True
+    assert _agent_stale_thinking_on_wire(agent) is True
+    _reject_signatures(agent, _signed_turn("Q", "A", "sig_relay"))
+    assert session_rejected_thinking(agent, db, "s1"), "native recovery fingerprints the rejected signature"
+
+
+def test_bedrock_relay_compaction_keeps_the_policy_url(tmp_path):
+    """The stock compressor carries the Bedrock policy URL, so tail pricing and stale-thinking walks
+    judge a relay as the Bedrock wire it is (#179819)."""
+    from agent.anthropic_endpoints import anthropic_policy_base_url
+    from agent.compaction.attempt import native_anthropic_tail_prices
+
+    db = _session_db(tmp_path, "s1")
+    agent = _bedrock_relay_agent(db)
+
+    compressor = _stock_compressor(agent)
+    assert anthropic_policy_base_url(compressor) == BEDROCK_POLICY
+    assert compressor._stale_thinking_on_wire() is True
+    assert native_anthropic_tail_prices(compressor) is not None
+
+    agent._anthropic_base_url = ""
+    assert native_anthropic_tail_prices(_stock_compressor(agent)) is None

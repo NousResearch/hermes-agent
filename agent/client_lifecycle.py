@@ -662,8 +662,12 @@ class ClientLifecycleMixin:
     def _request_anthropic_client_key(self) -> tuple:
         """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag, provider."""
         if getattr(self, "provider", None) == "bedrock":
-            return ("bedrock", getattr(self, "_bedrock_region", "us-east-1") or "us-east-1",
-                    get_provider_request_timeout(self.provider, self.model))
+            from agent.bedrock_adapter import bedrock_anthropic_base_url
+            region = getattr(self, "_bedrock_region", "us-east-1") or "us-east-1"
+            # The endpoint is part of the key: BEDROCK_BASE_URL / ANTHROPIC_BEDROCK_BASE_URL changing
+            # must never reuse a client pinned to the old URL.
+            return ("bedrock", region, get_provider_request_timeout(self.provider, self.model),
+                    bedrock_anthropic_base_url(region))
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),

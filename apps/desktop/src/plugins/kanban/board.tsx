@@ -88,6 +88,7 @@ import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
+import { KanbanSessionsView } from './sessions'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
   $newTaskLane,
@@ -1127,6 +1128,7 @@ export function KanbanBoardPage() {
   const scope = useKanbanScope()
   const slug = useValue($boardSlug)
   const [archived, setArchived] = useState(false)
+  const [sessionsView, setSessionsView] = useState(false)
 
   const [search, setSearch] = useState('')
   const { data: board, error } = useBoard(archived, search)
@@ -1355,7 +1357,8 @@ export function KanbanBoardPage() {
         <WorkspacePageHeaderControl id="kanban:board-switcher">
           <BoardSwitcher />
         </WorkspacePageHeaderControl>
-        {board && (
+        <Button onClick={() => setSessionsView(v => !v)} size="sm" variant={sessionsView ? 'default' : 'outline'}>{sessionsView ? k.title : k.sessions}</Button>
+        {!sessionsView && board && (
           <FilterMenu
             archived={archived}
             assignee={assignee}
@@ -1390,7 +1393,7 @@ export function KanbanBoardPage() {
 
       {board && <Intro />}
 
-      {errorMessage && !filtered ? (
+      {sessionsView ? <KanbanSessionsView /> : errorMessage && !filtered ? (
         <div className="grid flex-1 place-items-center">
           <ErrorState title={errorMessage} />
         </div>

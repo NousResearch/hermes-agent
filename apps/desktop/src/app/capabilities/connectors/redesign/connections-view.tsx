@@ -16,6 +16,7 @@ import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
+import { WatchStatusLine } from './account-watch'
 import { ConnectionsCategoryDetail } from './category-detail'
 import { ConnectionSheet } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
@@ -266,7 +267,12 @@ export function ConnectionsView({
           loading={loading}
           loadingApps={hosted.phase === 'loading' && hosted.rows.length === 0}
           mode={mode}
-          notices={notices}
+          notices={
+            <>
+              <WatchStatusLine profile={profile} />
+              {notices}
+            </>
+          }
           offline={offline}
           onAddServer={onAddServer}
           onCtaClick={handleCta}

@@ -476,11 +476,15 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         if 'editor' in resume_params:
             self._editor_mcp[session_id] = resume_params['editor']
         from acp_adapter.history import _history_replay_updates
+        from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND
         if self._conn:
-            # The editor replays the live transcript in stored order, as main's ACP did; archived rows
-            # (summarized away by a compression) are display-only.
-            live = sorted((m for m in snapshot["messages"] if not m.get("archived")), key=lambda m: m.get("row_id") or 0)
-            for update in _history_replay_updates(live):
+            # The snapshot lists the live transcript in stored order and places the archived rows between them by
+            # their position in the display read (``_merge_live_in_stored_order``). Archived rows (summarized away
+            # by a compression) are display-only, except a safety-refused turn (#149708): out of the model's
+            # context, still on screen.
+            rows = [m for m in snapshot["messages"]
+                    if not m.get("archived") or m.get("display_kind") == CONTENT_REFUSED_DISPLAY_KIND]
+            for update in _history_replay_updates(rows):
                 await self._conn.session_update(session_id=held_id, update=update)
         for pending in snapshot.get("prompts", []):
             self._permission(session_id, pending)

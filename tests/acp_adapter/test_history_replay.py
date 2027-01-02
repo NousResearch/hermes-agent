@@ -4,8 +4,7 @@ from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSE
 
 
 def test_a_refused_row_projects_as_a_tagged_ask_and_its_notice():
-    """Covers the projection only. A reopened editor does not show refused turns today: the store archives
-    their rows and ``GatewayACPAgent._resume`` replays unarchived rows only."""
+    """Covers the projection only. ``test_gateway_refused_replay.py`` covers which rows a reopened editor gets."""
     updates = list(_history_replay_updates([
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "Hello there."},

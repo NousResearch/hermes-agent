@@ -58,15 +58,17 @@ def write_wedged(job: dict[str, Any]) -> None:
 def write_missed(job: dict[str, Any], next_run: str) -> None:
     """Trace for a never-ran one-shot retired outside the grace window (else it would just vanish).
     """
+    from cron import jobs_time
     from cron.jobs import ONESHOT_GRACE_SECONDS, _hermes_now
 
+    grace = jobs_time.oneshot_grace_seconds(job.get("grace_minutes"), ONESHOT_GRACE_SECONDS)
     _write(
         job,
         "# Cron job removed before firing (run time outside grace window)\n\n"
         f"- job id: {job.get('id')}\n"
         f"- name: {job.get('name')}\n"
         f"- scheduled run time: {next_run}\n"
-        f"- grace window: {ONESHOT_GRACE_SECONDS}s\n"
+        f"- grace window: {grace}s\n"
         f"- removed at: {_hermes_now().isoformat()}\n\n"
         "This one-shot's run time is more than the grace window in the "
         "past (scheduler down past the window, host asleep, or jobs.json "

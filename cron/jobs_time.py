@@ -3,7 +3,8 @@
 A job may pin its own IANA ``timezone``: its cron expression is then that zone's WALL CLOCK,
 independent of the profile's configured zone. Absent/None means "inherit the profile", so a
 store written before this field existed keeps byte-identical behaviour. ``grace_minutes``
-overrides the computed half-period catch-up window for one job (``0`` = never catch up).
+overrides the catch-up window for a cron job or the late-delivery window for a one-shot job
+(``0`` = never catch up beyond the 120s tick tolerance).
 
 Behaviour lives here, not in the facade: ``cron/jobs.py`` is already past the file-lines
 ratchet. The facade keeps the call sites (``compute_next_run``, the due scan, and every write
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 TIMEZONE_KEY = "timezone"
 GRACE_KEY = "grace_minutes"
 JITTER_KEY = "jitter_seconds"
+GRACE_SCHEDULE_KINDS = frozenset({"cron", "once"})
 
 # ``0`` is a real value ("skip a missed occurrence instead of running it late"); a whole day is
 # the most a late run can usefully be.
@@ -174,6 +176,17 @@ def grace_seconds_override(grace_minutes: Any) -> Optional[int]:
         _warn_once(GRACE_KEY, grace_minutes, str(exc))
         return None
     return None if minutes is None else minutes * 60
+
+
+def oneshot_grace_seconds(grace_minutes: Any, default: int) -> int:
+    """Effective late-delivery window in seconds for a one-shot job.
+
+    Absent (or corrupt) values keep *default* (``ONESHOT_GRACE_SECONDS``). An explicit
+    ``grace_minutes`` overrides it, floored at *default* so the 120s tick tolerance never
+    expires an on-time run when ``grace_minutes=0``.
+    """
+    override = grace_seconds_override(grace_minutes)
+    return default if override is None else max(override, default)
 
 
 def prune_inherited_knobs(record: dict[str, Any]) -> None:

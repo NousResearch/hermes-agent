@@ -206,8 +206,10 @@ dropped silently. The mechanics, in the order the due scan applies them
    `last_dispatch.kind = late`.
 5. **Past grace → collapse the backlog, fire once** (`kind = catch_up`), or skip
    with a logged reason when the operator set `cron.catch_up_missed: false`
-   (planned downtime). One-shots past their 120 s grace are retired with a
-   diagnostic, never resurrected.
+   (planned downtime). One-shots past their effective grace window (120 s by
+   default, or per-job `grace_minutes` floored at 120 s) are retired with a
+   diagnostic and a `missed` ledger row unless `catch_up: true` is set, never
+   resurrected.
 6. **Paused / disabled / terminal jobs never fire**; the due scan drops them
    before any of the above, and pause/resume clears any pending slot. A
    recurring occurrence that came due *while paused* is not lost, though:

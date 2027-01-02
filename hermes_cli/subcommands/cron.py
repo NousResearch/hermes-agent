@@ -118,9 +118,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "expression is read as THAT zone's wall clock whatever the profile's timezone "
             "is. Omit to inherit the profile timezone.")
     cron_create.add_argument("--grace-minutes", dest="grace_minutes",
-        help="Catch-up window override in minutes (0-1440) for a cron schedule. "
-            "Default: half the period, clamped to 2-120 minutes. 0 = never catch up "
-            "(a missed occurrence is skipped, not run late).")
+        help="Catch-up / late-delivery window override in minutes (0-1440) for a cron or "
+            "one-shot schedule. Default: half the period (2-120m) for cron, 2m for one-shot. "
+            "0 = never catch up beyond the 2m tick tolerance.")
     cron_create.add_argument("--jitter-seconds", dest="jitter_seconds",
         help="Start each cron slot a fixed 0..N seconds late (max 3600), so jobs sharing a "
             "schedule don't all fire at once. Never early; one-shots and manual runs are exact.")
@@ -200,8 +200,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         help="IANA zone for this job's schedule. Pass empty string to clear the pin "
             "(back to the profile timezone); next_run_at is recomputed in the new zone.")
     cron_edit.add_argument("--grace-minutes", dest="grace_minutes",
-        help="Catch-up window override in minutes (0-1440). 0 = never catch up. "
-            "Pass empty string to restore the computed window.")
+        help="Catch-up / late-delivery window override in minutes (0-1440) for a cron or "
+            "one-shot schedule. 0 = never catch up beyond the 2m tick tolerance. "
+            "Pass empty string to restore the default window.")
     cron_edit.add_argument("--jitter-seconds", dest="jitter_seconds",
         help="Fixed late start of 0..N seconds (max 3600) for each cron slot. 0 clears.")
 

@@ -59,21 +59,20 @@ def validate_schedule_knobs(
     would reject.
 
     Raises ValueError for an unknown IANA zone, and for ``grace_minutes`` on a schedule that has
-    no wall clock to be late for (``once``/``interval``): the catch-up window only means
-    something to a recurring cron cadence, so accepting it silently would suggest an effect it
-    cannot have.
+    no fixed wall clock to be late for (``interval``): the grace window only applies to ``cron``
+    and ``once`` schedules, so accepting it on an interval would suggest an effect it cannot have.
     """
-    from cron.jobs_time import normalize_grace_minutes, normalize_timezone
+    from cron.jobs_time import GRACE_SCHEDULE_KINDS, normalize_grace_minutes, normalize_timezone
 
     normalize_timezone(timezone)
     minutes = normalize_grace_minutes(grace_minutes)
     if minutes is None:
         return
     kind = (schedule or {}).get("kind")
-    if kind != "cron":
+    if kind not in GRACE_SCHEDULE_KINDS:
         raise ValueError(
-            f"grace_minutes only applies to cron schedules (a fixed wall clock that can be "
-            f"missed); this job's schedule kind is {kind!r}.")
+            f"grace_minutes only applies to cron or one-shot schedules (a fixed wall clock that "
+            f"can be missed); this job's schedule kind is {kind!r}.")
 
 
 def _script_is_command_line(script: str) -> bool:

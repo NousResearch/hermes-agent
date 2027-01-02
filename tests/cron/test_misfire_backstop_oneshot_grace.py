@@ -87,3 +87,15 @@ class TestMisfireBackstopOneShotGrace:
         )
         fire_overdue_jobs(provider)
         assert provider.claimed == ["recent-once"]
+
+    def test_oneshot_with_grace_minutes_fires_within_window_and_skips_beyond(
+        self, monkeypatch
+    ):
+        now = _hermes_now()
+        within = _job("within-once", "once", now - timedelta(minutes=15))
+        within["grace_minutes"] = 120
+        expired = _job("expired-once", "once", now - timedelta(minutes=121))
+        expired["grace_minutes"] = 120
+
+        provider, _fired = _run_backstop(monkeypatch, [within, expired])
+        assert provider.claimed == ["within-once"]

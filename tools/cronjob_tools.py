@@ -45,6 +45,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron import jobs as cron_jobs
+from cron.jobs_time import GRACE_SCHEDULE_KINDS
 from tools import cronjob_consent as consent
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.extra_fire import release_unstarted_manual_claim
@@ -1081,8 +1082,8 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
             else a["grace_minutes"])
         if _pick(updates, job, "grace_minutes") is not None:
             kind = (_pick(updates, job, "schedule") or {}).get("kind")
-            if kind != "cron":
-                return "grace_minutes only applies to cron schedules."
+            if kind not in GRACE_SCHEDULE_KINDS:
+                return "grace_minutes only applies to cron or one-shot schedules."
     if a["jitter_seconds"] is not None:
         # 0 / '' clears it; update_job validates the value.
         updates["jitter_seconds"] = a["jitter_seconds"]

@@ -378,6 +378,7 @@ def fire_overdue_jobs(
     if grace_minutes <= 0:
         return 0
 
+    from cron import jobs_time
     from cron.jobs import (
         ONESHOT_GRACE_SECONDS, _elapsed_seconds, _ensure_aware, _hermes_now,
         is_job_runnable, load_jobs,
@@ -401,23 +402,26 @@ def fire_overdue_jobs(
         if overdue_seconds < grace_minutes * 60:
             continue
         job_id = str(job.get("id") or "")
-        # One-shots past ONESHOT_GRACE_SECONDS "will never fire"; don't resurrect them hours late.
-        # One-shot jobs share the module-wide policy: more than ONESHOT_GRACE_SECONDS past their run time
-        # means "will never fire" (create/update/resume/recovery and, since #89571, the due-scan all enforce
-        # it). The misfire backstop must not resurrect them hours late after downtime — that's #93526.
+        # One-shots past their effective grace window (ONESHOT_GRACE_SECONDS by default, or an
+        # explicit grace_minutes override) "will never fire"; don't resurrect them hours late
+        # after downtime (#93526).
         schedule = job.get("schedule") or {}
-        if str(schedule.get("kind") or "") == "once" and overdue_seconds > ONESHOT_GRACE_SECONDS:
-            logger.warning(
-                "Misfire catch-up: one-shot job %s (%s) was due %s "
-                "(%.0f min overdue) — outside the %ss one-shot grace "
-                "window, not firing.",
-                job_id,
-                job.get("name") or "unnamed",
-                next_run_at,
-                overdue_seconds / 60,
-                ONESHOT_GRACE_SECONDS,
+        if str(schedule.get("kind") or "") == "once":
+            oneshot_grace = jobs_time.oneshot_grace_seconds(
+                job.get("grace_minutes"), ONESHOT_GRACE_SECONDS
             )
-            continue
+            if overdue_seconds > oneshot_grace:
+                logger.warning(
+                    "Misfire catch-up: one-shot job %s (%s) was due %s "
+                    "(%.0f min overdue) — outside the %ss one-shot grace "
+                    "window, not firing.",
+                    job_id,
+                    job.get("name") or "unnamed",
+                    next_run_at,
+                    overdue_seconds / 60,
+                    oneshot_grace,
+                )
+                continue
         logger.warning(
             "Misfire catch-up: job %s (%s) was due %s (%.0f min overdue) and "
             "no external fire arrived — firing locally.",

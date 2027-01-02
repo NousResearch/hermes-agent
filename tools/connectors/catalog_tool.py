@@ -125,11 +125,13 @@ def manage_catalog(
     error = _check_args(args)
     if error:
         return tool_error(error)
-    if connection_callback is None or not card_surface:
+    if not card_surface:
         return tool_error(NOT_HERE)
     if args["action"] == "search":
         return json.dumps(search(str(args.get("query") or ""), args.get("kind"), installer=installer),
                           ensure_ascii=False)
+    if connection_callback is None:
+        return tool_error(NOT_HERE)
     return install(args["items"], session_id=session_id, tool_call_id=tool_call_id,
                    connection_callback=connection_callback, installer=installer)
 

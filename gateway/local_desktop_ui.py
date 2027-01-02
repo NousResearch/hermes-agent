@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 # Agent attributes ``wire`` installs for one local-viewer turn (restored by ``local_viewer_events``).
 CALLBACK_ATTRS = ("read_terminal_callback", "read_preview_callback", "drive_preview_callback",
                   "read_window_below_callback", "theme_callback", "tour_callback", "setup_beat_callback",
-                  "connection_callback")
+                  "connection_callback", "can_show_connect")
 
 # main: tui_gateway/agent_callbacks.py ``_read_block`` budgets and tui_gateway/server.py's preview.act ladder.
 _TERMINAL_READ_TIMEOUT_S = 30
@@ -370,6 +370,14 @@ def _preview_action(turn, agent, payload, room=None) -> str:
     return answer or _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
 
 
+def can_show_connect(turn) -> bool:
+    """False while every viewer of the chat is a phone: the phone apps do not draw the Connect card."""
+    from gateway.session_presence import viewers
+    authority, session_id, _generation = turn._approval_owner
+    kinds = {viewer["kind"] for viewer in viewers(authority, session_id)}
+    return kinds != {"mobile"}
+
+
 def wire(turn, agent):
     """Install the window bridges for one local-viewer turn; returns the registry key to release."""
     owner = getattr(turn, "_approval_owner", None)
@@ -400,6 +408,7 @@ def wire(turn, agent):
     agent.setup_beat_callback = lambda payload: _setup_beat(turn, agent, dict(payload or {}))
     # Fire-and-forget: the tool thread waits on its own operation; the card answers by op_id.
     agent.connection_callback = lambda payload: publish("connection.request", dict(payload)) and None
+    agent.can_show_connect = lambda: can_show_connect(turn)
     return key, publish
 
 

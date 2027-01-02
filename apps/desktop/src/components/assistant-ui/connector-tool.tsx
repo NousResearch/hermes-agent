@@ -336,6 +336,8 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
   const unresolved = request.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
   // One row already answered: dismissing now skips only what is left, keeping that confirmation.
   const anyResolved = request.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
+  // Every row carries the same sentence, so the card says it once.
+  const note = request.targets[0]?.instructions
   // A DOM handle for the focus handoff, never rendered state.
   const cardRef = useRef<HTMLDivElement | null>(null)
 
@@ -441,6 +443,14 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
             />
           )
         })}
+        {note ? (
+          <p
+            className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)"
+            data-connector-card-note
+          >
+            {note}
+          </p>
+        ) : null}
       </ConnectorCard>
       <NamedAccountNotices owner={owner} targets={request.targets} />
       {unresolved ? (

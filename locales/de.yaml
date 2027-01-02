@@ -4163,6 +4163,8 @@ plan_usage:
   then_wait: "bis dahin nur kostenlose Modelle"
   then_wait_large: "Große Modelle bis dahin pausiert"
 shared:
+  connect_note_one: "Hermes kann dieses Konto lesen und Trigger dafür einrichten."
+  connect_note_several: "Hermes kann diese Konten lesen und Trigger dafür einrichten."
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Für das Profil '{profile}' ist kein Modell-Anbieter festgelegt. Die Anbieterwahl gilt pro Profil: Führe `hermes -p {profile} model` aus oder setze model.provider in {config_path}."

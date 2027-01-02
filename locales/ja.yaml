@@ -4163,6 +4163,8 @@ plan_usage:
   then_wait: "それまでは無料モデルのみ"
   then_wait_large: "それまで大型モデルは一時停止"
 shared:
+  connect_note_one: "Hermes はこのアカウントを読み取り、トリガーを設定できます。"
+  connect_note_several: "Hermes はこれらのアカウントを読み取り、トリガーを設定できます。"
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "プロファイル '{profile}' にはモデルプロバイダーが設定されていません。プロバイダーはプロファイルごとに選択します: `hermes -p {profile} model` を実行するか、{config_path} で model.provider を設定してください。"

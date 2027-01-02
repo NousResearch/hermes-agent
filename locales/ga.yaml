@@ -4163,6 +4163,8 @@ plan_usage:
   then_wait: "samhlacha saor in aisce amháin go dtí sin"
   then_wait_large: "samhlacha móra ar sos go dtí sin"
 shared:
+  connect_note_one: "Is féidir le Hermes an cuntas seo a léamh agus truicir a shocrú air."
+  connect_note_several: "Is féidir le Hermes na cuntais seo a léamh agus truicir a shocrú orthu."
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Níl aon soláthraí samhla socraithe don phróifíl '{profile}'. Roghnaítear an soláthraí in aghaidh na próifíle: rith `hermes -p {profile} model` nó socraigh model.provider in {config_path}."

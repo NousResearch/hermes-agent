@@ -20,6 +20,7 @@ Top-level command for managing agents. Running `hermes profile` without a subcom
 | `use` | Set the active (default) agent. |
 | `create` | Create a new agent. |
 | `describe` | Read or set an agent's description (used by the kanban orchestrator for routing). |
+| `configure` | Replace an agent's persona (SOUL.md) from a file, atomically. |
 | `delete` | Delete an agent. |
 | `show` | Show details about an agent. |
 | `alias` | Regenerate the shell alias for an agent. |
@@ -146,6 +147,29 @@ hermes profile describe researcher --auto
 
 # Fill in descriptions for every profile that doesn't have one
 hermes profile describe --all --auto
+```
+
+## `hermes profile configure`
+
+```bash
+hermes profile configure <name> --soul-file <path>
+```
+
+Replace an agent's persona file with the content of a local file, atomically. `<name>` is the agent to update; `default` always means the base home, even when the command runs inside a named profile — the target is resolved by name, not by the active `HERMES_HOME`. `--soul-file` is the UTF-8 file whose content replaces `<profile_dir>/SOUL.md`; the write goes through a temp file + atomic rename and preserves the existing file mode. Like `hermes profile create` and `hermes profile delete`, this is a host-side command at the same OS-user trust level: it does not relax the agent-side file guard, which still refuses writing another profile's SOUL.md from inside an agent. It is refused under `--ignore-user-config` / safe mode, like the gateway's persona editor. Only `SOUL.md` is replaced — `MEMORY.md` and `USER.md` are untouched.
+
+| Argument / Option | Description |
+|-------------------|-------------|
+| `<name>` | Agent to update (or `default` for the base home). |
+| `--soul-file <path>` | UTF-8 file whose content replaces `<profile_dir>/SOUL.md`. Required. |
+
+**Examples:**
+
+```bash
+# Replace the researcher agent's persona from a local file
+hermes profile configure researcher --soul-file ./soul.md
+
+# Replace the base home's persona, even when run inside a named profile
+hermes profile configure default --soul-file ./soul.md
 ```
 
 ## `hermes profile delete`

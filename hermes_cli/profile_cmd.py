@@ -384,6 +384,38 @@ def _no_profile_error(name: str) -> str:
         return f"Error: {missing}"
 
 
+def _profile_configure(args):
+    """Replace a profile's SOUL.md from a file, atomically.
+
+    The target is resolved by name like ``show``: ``default`` is the base home, never the
+    named profile this process happens to run in. Same OS-user trust envelope as
+    ``create``/``delete``; refuses when user config is ignored, like the gateway editor.
+    """
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name, profile_exists
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    from utils import atomic_write_text
+
+    try:
+        name = normalize_profile_name(args.profile_name)
+    except ValueError as exc:
+        _die(f"Error: {exc}")
+    if user_config_ignored():
+        _die(f"Error: {ConfigIgnoredError()}")
+    if not profile_exists(name):
+        _die(_no_profile_error(name))
+    target = get_profile_dir(name)
+    source = Path(args.soul_file).expanduser()
+    try:
+        content = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        _die(f"Error: cannot read persona file '{source}': {exc}")
+    try:
+        atomic_write_text(target / "SOUL.md", content, preserve_mode=True, create_mode=0o644)
+    except OSError as exc:
+        _die(f"Error: cannot write persona for '{name}': {exc}")
+    print(f"Persona updated for '{name}'.")
+
+
 def _profile_show(args):
     name = args.profile_name
     from hermes_cli.profiles import (
@@ -809,6 +841,7 @@ PROFILE_ACTIONS = {
     'create': _profile_create,
     'delete': _profile_delete,
     'describe': _profile_describe,
+    'configure': _profile_configure,
     'show': _profile_show,
     'alias': _profile_alias,
     'rename': _profile_rename,

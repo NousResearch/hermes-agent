@@ -213,14 +213,14 @@ _ABSOLUTE_RESET_RE = re.compile(
     r"(?P<iso>\d{4}-\d{2}-\d{2})[T ](?P<iso_time>\d{2}:\d{2}(?::\d{2})?)"
     r"(?P<iso_zone>Z|[+-]\d{2}:?\d{2})?"
     r"|(?:(?P<mon>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?)"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?:\s*(?P<meridiem>am|pm))?)"
     rf"){_UTC_WORD}(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?",
     re.IGNORECASE,
 )
 # Time-first dated form: "resets at 3pm (Asia/Tokyo) on Nov 20" or "resets 3pm on Nov 20 (Asia/Tokyo)".
 _TIME_FIRST_RESET_RE = re.compile(
     r"resets?\s+(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?:\s*(?P<meridiem>am|pm))?"
     rf"{_UTC_WORD}"
     r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?"
     r"\s+on\s+(?P<mon>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})\b"
@@ -251,7 +251,7 @@ _CLOCK_IN_DELTA_RE = (
 )
 _CLOCK_RESET_RE = re.compile(
     r"resets?\s+(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?:\s*(?P<meridiem>am|pm))?"
     r"(?!\s+\d{1,2}:\d{2})(?=[\s(]|[.,;]|$)"
     rf"{_UTC_WORD}"
     r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?"

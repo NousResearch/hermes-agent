@@ -133,7 +133,7 @@ def test_a_reset_naming_utc_is_the_same_instant_in_every_form_and_host_zone(monk
     monkeypatch.setenv("TZ", "America/Los_Angeles")
     time.tzset()
     try:
-        for when in ("at 2026-11-20 15:00{}", "Nov 20, 3pm{}", "at 3pm{} on Nov 20", "at 15:00{}"):
+        for when in ("at 2026-11-20 15:00{}", "Nov 20, 3pm{}", "Nov 20, 15:00{}", "at 3pm{} on Nov 20", "at 15:00{}"):
             assert reset_instant_from_message(f"Weekly limit hit, resets {when.format(word)}", now=now) == now + 8 * 3600, when
         china = reset_instant_from_message("Weekly limit hit, resets at 15:00 UTC+8", now=now)
         assert china != now + 8 * 3600, "a compound zone is not UTC"

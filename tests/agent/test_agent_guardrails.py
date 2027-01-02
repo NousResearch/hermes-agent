@@ -244,6 +244,43 @@ class TestDeduplicateToolCalls:
     def test_empty_list_safe(self):
         assert AIAgent._deduplicate_tool_calls([]) == []
 
+    @staticmethod
+    def _kept(*names, **kwargs):
+        tcs = [make_tc(*name.split(" ", 1)) for name in names]
+        out = AIAgent._deduplicate_tool_calls(tcs, **kwargs)
+        return [next(i for i, tc in enumerate(tcs) if tc is kept) for kept in out]
+
+    def test_repeat_after_another_tool_is_a_new_request(self):
+        assert self._kept('open {"url":"a"}', "read", 'open {"url":"b"}', "read") == [0, 1, 2, 3]
+        assert self._kept("next", "read", "next", "read") == [0, 1, 2, 3]
+
+    def test_repeat_within_a_run_of_one_tool_is_held_back(self):
+        assert self._kept('send {"to":"x"}', 'send {"to":"y"}', 'send {"to":"x"}') == [0, 1]
+
+    def test_repeat_is_judged_through_the_tool_call_bridge(self):
+        def bridged(name, arguments="{}"):
+            return f'tool_call {{"calls":[{{"name":"{name}","arguments":{arguments}}}]}}'
+
+        read = bridged("mcp__browser__snapshot")
+        assert self._kept(bridged("mcp__browser__navigate", '{"url":"a"}'), read,
+                          bridged("mcp__browser__navigate", '{"url":"b"}'), read) == [0, 1, 2, 3]
+        send = bridged("mcp__mail__send", '{"to":"x"}')
+        assert self._kept(send, send) == [0]
+        assert self._kept(send, bridged("mcp__mail__send", '{"to":"y"}'), send) == [0, 1]
+        assert self._kept(send, bridged("session_search", '{"query":"x"}'), send) == [0, 1]
+
+    def test_send_repeated_with_only_reads_between_runs_once(self):
+        send = 'send {"to":"x"}'
+        assert self._kept(send, send, send) == [0]
+        assert self._kept(send, 'read_file {"path":"a"}', send, 'web_search {"query":"q"}', send) == [0, 1, 3]
+
+    def test_call_that_will_not_run_changes_nothing(self):
+        def runs(tc):
+            return tc.function.name != "no_such_tool"
+
+        assert self._kept("send", "no_such_tool", "send", runs=runs) == [0, 1]
+        assert self._kept("send", "read", "send", runs=runs) == [0, 1, 2]
+
 
 # ---------------------------------------------------------------------------
 # Phase 2c — _uniquify_tool_call_ids

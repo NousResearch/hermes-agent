@@ -1302,20 +1302,32 @@ class AIAgent(
         return truncated
 
     @staticmethod
-    def _deduplicate_tool_calls(tool_calls: list) -> list:
-        """Drop duplicate (tool_name, arguments) pairs in one turn (first wins). Valid JSON arguments are
-        canonicalized so key order/whitespace can't evade dedup; returns the original list when nothing was removed."""
-        seen, unique = set(), []
+    def _deduplicate_tool_calls(tool_calls: list, runs=lambda tc: True) -> list:
+        """Drop a (tool_name, arguments) pair repeated in one turn (first wins), unless another tool that may
+        change something runs between the two: in "open A, read, open B, read" the second read is a new request.
+        Calls of the same tool don't count, so "send X, send Y, send X" still sends X once. Nor does a call
+        ``runs`` says will only be answered with an error. Valid JSON arguments are canonicalized so key
+        order/whitespace can't evade dedup; returns the original list when nothing was removed."""
+        from session_rules.recovery import called_tool_names, tool_may_have_side_effect
+        keys = []
         for tc in tool_calls:
             arguments = tc.function.arguments
             try:
                 arguments = json.dumps(json.loads(arguments), separators=(",", ":"), sort_keys=True)
             except (TypeError, ValueError):
                 pass
-            key = (tc.function.name, arguments)
+            keys.append((called_tool_names(tc), arguments))
+        if len(set(keys)) == len(keys):
+            return tool_calls
+        seen, unique = set(), []
+        for tc, key in zip(tool_calls, keys):
+            tools = key[0]
             if key in seen:
-                logger.warning("Removed duplicate tool call: %s", tc.function.name)
+                logger.info("Repeated tool call not run, and the model told so: %s", tc.function.name)
                 continue
+            others = {earlier for earlier in seen if earlier[0] != tools}
+            if others and any(tool_may_have_side_effect(name) for name in tools) and runs(tc):
+                seen -= others
             seen.add(key)
             unique.append(tc)
         return unique if len(unique) < len(tool_calls) else tool_calls

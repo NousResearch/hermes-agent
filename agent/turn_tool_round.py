@@ -16,7 +16,7 @@ from agent import turn_tool_tally
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
-from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
+from agent.turn_tool_validation import _append_tool_error_results, repair_turn_tool_ids, validate_tool_calls
 from agent.turn_surface_tools import request_tool_names
 from agent.turn_truncation import loosen_open_seam
 
@@ -27,6 +27,31 @@ _HOUSEKEEPING_TOOLS = frozenset({"memory", "todo_list", "skill_manage", "session
 # Rounds whose visible line is the turn's reply if the follow-up is empty (no empty-response nudge):
 # housekeeping, and setup_beat, whose card already blocked for the user's answer.
 _LINE_IS_REPLY_TOOLS = _HOUSEKEEPING_TOOLS | {"setup_beat"}
+
+# Result for a call ``_deduplicate_tool_calls`` held back: dropped without a word, the model would
+# read its own history as having asked once and never learn that the second one did not happen.
+REPEATED_CALL_NOT_RUN = (
+    "Not run: the same call with the same arguments comes earlier in this step, and no other tool that could "
+    "change its outcome ran in between. Use that call's result. If you meant it to happen again, call it "
+    "again in your next step."
+)
+
+
+def _call_will_run(agent: Any, tc: Any, valid_names: set[str]) -> bool:
+    """False when *tc* will only be answered with an error: a name that is no tool, or a ``tool_call``
+    whose target is unknown, outside this session or missing arguments. The bridge itself decides,
+    because its targets are not in ``valid_names``."""
+    from agent.tool_executor import _parse_tool_arguments
+    from tools.calls import _dispatch_bridge_tool
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+
+    name = tc.function.name
+    if name != TOOL_CALL_NAME or name not in valid_names:
+        return name in valid_names
+    args, error = _parse_tool_arguments(tc.function.arguments)
+    resolved = None if error else _dispatch_bridge_tool(
+        name, args, agent.enabled_toolsets, agent.disabled_toolsets, direct=[*agent.valid_tool_names])
+    return resolved is not None and resolved[1] is not None
 
 
 @dataclass
@@ -106,10 +131,17 @@ def run_tool_round(
     provider_data = getattr(assistant_message, "provider_data", None)
     assistant_message.tool_calls = expand_local_tool_batches(assistant_message.tool_calls, provider_data=provider_data)
 
-    # Post-call guardrails. A dropped call gets no result, so it must leave the native
-    # replay sidecars too (before the final id repair, while their ids still match).
+    from agent.transports.video_read import VIDEO_READ_TOOL
+    _valid_names = {*request_tool_names(agent, agent.valid_tool_names), VIDEO_READ_TOOL}  # same set turn_tool_validation accepted
+
+    # Post-call guardrails. A delegate call over the cap gets no result, so it must leave the
+    # native replay sidecars too (before the final id repair, while their ids still match). A
+    # repeated call stays in the message and is answered below instead of running.
     emitted = assistant_message.tool_calls
-    assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(emitted))
+    assistant_message.tool_calls = agent._cap_delegate_task_calls(emitted)
+    _calls_to_run = agent._deduplicate_tool_calls(
+        assistant_message.tool_calls, lambda tc: _call_will_run(agent, tc, _valid_names))
+    _repeated_calls = [tc for tc in assistant_message.tool_calls if all(tc is not kept for kept in _calls_to_run)]
     if provider_data and len(assistant_message.tool_calls) < len(emitted):
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
@@ -118,10 +150,8 @@ def run_tool_round(
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.
-    from agent.transports.video_read import VIDEO_READ_TOOL
-    _valid_names = {*request_tool_names(agent, agent.valid_tool_names), VIDEO_READ_TOOL}  # same set turn_tool_validation accepted
     _invalid_batch_calls = [
-        tc for tc in assistant_message.tool_calls if tc.function.name not in _valid_names
+        tc for tc in _calls_to_run if tc.function.name not in _valid_names
     ] if _tvv.mixed_invalid_batch else []
 
     assistant_msg, duplicate_previous_interim = stage_tool_call_message(
@@ -129,6 +159,9 @@ def run_tool_round(
     )
     append_message(messages, assistant_msg)
     turn_tool_tally.count_issued(agent, assistant_msg)
+
+    _append_tool_error_results(messages, _repeated_calls, lambda tc: REPEATED_CALL_NOT_RUN)
+    assistant_message.tool_calls = _calls_to_run
 
     # Mixed batch: error-result invalid calls and drop them from execution.
     if _invalid_batch_calls:

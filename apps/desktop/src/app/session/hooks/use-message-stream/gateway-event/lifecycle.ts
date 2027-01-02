@@ -3,11 +3,13 @@ import {
   type GatewayEventName,
   type ProjectsChangedPayload,
   registryBackendScopeKey,
+  type SessionReclaimedPayload,
   type SessionsChangedPayload
 } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import type { ClientSessionState } from '@/app/types'
 import { sealOpenToolParts } from '@/lib/chat-messages'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
@@ -32,7 +34,7 @@ import { syncBackgroundProfileAvatars } from '@/store/portal-agent-avatar-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
-import { markRuntimeGone, retainAfterReclaim } from '@/store/runtime-gone'
+import { isReclaimRetained, markRuntimeGone, retainAfterReclaim } from '@/store/runtime-gone'
 import { $activeSessionId, getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, dropSessionState, publishSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
@@ -216,12 +218,39 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
 }
 
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
+/** The dead runtime's still-visible activity/tool claims, retired for the held slice. Null when nothing changed to publish. */
+function settleDeadRuntimeState(current: ClientSessionState): ClientSessionState | null {
+  const sealedMessages = sealOpenToolParts(current.messages)
+  const flagsDirty =
+    current.awaitingResponse ||
+    current.busy ||
+    current.needsInput ||
+    Boolean(current.streamId) ||
+    current.turnStartedAt !== null ||
+    current.turnLive
+
+  if (!flagsDirty && sealedMessages === current.messages) {
+    return null
+  }
+
+  return {
+    ...current,
+    messages: sealedMessages,
+    awaitingResponse: false,
+    busy: false,
+    needsInput: false,
+    streamId: null,
+    turnStartedAt: null,
+    turnLive: false
+  }
+}
+
 function healReclaimedRuntime(runtimeId: string, knownStoredId?: string | null): void {
   // Healing synchronously unbinds tiles, so capture the reader first.
   const held = $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
   markRuntimeGone(runtimeId, knownStoredId)
 
-  if (held) {
+  if (held || isReclaimRetained(runtimeId)) {
     return
   }
 
@@ -233,32 +262,14 @@ function healReclaimedRuntime(runtimeId: string, knownStoredId?: string | null):
     const current = $sessionStates.get()[runtimeId]
 
     if (current) {
-      const flagsDirty =
-        current.awaitingResponse ||
-        current.busy ||
-        current.needsInput ||
-        Boolean(current.streamId) ||
-        current.turnStartedAt !== null ||
-        current.turnLive
-
-      const sealedMessages = sealOpenToolParts(current.messages)
-
       // Hold the slice until the atom moves off this runtime, then drop it
-      // with its per-runtime ledgers. Retain BEFORE publish so eviction can
-      // never strip the transcript in the reclaim publish window.
+      // with its per-runtime ledgers.
       retainAfterReclaim(runtimeId)
 
-      if (flagsDirty || sealedMessages !== current.messages) {
-        publishSessionState(runtimeId, {
-          ...current,
-          messages: sealedMessages,
-          awaitingResponse: false,
-          busy: false,
-          needsInput: false,
-          streamId: null,
-          turnStartedAt: null,
-          turnLive: false
-        })
+      const settled = settleDeadRuntimeState(current)
+
+      if (settled) {
+        publishSessionState(runtimeId, settled)
       }
 
       return
@@ -266,6 +277,58 @@ function healReclaimedRuntime(runtimeId: string, knownStoredId?: string | null):
   }
 
   dropSessionState(runtimeId)
+}
+
+function onSessionReclaimed(ctx: GatewayEventContext): boolean {
+  const { deps, event, payload } = ctx
+
+  if (event.type !== 'session.reclaimed') {
+    return false
+  }
+
+  // The backend reclaimed a live session we may still be holding (idle
+  // TTL, LRU cap, or the WS-orphan reap). Without this the runtime id
+  // stays cached until something fails against it, which reads as the
+  // session vanishing rather than being reclaimed. Drop the cached state
+  // now — the stored row is untouched, so the sidebar keeps the
+  // conversation and reopening it resumes from the DB.
+  const reclaimPayload = payload as SessionReclaimedPayload | undefined
+  const reclaimedRuntimeId = String(reclaimPayload?.session_id ?? '')
+
+  // The compression/reclaim lifecycle invalidates the keyed context
+  // breakdown so the statusbar gauge refetches instead of serving the
+  // pre-compression figure (#94001). The breakdown cache keys on the
+  // STORED id; the reclaim payload carries it alongside the runtime id.
+  // Coerce and trim once: a malformed/non-string wire value must not reach
+  // the healer's own trim as a TypeError.
+  const reclaimedStoredId = String(reclaimPayload?.stored_session_id ?? '').trim()
+
+  if (reclaimedRuntimeId) {
+    // Heal while the cached stored-id mapping is still intact, then drop if unheld.
+    healReclaimedRuntime(reclaimedRuntimeId, reclaimedStoredId || null)
+    invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
+    // A prompt keyed to the dead runtime must not outlive it. The runtime id
+    // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
+    // new runtime's turn-end clears can never remove an entry keyed to THIS
+    // one — a stale approval would re-mount the floating "needs approval"
+    // bar whenever the reclaimed conversation is reopened (#86577).
+    clearAllPrompts(reclaimedRuntimeId)
+    clearClarifyRequest(undefined, reclaimedRuntimeId)
+    // A tile bound to the reclaimed runtime would otherwise render an
+    // empty transcript forever: its view reads $sessionStates[runtime]
+    // and its resume effect is gated on !runtimeId, so a
+    // bound tile never re-resumes (#82620). Unbind it so the effect
+    // refires against the intact stored session — and purge the wiring
+    // cache's entry, or resumeTile's warm path would hand the dead
+    // runtime straight back instead of cold-resuming a live one.
+    unbindTileRuntime(reclaimedRuntimeId)
+    deps.sessionStateByRuntimeIdRef.current.delete(reclaimedRuntimeId)
+  }
+
+  // The row's ended_at moved, so refresh the lists that render it.
+  notifySessionsChanged()
+
+  return true
 }
 
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
@@ -344,47 +407,7 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (event.type === 'session.reclaimed') {
-    // The backend reclaimed a live session we may still be holding (idle
-    // TTL, LRU cap, or the WS-orphan reap). Without this the runtime id
-    // stays cached until something fails against it, which reads as the
-    // session vanishing rather than being reclaimed. Drop the cached state
-    // now — the stored row is untouched, so the sidebar keeps the
-    // conversation and reopening it resumes from the DB.
-    const reclaimPayload = payload as { session_id?: string; stored_session_id?: string } | undefined
-    const reclaimedRuntimeId = String(reclaimPayload?.session_id ?? '')
-
-    // The compression/reclaim lifecycle invalidates the keyed context
-    // breakdown so the statusbar gauge refetches instead of serving the
-    // pre-compression figure (#94001). The breakdown cache keys on the
-    // STORED id; the reclaim payload carries it alongside the runtime id.
-    const reclaimedStoredId = String(reclaimPayload?.stored_session_id ?? '')
-
-    if (reclaimedRuntimeId) {
-      // Heal while the cached stored-id mapping is still intact, then drop if unheld.
-      healReclaimedRuntime(reclaimedRuntimeId, reclaimPayload?.stored_session_id)
-      invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
-      // A prompt keyed to the dead runtime must not outlive it. The runtime id
-      // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
-      // new runtime's turn-end clears can never remove an entry keyed to THIS
-      // one — a stale approval would re-mount the floating "needs approval"
-      // bar whenever the reclaimed conversation is reopened (#86577).
-      clearAllPrompts(reclaimedRuntimeId)
-      clearClarifyRequest(undefined, reclaimedRuntimeId)
-      // A tile bound to the reclaimed runtime would otherwise render an
-      // empty transcript forever: its view reads $sessionStates[runtime]
-      // and its resume effect is gated on !runtimeId, so a
-      // bound tile never re-resumes (#82620). Unbind it so the effect
-      // refires against the intact stored session — and purge the wiring
-      // cache's entry, or resumeTile's warm path would hand the dead
-      // runtime straight back instead of cold-resuming a live one.
-      unbindTileRuntime(reclaimedRuntimeId)
-      deps.sessionStateByRuntimeIdRef.current.delete(reclaimedRuntimeId)
-    }
-
-    // The row's ended_at moved, so refresh the lists that render it.
-    notifySessionsChanged()
-
+  if (onSessionReclaimed(ctx)) {
     return true
   }
 

@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- reclaim-retention gate belongs with eviction; the retention set itself lives in runtime-gone.ts, so this file's net growth stays at one import line.
+// health: allow FILE_LINES -- the reclaim-retention set lives in runtime-gone.ts; this file only gains one import line, one wipe call and this allowance line, because it sits over its line cap and may only shrink.
 /**
  * MULTI-SESSION VIEW STATE — the reactive face of the per-runtime session
  * cache (`sessionStateByRuntimeIdRef` in use-session-state-cache).
@@ -90,7 +90,7 @@ import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import { roomMemberStoredId } from './room-views'
-import { clearReclaimRetentions, isReclaimRetained } from './runtime-gone'
+import { clearReclaimRetentions } from './runtime-gone'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
   $activeSessionId,
@@ -845,7 +845,7 @@ function runtimeReferenced(runtimeId: string, storedSessionId: null | string): b
  *  `needsInput` states stay — the sidebar's attention dot reads them. */
 function evictable(runtimeId: string, state: ClientSessionState): boolean {
   const live = state.busy || state.awaitingResponse || sessionNeedsInput(state, runtimeId)
-  return !live && !runtimeReferenced(runtimeId, state.storedSessionId) && !isReclaimRetained(runtimeId)
+  return !live && !runtimeReferenced(runtimeId, state.storedSessionId)
 }
 
 /** Publish one session's state. Automatically fires transition side-effects

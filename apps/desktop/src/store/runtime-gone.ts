@@ -179,8 +179,7 @@ export function retainAfterReclaim(runtimeId: string): void {
   }
 }
 
-/** Is `runtimeId` currently reclaim-retained? The publish-time eviction gate in
- *  `session-states` asks, and so does the gateway wipe below. */
+/** Is `runtimeId` currently reclaim-retained? The reclaim handler asks before re-sealing a duplicate report. */
 export function isReclaimRetained(runtimeId: string): boolean {
   return retainedAfterReclaim.has(runtimeId)
 }
@@ -192,8 +191,7 @@ export function clearReclaimRetentions(): void {
   retainedAfterReclaim.clear()
 }
 
-/** Named subscriber, not folded into `syncPreviewScope`: that one also runs on
- *  initial mount (above) and owns rail scope, not session-state lifetime. */
+/** Named subscriber: not folded into the preview-scope watcher in `session-states`, which also fires on mount and owns rail scope, not session-state lifetime. */
 $activeSessionId.subscribe(() => {
   if (retainedAfterReclaim.size === 0) {
     return

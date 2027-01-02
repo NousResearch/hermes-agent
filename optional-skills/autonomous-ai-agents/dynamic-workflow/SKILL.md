@@ -18,7 +18,7 @@ when_to_use:
 when_not_to_use:
   - Small bounded task (under ~10 units) - do it inline or call the tool directly
   - Tight serial dependency (B needs A's output) - orchestration overhead is wasted
-  - Work that must outlive this process (days, restarts) - use `cronjob` or the kanban swarm instead
+  - Work that must outlive this process (days, restarts) - use `cronjob` or the kanban swarm instead; a long fan-out that only has to survive a crash is a `hermes swarm run FILE` script
 ---
 
 # Dynamic Workflow Skill
@@ -27,7 +27,11 @@ Runs large fan-out work as a workflow: the plan, the loop and every intermediate
 result live in a script and on disk, so the parent's context holds only verified
 results. Covers one-shot fan-outs, adversarial convergence (attempts + refuters),
 and multi-wave campaigns that integrate dozens of worker branches. It does not
-make `delegate_task` durable across restarts; that is the kanban swarm's job.
+make `delegate_task` durable across restarts; that is the kanban swarm's job. For hundreds of
+steps that must resume after a crash, write a swarm script (`hermes swarm --help`, docs: Swarm Scripts)
+and start it with `terminal(background=true, notify_on_complete=true)` as `hermes swarm run FILE --wait`.
+Read its first lines once with `process_manage(action="log")` and give the user the resume command it prints:
+a gateway restart or `/new` ends the run without a notice.
 
 ## When to Use
 

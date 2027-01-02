@@ -72,6 +72,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes cron` | Inspect and tick the cron scheduler. |
 | `hermes pause` / `hermes resume` | Global emergency stop: no new cron fires (built-in ticker, managed-cron webhook, misfire catch-up), kanban dispatch or gateway turns start until resumed. Interactive CLI, TUI and Desktop turns are gateway turns, so they are held too, and each surface shows "Hermes is paused" with the reason and "run `hermes resume`". Turns already running finish; in-flight work is never killed. |
 | `hermes kanban` | Multi-agent collaboration board (tasks, links, dispatcher). |
+| `hermes swarm` | Run a Python script that drives many agents, in the background; resume it after a crash or a stop. |
 | `hermes project` | Manage named, multi-folder workspaces (projects). Anchors desktop session grouping; kanban tasks linked to a project with a primary folder default to a deterministic worktree + branch. State is per-agent. |
 | `hermes webhook` | Manage dynamic webhook subscriptions for event-driven activation. |
 | `hermes hooks` | Inspect, approve, or remove shell-script hooks declared in `config.yaml`. |
@@ -985,6 +986,22 @@ tail -f ~/.hermes/proxy/iron-proxy.log | jq  # daemon + per-request log (line-de
 ```
 
 Common failure modes + recovery are covered in [Egress proxy → Troubleshooting](../user-guide/egress/iron-proxy.md#troubleshooting).
+
+## `hermes swarm`
+
+```bash
+hermes swarm <run|status|wait|stop|resume>
+```
+
+Runs a Python script that starts agents and keeps every finished step on disk. See [Swarm Scripts](../user-guide/features/swarm.md).
+
+| Subcommand | Description |
+|------------|-------------|
+| `run [--wait] FILE [ARGS...]` | Start a script in the background. `--wait` stays until it ends and prints the short report. |
+| `status [ID] [--json]` | Show one run, or list the newest. |
+| `wait ID` | Wait until a run ends, then print its short report. |
+| `stop ID` | Stop a run and every agent in it. Finished steps are kept. |
+| `resume ID [--wait] [--skip-pilot]` | Go on with a run. Finished steps are not run again. `--skip-pilot` runs the whole list even if the pilot fails. |
 
 ## `hermes project`
 

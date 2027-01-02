@@ -2474,7 +2474,7 @@ def _resolve_deferred_platform_cli_command(command_name: str | None) -> None:
 
 _AGENT_COMMANDS = {None, "chat", "acp", "rl"}
 _AGENT_SUBCOMMANDS = {"cron": ("cron_command", {"run", "tick"}), "gateway": ("gateway_command", {"run"}),
-                      "curator": ("curator_command", {"run"})}  # curator run fires post_curator_run
+                      "curator": ("curator_command", {"run"}), "swarm": ("swarm_action", {"_work"})}  # curator run fires post_curator_run
 
 
 def _is_tui_chat_launch(args) -> bool:

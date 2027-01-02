@@ -4,6 +4,7 @@
     "../cron",
     "../../../reference/automation-blueprints-catalog",
     "../delegation",
+    "../swarm",
     "../kanban",
     "../codex-app-server-runtime",
     "../kanban-tutorial",

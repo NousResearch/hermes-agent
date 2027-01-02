@@ -97,6 +97,7 @@ def rewrite_memory_query(user_message: str) -> str:
 
     try:
         from agent.auxiliary_client import call_llm
+        from agent.auxiliary_reasoning_floor import SHORT_ANSWER_MAX_TOKENS
 
         response = call_llm(
             task=TASK_KEY,
@@ -106,7 +107,7 @@ def rewrite_memory_query(user_message: str) -> str:
                                             f"{json.dumps(bounded, ensure_ascii=False)}"},
             ],
             temperature=0,
-            max_tokens=96,
+            max_tokens=SHORT_ANSWER_MAX_TOKENS,
         )
         rewritten = _normalize_rewrite(_extract_response_text(response))
         if not rewritten:

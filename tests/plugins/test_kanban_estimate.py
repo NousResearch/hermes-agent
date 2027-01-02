@@ -70,13 +70,23 @@ def test_estimate_parses_model_json(client, monkeypatch):
     assert body["model"] == "aux-mini"
 
 
-def test_estimate_tolerates_unparseable_reply(client, monkeypatch):
+@pytest.mark.parametrize(("content", "finish", "reason"), [
+    ("I cannot estimate this, sorry.", "stop", "could not parse"),
+    ("", "length", "output limit"),
+    ('{"est_tokens":', "length", "output limit"),
+    ("  ", "stop", "empty"),
+])
+def test_estimate_explains_unusable_reply(client, monkeypatch, content, finish, reason):
     task_id = client.post("/api/plugins/kanban/tasks", json={"title": "vague"}).json()["task"]["id"]
 
     import agent.auxiliary_client as aux
-    monkeypatch.setattr(aux, "call_llm", lambda **kw: _fake_resp("I cannot estimate this, sorry."))
+    reply = _fake_resp(content)
+    reply.choices[0].finish_reason = finish
+    monkeypatch.setattr(aux, "call_llm", lambda **kw: reply)
 
-    assert client.post(f"/api/plugins/kanban/tasks/{task_id}/estimate").json()["ok"] is False
+    body = client.post(f"/api/plugins/kanban/tasks/{task_id}/estimate").json()
+    assert body["ok"] is False
+    assert reason in body["reason"]
 
 
 def test_estimate_unknown_task_404(client):
@@ -86,10 +96,16 @@ def test_estimate_unknown_task_404(client):
 def test_estimate_from_text_no_task(client, monkeypatch):
     """The create dialog estimates from typed title/body before a task exists."""
     import agent.auxiliary_client as aux
-    monkeypatch.setattr(
-        aux, "call_llm",
-        lambda **kw: _fake_resp('{"est_tokens": 8000, "complexity": "S", "rationale": "localized"}'),
-    )
+
+    def reasoning_model(**kwargs):
+        # The provider charges reasoning and the final reply to the same budget (#177827).
+        if kwargs["max_tokens"] <= 300:
+            reply = _fake_resp("")
+            reply.choices[0].finish_reason = "length"
+            return reply
+        return _fake_resp('{"est_tokens": 8000, "complexity": "S", "rationale": "localized"}')
+
+    monkeypatch.setattr(aux, "call_llm", reasoning_model)
     body = client.post(
         "/api/plugins/kanban/estimate", json={"title": "tweak a label", "body": "in settings"}
     ).json()

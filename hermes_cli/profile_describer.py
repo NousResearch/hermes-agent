@@ -139,6 +139,7 @@ def describe_profile(profile_name: str, *, overwrite: bool = False, timeout: Opt
         model, provider = None, None
     try:
         from agent.auxiliary_client import call_llm  # type: ignore
+        from agent.auxiliary_reasoning_floor import SHORT_ANSWER_MAX_TOKENS
     except Exception as exc:
         logger.debug("describe: auxiliary client import failed: %s", exc)
         return DescribeOutcome(canon, False, "auxiliary client unavailable")
@@ -154,7 +155,7 @@ def describe_profile(profile_name: str, *, overwrite: bool = False, timeout: Opt
             task="profile_describer",
             messages=[{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
             temperature=0.3,
-            max_tokens=400,
+            max_tokens=SHORT_ANSWER_MAX_TOKENS,
             timeout=timeout or 60,
         )
     except Exception as exc:

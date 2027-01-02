@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 REASONING_FLOOR_EFFORT = "low"
 
+#: ``max_tokens`` for an aux call that wants a line or a small JSON object back but leaves thinking on.
+#: Providers charge thinking to the same limit, so one sized for the answer alone (300, 96) comes back
+#: empty from a reasoning model. A model that does not think stops after the answer either way.
+SHORT_ANSWER_MAX_TOKENS = 2048
+
 # (route key, model) pairs that refused a reasoning disable in this process.
 _FLOORED_ROUTES: set[tuple[str, str]] = set()
 

@@ -69,6 +69,18 @@ class TestSnapshotRealProfile:
         _auth_db((root / "Default" / "Network" / "Cookies"), "sqlite-net-cookies")
         _auth_db((root / "Default" / "Login Data"), "sqlite-logins")
         (root / "Default" / "Preferences").write_text("{}", encoding="utf-8")
+        # Session restore lists for the user's windows/tabs: must never reach the copy
+        (root / "Default" / "Sessions").mkdir(parents=True)
+        (root / "Default" / "Sessions" / "Session_1344").write_bytes(b"s")
+        (root / "Default" / "Sessions" / "Tabs_1344").write_bytes(b"t")
+        (root / "Default" / "Sessions_Encrypted").mkdir(parents=True)
+        (root / "Default" / "Sessions_Encrypted" / "Session_1344").write_bytes(b"s")
+        (root / "Default" / "Session Storage").mkdir(parents=True)
+        (root / "Default" / "Session Storage" / "000003.log").write_bytes(b"keep-session-storage")
+        (root / "Default" / "Last Session").write_bytes(b"ls")
+        (root / "Default" / "Last Tabs").write_bytes(b"lt")
+        (root / "Default" / "Current Session").write_bytes(b"cs")
+        (root / "Default" / "Current Tabs").write_bytes(b"ct")
         (root / "Default" / "Cache" / "Cache_Data" / "big").write_text("x" * 1000, encoding="utf-8")
         (root / "Code Cache" / "js" / "blob").write_text("y" * 1000, encoding="utf-8")
         (root / "Crashpad" / "dump").write_text("z", encoding="utf-8")
@@ -95,6 +107,16 @@ class TestSnapshotRealProfile:
         assert not (home / "browser-profile" / "chrome@Default" / "Code Cache").exists()
         assert not (home / "browser-profile" / "chrome@Default" / "Crashpad").exists()
         assert not (home / "browser-profile" / "chrome@Default" / "SingletonLock").exists()
+        # Fresh snapshots omit the source profile's session-restore lists
+        assert not (home / "browser-profile" / "chrome@Default" / "Default" / "Sessions").exists()
+        assert not (home / "browser-profile" / "chrome@Default" / "Default" / "Sessions_Encrypted").exists()
+        assert not (home / "browser-profile" / "chrome@Default" / "Default" / "Last Session").exists()
+        assert not (home / "browser-profile" / "chrome@Default" / "Default" / "Last Tabs").exists()
+        assert not (home / "browser-profile" / "chrome@Default" / "Default" / "Current Session").exists()
+        assert not (home / "browser-profile" / "chrome@Default" / "Default" / "Current Tabs").exists()
+        # per-tab site data is not a restore list: Session Storage still reaches the copy
+        assert (home / "browser-profile" / "chrome@Default" / "Default" / "Session Storage"
+                / "000003.log").read_bytes() == b"keep-session-storage"
 
     def test_existing_snapshot_refreshes_auth_files_only(self, tmp_path, monkeypatch):
         import hermes_cli.browser_connect as bc

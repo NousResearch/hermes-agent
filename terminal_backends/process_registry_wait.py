@@ -15,7 +15,9 @@ import time
 from typing import Optional
 
 from terminal_backends.process_owner import started_in_this_profile
+from terminal_backends.process_registry_results import output_tail
 from tools.context import is_interrupted
+from utils.text import ansi_spans, strip_ansi
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -42,6 +44,41 @@ def process_deadline_floor(args: dict) -> float | None:
     except (TypeError, ValueError):
         return max_timeout
     return min(requested, max_timeout) if requested > 0 else None
+
+
+def until_match(session, until: str) -> bool:
+    """Whether *session* printed *until* (colours ignored) since the last match, which this one then
+    replaces. The first wait sees everything still buffered, so a server that was already up matches at
+    once; the next wait for the same text needs it printed again."""
+    with session._lock:
+        start = session.total_output_chars - len(session.output_buffer)  # the buffer is a rolling tail
+        raw = session.output_buffer[max(session._until_mark - start, 0):]
+        found = strip_ansi(raw).find(until)
+        if found < 0:
+            return False
+        end = found + len(until)
+        for span_start, span_end in ansi_spans(raw):  # back to a position in the raw text
+            if span_start >= end:
+                break
+            end += span_end - span_start
+        session._until_mark = session.total_output_chars - len(raw) + end
+    return True
+
+
+def wait_timeout_result(session, effective_timeout: int, timeout_note: str | None, until: str | None) -> dict:
+    """``wait``'s result when its window elapsed with the process still running."""
+    note = f"Wait window of {effective_timeout}s elapsed — the process is still running. This is not an error."
+    if until:
+        note += f" {until!r} has not appeared."
+    if session.started_at:
+        note += f" Uptime: {int(time.time() - session.started_at)}s."
+    # Only the caller-facing policy knows whether an exit message can reach this turn.
+    if not session.notify_on_complete:
+        note += " Poll again later or wait again for the result."
+    return {
+        "status": "timeout", "command": session.command, "output": output_tail(session, 1000),
+        # Not a failure — models re-issued identical waits after misreading this as an error.
+        "process_running": True, "timeout_note": f"{timeout_note}. {note}" if timeout_note else note}
 
 
 class ProcessLingerMixin:

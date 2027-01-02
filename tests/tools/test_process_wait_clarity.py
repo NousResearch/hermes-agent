@@ -134,3 +134,27 @@ class TestWaitYieldRelease:
             assert out["r"]["status"] == "timeout"
         finally:
             registry.kill_process(sid)
+
+
+class TestWaitUntil:
+    """``wait(until=...)`` ends when the awaited text is printed; each match uses up the output before it."""
+
+    def test_returns_while_the_process_runs_and_each_print_matches_once(self, registry, tmp_path):
+        session = registry.spawn_local(
+            r"printf '\033[38;2;80;250;123mlist\033[0mening\nlistening\n'; sleep 30", cwd=str(tmp_path), task_id="t-until")
+        try:
+            results = [registry.wait(session.id, timeout=t, until="listening") for t in (20, 20, 1)]
+            assert [r["status"] for r in results] == ["matched", "matched", "timeout"]
+            assert results[0]["process_running"] is True and not session.exited
+        finally:
+            registry.kill_process(session.id)
+
+    def test_matches_output_of_a_sandbox_process(self, registry, tmp_path):
+        from terminal_backends.local import LocalEnvironment
+
+        session = registry.spawn_via_env(
+            LocalEnvironment(cwd=str(tmp_path)), "echo listening; sleep 30", cwd=str(tmp_path), task_id="t-until-env")
+        try:
+            assert registry.wait(session.id, timeout=20, until="listening")["status"] == "matched"
+        finally:
+            registry.kill_process(session.id)

@@ -2173,7 +2173,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         assert contents == ["old q", "old a", "summary", "live q", "live a"]
 
     def test_get_session_messages_projects_and_dedupes_composite_carrier(self):
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             HISTORICAL_TASK_HEADING,
             SUMMARY_PREFIX,
             _MERGED_PRIOR_CONTEXT_HEADER,

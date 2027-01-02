@@ -7,7 +7,7 @@ warning; provider-proven overflow recovery still runs, and a refill driven by on
 new input (an attachment) never trips the guard.
 """
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 
 THRESHOLD = 10_000
@@ -99,6 +99,7 @@ def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
         _compress_context=_fake_compress, _emit_status=lambda _m: None,
         _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
         _last_compression_blocked_transiently=False, _last_compression_timed_out=False,
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
     )
     msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]

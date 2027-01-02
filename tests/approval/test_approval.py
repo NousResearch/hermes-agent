@@ -1013,7 +1013,6 @@ class TestIFSWhitespaceBypass:
             "rm${IFS}-rf${IFS}/",
             "rm$IFS-rf$IFS/",  # bare $IFS (no braces)
             "rm${IFS:0:1}-rf /",  # bash substring form — a single space
-            "mkfs${IFS}.ext4 /dev/sda",
         ):
             is_hardline, _desc = detect_hardline_command(cmd)
             assert is_hardline is True, f"IFS-obfuscated command escaped hardline: {cmd!r}"

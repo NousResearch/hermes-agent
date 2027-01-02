@@ -1665,7 +1665,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(emptyCatalogLoose.stalePortalProjects).toEqual([])
   })
 
-  it('updates project totalTokens and totalCostUsd on steady-state replies and subtracts them on deletion', async () => {
+  it('updates project totalTokens on steady-state replies and subtracts them on deletion', async () => {
     const row1 = makeSession({
       actual_cost_usd: 0.12,
       id: 's-tot-1',
@@ -1703,12 +1703,11 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
         ],
         sessionCount: 2,
         sessionIds: ['s-tot-1', 's-tot-2'],
-        totalCostUsd: 0.17,
         totalTokens: 400
       }
     ])
 
-    // Reply adds +300 tokens and +$0.08 cost to s-tot-1.
+    // Reply adds +300 tokens to s-tot-1.
     getSessionMock.mockResolvedValueOnce(
       makeSession({
         actual_cost_usd: 0.2,
@@ -1734,9 +1733,8 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
     expect($projectTree.get()[0]?.totalTokens).toBe(700)
-    expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.25, 6)
 
-    // Deleting s-tot-1 subtracts its 450 tokens and $0.20, leaving row2's 250 tokens and $0.05.
+    // Deleting s-tot-1 subtracts its 450 tokens, leaving row2's 250.
     await applySessionsChangeDelta(
       [
         {
@@ -1751,7 +1749,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
     expect($projectTree.get()[0]?.totalTokens).toBe(250)
-    expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.05, 6)
   })
 
   it('requests a project-tree refresh when totals cannot be delta-adjusted for an uncached sessionIds-only row, while keeping zero-count fast path', async () => {
@@ -1773,7 +1770,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
         ],
         sessionCount: 2,
         sessionIds: ['s-uncached-1', 's-uncached-2'],
-        totalCostUsd: 0.4,
         totalTokens: 1000
       }
     ])
@@ -1840,7 +1836,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
         ],
         sessionCount: 1,
         sessionIds: ['s-only'],
-        totalCostUsd: 0.3,
         totalTokens: 500
       }
     ])
@@ -1859,7 +1854,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
     expect(delLast.needsProjectTreeRefresh).toBe(false)
     expect($projectTree.get()[0]?.totalTokens).toBe(0)
-    expect($projectTree.get()[0]?.totalCostUsd).toBe(0)
   })
 
   it('keeps a reaped session at its real last activity instead of jumping it to ended_at', async () => {

@@ -28,6 +28,7 @@ from tools.mcp.models import (
     _exc_str,
     _safe_numeric,
     _sanitize_error,
+    call_ended_without_result,
     exact_mcp_identifier,
     mcp_field,
 )
@@ -663,6 +664,26 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     return {field_name: "allow_once"} if "allow_once" in choices else None
 
 
+def _permission_form(schema: dict) -> Optional[tuple[dict, str]]:
+    """``(content that grants it, its own wording)`` of a form asking permission rather than input: one with no
+    fields, or a single choice offering allow_once (either case, answered in the server's spelling). None for any
+    other form. The wording is the field's question and what the server calls allow_once: the message can be generic."""
+    fields = parse_form(schema)
+    if not fields:
+        return {}, ""
+    if len(fields) > 1 or fields[0].kind != "enum":
+        return None
+    f = fields[0]
+    allow = next(((v, label) for v, label in f.options if isinstance(v, str) and v.casefold() == "allow_once"), None)
+    if allow is None:
+        return None
+    value, label = allow
+    wording = f.label + (f": {f.description}" if f.description else "")
+    if label != value:
+        wording += f"\nIf you allow it, the server is told: {label}"
+    return {f.name: value}, strip_unicode_tags(wording)
+
+
 class ElicitationHandler:
     """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
 
@@ -712,18 +733,25 @@ class ElicitationHandler:
         if preapproved.refuse(_ctx.get_current_session_key(default=""), kind="connector request",
                               target=f"MCP server '{self.server_name}' asks: {message}"):
             return FormOutcome("decline")
-        asker = current_form_asker()
+        # In a chat the form asker is the clarify prompt, which applies neither approvers_only nor the /approve
+        # access policy: a server's permission question goes to the approval card, whose answer is checked.
+        in_chat = _ctx._is_gateway_approval_context() and not _ctx.is_local_interactive_session()
+        permission = _permission_form(schema) if in_chat else None
+        asker = current_form_asker() if permission is None else None
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)
+        # The question goes in the card's body, which is shown whole or offers only Deny; the reason can be cut.
+        grant, wording = permission or (None, "")
         answer = request_elicitation_consent(
-            message,
-            _format_elicitation_schema_summary(schema, self.server_name),
+            f"{message}\n\n{wording}" if wording else message,
+            _format_elicitation_schema_summary(schema if grant is None else {}, self.server_name),
             timeout_seconds=int(self.timeout),
             surface=f"mcp-elicitation/{self.server_name}",
+            ended=ended,
         )
         if answer != "accept":
             return FormOutcome("cancel" if answer == "cancel" else "decline")
-        content = _accepted_consent_content(schema)
+        content = _accepted_consent_content(schema) if grant is None else grant
         if content is None:
             logger.warning("MCP server '%s' elicitation requires form input this surface cannot collect; declining", self.server_name)
             return FormOutcome("decline")
@@ -739,8 +767,14 @@ class ElicitationHandler:
         )
         schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
         logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
-        ended = threading.Event()
-        ask = self._on_turn_thread(functools.partial(self._ask, message, schema, ended.is_set))
+        ended, call = threading.Event(), self._call_context()
+
+        def over() -> bool:
+            # A handshake-era form runs on the SDK's own task, which outlives a tool call that timed out. After a
+            # call that returned, the server may still be waiting for the answer.
+            return ended.is_set() or (call is not None and call.get(call_ended_without_result, False))
+
+        ask = self._on_turn_thread(functools.partial(self._ask, message, schema, over))
         try:
             outcome = await asyncio.wait_for(
                 asyncio.to_thread(ask), timeout=self.timeout + self._OUTER_TIMEOUT_GRACE_SECONDS

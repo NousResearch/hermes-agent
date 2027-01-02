@@ -45,7 +45,7 @@ def _run(home: Path, backend_env: str | None) -> str:
     script = (
         "set -eu\n"
         # The hook's privilege drop, stubbed: the migration is replaced by a marker.
-        + 'drop_to_hermes() { case "$*" in *docker_config_migrate.py*) echo MIGRATE_RAN ;; *) "$@" ;; esac; }\n'
+        + 'as_hermes() { case "$*" in *docker_config_migrate.py*) echo MIGRATE_RAN ;; *) "$@" ;; esac; }\n'
         + f'HERMES_HOME="{home}"\nINSTALL_DIR="{root / "install"}"\n'
         + _block()
     )

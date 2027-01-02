@@ -54,3 +54,15 @@ it('a preview stream shows words but never supplies the transcript: the clip is 
   expect(session.stop).not.toHaveBeenCalled()
   expect(partials).toEqual(['hello there'])
 })
+
+it('tells the host when the user ended the turn by hand', async () => {
+  const session = { cancel: vi.fn(), pushAudio: vi.fn(), stop: vi.fn(async () => 'send my notes') }
+  const stream = startUtteranceStream({
+    open: async () => session,
+    owner: { connectionId: null, profile: null },
+    sampleRate: 48_000
+  })
+
+  expect(await stream.finish(undefined, true)).toBe('send my notes')
+  expect(session.stop).toHaveBeenCalledWith(true)
+})

@@ -1,7 +1,7 @@
 """Model calls, turns, tools and session lifecycle."""
 
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
+from typing import ClassVar, Literal, TypeAlias
 
 from .ids import (
     ApiRequestId,
@@ -197,7 +197,13 @@ class VerifyStop(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Attempt(Turn):
-    """A model attempt. Only local model routes expose a base URL, without query or fragment."""
+    """A model attempt. Only local model routes expose a base URL, without query or fragment.
+
+    A value JSON has no form for is replaced, so one image never costs the event: bytes by their size
+    (`"<1024 bytes>"`), a decimal by a float, NaN and infinity by None, any other object by its type (`"<Path>"`).
+    """
+
+    _replaces_values: ClassVar[bool] = True
 
     base_url: str | None = None
     api_request_id: ApiRequestId | None = None
@@ -241,9 +247,13 @@ class ApiReceived(Attempt):
     """Hermes' price for this request's usage; None without usage."""
     context_length: int | None = None
     assistant_message: Arguments
+    """The reply's `role`, `content` and `tool_calls`. `reasoning` is the model's readable reasoning, or None."""
     assistant_content_chars: int
     assistant_tool_call_count: int
     moa_references: Json = None
+    moa_aggregator: Arguments | None = None
+    """The `provider` and `model` that wrote this response on a Mixture of Agents turn, where the event's own
+    name the preset. `cost` is their price. None on other turns."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

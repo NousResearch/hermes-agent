@@ -47,15 +47,26 @@ export interface FileHistory {
   versions: FileVersion[]
 }
 
-export interface FileHistoryTarget {
+export type FileHistoryTarget = {
   name: string
   /** The chat's owner when the dialog opened: a later switch of agent or connection never moves the request. */
   owner: SessionOwnerScope
   path: string
   routeKey: string
-  runtimeId: null | string
-  storedId: null | string
-}
+} & (
+  | {
+      /** The chat on this machine that owns the file: its live id, looked up per request. */
+      kind: 'live'
+      runtimeId: null | string
+      /** The chat as the Library stored it, which finds it when another chat is on screen. */
+      storedId: null | string
+    }
+  | {
+      /** A chat the Library names by its stored id. It need not be open: that id answers the request as it is. */
+      kind: 'stored'
+      storedId: string
+    }
+)
 
 /** The chat is not open on its gateway, so nothing can say which checkpoints are its own. */
 export class FileHistoryNoSessionError extends Error {
@@ -70,7 +81,10 @@ export const $fileHistoryTarget = atom<FileHistoryTarget | null>(null)
 /** Announces a restore, so an open preview of that file reads it again and keeps its editor draft. */
 export const $restoredFile = atom<null | { path: string; routeKey: string }>(null)
 
-const routeKeyFor = (sessionId: null | string) => desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+const routeKeyFor = (sessionId: null | string, owner?: SessionOwnerScope) =>
+  desktopFsRequestRouteKey({
+    sessionScope: { owner: typeof owner === 'string' ? { profile: owner } : (owner ?? undefined), sessionId }
+  })
 
 /** A preview opened outside any chat belongs to the chat on screen only when both use the same machine and agent. */
 function chatOnScreen(): null | string {
@@ -98,17 +112,42 @@ export function openFileHistory(file: {
     owner: knownOwnerForSession(storedId ?? runtimeId),
     path,
     routeKey: routeKeyFor(storedId ?? runtimeId),
+    kind: 'live',
     runtimeId,
     storedId
   })
 }
 
+/** The history of a file listed outside its chat (the Library). The list names the chat's machine and agent, so
+ *  neither the chat on screen nor one with the same id elsewhere can answer for it. The owner reads a stored
+ *  chat's checkpoints by its stored id: the chat need not be open. */
+export function openStoredFileHistory(file: { owner: SessionOwnerScope; path: string; storedId: string }): void {
+  $fileHistoryTarget.set({
+    name: file.path.split(/[\\/]/).pop() || file.path,
+    owner: file.owner,
+    path: file.path,
+    routeKey: storedFileRouteKey(file.owner, file.storedId),
+    kind: 'stored',
+    storedId: file.storedId
+  })
+}
+
+/** What `$restoredFile` carries for a file opened with `openStoredFileHistory`. */
+export const storedFileRouteKey = (owner: SessionOwnerScope, storedId: string) => routeKeyFor(storedId, owner)
+
 export function closeFileHistory(): void {
   $fileHistoryTarget.set(null)
 }
 
-/** The chat's live id. It is looked up per request: a reconnect gives the same chat a new one. */
-function liveRuntimeId({ runtimeId, storedId }: FileHistoryTarget): null | string {
+/** The session a request names. A stored chat answers as it is; a live chat's id is looked up per request,
+ *  since a reconnect gives the same chat a new one. */
+function requestSessionId(target: FileHistoryTarget): null | string {
+  if (target.kind === 'stored') {
+    return target.storedId
+  }
+
+  const { runtimeId, storedId } = target
+
   if (!storedId) {
     return runtimeId
   }
@@ -127,7 +166,7 @@ function liveRuntimeId({ runtimeId, storedId }: FileHistoryTarget): null | strin
 }
 
 async function request<T>(target: FileHistoryTarget, method: string, params: Record<string, unknown>): Promise<T> {
-  const sessionId = liveRuntimeId(target)
+  const sessionId = requestSessionId(target)
 
   if (!sessionId) {
     throw new FileHistoryNoSessionError()

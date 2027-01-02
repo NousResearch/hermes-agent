@@ -541,6 +541,36 @@ def _report_port_in_use(host: str, port: int, *, headless: Optional[bool] = None
 _DEFAULT_DASHBOARD_FORWARDED_ALLOW_IPS = ("127.0.0.1", "::1")
 
 
+def hsts_app(served_app, dashboard_config: dict[str, Any]):
+    """*served_app*, sending ``Strict-Transport-Security: max-age=86400`` when ``dashboard.hsts`` is true.
+
+    Off unless asked for: a browser applies the header to the host NAME on every port, so for a day it
+    stops opening any other service it reached at plain ``http://`` under that name. Sent only on a
+    request uvicorn resolved to ``https``. Hermes serves no TLS itself, so that is ``X-Forwarded-Proto``
+    from a trusted proxy on a listener behind the sign-in gate, and never a plain-HTTP response
+    (RFC 6797 section 7.2). The wrapper sits outside the app, so redirects and the 500 Starlette builds
+    for an unhandled error carry the header too; a value the app set itself is kept.
+    """
+    if dashboard_config.get("hsts") is not True:
+        return served_app
+
+    async def app(scope, receive, send):
+        if scope.get("type") != "http" or scope.get("scheme") != "https":
+            await served_app(scope, receive, send)
+            return
+
+        async def send_with_hsts(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                if not any(name.lower() == b"strict-transport-security" for name, _value in headers):
+                    message = {**message, "headers": [*headers, (b"strict-transport-security", b"max-age=86400")]}
+            await send(message)
+
+        await served_app(scope, receive, send_with_hsts)
+
+    return app
+
+
 def _dashboard_forwarded_allow_ips(dashboard_config: dict[str, Any]) -> list[str]:
     """Return the bounded proxy addresses uvicorn may trust: loopback plus valid config entries.
 
@@ -670,7 +700,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         ws_ping = listener_ws_ping(host, dash_cfg)
     _uvicorn_console_logging()
     config = uvicorn.Config(
-        served_app, host=host, port=port, log_level="warning", log_config=None,
+        hsts_app(served_app, dash_cfg), host=host, port=port, log_level="warning", log_config=None,
         # Off by default so _ws_client_is_allowed sees the real peer, not
         # X-Forwarded-For. Gated mode runs behind a TLS terminator and needs
         # X-Forwarded-Proto for cookie Secure flags.

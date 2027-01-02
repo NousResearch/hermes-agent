@@ -8,16 +8,21 @@ import threading
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
 
 import hermes_yaml as yaml
+from agent.api_request_hooks import ApiRequestHooksMixin
+from agent.auxiliary_hooks import _usage_summary
 from agent.reasoning_effort import EFFORT_LADDER
-from agent.usage_pricing import CanonicalUsage, CostResult, estimate_usage_cost
+from agent.usage_pricing import CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier
 from hermes_cli import plugins
 from hermes_cli.plugin_host_profiles import native_result, wire_result
+from hermes_cli.plugin_sdk.delivery import SdkCallback
 from hermes_cli.plugin_sdk.facts import HostModels, event_cost, usage_cost
+from hermes_sdk import hooks
 from hermes_sdk.models import ReasoningEffort, UsageCost, provider_http_client
 from providers.model import cost_result
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
@@ -145,11 +150,15 @@ def test_plugins_read_costs_ids_and_tiers_in_both_loaders(tmp_path, monkeypatch,
         try:
             manager.discover_and_load(force=True)
             assert not manager.failed_loads()
-            plugins.invoke_hook(
-                "post_api_request", session_id="s1", model="m", response_model="m", provider="keyed", base_url=keyed,
-                api_call_count=1, started_at=1.0, ended_at=2.0, api_duration=1.0, message_count=1,
+            call = dict(
+                session_id="s1", api_call_count=1, started_at=1.0, ended_at=2.0, api_duration=1.0, message_count=1,
                 assistant_message={"role": "assistant", "content": "hi"}, assistant_content_chars=2,
                 assistant_tool_call_count=0, usage=_USAGE)
+            plugins.invoke_hook(
+                "post_api_request", model="m", response_model="m", provider="keyed", base_url=keyed, **call)
+            plugins.invoke_hook(
+                "post_api_request", model="review", response_model="claude-opus-4-8", provider="moa",
+                base_url="moa://local", moa_aggregator={"provider": "anthropic", "model": "claude-opus-4-8"}, **call)
             result = json.loads(handle_function_call("model_parity", {}))
         finally:
             manager.unload()
@@ -157,7 +166,9 @@ def test_plugins_read_costs_ids_and_tiers_in_both_loaders(tmp_path, monkeypatch,
                 host.shutdown()
     assert "error" not in result, result
     assert (result["pid"] != os.getpid()) == (mode == "host")
-    assert result["costs"] == [_PRICED]
+    aggregator = usage_cost("claude-opus-4-8", _USAGE, "anthropic", None)
+    assert aggregator["amount_usd"]
+    assert result["costs"] == [_PRICED, aggregator]
     assert _KEY not in json.dumps(result)
     assert result["ids"] == ["anthropic", "openai-codex", "ollama", "nosuch", ""]
     assert result["tiers"] == ["fast", None, None, "normal", "unknown service tier: warp", "unknown service tier: auto"]
@@ -351,6 +362,42 @@ def test_a_main_endpoint_with_a_minted_credential_gets_no_saved_key(tmp_path, mo
           providers={"twin": {"base_url": keyed, "api_key": _KEY}})
     assert usage_cost("m", _USAGE, "twin", keyed)["amount_usd"] is None
     assert not any(_KEY in (sent or "") for sent in _KeyedEndpoint.seen)
+
+
+@pytest.mark.parametrize(("provider", "model", "reported"), [
+    ("anthropic", "claude-opus-5-5", {"speed": "fast"}),
+    ("openai", "gpt-6-astra", {"service_tier": "ultrafast"}),
+])
+@pytest.mark.parametrize("auxiliary", [False, True])
+def test_a_call_is_priced_at_the_speed_that_served_it(provider, model, reported, auxiliary) -> None:
+    native = provider == "anthropic" and not auxiliary  # auxiliary adapters translate usage to chat completions
+    api_mode = "anthropic_messages" if native else "chat_completions"
+    usage = _USAGE if native else {"prompt_tokens": 1000, "completion_tokens": 100}
+    response = SimpleNamespace(
+        usage={**usage, "speed": reported.get("speed"), "vendor_note": "PRIVATE"},
+        service_tier=reported.get("service_tier"))
+    agent = ApiRequestHooksMixin()
+    agent.provider, agent.api_mode = provider, api_mode
+    summary = _usage_summary(response) if auxiliary else agent._usage_summary_for_api_request_hook(response)
+    # As session accounting prices the same response.
+    counted = with_served_service_tier(normalize_usage(response.usage, api_mode=api_mode), response)
+    booked = estimate_usage_cost(model, counted, provider=provider).amount_usd
+    standard = estimate_usage_cost(model, CanonicalUsage(**_USAGE), provider=provider).amount_usd
+    assert booked is not None and standard is not None and booked > standard
+
+    events: list[Any] = []
+    hook = hooks.model.auxiliary.finished if auxiliary else hooks.model.request.finished
+    call = {"aux_task": "vision", "streaming": False, "retry_count": 0} if auxiliary else {
+        "assistant_message": {"role": "assistant", "content": "hi"}}
+    SdkCallback(lambda event, _session_id: events.append(event), hook)(
+        session_id="s", model=model, provider=provider, api_call_count=1, started_at=1.0, ended_at=2.0,
+        api_duration=1.0, message_count=1, assistant_content_chars=2, assistant_tool_call_count=0,
+        usage=summary, **call)
+    [event] = events
+    assert event.cost["amount_usd"] == pytest.approx(float(booked))
+    # Only what the provider reported reaches the plugin, never its whole usage object.
+    assert {key: event.usage[key] for key in ("service_tier", "speed") if key in event.usage} == reported
+    assert not {"raw_usage", "vendor_note"} & set(event.usage)
 
 
 def test_breakdown_adds_up_and_merges_cache_write_tiers() -> None:

@@ -16,15 +16,17 @@ import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
  *
  * `preview` opens the host's re-transcribe preview (`?mode=preview`, speech/transcription/preview.py)
  * for a provider with no live wire: its partials are display-only, and `stop()` resolves '' at once
- * so the caller always transcribes the recorded blob, exactly as without a preview. Past
- * `PREVIEW_MAX_AUDIO_S` the host stops refreshing the preview, so no more audio is sent to it.
+ * so the caller always transcribes the recorded blob, exactly as without a preview. The host
+ * re-reads at most `PREVIEW_MAX_AUDIO_S` per run and starts a fresh window past it, so the whole
+ * take streams and its words keep coming however long it runs.
  */
 
 export interface DictationStreamSession {
   /** Feed one PCM chunk (s16le mono at the announced rate). No-op once settled. */
   pushAudio: (chunk: ArrayBuffer) => void
-  /** End the recording; resolves with the final transcript ('' = heard nothing). */
-  stop: () => Promise<string>
+  /** End the recording; resolves with the final transcript ('' = heard nothing). `sent`: the user ended it
+   *  by hand, so the host keeps its words even when it hears no speech. */
+  stop: (sent?: boolean) => Promise<string>
   /** Abort without a transcript (cancel / unmount). */
   cancel: () => void
   /** Partials only: the final text is always the recorded clip's. */
@@ -32,7 +34,7 @@ export interface DictationStreamSession {
 }
 
 const OPEN_TIMEOUT_MS = 5_000
-/** speech/transcription/preview.py `PREVIEW_MAX_AUDIO_S`: the preview's words stop there. */
+/** speech/transcription/preview.py `PREVIEW_MAX_AUDIO_S`: the longest window one preview run reads. */
 export const PREVIEW_MAX_AUDIO_S = 30
 
 /** `conversation` asks the host to gate the wire by voice.streaming_stt instead of stt.streaming. */
@@ -143,18 +145,14 @@ export async function openDictationStream(
     ws.close()
   }
 
-  // s16le mono: 2 bytes a sample.
-  let room = preview ? PREVIEW_MAX_AUDIO_S * sampleRate * 2 : Infinity
-
   return {
     pushAudio: chunk => {
-      if (!settled && ws.readyState === WebSocket.OPEN && chunk.byteLength <= room) {
-        room -= chunk.byteLength
+      if (!settled && ws.readyState === WebSocket.OPEN) {
         ws.send(chunk)
       }
     },
     preview,
-    stop: () => {
+    stop: (sent = false) => {
       if (preview) {
         cancel()
 
@@ -169,7 +167,7 @@ export async function openDictationStream(
         }
 
         pending = { reject, resolve }
-        ws.send(JSON.stringify({ eos: true }))
+        ws.send(JSON.stringify(sent ? { eos: true, sent } : { eos: true }))
       })
     },
     cancel

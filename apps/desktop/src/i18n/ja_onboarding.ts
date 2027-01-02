@@ -14,6 +14,11 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'API キーをお持ちです',
   chooseLater: '後でプロバイダーを選択します',
   recommended: '推奨',
+  otherProvider: {
+    title: provider => `${provider} は現在使用できません`,
+    message: other => `${other} は接続されたままです。チャットを続けるには、そのモデルを選択してください。`,
+    chooseModel: 'モデルを選択'
+  },
   connected: '接続済み',
   featuredPitch: '1 つのサブスクリプションで 300 以上の最先端モデル — Hermes を実行するための推奨方法',
   fireworksPitch: '直接モデル API — Fireworks がホストする最先端モデル',

@@ -8,7 +8,7 @@ from agent.compaction.context_accounting import context_pin_suffix, is_context_p
 
 def test_pin_disagreement_warns_once_and_keeps_pin(monkeypatch, caplog):
     monkeypatch.setattr(context_pin, "_warned_pins", set())
-    monkeypatch.setattr(context_pin, "advertised_context_length", lambda model, base_url="": 200_000)
+    monkeypatch.setattr(context_pin, "advertised_context_length", lambda model, base_url="", api_key="": 200_000)
     with caplog.at_level(logging.WARNING, logger="agent.compaction.context_accounting"):
         assert warn_once_on_pin_disagreement("claude-sonnet-4", "", 999_000) is True
         # Second session start in the same process: silent.

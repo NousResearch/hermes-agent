@@ -81,6 +81,8 @@ export const zhHantChat = {
     voiceAccessNextNous: '下次通話：你的 Nous 額度（按秒計費）',
     voiceAccessNextNone: '下次通話：暫時無法使用。',
     voiceAccessNextPinned: '下次通話：此選項下無法使用。請登入，或在上方選擇其他選項。',
+    voiceAccessVoiceChatGptOnly: '此語音僅在透過 ChatGPT 登入時可用，通話會改用預設語音。',
+    voiceAccessVoiceIgnored: '此語音無法透過 ChatGPT 登入使用，通話會改用 ChatGPT 的預設語音。',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: '語音對話引擎',
     voiceEngineChained: '語音轉文字 + Hermes 語音',
@@ -166,7 +168,7 @@ export const zhHantChat = {
       '/hatch': '產生新的寵物（開啟寵物產生器）',
       '/learn': '從你描述的任何內容（目錄、URL、此聊天、筆記）學習可重用的技能',
       '/init': '掃描儲存庫並產生或更新 AGENTS.md 專案指引',
-      '/suggestions': '檢視建議的自動化項目（接受或略過）',
+      '/suggestions': '檢視建議的自動化項目',
       '/blueprint': '使用 blueprint 範本設定自動化',
       '/browser': '管理代理瀏覽器 [connect|disconnect|status]',
       '/palette': '開啟模糊搜尋指令面板（也可使用 Ctrl+P）',
@@ -193,6 +195,9 @@ export const zhHantChat = {
     attach: '附加',
     queued: count => `${count} 個排隊中`,
     queuedPaused: count => `${count} 個排隊中 — 已暫停`,
+    queuedOffline: count => `${count} 個排隊中 — 等待重新連線`,
+    queueUnconfirmedNote: '可能已經執行。再次傳送前請先查看對話。',
+    queueNotSentNote: '無法傳送，請再次傳送。',
     queuedAutomatic: count => `${count} 個自動`,
     queueAutomaticNote: '自動加入，並非由你傳送',
     attachmentOnly: '僅附件回合',
@@ -226,6 +231,7 @@ export const zhHantChat = {
     removeAttachment: label => `移除 ${label}`,
     dictating: '聽寫中',
     preparingAudio: '正在準備音訊',
+    tapToHearReply: '點按即可聆聽回覆',
     speakingResponse: '正在朗讀回覆',
     readingAloud: '朗讀中',
     themeSuggestions: '桌面主題建議',
@@ -265,6 +271,7 @@ export const zhHantChat = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延遲 · ${seconds} 秒`,
     hideStack: '隱藏狀態面板',
     showStack: '顯示狀態面板',
     agents: '代理',
@@ -379,6 +386,8 @@ export const zhHantChat = {
       continuationQueued: '目標已恢復 — 延續內容已排隊，將在目前回合結束後送出',
       continuationBusy: '目標已恢復 — 會話忙碌中，請先停止目前回覆（Stop 按鈕或 Esc）以繼續',
       controlUnavailable: msg => `會話控制無法使用: ${msg}`,
+      mustUsePlatform: platform => `這是 ${platform} 對話。請在 ${platform} 中執行此操作。`,
+      cannotControl: '無法從這裡控制此對話。',
       dismissError: '關閉錯誤',
       add: '新增'
     },
@@ -412,6 +421,11 @@ export const zhHantChat = {
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',
       noDiff: '沒有可顯示的差異',
+      noDiffBecause: {
+        failed: '無法載入變更。',
+        outside: '此檔案不在允許顯示的資料夾內。',
+        refused: '此檔案受保護，無法在此顯示。'
+      },
       scopeUncommitted: '未提交',
       scopeBranch: '分支',
       scopeLastTurn: '上一輪',
@@ -517,6 +531,8 @@ export const zhHantChat = {
     regenerateFailed: '重新生成失敗',
     editFailed: '編輯失敗',
     editTurnUnavailable: '此回合已不在伺服器歷史中（可能已被壓縮移除）。',
+    rewindTargetUnknown:
+      'Hermes 在已儲存的聊天中找不到這則訊息，因此未做任何變更。請稍後再試。',
     resumeFailed: '繼續失敗',
     readOnlyTranscriptTitle: '已以唯讀方式開啟',
     readOnlyTranscriptBody:
@@ -583,6 +599,8 @@ export const zhHantChat = {
     attachImages: '附加圖片',
     clipboard: '剪貼簿',
     noClipboardImage: '剪貼簿中沒有圖片',
+    clipboardFileElsewhere:
+      '複製的檔案沒有儲存在這台電腦上（可能是透過遠端桌面複製的），因此無法貼到這裡。請先把它貼到這台電腦的資料夾中，再從那裡附加。',
     clipboardPasteFailed: '剪貼簿貼上失敗',
     dropFiles: '拖曳檔案',
     dropFilesMore: (count: number) => `以及另外 ${count} 項`,

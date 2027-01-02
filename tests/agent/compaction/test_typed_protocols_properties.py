@@ -7,7 +7,7 @@
   reads never raise and return only decoded dicts, and maintenance never rewrites a corrupt row.
 * The durable compaction counters on ``sessions``: a write survives a store reopen, a non-decreasing run of
   writes reads back non-decreasing across reopens, and a corrupt stored value reads as zero.
-* ``agent.compaction.protocols`` loads only the standard library.
+* ``agent.compaction.protocols`` (and the leaf value types it re-exports) loads only the standard library.
 
 Real objects only: a real SQLite store through ``persistence.sqlite.SQLiteBackend`` and plain classes as
 hosts; no mocks.
@@ -220,9 +220,18 @@ _STORE_CAPS = {
     protocols.LockHolderReader: "get_compression_lock_holder",
     protocols.MessageRoleReader: "get_message_role",
     protocols.RewrittenRowReader: "rewritten_held_row_ids",
+    protocols.CooldownReader: "get_compression_failure_cooldown",
+    protocols.ModelConfigReader: "get_session_model_config_value",
+    protocols.ModelConfigPatcher: "patch_session_model_config",
+    protocols.PrunedRowRewriter: "rewrite_pruned_rows",
+    protocols.ArchiveCompactor: "archive_and_compact",
+    protocols.MessageWatermarkReader: "get_active_message_watermark",
 }
 _DISPLAY_CAPS = {protocols.ActivitySink: "_touch_activity", protocols.WarningSink: "_emit_warning",
                  protocols.StatusSink: "_emit_status"}
+# NoticeSink's members; every display host below has them, so DisplayHost turns on the three sinks.
+_NOTICE_MEMBERS = {"status_callback", "event_callback", "_warn_uncompressed_context_overflow",
+                   "_clear_context_overflow_warn"}
 
 
 def _host_class(methods: set[str], calls: list) -> type:
@@ -300,10 +309,12 @@ def test_cooldown_rollback_reaches_the_store_capability_it_needs(chosen, remaini
 @given(chosen=st.sets(st.sampled_from(sorted(_DISPLAY_CAPS.values()))), waited=st.floats(0, 1e4))
 def test_display_host_gets_the_warning_exactly_when_it_can_show_one(chosen, waited) -> None:
     calls: list = []
-    agent = _host_class(chosen, calls)()
+    agent = _host_class(chosen | _NOTICE_MEMBERS, calls)()
     for role, member in _DISPLAY_CAPS.items():
         assert isinstance(agent, role) == (member in chosen)
+    assert isinstance(agent, protocols.NoticeSink)
     assert isinstance(agent, protocols.DisplayHost) == (chosen == set(_DISPLAY_CAPS.values()))
+    assert not isinstance(_host_class(chosen, [])(), protocols.DisplayHost)
     runtime_bridge._warn_commit_overrun(agent, waited, 60.0)
     warned = [c for c in calls if c[0] == "_emit_warning"]
     assert len(warned) == ("_emit_warning" in chosen)
@@ -321,6 +332,14 @@ class _PreflightAgent(_Agent):
     provider = "p"
     platform = "cli"
     context_compressor = None
+    api_mode = "chat_completions"
+    base_url = ""
+    api_key = ""
+    client = None
+    tools = None
+    max_tokens = None
+    runtime_capabilities = None
+    _custom_providers = None
 
 
 @given(session_id=st.one_of(st.none(), st.just(""), st.text(min_size=1, max_size=6)), bound=st.booleans())
@@ -345,7 +364,8 @@ def test_protocols_module_loads_only_the_standard_library() -> None:
         "before = set(sys.modules)\n"
         "import agent.compaction.protocols\n"
         "added = sorted(set(sys.modules) - before)\n"
-        "bad = [n for n in added if n != 'agent.compaction.protocols' and n.split('.')[0] not in sys.stdlib_module_names]\n"
+        "own = {'agent.compaction.protocols', 'agent.compaction.config', 'agent.compaction.turn_state'}\n"
+        "bad = [n for n in added if n not in own and n.split('.')[0] not in sys.stdlib_module_names]\n"
         "assert not bad, bad\n"
     )
     result = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120,

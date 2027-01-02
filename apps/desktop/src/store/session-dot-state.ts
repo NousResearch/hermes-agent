@@ -174,9 +174,11 @@ export interface CollapsedLiveSummary {
   running: number
 }
 
+/** `own` names one chat's state itself, for a chat whose state the map does not hold. */
 export function summarizeLiveDotStates(
   sessions: readonly { id: string }[],
-  states: Readonly<Record<string, SessionDotState>>
+  states: Readonly<Record<string, SessionDotState>>,
+  own?: { id: string; state: SessionDotState }
 ): CollapsedLiveSummary {
   let dominant: LiveSessionDotState | null = null
   let bestRank = Infinity
@@ -185,7 +187,7 @@ export function summarizeLiveDotStates(
   let running = 0
 
   for (const session of sessions) {
-    const state = states[session.id]
+    const state = own && session.id === own.id ? own.state : states[session.id]
 
     if (!state || !hasLiveTurn(state)) {
       continue

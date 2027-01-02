@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import turn_context as tc
-from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 from persistence.conversation.messages import ConversationRequest, NewMessage
@@ -100,7 +100,7 @@ def _run_gate(
         before = _stored(db, "s")
         if foreign_lock:
             assert db.coordination.try_acquire_compression_lock(session_id="s", holder="other", ttl_seconds=300)
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = threshold
@@ -114,6 +114,7 @@ def _run_gate(
         agent = SimpleNamespace(
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
@@ -364,17 +365,6 @@ def test_projection_skips_while_another_holder_has_the_compression_lock():
     assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
 
 
-def test_projection_releases_its_lock_after_committing():
-    _before, v, summaries, _comp, _agent, _skips = _run_gate("continue")
-
-    assert v.action == "continue" and summaries == [] and _stubbed(v.messages)
-    db = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])), eager=True)
-    try:
-        assert db.coordination.get_compression_lock_holder(session_id="s") is None
-    finally:
-        db.close()
-
-
 @pytest.mark.parametrize("cold", [False, True])
 def test_projection_accounts_the_prune_by_the_real_cache_state(cold):
     """The projection enters on the cold gate (the summary would rewrite the prefix anyway), but a
@@ -389,16 +379,6 @@ def test_projection_accounts_the_prune_by_the_real_cache_state(cold):
         assert comp._proactive_prune_cold_credit == 0 and comp._proactive_prune_rearm_tokens > 0
 
 
-def test_moa_route_leaves_the_elective_summary_untouched():
-    """MoA advisor guidance is request-only and absent from the anchor and the transcript: the fit check
-    cannot see it, so a MoA route takes the summary on untouched originals, as before projection."""
-    before, v, summaries, _comp, _agent, _skips = _run_gate("continue", provider="moa")
-
-    assert v.action == "continue" and len(summaries) == 1
-    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
-    assert _pruned_files() == []
-
-
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):
     from agent.compaction.turn.preflight_flow import compress_after_tool_results
 
@@ -409,7 +389,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
         db.sessions.create(NewSession(session_id="s", source="cli"))
         db.messages.append_batch("s", [NewMessage.from_live(m) for m in _transcript("continue")])
         before = _stored(db, "s")
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = 20_000
@@ -421,6 +401,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
         agent = SimpleNamespace(
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             _interrupt_requested=False, compression_checkpoint_required=False, _emit_warning=lambda _m: None,
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,

@@ -34,6 +34,7 @@ from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from plugins.platforms.signal.rpc import SIGNAL_MAX_ATTACHMENT_SIZE, post_rpc
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -44,7 +45,6 @@ from utils import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
 
-SIGNAL_MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024  # 100 MB
 MAX_MESSAGE_LENGTH = 8000  # Signal message size limit
 SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
@@ -633,9 +633,7 @@ class SignalAdapter(BasePlatformAdapter):
                    "id": rpc_id if rpc_id is not None else f"{method}_{int(time.time() * 1000)}"}
         fail_level = logging.WARNING if log_failures else logging.DEBUG
         try:
-            resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
+            data = await post_rpc(self.client, self.http_url, payload, timeout)
             if "error" in data:
                 err = data["error"]
                 if raise_on_rate_limit and _is_signal_rate_limit_error(err):

@@ -2,6 +2,7 @@ import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-u
 import { type MouseEvent, type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
+import { useActiveOption } from '@/lib/active-option'
 import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 
 import {
@@ -309,6 +310,9 @@ export function useComposerTrigger({
   // Space/Tab — neither should dead-end on a popover.
   const argStageEmpty = isEmptySlashArgumentStage(trigger, triggerItems.length > 0)
 
+  // What the message box tells a screen reader about the list, which it keeps the focus over.
+  const completionList = useActiveOption(Boolean(trigger) && !argStageEmpty, triggerItems[triggerActive]?.id)
+
   const slashArgumentMode =
     trigger?.kind === '/' && slashArgStage(trigger.query)
       ? desktopSlashCommandArgumentMode(slashCommandToken(trigger.query))
@@ -553,6 +557,7 @@ export function useComposerTrigger({
   }
 
   return {
+    completionList,
     argStageEmpty,
     ascendTriggerPath,
     closeTrigger,

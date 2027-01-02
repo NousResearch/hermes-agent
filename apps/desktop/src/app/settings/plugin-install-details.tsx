@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { displayProfilePath } from '@/lib/display-path'
 import { ExternalLink } from '@/lib/external-link'
 import { resolvePluginSourceLinks } from '@/lib/plugin-source-urls'
 import { cn } from '@/lib/utils'
@@ -29,7 +30,7 @@ export interface PinState {
 export interface ProfileState {
   value: string
   label: string
-  options: Pick<ProfileInfo, 'display_name' | 'name'>[]
+  options: (Pick<ProfileInfo, 'display_name' | 'name'> & Partial<Pick<ProfileInfo, 'path'>>)[]
   onChange: (value: string) => void
 }
 
@@ -118,12 +119,14 @@ function ContentsRow({
   const components = installComponents(request, probe)
   const fromPackage = desktopHalfFromPackage(components, remote)
 
+  // The folder the backend itself reports: it differs on Windows and with a custom HERMES_HOME.
+  const folder = profile.options.find(option => normalizeProfileKey(option.name) === profile.value)?.path
+
   const agentTarget = remote
     ? copy.agentTargetRemote(profile.label)
-    : copy.agentTargetLocal(
-        profile.label,
-        profile.value === 'default' ? '~/.hermes/plugins/' : `~/.hermes/profiles/${profile.value}/plugins/`
-      )
+    : folder
+      ? copy.agentTargetLocal(profile.label, `${displayProfilePath(folder)}/plugins/`)
+      : copy.installsOnly(profile.label)
 
   const lines = [
     components.agent && {

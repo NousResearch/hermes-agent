@@ -42,6 +42,7 @@ export const ERROR_CODE_KEYS = [
   // A firewall/CDN in front of the endpoint refused the request (usually by
   // User-Agent) before it reached the model: not a key problem, and not retryable.
   'upstream_blocked',
+  'compression_deferred',
   'context_overflow',
   'payload_too_large',
   'model_not_found',
@@ -70,6 +71,11 @@ export const ERROR_CODE_KEYS = [
   // The managed local model server is down (starting, or switched off): named as itself, not as
   // the custom-server endpoint copy, and with no Desktop-only pane (the Webapp shares this card).
   'local_runtime_unavailable',
+  // The user switched to the local model, and the switch still waits for an answer or failed: the
+  // message was held back instead of going to the previous model.
+  'local_pick_pending',
+  // The local server runs, but the picked model is not on this computer: only another model helps.
+  'local_model_not_found',
   // The owner did not confirm a forwarded send in time; it may already be queued: no Retry.
   'SESSION_OWNER_UNCONFIRMED',
   'agent_init_failed',
@@ -448,10 +454,10 @@ export function errorSurfaceRouteLeft(surface: ErrorSurface | null | undefined, 
   return Boolean(failedProvider && currentProvider && failedProvider !== currentProvider)
 }
 
-/** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is not a fault,
- *  and those links would bury the actions that fix it. */
+/** Open logs / Send diagnostics / Copy details. A plan limit or deferred compression
+ *  needs no fault report. */
 export function errorCardShowsDiagnostics(surface: ErrorSurface | null | undefined): boolean {
-  return surface?.code !== 'usage_window'
+  return surface?.code !== 'usage_window' && surface?.code !== 'compression_deferred'
 }
 
 /** Plain-text error-details blob for the error card's "Copy error details". */
@@ -563,6 +569,8 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
   cron_session_read_only: { primary: 'start_new_session' },
   session_read_only: { primary: 'start_new_session' },
   workspace_unavailable: { primary: 'retry', secondary: 'start_new_session' },
+  local_pick_pending: { primary: 'retry', secondary: 'switch_provider' },
+  local_model_not_found: { primary: 'choose_model' },
   launch_credentials_unavailable: { primary: 'start_new_session' },
   loop_error: { primary: 'retry', secondary: 'start_new_session' }
 }
@@ -721,7 +729,7 @@ export type ErrorCardSeverity = 'blocking' | 'degraded'
 const DEGRADED_ACTIONS: ReadonlySet<ErrorActionId> = new Set(['retry', 'retry_at_reset', 'continue'])
 
 export function errorCardSeverity(surface: ErrorSurface | null | undefined): ErrorCardSeverity {
-  if (surface?.code === 'free_tier_model_not_free') {
+  if (surface?.code === 'free_tier_model_not_free' || surface?.code === 'compression_deferred') {
     return 'degraded'
   }
 

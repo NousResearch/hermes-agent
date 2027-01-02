@@ -13,6 +13,8 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from hermes_cli.gateway_bundled_env import systemd_directory, systemd_env_line
+
 
 @dataclass(frozen=True)
 class SystemIdentity:
@@ -26,7 +28,7 @@ class SystemIdentity:
 
 @dataclass(frozen=True)
 class UnitText:
-    """Resolved values of one unit (paths absolute, commands already systemd-quoted)."""
+    """Resolved values of one unit: paths absolute and unquoted, commands and ``*_env`` lines systemd-quoted."""
 
     description: str
     identity: SystemIdentity | None  # None: a user-scope unit
@@ -52,9 +54,9 @@ def render_systemd_unit(u: UnitText) -> str:
         # without the ordering the gateway and user@<uid>.service race at boot and the one-shot bus
         # adoption in run_gateway() can miss (#104893).
         ordering_lines = f"After=user@{u.identity.uid}.service\nWants=user@{u.identity.uid}.service\n"
-        env_lines = (f'Environment="HOME={u.identity.home}"\n'
-                     f'Environment="USER={u.identity.username}"\n'
-                     f'Environment="LOGNAME={u.identity.username}"\n')
+        env_lines = (systemd_env_line("HOME", u.identity.home)
+                     + systemd_env_line("USER", u.identity.username)
+                     + systemd_env_line("LOGNAME", u.identity.username))
     systemd_type, watchdog_lines = "simple", ""
     if u.watchdog_seconds > 0:
         systemd_type, watchdog_lines = "notify", f"NotifyAccess=main\nWatchdogSec={u.watchdog_seconds}s\n"
@@ -67,11 +69,9 @@ Wants=network-online.target
 [Service]
 Type={systemd_type}
 {watchdog_lines}{identity_lines}ExecStart={u.exec_start}
-WorkingDirectory={u.working_dir}
-{env_lines}{u.extra_env}Environment="PATH={u.path}"
-
-Environment="HERMES_HOME={u.hermes_home}"
-Environment="HERMES_SUPERVISED_CHILD=1"
+WorkingDirectory={systemd_directory(u.working_dir)}
+{env_lines}{u.extra_env}{systemd_env_line("PATH", u.path)}
+{systemd_env_line("HERMES_HOME", u.hermes_home)}Environment="HERMES_SUPERVISED_CHILD=1"
 {u.bundled_env}Restart=always
 RestartSec=5
 RestartForceExitStatus={u.restart_code}
@@ -116,7 +116,6 @@ def generated_service_keys() -> frozenset[str]:
     watchdog and the optional environment blocks, plus the directives older Hermes releases wrote
     (``_SYSTEMD_OPTIONAL_DIRECTIVES``)."""
     from hermes_cli.gateway import _SYSTEMD_OPTIONAL_DIRECTIVES
-    from hermes_cli.gateway_bundled_env import systemd_env_line
 
     env = systemd_env_line("REFERENCE", "1")
     text = render_systemd_unit(UnitText("", SystemIdentity("u", "g", "/h", 1), 1, "/x", "/w", env, "/p", "/h", env,
@@ -145,6 +144,29 @@ def _unit_lines(text: str):
         pending, marked = None, False
     if pending is not None:
         yield pending.strip(), True
+
+
+def unit_text_values(text: str) -> list[str]:
+    """Every value a unit file's *text* holds, as systemd reads it: the words of each setting with their
+    quoting undone (``%%``, and ``$$`` in a command), and for a ``NAME=value`` word also the entries of a
+    ``:`` list and the value. Decoding follows the splitting, so an escaped quote ends no word."""
+    values: list[str] = []
+    for line, _ in _unit_lines(text):
+        key, sep, setting = line.partition("=")
+        key, setting = key.strip(), setting.strip()
+        if not sep:
+            continue
+        try:
+            words = [setting] if key == "WorkingDirectory" else shlex.split(setting)
+        except ValueError:  # a quote written unescaped, as older releases did: the setting is one word
+            words = [setting.strip('"')]
+        for word in words:
+            word = word.replace("%%", "%")
+            if key.startswith("Exec"):
+                word = word.replace("$$", "$")
+            _name, _, value = word.partition("=")
+            values += [*(value.split(":") if ":" in value else ()), value, word]
+    return [value for value in values if value]
 
 
 _IDENTITY_KEYS = {"user": "User", "dynamicuser": "DynamicUser"}

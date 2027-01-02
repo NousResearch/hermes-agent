@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 describe('focused chat zone drives the tab verbs', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 
@@ -263,13 +264,13 @@ describe('focused chat zone drives the tab verbs', () => {
     $layoutEditMode.set(false)
   })
 
-  it('hovering workspace claims ⌘W for main instead of closing a previously focused split chat', async () => {
+  it('a workspace in use claims ⌘W for main instead of closing the split chat under the pointer', async () => {
     const { closeFocusedTreeTab, model, tree } = await setup()
 
-    tree.noteActiveTreeGroup('grp-side')
-    tree.noteHoveredTreeGroup('grp-main')
+    tree.noteActiveTreeGroup('grp-main')
+    tree.noteHoveredTreeGroup('grp-side')
 
-    // Hovered workspace yields to closeWorkspaceTab() — split chat stays open.
+    // The workspace yields to closeWorkspaceTab() — split chat stays open.
     expect(closeFocusedTreeTab()).toBe(false)
     expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('session-tile:b')
   })

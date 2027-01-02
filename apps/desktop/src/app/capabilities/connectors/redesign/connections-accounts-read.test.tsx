@@ -18,6 +18,7 @@ vi.mock('../../mcp/use-mcp-servers', () => ({
   useMcpServers: () => ({
     authenticate: async () => undefined,
     configLoading: false,
+    editorApi: { current: null },
     probes: {},
     runProbe: async () => undefined,
     servers: {},

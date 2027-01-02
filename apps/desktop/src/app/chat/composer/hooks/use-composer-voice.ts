@@ -1,10 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
+import { engineKeySettings } from '@/app/settings/provider-settings-route'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -12,7 +13,6 @@ import { adoptSpokenReplySession } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
 import {
-  engineKeyRoute,
   isLiveEngineMode,
   LIVE_ENGINE_SIGN_IN,
   LIVE_ENGINE_VENDOR,
@@ -53,13 +53,15 @@ import {
 } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
-import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
+import { answerVoicePrompt, pendingVoicePrompt, readCardAnswer, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
+import type { QueueEditState } from '../composer-utils'
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
-import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
+import { markActiveComposer, onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
+import { landDictation, useShownLanding, useTakeChat } from '../land-dictation'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
@@ -71,6 +73,7 @@ import { chatLiveHistory } from './use-voice-live-prewarm'
 import { useVoiceActionHost } from './use-voice-live-status'
 import { useVoiceRecorder } from './use-voice-recorder'
 import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
+import { WAKE_CALL_QUIET_MS } from './wake-call-quiet'
 
 interface UseComposerVoiceArgs {
   busy: boolean
@@ -95,6 +98,8 @@ interface UseComposerVoiceArgs {
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
   onTranscriptAndSend?: (text: string) => void
+  /** The queued message being edited in this composer, if any. */
+  queueEditRef?: RefObject<null | QueueEditState>
   sessionId: string | null | undefined
   /** The composer's durable scope (activeQueueSessionKey): a change is a chat switch. */
   sessionKey: string | null
@@ -131,6 +136,7 @@ export function useComposerVoice({
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
+  queueEditRef,
   sessionId,
   sessionKey,
   sessionHandoff = false,
@@ -165,6 +171,9 @@ export function useComposerVoice({
 
   useStore($pendingVoiceReplyId)
   const [voiceConversationActive, setVoiceConversationActive] = useState(false)
+  // The wake phrase started the call (or is starting it), not the user's hand: a false detection
+  // has nobody there to end it. Every start by hand clears it.
+  const [wakeCall, setWakeCall] = useState(false)
   useEffect(() => (voiceConversationActive ? retainVoiceStreamPaint() : undefined), [voiceConversationActive])
   // Engine selection is latched at conversation START (a Settings change
   // applies to the next conversation, never mid-call).
@@ -201,13 +210,18 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
+  const chat = useTakeChat(sessionKey, sessionHandoff)
+  const landing = useShownLanding({ chat, insertText, onTranscriptAndSend, queueEditRef })
   const [voiceToken] = useState(mintVoiceToken)
   const {
     cancel: discardTake,
     dictate,
     finishDictation,
+    haltDictation,
     hasDictation,
+    leave: leaveDictation,
     stopAndSend,
+    takeBackSend,
     voiceActivityState,
     voiceStatus
   } = useVoiceRecorder({
@@ -216,13 +230,15 @@ export function useComposerVoice({
     // this pending mic generation through the same listener as a call.
     onDictationChange: active => {
       if (active) {
+        landing.onTakeStart()
         claimVoice(voiceToken, false)
       } else {
         releaseVoice(voiceToken)
       }
     },
-    onTranscript: insertText,
-    onTranscriptAndSend,
+    onLateTranscript: (text, take, preview) => landDictation(chat.key, text, take, preview),
+    onTranscript: landing.onTranscript,
+    onTranscriptAndSend: landing.onTranscriptAndSend,
     onTranscribeAudio
   })
 
@@ -318,12 +334,18 @@ export function useComposerVoice({
   /** Clarify questions and approvals this chat's turn blocks on, asked and answered by voice. */
   const voicePrompts: VoicePrompts = {
     answer: answerVoicePrompt,
+    readAnswer: readCardAnswer,
     pending: () => pendingVoicePrompt(sessionId),
-    speech: prompt =>
-      voicePromptSpeech(prompt, {
-        approval: t.notifications.voice.promptApproval,
-        choices: t.notifications.voice.promptChoices
-      })
+    speech: (prompt, again) =>
+      voicePromptSpeech(
+        prompt,
+        {
+          approval: t.notifications.voice.promptApproval,
+          choices: t.notifications.voice.promptChoices,
+          notChosen: t.notifications.voice.promptNotChosen
+        },
+        again
+      )
   }
 
   /** How far the running turn has got, for the live voice's status notes. */
@@ -439,7 +461,10 @@ export function useComposerVoice({
   // call ended on.
   const callAgain = retainVoiceAction(
     voiceActionHost,
-    () => activateConversation(),
+    () => {
+      setWakeCall(false)
+      activateConversation()
+    },
     () => !callAgainBlockedRef.current,
     callOwnerRef.current ?? undefined
   )
@@ -466,6 +491,9 @@ export function useComposerVoice({
     // switch — the enabled=false prop + effect below drive conversation.end()
     // teardown (mic close, wake re-arm).
     onStopWord: () => setVoiceConversationActive(false),
+    // A call the wake phrase started ends itself when nobody speaks (wake-call-quiet.ts).
+    quietLimitMs: wakeCall ? WAKE_CALL_QUIET_MS : null,
+    onQuietEnd: () => setVoiceConversationActive(false),
     beginSpokenLine,
     // Said as the turn finished, its answer unheard: sent as an aside's follow-up (the user's words,
     // marked spoken; the backend's chained note tells that turn to give the unheard answer again).
@@ -513,7 +541,7 @@ export function useComposerVoice({
           label: t.notifications.actions.openKeys,
           onClick: retainVoiceAction(
             voiceActionHost,
-            () => requestRoute(engineKeyRoute(refused)),
+            () => requestRoute(engineKeySettings(refused, owner)),
             voiceLiveOwnerKeysEditable,
             pin
           )
@@ -575,7 +603,7 @@ export function useComposerVoice({
             label: t.notifications.actions.openKeys,
             onClick: retainVoiceAction(
               voiceActionHost,
-              () => requestRoute(engineKeyRoute(refused)),
+              () => requestRoute(engineKeySettings(refused, owner)),
               voiceLiveOwnerKeysEditable,
               pin
             )
@@ -634,6 +662,9 @@ export function useComposerVoice({
     onInterrupt: onInterrupt && onCall(onInterrupt, undefined),
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
+    // A call the wake phrase started ends itself when nobody speaks (wake-call-quiet.ts).
+    quietLimitMs: wakeCall ? WAKE_CALL_QUIET_MS : null,
+    onQuietEnd: () => setVoiceConversationActive(false),
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).
     onSteer: onSteer
@@ -762,6 +793,7 @@ export function useComposerVoice({
       return
     }
 
+    setWakeCall(false)
     startCall()
   }, [conversation, disabled, startCall, voiceConversationActive])
 
@@ -770,19 +802,33 @@ export function useComposerVoice({
     [target, toggleVoiceConversation]
   )
 
+  // A press puts the user in this chat: Escape is this chat's, and the words may take the keyboard.
+  const dictateHere = () => {
+    markActiveComposer(target)
+    dictate()
+  }
+
+  const dictateHereRef = useRef(dictateHere)
+  dictateHereRef.current = dictateHere
+
   // The bindable `composer.dictate` action shares the mic button's callback,
   // including its recording/transcribing state machine. A disabled composer
   // can stop an active recording, but cannot start one.
   useEffect(
     () =>
       onComposerDictationRequest(
-        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictate()
+        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictateHereRef.current()
       ),
-    [dictate, disabled, target, voiceStatus]
+    [disabled, target, voiceStatus]
   )
 
   useEffect(() => {
     if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
+      // A start already waiting (a press during dictation or a status read) keeps its origin.
+      if (!handoffRef.current) {
+        setWakeCall(true)
+      }
+
       startCall()
     }
   }, [disabled, startCall, target, voiceConversationActive, voiceStartRequest])
@@ -883,7 +929,10 @@ export function useComposerVoice({
 
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
-  const startConversation = startCall
+  const startConversation = useCallback(() => {
+    setWakeCall(false)
+    startCall()
+  }, [startCall])
 
   const endConversation = useCallback(() => {
     handoffRef.current = null
@@ -904,12 +953,13 @@ export function useComposerVoice({
 
   // ChatBar stays mounted across chat switches (HADESK-620), so the microphone
   // and hands-free conversation no longer unmount with the chat they started
-  // in: Chat A's speech would insert or submit into Chat B. Tear both down when
-  // the composer's durable scope changes. The announced fresh-draft → created-
-  // session handoff is the same chat, so it does not count as a switch.
+  // in: Chat A's speech would insert or submit into Chat B. Let go of both when
+  // the composer's durable scope changes; dictated words go to Chat A's draft.
+  // The announced fresh-draft → created-session handoff is the same chat, so it
+  // does not count as a switch.
   const previousSessionKeyRef = useRef(sessionKey)
-  const cancelDictationRef = useRef(cancelDictation)
-  cancelDictationRef.current = cancelDictation
+  const leaveDictationRef = useRef(leaveDictation)
+  leaveDictationRef.current = leaveDictation
   const conversationEndRef = useRef(conversation.end)
   conversationEndRef.current = conversation.end
   const voiceActiveRef = useRef(voiceConversationActive)
@@ -927,7 +977,8 @@ export function useComposerVoice({
       return
     }
 
-    cancelDictationRef.current()
+    handoffRef.current = null
+    leaveDictationRef.current((text, take, preview) => landDictation(previous, text, take, preview))
 
     if (voiceActiveRef.current) {
       setVoiceConversationActive(false)
@@ -970,15 +1021,24 @@ export function useComposerVoice({
 
   return {
     cancelDictation,
-    // The chat's Stop/Esc: what a live call still has in flight is cancelled with the run.
-    cancelVoicePending: liveConversation.cancelPending,
+    // The chat's Stop/Esc: what a live call still has in flight is cancelled with the run, and a
+    // dictation ends too (its words stay in the draft, unsent): Stop never leaves a microphone open.
+    cancelVoicePending: () => {
+      liveConversation.cancelPending()
+      void haltDictation()
+    },
     conversation,
-    dictate,
+    dictate: dictateHere,
     endConversation,
     handleToggleAutoSpeak,
     startConversation,
-    stopDictation: dictate,
-    stopAndSend,
+    stopDictation: dictateHere,
+    stopAndSend: () => {
+      // As for `dictateHere`.
+      markActiveComposer(target)
+      stopAndSend()
+    },
+    takeBackSend,
     voiceActivityState,
     voiceConversationActive,
     voiceStatus

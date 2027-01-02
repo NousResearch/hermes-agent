@@ -32,7 +32,6 @@ import type {
 } from '@/types/hermes'
 
 import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './env-var-actions-menu'
-import { prettyName } from './helpers'
 import { Pill } from './primitives'
 import { type SettingsOwner, useSettingsOwner } from './profile-scope'
 import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
@@ -304,6 +303,8 @@ interface PostSetupRunnerProps {
   toolset: string
   /** The provider's post_setup hook key (e.g. "lightpanda", "ddgs"). */
   postSetupKey: string
+  /** The provider as its row names it; messages never show the hook's key. */
+  name: string
   /** True when the server reports the install side-effect already satisfied
    *  (provider status === 'ready') — renders the resting "Installed" state
    *  with a low-key re-run affordance instead of the primary CTA. */
@@ -328,6 +329,7 @@ interface PostSetupRunnerProps {
 export function PostSetupRunner({
   toolset,
   postSetupKey,
+  name,
   installed = false,
   onComplete,
   profile
@@ -358,7 +360,7 @@ export function PostSetupRunner({
       // (e.g. unknown key, server-side spawn failure). Don't poll a status
       // that will never exist — surface the failure and stop.
       if (!started.ok) {
-        notifyError(new Error('spawn failed'), copy.postSetupFailed(postSetupKey))
+        notifyError(new Error('spawn failed'), copy.postSetupFailed(name))
 
         return
       }
@@ -393,12 +395,12 @@ export function PostSetupRunner({
             ? {
                 kind: 'success',
                 title: copy.postSetupCompleteTitle,
-                message: copy.postSetupCompleteMessage(postSetupKey)
+                message: copy.postSetupCompleteMessage(name)
               }
             : {
                 kind: 'error',
                 title: copy.postSetupErrorTitle,
-                message: copy.postSetupErrorMessage(prettyName(postSetupKey)),
+                message: copy.postSetupErrorMessage(name),
                 action: {
                   label: copy.postSetupOpenLogs,
                   onClick: () => void window.hermesDesktop?.revealLogs?.().catch(() => undefined)
@@ -410,21 +412,21 @@ export function PostSetupRunner({
       }
     } catch (err) {
       if (activeRef.current) {
-        notifyError(err, copy.postSetupFailed(postSetupKey))
+        notifyError(err, copy.postSetupFailed(name))
       }
     } finally {
       if (activeRef.current) {
         setRunning(false)
       }
     }
-  }, [toolset, postSetupKey, onComplete, copy, profile])
+  }, [toolset, postSetupKey, name, onComplete, copy, profile])
 
   return (
     <div className="grid gap-2 rounded-lg bg-background/55 p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="text-[0.72rem] text-muted-foreground">
-            {installed ? copy.postSetupInstalledHint : copy.postSetupHint(postSetupKey)}
+            {installed ? copy.postSetupInstalledHint : copy.postSetupHint(name)}
           </p>
         </div>
         {installed ? (
@@ -921,6 +923,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                     fallback={
                       <PostSetupRunner
                         installed={provider.status === 'ready'}
+                        name={provider.name}
                         onComplete={() => void refresh()}
                         postSetupKey={provider.post_setup}
                         profile={profile}

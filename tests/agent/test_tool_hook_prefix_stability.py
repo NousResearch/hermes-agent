@@ -226,7 +226,7 @@ def test_a_real_compaction_is_the_one_labelled_prefix_rewrite(
     summary = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
         content="## Goal\nRead notes.\n## Progress\nNotes read."))])
     agent.compression_enabled = True
-    monkeypatch.setattr("agent.context_compressor.call_llm", lambda **_kw: summary)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", lambda **_kw: summary)
     compacted = compress_now(agent, result["messages"], parse_compress_args("here 1"))
     finalize_context_engine_compression_notification(agent, committed=True)
     assert compacted.status == "compressed"

@@ -2,10 +2,14 @@
 shutdown or client hang-up never waits for reads that have not started, and a reply the read lane
 cannot send never cancels the control handler the serial lane is running.
 
-The real ``handle_ws`` dispatcher; only ``_dispatch_request`` is a gated async stand-in.
+The lane tests drive ``handle_ws`` with a gated async dispatcher. The legacy context-breakdown
+regression also exercises the real request dispatcher, replacing only the expensive computation.
 """
 import asyncio
 import json
+import threading
+import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -41,8 +45,21 @@ class Socket:
 
 
 @pytest.fixture
-def rig(monkeypatch):
-    gates, log = {}, []
+def socket_rig(monkeypatch):
+    """Use a real WS reader and lanes, with only unrelated liveness/teardown work stubbed."""
+    log = []
+    monkeypatch.setattr(ws_mod, "_start_backend_liveness", lambda: None)
+    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
+    monkeypatch.setattr(server, "_ensure_lease_watcher", lambda: None)
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    monkeypatch.setattr(server, "_close_sessions_for_transport", lambda transport, end_reason: (log.append("teardown"), (0, 0))[1])
+    return Socket(), log
+
+
+@pytest.fixture
+def rig(monkeypatch, socket_rig):
+    sock, log = socket_rig
+    gates = {}
 
     async def dispatch(authority, req, method, transport):
         log.append(f"start:{req['id']}")
@@ -57,12 +74,7 @@ def rig(monkeypatch):
         return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
 
     monkeypatch.setattr(ws_mod, "_dispatch_request", dispatch)
-    monkeypatch.setattr(ws_mod, "_start_backend_liveness", lambda: None)
-    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
-    monkeypatch.setattr(server, "_ensure_lease_watcher", lambda: None)
-    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
-    monkeypatch.setattr(server, "_close_sessions_for_transport", lambda transport, end_reason: (log.append("teardown"), (0, 0))[1])
-    return Socket(), gates, log
+    return sock, gates, log
 
 
 @pytest.fixture
@@ -142,6 +154,82 @@ async def test_waiting_context_reads_keep_reader_backpressure(rig):
 
 
 @pytest.mark.asyncio
+async def test_legacy_breakdown_dispatch_keeps_admission_until_response(monkeypatch, socket_rig, lanes):
+    """The real WS dispatcher must hold its bounded lane throughout the context calculation."""
+    sock, _ = socket_rig
+    sid = "legacy-context-breakdown"
+    session = {
+        "agent": types.SimpleNamespace(skip_context_files=True),
+        "session_key": sid,
+        "history": [],
+        "history_lock": threading.Lock(),
+    }
+    monkeypatch.setitem(server._sessions, sid, session)
+    limit = ws_mod._WS_CONCURRENT_READ_LIMIT
+    admission = limit + ws_mod._WS_WAITING_READ_LIMIT
+    burst = admission + 4
+    started = 0
+    lock = threading.Lock()
+    release = threading.Event()
+    pooled = threading.Event()
+
+    def count_started():
+        with lock:
+            return started
+
+    def payload():
+        return {
+            "categories": [], "context_max": 4096, "context_percent": 3,
+            "context_used": 123, "estimated_total": 123, "context_estimated": True,
+            "context_source": "local_estimate", "model": "fixture",
+        }
+
+    def slow_breakdown(agent, history):
+        nonlocal started
+        assert agent is session["agent"] and history == []
+        with lock:
+            started += 1
+        assert release.wait(timeout=30.0)
+        return payload()
+
+    monkeypatch.setattr("agent.compaction.ui.display.compute_session_context_breakdown", slow_breakdown)
+    # Observe the real pool, not a stand-in dispatcher: a stdio-style handoff would
+    # detach the calculation from the socket even if it has not started running yet.
+    with ThreadPoolExecutor(max_workers=limit + 1) as pool:
+        submit = pool.submit
+
+        def record_submission(*args, **kwargs):
+            pooled.set()
+            return submit(*args, **kwargs)
+
+        monkeypatch.setattr(pool, "submit", record_submission)
+        monkeypatch.setattr(server, "_pool", pool)
+        task = asyncio.create_task(ws_mod.handle_ws(sock))
+        for n in range(burst):
+            sock.inbound.put_nowait(rpc(n, session_id=sid))
+        try:
+            # Reader has consumed one additional frame, but cannot admit it. No deadline
+            # guess is needed: the real handler has entered and is still behind the latch.
+            assert await settle(lambda: count_started() >= limit and sock.received >= admission + 1)
+            assert not pooled.is_set(), "legacy WebSocket detached an in-flight read to the RPC pool"
+            assert sock.received == admission + 1
+            assert count_started() == limit
+            assert lanes[0].read_admission.locked()
+            assert lanes[0].concurrent_read_slots.locked()
+            assert not any("id" in frame for frame in sock.sent)
+
+            release.set()
+            assert await settle(lambda: len(sock.sent) == burst + 1, timeout=20.0)
+            expected = {**payload(), "context_files": []}
+            replies = {frame["id"]: frame for frame in sock.sent if "id" in frame}
+            assert replies == {n: {"jsonrpc": "2.0", "id": n, "result": expected} for n in range(burst)}
+        finally:
+            release.set()
+            sock.inbound.put_nowait(None)
+            await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
 async def test_server_shutdown_does_not_wait_for_a_running_context_read(rig):
     sock, gates, log = rig
     gates["session.context_breakdown"] = release = asyncio.Event()
@@ -218,7 +306,7 @@ async def test_a_slow_stored_read_never_holds_an_interrupt(rig, method):
 
 
 # Desktop's post-create burst, in the order it sends it, right before the chat's first prompt.submit.
-DESKTOP_BURST = ("subagent.list", "process.list", "config.get", "commands.catalog",
+DESKTOP_BURST = ("session.info", "subagent.list", "process.list", "config.get", "commands.catalog",
                  "model.options", "complete.path", "session.active_list")
 
 
@@ -321,12 +409,13 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
 
 # The test's own copy, on purpose: a method that starts leaving the ordered chain must be argued here too.
 LEAVES_THE_CHAIN = {"prompt.submit", "shell.exec", "session.resume", "file.attach",
-                    "image.attach_bytes", "media.attach_bytes", "rollback.file_restore"}
-READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "subagent.list", "process.list",
-         "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list", "model.options",
-         "setup.status", "inbox.list"}
+                    "image.attach_bytes", "media.attach_bytes", "rollback.file_restore", "session.control"}
+READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "session.info", "subagent.list",
+         "process.list", "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list",
+         "model.options", "setup.status", "inbox.list"}
 OWN_LANE = {"session.interrupt", "session.redirect", "session.steer", "prompt.cancel", "prompt.replace_queued",
-            "prompt.steer_queued", "prompt.send_queued_next", "client.capabilities", "client.activity", "clarify.lock", "gateway.ping"}
+            "prompt.steer_queued", "prompt.send_queued_next", "client.capabilities", "client.activity", "clarify.lock",
+            "clarify.activity", "gateway.ping"}
 
 
 @pytest.fixture
@@ -365,18 +454,20 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
     """Chat ``live`` runs a slow command; then any gateway method, a reopen and a Send in another chat, New
     chat and a session list. While the method is unfinished, none of them starts: a turn never runs under
     settings older than the user's last choice. Listed reads let the reopen and the Send pass (and the rest
-    once they started); listed harmless requests naming the chat let everything pass."""
+    once they started); listed harmless requests naming the chat, and the list of every agent's rooms, let
+    everything pass."""
     sock, _gates, log = rig
     turn, chain = {"open", "send"}, {"new", "list"}
     for method in contract_methods():
         for named in (True, False):
-            if method in OWN_LANE | {"client.hello"}:
-                continue
+            if method in OWN_LANE | {"client.hello"} or (named and method == "session.control.read"):
+                continue  # the named control read: test_a_chats_controls_wait_only_for_their_own_changes
             log.clear()
             sock.inbound, sock.sent, sock.received = asyncio.Queue(), [], 0
             shell, slow = held("shell"), held("x")
             shell.clear(), slow.clear()
-            free, read = named and method in LEAVES_THE_CHAIN, method in READS
+            free = method in LEAVES_THE_CHAIN if named else method == "groups.list_all"
+            read = method in READS
             passes = turn | chain if free else turn if read or method == "session.list" else set()
             task = asyncio.create_task(ws_mod.handle_ws(sock))
             for frame in (rpc("shell", "shell.exec", session_id="live"),
@@ -403,6 +494,67 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
                 sock.inbound.put_nowait(None)
                 await asyncio.wait_for(task, 30)
 
+
+@pytest.mark.asyncio
+async def test_what_a_client_polls_of_a_chat_with_a_slow_pick_holds_no_other_chat(rig, held):
+    """#177204: the window keeps reading the chat whose provider does not answer; New chat still opens at once."""
+    sock, _gates, log = rig
+    pick = held("pick")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("pick", "session.mutate", session_id="live", operation="model"),
+                  rpc("info", "session.info", session_id="live"), rpc("read", "session.transcript", session_id="live"),
+                  rpc("new", "session.create"), rpc("open", "session.resume", session_id="other")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: {"done:new", "done:open"} <= set(log)), log
+        assert "start:info" not in log and "start:read" not in log
+        pick.set()
+        assert await settle(lambda: {"done:info", "done:read"} <= set(log)), log
+    finally:
+        pick.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:pick") < min(log.index("start:info"), log.index("start:read"))
+
+
+@pytest.mark.asyncio
+async def test_a_chats_controls_wait_only_for_their_own_changes(rig, held):
+    """A goal draft in one chat waits for a model, a command runs in the other: the other's controls load, and
+    it can pause its loop and take a message, at once (#178416). The drafted goal's own read, and a pause after
+    a read of the same chat, keep arrival order: no reply repaints what was changed after it."""
+    sock, _gates, log = rig
+    draft, model, read = held("draft"), held("model"), held("read")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("draft", "command.dispatch", session_id="live", name="goal", arg="draft tidy up"),
+                  rpc("pause", "session.control", session_id="other", action="loop.pause"),
+                  rpc("send", "prompt.submit", session_id="other"),
+                  rpc("model", "session.mutate", session_id="other", operation="rename"),
+                  rpc("shell", "shell.exec", session_id="other"),
+                  rpc("own", "session.control.read", session_id="live"),
+                  rpc("new", "session.create")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: sock.received == 7 and {"done:pause", "done:send", "start:model"} <= set(log)), log
+        assert started(log) == ["draft", "pause", "send", "model"]
+        model.set()
+        assert await settle(lambda: {"done:shell", "done:new"} <= set(log)), log
+        shell = held("shell2")
+        for frame in (rpc("slow", "a.method.added.later"), rpc("shell2", "shell.exec", session_id="other"),
+                      rpc("read", "session.control.read", session_id="other"),
+                      rpc("resume", "session.control", session_id="other", action="loop.resume")):
+            sock.inbound.put_nowait(frame)
+        assert await settle(lambda: "start:read" in log), log
+        shell.set()
+        assert await settle(lambda: "done:shell2" in log), log
+        assert "start:resume" not in log and "start:own" not in log
+    finally:
+        for hold in (draft, model, read, held("shell2")):
+            hold.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:draft") < log.index("start:own") and log.index("done:read") < log.index("start:resume")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change, harmless", [
     (("config.set", {"key": "reasoning", "value": "high", "scope": "global"}), False),
@@ -413,6 +565,9 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
     (("session.resume", {"title": "notes"}), False),
     (("slash.exec", {"command": "/status"}), True),
     (("command.dispatch", {"name": "usage"}), True),
+    (("session.mutate", {"operation": "rename"}), False),  # a list by title asked for next must show it
+    *((("session.mutate", {"operation": pick}), True)  # #177204: the chat's own policy, no one else's
+      for pick in ("model", "reasoning", "workspace", "editor_mcp", "edit_policy")),
 ], ids=str)
 async def test_new_chats_and_turns_wait_for_a_queued_change_but_not_for_a_harmless_command(rig, held, change, harmless):
     sock, _gates, log = rig
@@ -460,6 +615,33 @@ async def test_a_turn_waits_for_a_setting_queued_behind_a_slow_list_but_not_for_
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, 30)
     assert log.index("done:set") < log.index("start:after")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_list_of_every_agents_rooms_holds_only_the_next_one(rig, held):
+    """#171133: with many agents the list takes seconds, and a window asks again while one runs. It shows the
+    room made just before it, runs once at a time, and the rest of the window goes on."""
+    sock, _gates, log = rig
+    made, slow = held("made"), held("list")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("made", "groups.create"), rpc("list", "groups.list_all"), rpc("again", "groups.list_all")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: sock.received == 3 and "start:made" in log), log
+        assert started(log) == ["made"]
+        made.set()
+        assert await settle(lambda: "start:list" in log), log
+        rest = (rpc("new", "session.create"), rpc("send", "prompt.submit", session_id="other"),
+                rpc("read", "session.transcript", session_id="other"), rpc("made2", "groups.create"))
+        for frame in rest:
+            sock.inbound.put_nowait(frame)
+        assert await settle(lambda: {f"done:{frame['id']}" for frame in rest} <= set(log)), log
+        assert "start:again" not in log
+    finally:
+        made.set(), slow.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:list") < log.index("start:again")
 
 
 @pytest.mark.asyncio

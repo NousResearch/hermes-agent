@@ -71,6 +71,26 @@ def test_413_is_three_way(message, reason):
     assert classify_api_error(_APIError(message, status_code=413)).reason == reason
 
 
+@pytest.mark.parametrize("param,reason", [
+    ("messages", FailoverReason.context_overflow),
+    ("input", FailoverReason.context_overflow),
+    ("tools", FailoverReason.format_error),
+    ("messages[3].tool_calls", FailoverReason.format_error),
+])
+def test_message_count_cap_compacts_without_becoming_a_token_window(param, reason):
+    """OpenAI's cap on how many messages a request carries (live wording): fewer messages fix it, so it
+    compacts; an over-long tool list does not. Its number counts messages, never a context window."""
+    from agent.model_metadata import get_context_length_from_provider_error
+    error = {"message": f"Invalid '{param}': array too long. Expected an array with maximum length 16384, "
+                        "but got an array with length 16385 instead.",
+             "type": "invalid_request_error", "param": param, "code": "array_above_max_length"}
+    message = f"Error code: 400 - {{'error': {error}}}"
+    result = classify_api_error(_APIError(message, status_code=400, body={"error": error}))
+    assert (result.reason, result.should_compress) == (reason, reason is FailoverReason.context_overflow)
+    if result.should_compress:
+        assert get_context_length_from_provider_error(message, 1_000_000) is None
+
+
 @pytest.mark.parametrize("status", [400, None])
 def test_whole_payload_byte_cap_is_payload_too_large(status):
     """NVIDIA NIM's cap covers the whole request, so it is a payload byte error, not one large image."""

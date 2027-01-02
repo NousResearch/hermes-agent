@@ -16,7 +16,7 @@ import {
 } from '../../shared/src/data-url-read-max'
 import { withoutLineReference } from '../../shared/src/file-url'
 
-import { directoryExists, fileExists } from './fs-probes'
+import { pathKind } from './fs-probes'
 import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
 import { shellMessages } from './shell-wording'
 
@@ -643,9 +643,27 @@ function hermesCredentialStoreReason(normalized: string): null | string {
     : null
 }
 
-function sensitiveFileBlockReason(filePath) {
+// Windows opens `name.`, `name ` and `name::$DATA` as `name`, in folder names too.
+// Elsewhere each is a file of its own, so the fold is for Windows only.
+function foldWindowsNameSpellings(normalized: string): string {
+  return normalized
+    .split('/')
+    .map(part =>
+      part === '.' || part === '..' || /^[a-z]:$/.test(part) ? part : part.replace(/:.*$/, '').replace(/[. ]+$/, '')
+    )
+    .join('/')
+}
+
+function sensitiveFileBlockReason(filePath, platform: NodeJS.Platform = process.platform) {
   const normalized = normalizeSensitivePath(filePath)
 
+  return (
+    sensitiveNameReason(normalized) ??
+    (platform === 'win32' ? sensitiveNameReason(foldWindowsNameSpellings(normalized)) : null)
+  )
+}
+
+function sensitiveNameReason(normalized: string): null | string {
   const basename = path.basename(normalized)
   const ext = path.extname(basename)
 
@@ -884,14 +902,14 @@ export function isNetworkShare(value: string): boolean {
   return /^[\\/]{2}(?!(?:wsl\$|wsl\.localhost)[\\/])/i.test(value)
 }
 
-function resolveLiteralPreviewPath(
+async function resolveLiteralPreviewPath(
   raw: string,
   target: string,
   base: string,
   home: string,
   hermesHome: string,
   automatic: boolean
-): string {
+): Promise<string> {
   let resolved = resolveRequestedPathForIpc(target, {
     baseDir: base,
     purpose: 'Preview target'
@@ -907,9 +925,9 @@ function resolveLiteralPreviewPath(
   // agent's working directory. The primary resolution above only tries
   // `base` (the working dir), so such a ref never exists there and the
   // preview/download 404s even though the file is present on disk (#115609).
-  if (!fileExists(resolved) && !directoryExists(resolved)) {
+  if (!(await pathKind(resolved))) {
     for (const candidate of homeRelativeAttachmentCandidates(raw, home, hermesHome)) {
-      if ((!automatic || !isNetworkShare(candidate)) && fileExists(candidate)) {
+      if ((!automatic || !isNetworkShare(candidate)) && (await pathKind(candidate)) === 'file') {
         resolved = candidate
 
         break
@@ -922,37 +940,50 @@ function resolveLiteralPreviewPath(
   // decoded form so chat links to paths with spaces still open in the preview
   // rail (#102782) — before the directory/missing classification below, so a
   // decoded target is typed by what it actually is.
-  if (!fileExists(resolved) && !directoryExists(resolved)) {
-    const decoded = decodedPathIfMissing(resolved)
+  const decoded = decodedPathIfMissing(resolved)
 
-    if (decoded && (!automatic || !isNetworkShare(decoded)) && (fileExists(decoded) || directoryExists(decoded))) {
-      resolved = decoded
-    }
+  if (
+    decoded &&
+    !(await pathKind(resolved)) &&
+    (!automatic || !isNetworkShare(decoded)) &&
+    (await pathKind(decoded))
+  ) {
+    resolved = decoded
   }
 
   return resolved
 }
 
-/** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names. */
-export function resolvePreviewFilePath(
+/** Whether `target` names one place whatever the base folder is. A Windows path without a drive does not. */
+function namesItsOwnPlace(target: string): boolean {
+  return (
+    /^(?:file:|~$|~[\\/])/i.test(target) ||
+    (path.isAbsolute(target) && (path.sep === '/' || path.parse(target).root.length > 1))
+  )
+}
+
+/** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names.
+ *  `baseDir` is asked only for a target that needs it: looking up the default folder can take long. */
+export async function resolvePreviewFilePath(
   raw: string,
   target: string,
-  base: string,
+  baseDir: string | (() => Promise<string>),
   home: string,
   hermesHome: string,
   automatic: boolean
-): string {
-  const literal = resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
+): Promise<string> {
+  const base = typeof baseDir === 'string' ? baseDir : namesItsOwnPlace(target) ? '' : await baseDir()
+  const literal = await resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
   const bare = withoutLineReference(raw)
 
-  if (!bare || fileExists(literal) || directoryExists(literal)) {
+  if (!bare || (await pathKind(literal))) {
     return literal
   }
 
   const bareTarget = withoutLineReference(target) ?? target
-  const file = resolveLiteralPreviewPath(bare, bareTarget, base, home, hermesHome, automatic)
+  const file = await resolveLiteralPreviewPath(bare, bareTarget, base, home, hermesHome, automatic)
 
-  return fileExists(file) ? file : literal
+  return (await pathKind(file)) === 'file' ? file : literal
 }
 
 async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } }, resolvedPath, purpose, typeLabel) {

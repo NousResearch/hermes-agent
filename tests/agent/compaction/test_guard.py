@@ -76,7 +76,8 @@ def test_guard_decision_agreement_and_priority_properties(
         assert reason is None or not reason.startswith("cooldown:")
         assert reason != RAPID_REFILL_REASON
 
-    # 3. Priority order: cooldown > structural_backoff > ineffective > rapid_refill.
+    # 3. Priority order: cooldown > structural_backoff > ineffective > rapid_refill. A provider-proven
+    #    overflow (ignore_cooldown) is never refused as ineffective: it takes the probation probe (#175918).
     cooldown_active = (not ignore_cooldown) and (snap.summary_failure_cooldown_until > now_mono)
     structural_active = snap.structural_no_op_backoff_until > now_mono
     if cooldown_active:
@@ -87,7 +88,9 @@ def test_guard_decision_agreement_and_priority_properties(
         assert not decision.allow and decision.reason is not None and decision.reason.startswith("structural_backoff:")
         assert reason is not None and reason.startswith("structural_backoff:")
     elif is_tripped(snap.ineffective_count):
-        assert reason == "ineffective"
+        assert reason == (None if ignore_cooldown else "ineffective")
+        if ignore_cooldown:
+            assert decision.allow and decision.probe_released
         if decision.probe_released:
             # Probation probe genuinely admits the pass even if refill_tripped is also set.
             assert decision.allow and decision.reason is None

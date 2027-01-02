@@ -6,10 +6,10 @@ import type { IpcMain } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
+import { createBackendDials } from './backend-dials'
 import { resolveProfileBackendRoute } from './connection-config'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import {
-  backendScopeKey,
   type ConnectionRegistry,
   normalizeConnectionInput,
   normalizeRegistry,
@@ -20,7 +20,6 @@ import {
   GATEWAY_CONNECTIONS_FILE,
   type GatewayConnectionsStore
 } from './gateway-connections-store'
-import { primaryDialClaimKey } from './primary-boot-join'
 import { type ProfileBackendIpcDeps, registerProfileBackendIpc } from './profile-backend-ipc'
 
 // The user answers every native confirm with its first button (Allow) unless a test holds the dialog open.
@@ -90,7 +89,7 @@ function profileBackendIpc(overrides: Partial<ProfileBackendIpcDeps> = {}, profi
     assertCanMutateRouting: () => undefined,
     cancelAndWait: async () => undefined,
     encryptToken: token => ({ encoding: 'plain', value: token }),
-    forgetDial: () => undefined,
+    forgetDials: () => undefined,
     mainWindow: () => null,
     primaryProfile: () => 'default',
     profileExists: () => true,
@@ -145,20 +144,26 @@ function openConfirm() {
 // Main's two caches of a profile's backend, as the `hermes:connection` handler and ensureBackend use them: a dial in
 // flight answers every caller of its claim key, and a pool entry answers every later dial of its profile.
 function backendDials() {
-  const claims = new BackendDialClaims()
   const pool = new Map<string, Promise<string>>()
+  // The profile rides its launcher route, a remote, while these dials are in flight.
+  const dials = createBackendDials({
+    claims: new BackendDialClaims(),
+    localRoute: () => ({ delegate: true, poolKey: 'work' }),
+    primaryProfile: () => 'default',
+    ridesRemote: () => true
+  })
 
   const dial = (profile: string, start: () => Promise<string>, inheritsPrimary = false) =>
-    claims.run(primaryDialClaimKey(backendScopeKey(null, profile), inheritsPrimary), () => {
+    dials.run(null, profile, () => {
       const pooled = pool.get(profile) ?? start()
 
       pool.set(profile, pooled)
 
       return pooled
-    })
+    }, { inheritsPrimary })
 
   return {
-    deps: { forgetDial: (key: string) => claims.forget(key), stopPool: (scope: string) => pool.delete(scope) },
+    deps: { forgetDials: dials.forget, stopPool: (scope: string) => pool.delete(scope) },
     dial
   }
 }

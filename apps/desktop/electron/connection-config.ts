@@ -40,7 +40,7 @@ import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 import { readStatusCode } from './api-transport'
 import { cloudSignInIpcSentinelOf } from './cloud-auth-errors'
 import { sharesHostBackend } from './host-backend-singleton'
-import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
+import { namesCatalogCopy, profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { shellMessages } from './shell-wording'
 
 const AT_COOKIE_VARIANTS = ['__Host-hermes_session_at', '__Secure-hermes_session_at', 'hermes_session_at']
@@ -708,6 +708,8 @@ export interface ProfileRouteOptions {
   profileRemoteOverride?: boolean
   /** That override is a URL/cloud gateway (`isUrlOverrideBackend`), not SSH or a plugin's launcher. */
   profileUrlOverride?: boolean
+  /** That override is a managed SSH connection (a plugin's launcher or a URL gateway is not). */
+  profileSshOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
   /** A desktop plugin's launcher runs the primary profile (a sandbox serving
@@ -764,6 +766,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/skills/hub/sources',
   'POST /api/skills/hub/uninstall',
   'POST /api/skills/hub/update',
+  'POST /api/skills/hub/update-one',
   // Gateway lifecycle: the handlers take `?profile=` and already decide, per
   // profile, whether X has its own gateway or is served by the default
   // multiplexer (409 / restart the multiplexer). Spawning from the primary keeps
@@ -1059,11 +1062,26 @@ function pathWithGlobalRemoteProfile(path, profile, opts: ProfileRouteOptions = 
     return translated
   }
 
+  // A v1 per-profile SSH override runs one serve, but a host with several
+  // profiles still activates multi-profile hosting: the same routes need its
+  // remote profile named, not the local alias.
+  if (opts.profileSshOverride && needsExplicitProfileScope(translated, opts.requestMethod)) {
+    return pathWithProfileScope(
+      translated,
+      connectionScopeKey(opts.backendProfile) || connectionScopeKey(profile) || 'default',
+      opts.requestMethod || undefined
+    )
+  }
+
   if (!resolveProfileBackendRoute(profile, opts).scopePath) {
     return opts.profileUrlOverride ? pathNamingChatProfile(path, opts.backendProfile || profile, opts.requestBody) : path
   }
 
-  return pathWithProfileScope(path, profile)
+  // The setup collection only names a copy on POST (or a GET with ?name=).
+  // Keep the historical method-less handling for all other remote paths.
+  const method = profileCollectionRoute(String(path).split('?', 1)[0]) === 'catalog/setup' ? opts.requestMethod : undefined
+
+  return pathWithProfileScope(path, profile, method || undefined)
 }
 
 /** Extra profile-valued query keys, beyond `profile`, that name the same
@@ -1082,7 +1100,8 @@ const SELF_PROFILE_QUERY_KEYS_BY_PATH: Record<string, string[]> = {
  * another concrete profile) and unfiltered paths pass through untouched. Used
  * by the v1 profile route above and by the registry SSH branch of the
  * `hermes:api` handler — both routes reach a backend whose namespace is the
- * remote profile, not the alias.
+ * remote profile, not the alias. `exact_profile=true` says the name came from
+ * the backend's own list, so it is never an alias.
  */
 function translateSelfProfileQuery(path, profile, backendProfile) {
   const scopedProfile = connectionScopeKey(profile)
@@ -1103,6 +1122,10 @@ function translateSelfProfileQuery(path, profile, backendProfile) {
   try {
     parsed = new URL(rawPath, 'http://hermes.local')
   } catch {
+    return path
+  }
+
+  if (parsed.searchParams.get('exact_profile') === 'true') {
     return path
   }
 
@@ -1154,7 +1177,7 @@ function pathWithProfileScope(path, profile, method?: string) {
 
   // A path that already names its profile never also carries the ambient one: the two disagree
   // whenever the sidebar is on another profile or "All profiles", and the gateway refuses the pair.
-  if (parsed.searchParams.has('profile')
+  if (parsed.searchParams.has('profile') || namesCatalogCopy(parsed, method)
       || (profileRouteSuffix(parsed.pathname) && !profileCollectionRoute(parsed.pathname, method))) {
     return path
   }
@@ -1167,11 +1190,15 @@ function pathWithProfileScope(path, profile, method?: string) {
 export interface RegistryBackendRequestScope {
   launcher?: unknown
   mode?: string
+  /** Desktop routing label stamped on a reused/backed descriptor. */
+  profile?: null | string
   remoteKind?: string
   remoteProfile?: null | string
   sharedPrimary?: boolean
   sharedRemote?: boolean
   source?: string
+  /** The live SSH config a dialled or reused primary descriptor carries. */
+  ssh?: { remoteProfile?: null | string }
 }
 
 /**
@@ -1196,11 +1223,50 @@ function pathNamingChatProfile(path, profile, body?: unknown) {
 }
 
 /**
+ * Query-scoped routes that refuse an unnamed profile when the backend serves
+ * several (`destructive_profile` in `hermes_cli/web_routers/_common.py`). A
+ * private SSH serve is spawned for one profile, but a host with several
+ * profiles still activates multi-profile hosting at boot, so the handler
+ * rejects the request unless the path names its profile. Routes whose profile
+ * only arrives in the body are out of reach here.
+ */
+const SSH_EXPLICIT_PROFILE_PATTERNS: ReadonlyArray<RegExp> = [
+  /^GET \/api\/memory\/pending$/,
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/,
+  /^POST \/api\/memory\/reset$/,
+  /^POST \/api\/curator\/run$/,
+  /^DELETE \/api\/webhooks\/[^/]+$/,
+  /^POST \/api\/webapp-access\/(?:start|stop|restart)$/,
+  /^DELETE \/api\/providers\/oauth\/[^/]+\/accounts\/[^/]+$/,
+  /^POST \/api\/ops\/transfer\/(?:chunk|restore|profiles\/undo|profiles)$/,
+  /^POST \/api\/ops\/(?:import-upload|import|hooks|checkpoints\/prune)$/,
+  /^DELETE \/api\/ops\/hooks$/,
+  /^DELETE \/api\/credentials\/pool\/[^/]+\/[^/]+$/,
+  /^DELETE \/api\/sessions\/empty$/,
+  /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update|update-one)$/
+]
+
+function needsExplicitProfileScope(path, method?: string | null): boolean {
+  let pathname
+
+  try {
+    pathname = new URL(String(path || ''), 'http://hermes.local').pathname
+  } catch {
+    return false
+  }
+
+  const route = `${String(method || 'GET').toUpperCase()} ${pathname}`
+
+  return SSH_EXPLICIT_PROFILE_PATTERNS.some(pattern => pattern.test(route))
+}
+
+/**
  * Scope a REST path for a resolved registry backend. Local host backends and
  * shared remotes need an explicit profile query, including the primary profile
- * when Desktop attaches to a process launched under a different home;
- * isolated SSH backends already own one profile but may translate a Desktop
- * alias in an existing self-profile filter.
+ * when Desktop attaches to a process launched under a different home.
+ * Isolated SSH backends own one profile but may translate a Desktop alias in
+ * an existing self-profile filter, and still name that profile on the routes
+ * above: the serve can host several profiles even when Desktop dialled one.
  */
 function pathForRegistryBackendRequest(
   path,
@@ -1213,9 +1279,19 @@ function pathForRegistryBackendRequest(
     return pathWithProfileScope(path, profile, method)
   }
 
-  const translated = translateSelfProfileQuery(path, profile, backend.remoteProfile)
+  // A reused primary SSH backend carries the alias only on its live `ssh` block.
+  const remoteProfile = connectionScopeKey(backend.remoteProfile) || connectionScopeKey(backend.ssh?.remoteProfile)
+  const translated = translateSelfProfileQuery(path, profile, remoteProfile)
+  const scoped =
+    (backend.remoteKind === 'ssh' || backend.mode === 'ssh') && needsExplicitProfileScope(translated, method)
+      ? pathWithProfileScope(
+          translated,
+          remoteProfile || connectionScopeKey(profile) || connectionScopeKey(backend.profile) || 'default',
+          method
+        )
+      : translated
 
-  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, backend.remoteProfile || profile, body) : translated
+  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(scoped, remoteProfile || profile, body) : scoped
 }
 
 /**

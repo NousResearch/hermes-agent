@@ -16,14 +16,16 @@ import { ChevronDown, Message as IconMessage } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $hermesStarting } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayName } from '@/store/profile'
-import { knownSessionOwner } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { $newSessionAgent, claimSimplifiedNewSession } from '@/store/simplified-new-session'
@@ -138,7 +140,12 @@ export function SimplifiedNewSession({
   const workspaceAgent = useStore($frontWorkspaceAgent)
   const viewedAgent = workspaceAgent ? agentKey(workspaceAgent) : chatAgent
   const bindings = useStore($bindings)
-  const shortcut = bindingsFor('session.new', bindings)[0]
+  // session.new always takes main. Advertise it only when the plain click does too.
+  const stacks = useStoresSelector(
+    [$showsAdvancedChrome, $hermesStarting, $activeSessionId, $selectedStoredSessionId],
+    () => sidebarNewChatOpensNewTab({})
+  )
+  const shortcut = onSplit && stacks ? undefined : bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
   const splitButton = useRef<HTMLDivElement>(null)
   const [pickerWidth, setPickerWidth] = useState<number>()

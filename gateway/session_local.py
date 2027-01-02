@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 class LocalSessionAdapter(BasePlatformAdapter):
     """Delivery stays in the canonical event stream; no second local transport."""
 
+    # ``send`` acknowledges without delivering: its result is no evidence that anyone saw a prompt
+    # (``session_pending_controls`` logs whether an attached app took it).
+    ACKS_WITHOUT_DELIVERY = True
+
     def __init__(self, authority):
         super().__init__(PlatformConfig(enabled=True), Platform.LOCAL)
         self.authority = authority
@@ -42,12 +46,15 @@ class LocalSessionAdapter(BasePlatformAdapter):
         return detached_route_of(source) or source.chat_id
 
     def authorize_source(self, source):
+        from gateway.session_detached import detached_route_of, detached_session_id
         saved = self.sources.get(self._source_key(source))
         if saved is None:
             return False
         original, identity = saved
+        route = detached_route_of(source)
+        live = self.authority.sessions.get(detached_session_id(route) if route is not None else source.chat_id)
         return (source is original and self._identity(source) == identity
-                and any(live.source is source for live in self.authority.sessions.values()))
+                and live is not None and live.source is source)
 
     @staticmethod
     def _identity(source):
@@ -178,6 +185,18 @@ def authorize_local_source(runner, source):
 _PLATFORM_LABELS = {'api_server': 'api'}
 
 
+class OwnedElsewhereRefusal(AuthorityRefusal):
+    """A write on a session another surface owns. ``platform`` is the messaging app's bare token, so a
+    client can say it in its user's language; never the chat's name or id. None for a non-chat session."""
+
+    def __init__(self, source, shown):
+        from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+        super().__init__('unsupported_command', field='session_source',
+                         detail=_nonlocal_owner_detail(source, shown))
+        platform = getattr(getattr(source, 'platform', None), 'value', None)
+        self.platform = None if platform in PLATFORMS_WITHOUT_MESSAGING_INGRESS else platform
+
+
 def _nonlocal_owner_detail(source, shown):
     """Where a refused write actually runs: a messaging chat, or a non-chat session."""
     from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
@@ -212,15 +231,14 @@ def refuse_unless_local_command(runner, source, *, command='', label=None):
         shown = command if command.split()[0].startswith('/') else f'/{command}'
     else:
         shown = 'This command'
-    raise AuthorityRefusal(
-        'unsupported_command', field='session_source',
-        detail=_nonlocal_owner_detail(source, shown))
+    raise OwnedElsewhereRefusal(source, shown)
 
 
 def _bypass_policy(params, *, private_secrets, client_local=False):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
-    launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot
-    block or shape the session; there is no default model to inherit, so one must be explicit."""
+    launch options. The profile's config.yaml/.env never shape or block the session, however malformed,
+    and are not opened, except that a URL typed without a provider looks for a stored key that is at
+    home there; there is no default model to inherit, so one must be explicit."""
     import copy
     from gateway.session_policy import build_policy
     from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -230,8 +248,17 @@ def _bypass_policy(params, *, private_secrets, client_local=False):
     defaults = copy.deepcopy(DEFAULT_CONFIG)
     if not isinstance(defaults.get('model'), dict):  # code default is the empty string
         defaults['model'] = {}
+    # Whose key a typed URL gets is decided as for any launch, over this chat's own (empty) config: unmarked, its
+    # worker found no key for the URL and looked for a provider itself, so the chat went to some other vendor.
+    from gateway.session_local_route import typed_url_route
+    from gateway.session_policy import TYPED_ENDPOINT, _without_auto_pick
+    provider = None
+    if params.get('base_url') and 'provider' not in _without_auto_pick(params):
+        with profile_env_scope():
+            mark, provider = typed_url_route(params, defaults)
+        defaults |= {TYPED_ENDPOINT: mark} if mark else {}
     return build_policy(params, defaults, private_secrets=private_secrets, profile_terminal=False,
-                        client_local=client_local)
+                        client_local=client_local, inferred_provider=provider)
 
 
 def load_profile_config(home=None):
@@ -413,12 +440,12 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
-        from gateway.session_local_route import entry_default_model, resolve_launch_route, trial_pick_provider
+        from gateway.session_local_route import launch_default_model, launch_marks, resolve_launch_route
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
             params = resolve_launch_route(params, config)
-            inferred = trial_pick_provider(params, config) if params is sent else None
+            marks, inferred = launch_marks(sent, params, config)
         # A client's session.create is the one caller whose named folder may select the coding posture.
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
                               client_local=client_local, inferred_provider=inferred)
@@ -431,14 +458,14 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
             policy = replace(policy, request_json=json.dumps(
                 {**json.loads(policy.request_json), 'model_requested': raw_model, 'route_derived': derived},
                 sort_keys=True))
-        marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
+        marks |= {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
             # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
-            entry_model = entry_default_model(params, config)
+            entry_model = launch_default_model(params, config, policy)
             policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
             if not entry_model and policy.model == GUEST_MODEL:
-                # Follows its profile, so the provider the user connects later replaces the trial model.
+                # Follows its profile until it leaves the trial, once (``leave_trial``).
                 marks[FOLLOW_ADOPTED] = True
         if marks:
             import json
@@ -752,6 +779,11 @@ def local_session_info(authority, ref):
             notices.append(t('cli.startup.switching_to_fallback', reason=requested, provider='nous', model=GUEST_MODEL))
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
+    if live.local_pick is not None:  # messages wait for this model: the composer must not show the previous one
+        from hermes_cli.providers import LLAMACPP_PROVIDER_ID
+        picked = live.local_pick[0]
+        if picked['model'] != 'reset':
+            info.update(model=picked['model'], provider=LLAMACPP_PROVIDER_ID)
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
     # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
     # field a re-publish carries when the mode changes (``session_approval_mode``).
@@ -775,10 +807,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     row = None
     with contextlib.suppress(Exception):
         row = store.sessions.get(stored_id)
-    yolo = bool(policy is not None and getattr(policy, 'yolo', False))
-    with contextlib.suppress(Exception):
-        from approval.gate import is_session_yolo_enabled
-        yolo = yolo or is_session_yolo_enabled(live.route)
+    from gateway.session_approval_mode import session_yolo
+    yolo = session_yolo(authority.runner, live.route, policy)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:
         with contextlib.suppress(Exception):

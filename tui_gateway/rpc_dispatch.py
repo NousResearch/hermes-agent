@@ -8,6 +8,10 @@ from .method_ctx import bind_module
 from .methods_projects import _TREE_RPC_METHODS, _tree_pool
 
 
+# WebSockets already run these on an awaited, bounded read lane. Hand off only
+# for the stdio reader so the socket cannot release admission before completion.
+_STDIO_LONG_HANDLERS = frozenset({"session.context_breakdown"})
+
 _undo_origin: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("undo_origin", default=None)
 
 
@@ -95,7 +99,10 @@ def dispatch(req: dict, transport: Optional[Transport] = None) -> dict | None:
         normalized = _normalize_request(req)
         if isinstance(normalized, dict):
             return normalized
-        if normalized[1] not in _LONG_HANDLERS:
+        pooled = normalized[1] in _LONG_HANDLERS or (
+            transport is None and normalized[1] in _STDIO_LONG_HANDLERS
+        )
+        if not pooled:
             return handle_request(req)
         from hermes_cli.backend_retirement import retirement
 

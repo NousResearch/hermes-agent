@@ -170,6 +170,8 @@ def _max_user_namespaces() -> str:
 def needs_chromium_sandbox_bypass() -> bool:
     """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
     whose kernel refuses the sandbox's namespaces)."""
+    if chromium_sandbox_required():  # the operator would rather have no browser than one without its sandbox
+        return False
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
     if running_in_docker():
@@ -183,15 +185,8 @@ def _chromium_missing_hint() -> str:
 
 
 def _resolve_executable() -> Optional[str]:
-    from hermes_cli.browser_runtime import chromium_executable
-    exe = chromium_executable()
-    if not exe:
-        return None
-    if os.path.isfile(exe):
-        return exe
-    from hermes_platform.resolver import locate_command
-    found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
-    return found[0] if found else None
+    from hermes_cli.browser_runtime import resolved_chromium_executable
+    return resolved_chromium_executable()
 
 
 def _explicit_executable_configured(chromium_executable) -> bool:
@@ -199,20 +194,37 @@ def _explicit_executable_configured(chromium_executable) -> bool:
     return chromium_executable(allow_override=True) != chromium_executable(allow_override=False)
 
 
-def _maybe_autoinstall_chromium() -> bool:
-    """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call). Docker
-    supplies the binary, Termux has no PM Chromium, and an explicit executable is the user's choice."""
-    global _autoinstall_attempted
-    if _autoinstall_attempted:
+def chromium_installs_on_first_use() -> bool:
+    """Whether the next launch without a Chromium would download PM's. Read-only."""
+    if _autoinstall_attempted or not _chromium_autoinstall_allowed():
         return False
-    _autoinstall_attempted = True
+    from pm import is_installed
+    # An entry PM still records without its executable is damage, which a lazy install does not repair.
+    return not is_installed("chromium")
+
+
+def _chromium_autoinstall_allowed() -> bool:
+    """Docker supplies the binary, Termux and musl have no PM Chromium, and an explicit executable is
+    the user's choice."""
     from hermes_cli.browser_runtime import chromium_executable
     from hermes_constants import is_termux
     if running_in_docker() or is_termux() or _explicit_executable_configured(chromium_executable):
         return False
-    from pm import InstallError, ensure, lazy_installs_allowed
-    if not lazy_installs_allowed():
+    from pm import current_target, get_package, lazy_installs_allowed
+    return get_package("chromium").missing_reason(current_target()) is None and lazy_installs_allowed()
+
+
+def _maybe_autoinstall_chromium() -> bool:
+    """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call)."""
+    global _autoinstall_attempted
+    # Only an eligible launch spends the attempt: another profile in this process may be allowed to download.
+    if _autoinstall_attempted or not _chromium_autoinstall_allowed():
         return False
+    with _lock:
+        if _autoinstall_attempted:
+            return False
+        _autoinstall_attempted = True
+    from pm import InstallError, ensure
     logger.info("browser: installing PM's pinned Chromium")
     try:
         ensure("chromium")
@@ -269,6 +281,41 @@ def _resolve_headed(headed: Optional[bool], env: dict) -> bool:
     return _has_display(env) or not sys.platform.startswith("linux")
 
 
+def chromium_sandbox_required() -> bool:
+    """``browser.chromium_sandbox``: ``auto`` (default) adds ``CHROMIUM_SANDBOX_BYPASS_ARGS`` where Chromium
+    cannot start without them; ``required`` never starts a Chromium without its own sandbox, so such a host
+    gets the reason instead of a browser. A value that is neither is read as ``required``: someone set the key to
+    get away from the default. The reader lives here, not in ``session_cloud``: a gateway updated in place may
+    still hold that module from before the key existed."""
+    from browser.session_cloud import browser_cfg  # health: allow PLC0415 -- the gateway imports this module at boot; session_cloud loads the provider registry
+
+    def parse(value) -> bool:
+        choice = "auto" if value in (None, "") else str(value).strip().lower()
+        if choice not in ("auto", "required"):
+            logger.warning("Unknown browser.chromium_sandbox %r (valid: auto, required), using 'required'", value)
+        return choice != "auto"
+    return browser_cfg("chromium_sandbox", False, parse)
+
+
+def _is_no_sandbox_switch(arg: str, *, windows: bool) -> bool:
+    """Whether Chromium reads ``arg`` as ``--no-sandbox``. One dash works too, a value is ignored (``=0`` still turns
+    the sandbox off), and on Windows so do a ``/`` prefix and any letter case."""
+    if windows:
+        return re.match(r"(--?|/)no-sandbox(=|$)", arg, re.IGNORECASE) is not None
+    return re.match(r"--?no-sandbox(=|$)", arg) is not None
+
+
+def _configured_no_sandbox_refusal() -> Optional[str]:
+    """The error for a launch that ``browser.chromium_args`` would start with ``--no-sandbox`` under
+    ``browser.chromium_sandbox: required``; asked before anything is prepared or started. A caller's
+    ``extra_args`` are Hermes's own and are not read here."""
+    configured = any(_is_no_sandbox_switch(arg, windows=os.name == "nt") for arg in _configured_chromium_args())
+    if configured and chromium_sandbox_required():
+        return ("browser.chromium_sandbox is 'required', so Hermes does not start Chromium with --no-sandbox. "
+                "Remove that flag from browser.chromium_args, or set browser.chromium_sandbox: auto.")
+    return None
+
+
 def _configured_chromium_args() -> list[str]:
     from browser.session_cloud import chromium_args
     return chromium_args()
@@ -287,7 +334,9 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         if sys.platform == "darwin":
             argv += _MACOS_PACKAGED_ONLY_FLAGS
     if not headed:
-        argv.append("--headless=new")
+        # Headless Chromium still plays to the speakers, from a page nobody can see, pause or close.
+        # A visible window keeps its sound: the person can, and may have asked for it.
+        argv += ["--headless=new", "--mute-audio"]
     configured = _configured_chromium_args()
     if sandbox_bypass and needs_chromium_sandbox_bypass():
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
@@ -337,6 +386,28 @@ def _log_tail(user_data_dir: str) -> str:
     return raw.decode("utf-8", errors="replace").strip()
 
 
+_SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was not "
+                          "started without one. Run Hermes as a non-root user on a host that allows unprivileged user "
+                          "namespaces, or set browser.chromium_sandbox: auto.")
+
+
+# Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
+# root, root, namespaces a container's policy refuses, or that AppArmor does (credentials.cc with errno 1 or 13;
+# other errors there, such as a process limit, are not the sandbox's). Its logs mention the sandbox in harmless
+# lines too.
+_SANDBOX_REFUSED = re.compile(rb"No usable sandbox|SUID sandbox helper|without --no-sandbox|Failed to move to new namespace"
+                              rb"|FATAL:[^\]\s]*credentials\.cc[^\n]*\((?:1|13)\)")
+
+
+def _launch_log_names_sandbox(user_data_dir: str) -> bool:
+    """Whether Chromium's whole startup log says it refused to start for its sandbox: the stack trace it
+    prints after that is longer than the tail an error quotes."""
+    try:
+        return _SANDBOX_REFUSED.search(Path(user_data_dir, _LAUNCH_LOG).read_bytes()) is not None
+    except OSError:
+        return False
+
+
 def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: float) -> tuple[Optional[tuple[int, str]], Optional[str]]:
     while True:
         found = _read_devtools_file(user_data_dir)
@@ -347,6 +418,8 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
             tail = _log_tail(user_data_dir)
             hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
                     if "sandbox" in tail.lower() else "")
+            if chromium_sandbox_required():
+                hint = _SANDBOX_REQUIRED_HINT if _launch_log_names_sandbox(user_data_dir) else ""
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
             return None, "Chromium did not expose a DevTools endpoint in time."
@@ -617,6 +690,8 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, v
             if refused:
                 return None, refused
         if attached is None:
+            if (refused := _configured_no_sandbox_refusal()) is not None:  # before prepare copies a profile for it
+                return None, refused
             failure = prepare() if prepare is not None else None
             if failure:
                 return None, failure
@@ -691,9 +766,11 @@ def _key_lock(key: str) -> threading.Lock:
 def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packaged: bool, headed,
                   extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
                   ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
+    if (refused := _configured_no_sandbox_refusal()) is not None:
+        return None, refused
     if env is None:
-        from browser.session import build_browser_env
-        env = build_browser_env()
+        from browser.process_env import browser_process_env
+        env = browser_process_env()
     try:
         _prepare_dir(udd, ephemeral)
     except OSError as exc:

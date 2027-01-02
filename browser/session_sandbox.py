@@ -214,7 +214,7 @@ def create_sandbox_session(cache_key: str) -> dict[str, Any]:
             raise
     info = _session_record("sb", f"ws://127.0.0.1:{local_port}{found[1]}", {"local": True, "sandbox": True})
     _confirm(info["cdp_url"], env, found[0])
-    info.update(shared_profile=True, launcher_key=key)
+    info.update(shared_profile=True, launcher_key=key, bot_desktop=True)
     logger.info("Created sandbox browser session %s for %s", info["session_name"], cache_key)
     return info
 

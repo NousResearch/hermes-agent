@@ -19,7 +19,7 @@ from typing import Any, Iterable, NamedTuple, Optional
 from session_rules.turns import STEER_DISPLAY_KIND
 from persistence.sqlite.conversation._store.messages_sql import logger
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
-from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, has_uid_index
+from persistence.sqlite.conversation._store.uid_rows import uid_keys_source, uid_source
 
 _KEY_COLUMNS = ("id", "role", "content", "timestamp", "tool_call_id", "tool_calls", "tool_name", "api_content",
                 "display_kind", "display_metadata")
@@ -66,7 +66,7 @@ def check_display_keys(holder: Any, session_id: str) -> Optional[DisplayCheck]:
     try:
         while True:
             with holder._read_ctx(pooled_only=True, pooled_wait=True) as conn:
-                if conn is None or (not upto and not has_uid_index(conn)):
+                if conn is None or (not upto and uid_source(conn) is None):
                     return None
                 page = conn.execute(_CHECK_SQL, (session_id, upto)).fetchone()[0]
             rows = json.loads(page)
@@ -89,8 +89,8 @@ def check_display_keys(holder: Any, session_id: str) -> Optional[DisplayCheck]:
 
 def reconcile_display_orders(holder: Any, conn, session_id: str, check: Optional[DisplayCheck] = None) -> None:
     """Give every row of *session_id* the slot and key of its first copy. *check*: see the module docstring."""
-    if check is not None and has_uid_index(conn):
-        pages = _rows_by_id(conn, _movable_ids(holder, conn, session_id, check))
+    if check is not None and (by_uid := uid_source(conn)):
+        pages = _rows_by_id(conn, _movable_ids(holder, conn, session_id, check, by_uid))
     else:
         pages = _all_rows(conn, session_id)
     _fold(holder, conn, session_id, pages)
@@ -121,18 +121,18 @@ def _rows_by_id(conn, ids: Iterable[int]) -> Iterable[Iterable[Any]]:
                            "ORDER BY id", chunk)
 
 
-def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck) -> set[int]:
-    """The rows whose slot or key can change, plus every row they can fold onto."""
+def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck, by_uid: str) -> set[int]:
+    """The rows whose slot or key can change, plus every row they can fold onto. *by_uid*: a ``uid_source``."""
     from persistence.sqlite.conversation._store.identity import _uid_list
     from persistence.sqlite.conversation._store.messages import _display_dedupe_key, _display_identity
 
     def ids(sql: str, *params: Any) -> set[int]:
         return set(json.loads(conn.execute(f"SELECT json_group_array(id) FROM ({sql})", params).fetchone()[0]))
 
-    def ids_in(index: str, column: str, values: Iterable[Any]) -> set[int]:
+    def ids_in(source: str, column: str, values: Iterable[Any]) -> set[int]:
         return {row[0] for chunk in _id_chunks(values) for row in conn.execute(
-            f"SELECT id FROM messages INDEXED BY {index} WHERE session_id = ? AND {column} IN ({_placeholders(chunk)}) "
-            f"AND {column} IS NOT NULL AND {_VISIBLE_SQL}", (session_id, *chunk))}
+            f"SELECT m.id FROM {source.format('m')} WHERE m.session_id = ? AND m.{column} IN ({_placeholders(chunk)}) "
+            f"AND m.{column} IS NOT NULL AND (m.active = 1 OR m.compacted = 1)", (session_id, *chunk))}
 
     # New rows, rows whose key was cleared or never stored, and the ones the check named.
     rekeyed = ids("SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ? AND id > ?",
@@ -150,9 +150,9 @@ def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck) -> set
     # Rows taken back do not count: the original of every message a compaction ever carried has its copy's uid.
     copies = conn.execute(
         "SELECT json_group_array(json(copies)) FROM (SELECT json_group_array(m.id) AS copies FROM ("
-        f"SELECT message_uid AS shared FROM messages INDEXED BY {UID_INDEX} "
+        f"SELECT message_uid AS shared FROM {uid_keys_source(conn)} "
         "WHERE session_id = ? AND message_uid IS NOT NULL GROUP BY message_uid HAVING COUNT(*) > 1) "
-        f"CROSS JOIN messages m INDEXED BY {UID_INDEX} ON m.session_id = ? AND m.message_uid = shared "
+        f"CROSS JOIN {by_uid.format('m')} WHERE m.session_id = ? AND m.message_uid IS NOT NULL AND m.message_uid = shared "
         "AND (m.active = 1 OR m.compacted = 1) GROUP BY shared HAVING COUNT(*) > 1)", (session_id, session_id)).fetchone()[0]
     shared.update(row_id for group in json.loads(copies) for row_id in group)
     movable, pending = rekeyed | shared, rekeyed | shared
@@ -169,8 +169,9 @@ def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck) -> set
                     slots.add(row["display_order"])
                 if row["id"] in rekeyed:
                     keys.add(_display_identity(_display_dedupe_key(holder, row)))
-        pending = (ids_in(UID_INDEX, "message_uid", uids) | ids_in(_IDENTITY_INDEX, "display_identity", keys)
-                   | ids_in("idx_messages_session_id", "id", slots)) - movable
+        pending = (ids_in(by_uid, "message_uid", uids)
+                   | ids_in(f"messages AS {{0}} INDEXED BY {_IDENTITY_INDEX}", "display_identity", keys)
+                   | ids_in("messages AS {0} INDEXED BY idx_messages_session_id", "id", slots)) - movable
         movable |= pending
     return movable
 

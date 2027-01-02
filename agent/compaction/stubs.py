@@ -11,8 +11,8 @@ One module owns every way compaction shortens a tool result without an LLM:
 - **Prune call sites** — after a tool round, at turn start on a cold cache, on a route change, and the
   idle-chat offload.
 
-Origin-module (``agent.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
-the import cycle and keeps tests that patch ``agent.context_compressor.X`` effective. Nothing here imports
+Origin-module (``agent.compaction.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
+the import cycle and keeps tests that patch ``agent.compaction.context_compressor.X`` effective. Nothing here imports
 ``agent.conversation_loop`` at module level (cycle).
 """
 
@@ -25,7 +25,14 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
+from agent.compaction.host_views import prompt_cache_event
+from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
+from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from session_rules.recovery import tool_may_have_side_effect
+from session_rules.tool_outcomes import is_unfinished_tool_result
+
+Message = dict[str, Any]
 
 # The elision-marker half is imported by light, widely used modules (tools/calls.py, the LSP reporter,
 # platform adapters, CLI helpers), so the heavy dependencies (message metadata, tool-result archives,
@@ -121,6 +128,9 @@ def elide_middle(text: str, head: int, tail: int) -> str:
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
 _EFFECT_UNKNOWN = "effect unknown; check before repeating"
+_CANCELLED = "CANCELLED, not run"
+_INTERRUPTED = f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+_TIMED_OUT = f"TIMED OUT, {_EFFECT_UNKNOWN}"
 _UNTRUSTED_BLOCK_RE = re.compile(
     r'<untrusted_tool_result source="[^"\n]*">\n[^\n]*\n\n(.*)\n</untrusted_tool_result>', re.DOTALL)
 
@@ -156,12 +166,11 @@ def _result_failure_suffix(content: str) -> str:
     Without the outcome in the stub a failed call compresses into the same line as a success and the
     post-compaction agent reports the success or chases the stub text as the error (#112710,
     #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
-    is marked without its text, which may be an external tool's."""
-    if (body := _unwrapped(content)) != content:  # external text stays out of the unwrapped stub
-        return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
-    if payload := _json_dict(content):
+    or an untrusted-data block is marked without its text, which may be an external tool's."""
+    body = _unwrapped(content)
+    if body == content and (payload := _json_dict(content)):
         return _payload_failure_suffix(payload)
-    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
 
 
 def _unwrapped(content: str) -> str:
@@ -193,67 +202,86 @@ def unfinished_outcome(tool_name: str, content: str, disposition: str | None = N
     return outcome
 
 
+# How the runtime's own messages open, and the outcome each states; the first match wins.
+_RUNTIME_OUTCOMES = tuple((re.compile(opener, re.DOTALL), outcome) for opener, outcome in (
+    (r"\[Tool execution skipped — ", _CANCELLED),
+    (r"Error executing tool: ", f"FAILED, {_EFFECT_UNKNOWN}"),
+    (r"\[Tool execution cancelled(?![^\]]* was abandoned: )", _CANCELLED),
+    (r"\[Orphan recovery: [^\]]*read-only tool", "INTERRUPTED, did not complete"),
+    (r"\[Tool execution (?:interrupted|cancelled)|\[Orphan recovery: ", _INTERRUPTED),
+))
+
+
 def _outcome_from_text(tool_name: str, content: str) -> str | None:
     """The outcome the result text itself states. The per-tool summaries describe the call as done
     ("wrote to ..."), so a skipped, interrupted or timed-out call would read as a success. Only the runtime's own
     messages count, at the start of the result: a marker quoted in ordinary output is data."""
     body = _unwrapped(content)
-    if body.startswith("[Tool execution skipped — "):
-        return "CANCELLED, not run"
-    if body.startswith("Error executing tool: "):
-        return f"FAILED, {_EFFECT_UNKNOWN}"
-    if body.startswith("[Tool execution cancelled") and " was abandoned: " not in body.partition("]")[0]:
-        return "CANCELLED, not run"
-    if body.startswith("[Orphan recovery: ") and "read-only tool" in body.partition("]")[0]:
-        return "INTERRUPTED, did not complete"
-    if body.startswith(("[Tool execution interrupted", "[Tool execution cancelled", "[Orphan recovery: ")):
-        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if (stated := next((outcome for opener, outcome in _RUNTIME_OUTCOMES if opener.match(body)), None)) is not None:
+        return stated
     if body.startswith("Error executing tool '"):
-        return f"TIMED OUT, {_EFFECT_UNKNOWN}" if "': timed out after " in body[:200] else "FAILED"
+        return _TIMED_OUT if "': timed out after " in body[:200] else "FAILED"
     return _unfinished_payload(tool_name, _result_dict(body))
 
 
+_INTERRUPTED_ERRORS = ("MCP call interrupted: ", "Tool execution cancelled. ")
+_TIMED_OUT_ERRORS = (
+    "MCP call failed: TimeoutError:", "MCP call failed: MCPError: Request 'tools/call' timed out",
+    "browser-use exec timed out after ", "CDP call timed out after ", "CDP call via supervisor failed: TimeoutError:",
+)
+
+
 def _unfinished_payload(tool_name: str, payload: dict) -> str | None:
-    if tool_name == "execute_code":
-        if payload.get("status") == "timeout":
-            return f"TIMED OUT, {_EFFECT_UNKNOWN}"
-        if payload.get("status") == "interrupted":
-            return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if tool_name == "execute_code" and payload.get("status") in ("timeout", "interrupted"):
+        return _TIMED_OUT if payload["status"] == "timeout" else _INTERRUPTED
     error = payload.get("error")
     if not isinstance(error, str):
         return None
     if error == "tool_dispatch_interrupted":
-        return "CANCELLED, not run"
+        return _CANCELLED
     uncertain_write = (error.startswith("MCP call failed: RuntimeError: MCP tools/call ")
                        and " teardown; " in error and "verify its effect before re-invoking" in error)
-    if (uncertain_write or payload.get("outcome_uncertain") is True
-            or error.startswith(("MCP call interrupted: ", "Tool execution cancelled. "))):
-        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
-    if tool_name.startswith("browser_") and payload.get("code") == "human_has_control" and error.startswith("A human took over"):
-        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
-    if error.startswith(("MCP call failed: TimeoutError:", "MCP call failed: MCPError: Request 'tools/call' timed out",
-                         "browser-use exec timed out after ", "CDP call timed out after ",
-                         "CDP call via supervisor failed: TimeoutError:")):
-        return f"TIMED OUT, {_EFFECT_UNKNOWN}"
-    return None
+    human_took_over = (tool_name.startswith("browser_") and payload.get("code") == "human_has_control"
+                       and error.startswith("A human took over"))
+    if uncertain_write or human_took_over or payload.get("outcome_uncertain") is True or error.startswith(_INTERRUPTED_ERRORS):
+        return _INTERRUPTED
+    return _TIMED_OUT if error.startswith(_TIMED_OUT_ERRORS) else None
 
 
 def _payload_failure_suffix(payload: dict) -> str:
     """``_result_failure_suffix`` for an already-parsed payload."""
     error = payload.get("error")
-    if not error and payload.get("success") is not False:
-        return ""
-    return _failure_suffix(error)
+    return _failure_suffix(error) if error or payload.get("success") is False else ""
 
 
 def _cc():
     """The origin module, resolved lazily: avoids the import cycle and keeps tests that patch
-    ``agent.context_compressor.X`` effective (attributes are read at call time)."""
-    from agent import context_compressor
+    ``agent.compaction.context_compressor.X`` effective (attributes are read at call time)."""
+    from agent.compaction import context_compressor
     return context_compressor
 
 
-def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+def _rows_tokens(rows: Iterable[Message]) -> int:
+    return sum(map(_cc()._estimate_msg_budget_tokens, rows))
+
+
+def _clipped(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def shortened_result(row: Message, content: str, tool_name: str = "") -> Message:
+    """Tool *row* with the shorter *content*. The marker saying its call may have run without finishing goes with the
+    cut text, so it is kept as the row's ``effect_disposition``, which a resume reads. Decided from the whole result,
+    never from a stub; a disposition the row already has stands. *tool_name* is for older rows stored without one:
+    the call the row answers (``tool_calls_by_result_index``), as a later call may reuse its id."""
+    shortened = {**row, "content": content}
+    name = row.get("tool_name") or row.get("name") or tool_name
+    if row.get("effect_disposition") is None and tool_may_have_side_effect(name) and is_unfinished_tool_result(row):
+        shortened["effect_disposition"] = "unknown"
+    return shortened
+
+
+def excerpt_running_turn(rows: list[Message], engine: Any) -> None:
     """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
 
     Apply the engine's threshold to the aggregate: many modest results can fill the
@@ -262,15 +290,15 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
              and isinstance(row.get("content"), str)]
     size = sum(len(rows[i]["content"]) for i in tools)
+    # A plugin engine may publish its own prune floor without implementing the rest of ``EngineSizing``.
     configured = getattr(engine, "proactive_prune_min_result_chars", None)
     budget = configured if isinstance(configured, int) and configured > 0 else 8000
     if size <= budget:
         return
     from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 
-    cc = _cc()
     calls = tool_calls_by_result_index(rows)
-    protected = cc._collect_protected_skill_names(rows, 0)
+    protected = _cc()._collect_protected_skill_names(rows, 0)
     # A full unread stub per call can itself overflow a wide parallel round.
     # Keep both ends even at the expense of the target when markers alone won't fit.
     share = budget // len(tools)
@@ -279,16 +307,14 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
         original = rows[i]
         body = original["content"]
         name, args = calls.get(i, ("unknown", ""))
-        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
-            continue
-        if len(body) <= share:
+        if len(body) <= share or _is_protected_skill_row(name, args, protected) or not _is_demotable_text(body, 0):
             continue
         excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body, original.get("effect_disposition"))
         if len(excerpt) > share:
             excerpt = elide_middle(body, edge, edge)
         if len(excerpt) >= len(body):
             continue
-        rows[i] = {**original, "content": excerpt}
+        rows[i] = shortened_result(original, excerpt, name)
         mark_unread_excerpt(rows[i])
         rows[i].pop("api_content", None)
         size -= len(body) - len(excerpt)
@@ -366,8 +392,8 @@ def _search_fields(content: str) -> dict:
     # Dense search previews keep scalar fields before the untrusted match text.
     if body.startswith("<tool-result-metadata>\n"):
         header, end, _ = body.partition("\n</tool-result-metadata>")
-        return _cc()._json_dict(header.split("\n", 1)[1]) if end else {}
-    return _cc()._json_dict(body)
+        return _json_dict(header.split("\n", 1)[1]) if end else {}
+    return _json_dict(body)
 
 
 def search_stub(args: dict, content: str) -> str:
@@ -385,56 +411,37 @@ def search_stub(args: dict, content: str) -> str:
     )
 
 
-def terminal_stub(args: dict, content: str, line_count: int) -> str:
-    """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
-    literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays
-    under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
-    cmd = " ".join(_cc()._str_arg(args, "command").splitlines())
-    cmd = cmd if len(cmd) <= 80 else cmd[:77] + "..."
-    body = _cc()._json_dict(content)
-    if body.get("executed") is False:  # refused before execution (terminal_tool ``_Rejected``)
-        reason = " ".join(str(body.get("error") or "").split())
-        stub = f"[terminal] did not run `{cmd}`"
-        room = _cc()._PRUNE_MIN_CHARS - 1 - len(stub) - len(" | ")
-        return stub + (f" | {reason[:room]}" if reason and room >= 20 else "")
-    exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
-    output = body.get("output")
-    lines = output.splitlines() if isinstance(output, str) else []
-    if isinstance(output, str):
-        line_count = len(lines)
-    stub = f"[terminal] ran `{cmd}` -> exit {exit_code}, {line_count} {'line' if line_count == 1 else 'lines'} output"
-    last = next((line.strip() for line in reversed(lines) if line.strip()), "")
-    room = min(120, _cc()._PRUNE_MIN_CHARS - 1 - len(stub) - len(" | last: "))
-    if exit_code not in ("?", "0") and last and room >= 20:
-        stub += f" | last: {last[:room]}"
-    return stub
-
-
-def delegate_stub(args: dict, content: str, content_len: int) -> str:
-    tasks = args.get("tasks")
-    batch = isinstance(tasks, list) and bool(tasks)  # the tool runs the batch whenever tasks is non-empty
-    first = tasks[0] if batch and isinstance(tasks[0], dict) else {}
-    goal = " ".join(_cc()._str_arg(first if batch else args, "goal").splitlines())
-    goal = goal if len(goal) <= 60 else goal[:57] + "..."
-    detail = f"{len(tasks)} tasks, first: '{goal}'" if batch else f"'{goal}'"
-    return f"[delegate_task] {detail} ({content_len:,} chars result)" + _cc()._result_failure_suffix(content)
-
-
 def stub_arguments(args: dict) -> str:
-    result = ""
-    for key, value in args.items():
-        preview = " ".join(str(value).splitlines())[:40]
-        result += f" {key}={preview}"
-        if len(result) >= 120:
-            return result[:120]
-    return result
+    return "".join(f" {key}={' '.join(str(value).splitlines())[:40]}" for key, value in args.items())[:120]
 
 
-def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) -> int:
+def _changed_rows(messages: list[Message], pruned: list[Message]) -> int:
     return sum(original is not replacement and original != replacement for original, replacement in zip(messages, pruned))
 
 
-def tool_calls_by_result_index(messages: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
+def _durable_changes(messages: list[Any], pruned: list[Any]) -> list[tuple[Message, Message]] | None:
+    """The stored rows a prune changed, as ``(original, replacement)``; None when an unwritten row sits before a
+    stored one, whose flush would then land out of order."""
+    marker = _cc()._DB_PERSISTED_MARKER
+
+    def stored(row: Message) -> Message:
+        return {k: v for k, v in row.items() if k not in (marker, "_row_id")}
+
+    changes: list[tuple[Message, Message]] = []
+    unwritten_seen = False
+    for original, replacement in zip(messages, pruned):
+        if not isinstance(original, dict) or not isinstance(replacement, dict):
+            return None
+        if not original.get(marker):
+            unwritten_seen = True
+        elif unwritten_seen:
+            return None
+        elif stored(original) != stored(replacement):
+            changes.append((original, replacement))
+    return changes
+
+
+def tool_calls_by_result_index(messages: list[Message]) -> dict[int, tuple[str, str]]:
     """``result index -> (tool_name, raw_arguments)`` for every paired ``tool`` row, by the one pairing rule
     (``session_rules.tool_result_pairing.calls_for_rows``: nearest preceding call carrying the id). A result
     with no preceding matching call is absent."""
@@ -451,18 +458,17 @@ def carries_signed_reasoning(message: Any) -> bool:
         return False
     from agent.reasoning_promotion import is_signed_thinking_block
 
-    for key in ("reasoning_details", "content"):
-        blocks = message.get(key)
-        if isinstance(blocks, list) and any(is_signed_thinking_block(block) for block in blocks):
-            return True
-    items = message.get("codex_reasoning_items")
-    return isinstance(items, list) and any(
+    def items(key: str) -> list:
+        value = message.get(key)
+        return value if isinstance(value, list) else []
+
+    return any(map(is_signed_thinking_block, [*items("reasoning_details"), *items("content")])) or any(
         isinstance(item, dict) and item.get("type") != "compaction" and item.get("encrypted_content")
-        for item in items
+        for item in items("codex_reasoning_items")
     )
 
 
-def signed_replay_span(messages: list[dict[str, Any]]) -> range:
+def signed_replay_span(messages: list[Message]) -> range:
     """Rows a provider replays verbatim against signed reasoning: from the latest user row through the last
     assistant row of that turn carrying signed thinking or encrypted reasoning (empty when the turn has
     none). The signature covers the turn's prefix as the model saw it, so shortening a row inside this span
@@ -474,8 +480,8 @@ def signed_replay_span(messages: list[dict[str, Any]]) -> range:
 
 
 def keep_frozen_rows(
-    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], frozen: Iterable[int],
-) -> tuple[list[dict[str, Any]], int]:
+    messages: list[Message], pruned: list[Message], frozen: Iterable[int],
+) -> tuple[list[Message], int]:
     """*pruned* with every index in *frozen* put back to its original row, and how many shortened rows that
     restored. A prune never adds, drops or reorders rows, so indices line up."""
     out = list(pruned)
@@ -488,8 +494,8 @@ def keep_frozen_rows(
 
 
 def _keep_running_turn(
-    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], turn_start: int | None,
-) -> tuple[list[dict[str, Any]], int] | None:
+    messages: list[Message], pruned: list[Message], turn_start: int | None,
+) -> tuple[list[Message], int] | None:
     """*pruned* with the turn in progress (from its user row at *turn_start*) put back whole, and how many
     shortened rows that restored; ``None`` when *turn_start* names no user row (skip this round).
 
@@ -526,13 +532,8 @@ def tool_output_text(tool_name: str, content: str) -> str:
     """
     if tool_name not in _JSON_ENVELOPE_TOOLS or not content.lstrip().startswith("{"):
         return content
-    try:
-        parsed = json.loads(content)
-    except (ValueError, TypeError, RecursionError):
-        return content
-    if not isinstance(parsed, dict):
-        return content
-    parts = [parsed[key] for key in ("output", "stdout", "result", "text") if isinstance(parsed.get(key), str)]
+    envelope = _json_dict(content)
+    parts = [envelope[key] for key in ("output", "stdout", "result", "text") if isinstance(envelope.get(key), str)]
     return "\n".join(parts) if parts else content
 
 
@@ -542,7 +543,7 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str, dispositio
     A one-line summary leaves the model unable to tell what it lost, so it re-runs the call — side effects
     included — or answers blind. Keep the beginning and the end of the output and say how to page the rest,
     the same way the compaction stub points at session history (#137105)."""
-    summary = _cc()._summarize_tool_result(tool_name, tool_args, content, disposition)
+    summary = _summarize_tool_result(tool_name, tool_args, content, disposition)
     output_text = tool_output_text(tool_name, content)
     if len(output_text) <= _UNREAD_STUB_EXCERPT_CHARS * 2:
         return summary
@@ -556,7 +557,7 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str, dispositio
     )
 
 
-def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], text: str) -> str:
+def fallback_tool_action(tool_name: str, tool_args: str, msg: Message, text: str) -> str:
     """Static-fallback Completed-Actions line for one dropped tool row, summarized from the whole
     (redacted) result: eliding a JSON envelope first broke it, so terminal's ``executed: false`` refusal
     marker was lost and a refused call read as one that ran. A row the prune already shortened (marked
@@ -575,7 +576,7 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
         summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
         return cc._compact_fallback_turn(summary)
     raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
-    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or "", msg.get("effect_disposition")))
+    return cc._compact_fallback_turn(_summarize_tool_result(tool_name, tool_args, raw or "", msg.get("effect_disposition")))
 
 
 class ProactivePruneMixin:
@@ -587,6 +588,17 @@ class ProactivePruneMixin:
     if TYPE_CHECKING:
         _prune_old_tool_results: Any
         _protect_head_size: Any
+        _session_db: Any
+        _session_id: str
+        context_length: int
+        max_tokens: Optional[int]
+        _known_context_length: Any
+        protect_last_n: int
+        tail_token_budget: int
+        proactive_prune_tokens: int
+        proactive_prune_min_reclaim_tokens: int
+        _warn_reclamation_no_op: Any
+        _store_interface: Any
 
     def would_proactively_prune(self, current_tokens: int | None = None) -> bool:
         """Configured on AND above its trigger: the two state-free preconditions
@@ -611,182 +623,219 @@ class ProactivePruneMixin:
         if credit > 0 and real > 0:
             self.last_real_prompt_tokens = max(1, real - credit)
 
+    def _skipped_prune(
+        self, messages: list[Message], reason: str, current_tokens: int | None, before: int | None = None,
+    ) -> tuple[list[Message], int]:
+        """The no-op answer, the INPUT object so callers can gate on ``result is not input``, with *reason* logged."""
+        self._warn_reclamation_no_op(f"prune:{reason}", current_tokens, before=before)
+        return messages, 0
+
+    def _store_can_archive(self) -> bool:
+        """Whether the originals survive a commit: no store at all (nothing to persist), or a bound row in one with a
+        writer handle or ``archive_and_compact``."""
+        return not self._session_db or bool(self._session_id and (
+            self._store_interface() is not None or class_provides(self._session_db, ArchiveCompactor)))
+
     def prune_tool_results_only(
-        self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
-        turn_start: int | None = None, accept: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
+        self, messages: list[Message], current_tokens: int | None = None, *, cold_cache: bool = False,
+        turn_start: int | None = None, accept: Optional[Callable[[list[Message]], bool]] = None,
         account_as_cold: bool | None = None,
-    ) -> tuple[list[dict[str, Any]], int]:
+    ) -> tuple[list[Message], int]:
         """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
         on by default), else gated on ``proactive_prune_tokens`` (off by default).
 
         ``turn_start`` indexes the user row of the turn in progress: nothing from it on is shortened, and an
-        index that names no user row skips the round. The protected tail never starts inside one assistant
-        step's parallel results (its boundary moves back to the step); each older result is selected on its
-        own. ``accept`` (optional) sees the archived candidate before anything durable is written; a
-        ``False`` discards its archives and returns the input untouched. ``account_as_cold`` (default: ``cold_cache``)
-        decides only the post-commit runway/credit update, for a caller that enters on the cold gate while the
-        cache may still be warm. Every result that is shortened has its full original written to ``cache/pruned/`` first and its stub names the file; a
-        result whose write fails is left whole, so no committed prune loses an original (unflushed rows
-        included: the store never needs to have seen the body).
+        index that names no user row skips the round. The protected tail (by message COUNT only) never starts inside
+        one assistant step's parallel results; each older result is selected on its own. ``accept`` (optional) sees
+        the archived candidate before anything durable is written; a ``False`` discards its archives and returns the
+        input untouched. ``account_as_cold`` (default: ``cold_cache``) decides only the post-commit runway/credit
+        update, for a caller that enters on the cold gate while the cache may still be warm. Every shortened result has
+        its full original written to ``cache/pruned/`` first and its stub names the file; a result whose write fails is
+        left whole, so no committed prune loses an original (unflushed rows included).
 
-        Protects the tail by message COUNT only. A warm commit breaks the prompt cache, so it requires
-        ``proactive_prune_min_reclaim_tokens`` (less what cold prunes freed since the last warm one) and a
-        full regrowth runway; otherwise returns the INPUT object as ``(messages, 0)``. ``cold_cache`` (the
-        provider cache has already expired) has nothing to break: no token trigger, the gate is
+        A warm commit breaks the prompt cache, so it requires ``proactive_prune_min_reclaim_tokens`` (less what cold
+        prunes freed since the last warm one) and a full regrowth runway; otherwise returns the INPUT object as
+        ``(messages, 0)``. ``cold_cache`` has nothing to break: no token trigger, the gate is
         ``_COLD_CACHE_MIN_RECLAIM_TOKENS`` (lower only when the warm prune is on with a lower gate) and the
-        runway is neither checked nor moved. The rearm gate is
-        measured on message bodies only, so it is bypassed (never the reclaim gate) when a provider-billed ``current_tokens`` reading already
-        puts the request over ``threshold_tokens`` (#101889); every no-op taken while over threshold
-        is logged once per distinct reason.
+        runway is neither checked nor moved. The rearm gate is measured on message bodies only, so it is bypassed
+        (never the reclaim gate) when a provider-billed ``current_tokens`` reading already puts the request over
+        ``threshold_tokens`` (#101889); every no-op taken while over threshold is logged once per distinct reason.
 
-        ``_prune_old_tool_results`` runs all deterministic passes: (1) dedup byte-identical tool results —
-        keeps the newest full copy and back-references older exact duplicates ANYWHERE in the list
-        (including the protected tail), so no unique content is ever lost; (2) summarize non-tail tool
-        results larger than ``min_prune_chars``; (3) truncate oversized tool_call arguments on non-tail
-        assistant messages; (3.5) retire image payloads on all but the newest ``_MAX_KEEP_TOOL_IMAGES``
-        image-bearing tool results, except a pending round that fits the hard share (#92699). Only pass (2)'s floor is
-        raised by ``proactive_prune_min_result_chars``; passes (1) and (3) keep their own fixed floors. The
-        recent-tail protection applies to passes (2) and (3); pass (1) is tail-agnostic by design because
-        dedup is lossless.
+        ``_prune_old_tool_results`` runs all deterministic passes: (1) dedup byte-identical tool results, keeping the
+        newest full copy, ANYWHERE in the list (lossless, so tail-agnostic by design); (2) summarize non-tail tool
+        results larger than ``min_prune_chars`` (the only floor ``proactive_prune_min_result_chars`` raises);
+        (3) truncate oversized tool_call arguments on non-tail assistant messages; (3.5) retire image payloads on all
+        but the newest ``_MAX_KEEP_TOOL_IMAGES`` image-bearing tool results, except a pending round that fits the hard
+        share (#92699).
         """
-        # The cold path needs no trigger: an already-expired cache has no prefix left to break.
         if not (cold_cache or self.would_proactively_prune(current_tokens)):
             return messages, 0
         if len(messages) <= self.protect_last_n + self._protect_head_size(messages) + 1:
-            self._warn_reclamation_no_op("prune:tail_only", current_tokens)
-            return messages, 0
-        _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
-        before = sum(_estimate_msg_budget_tokens(m) for m in messages)
+            return self._skipped_prune(messages, "tail_only", current_tokens)
+        before = _rows_tokens(messages)
         # Under-threshold runway skip is ordinary hysteresis (silent); above it the lockout is the bug.
         if (not cold_cache and before < self._proactive_prune_rearm_tokens
                 and not self._billed_basis_over_threshold(current_tokens)):
             return messages, 0
-        # Capability gate first: a store that cannot archive (no writer handle nor archive_and_compact, or no bound row) loses the originals.
-        session_db, session_id = getattr(self, "_session_db", None), getattr(self, "_session_id", "")
-        if session_db and not (session_id and (self._store_interface() is not None
-                                               or callable(getattr(session_db, "archive_and_compact", None)))):
-            self._warn_reclamation_no_op("prune:store_cannot_persist", current_tokens)
-            return messages, 0
+        if not self._store_can_archive():
+            return self._skipped_prune(messages, "store_cannot_persist", current_tokens)
         # The tail never starts inside one step's parallel results (a count-only tail split the step).
         # Only a boundary ON a tool row splits one; a group that ends right before it is already whole.
         boundary = len(messages) - self.protect_last_n
         if 0 < boundary < len(messages) and messages[boundary].get("role") == "tool":
             boundary = self._align_boundary_backward(messages, boundary)
-        protect_tail = len(messages) - boundary
         pruned_msgs, pruned_count = self._prune_outside_protected_head(
-            messages, protect_tail_count=protect_tail, protect_tail_tokens=None, min_prune_chars=self.proactive_prune_min_result_chars,
+            messages, protect_tail_count=len(messages) - boundary, protect_tail_tokens=None,
+            min_prune_chars=self.proactive_prune_min_result_chars,
         )
         kept = _keep_running_turn(messages, pruned_msgs, turn_start)
         if kept is None:
-            self._warn_reclamation_no_op("prune:running_turn_unknown", current_tokens)
-            return messages, 0
+            return self._skipped_prune(messages, "running_turn_unknown", current_tokens)
         pruned_msgs, restored = kept
         # Signed thinking / encrypted reasoning replays against the turn's prefix as the model saw it.
         pruned_msgs, restored_signed = keep_frozen_rows(messages, pruned_msgs, signed_replay_span(messages))
-        pruned_count = max(0, pruned_count - restored - restored_signed)
-        if not pruned_count:
-            # No-op contract: return the INPUT object so callers can gate on `result is not input`.
-            self._warn_reclamation_no_op("prune:nothing_eligible", current_tokens)
-            return messages, 0
-        # Prompt-cache hysteresis: commit only when the reclaim is meaningful.
+        pruned_count -= restored + restored_signed
+        if pruned_count <= 0:
+            return self._skipped_prune(messages, "nothing_eligible", current_tokens)
+        # Prompt-cache hysteresis: commit only when the reclaim is meaningful. The warm gate lowers the cold one
+        # only when the warm prune is on (it is off by default).
         gate = self.proactive_prune_min_reclaim_tokens
-        # The warm gate lowers the cold one only when the warm prune is on (it is off by default).
         cold_gate = min(gate, _COLD_CACHE_MIN_RECLAIM_TOKENS) if self.proactive_prune_tokens > 0 else _COLD_CACHE_MIN_RECLAIM_TOKENS
         min_reclaim = cold_gate if cold_cache else max(cold_gate, gate - self._proactive_prune_cold_credit)
-        if before - sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs) < min_reclaim:
-            self._warn_reclamation_no_op("prune:reclaim_below_minimum", current_tokens, before=before)
+        if before - _rows_tokens(pruned_msgs) < min_reclaim:
+            return self._skipped_prune(messages, "reclaim_below_minimum", current_tokens, before)
+        return self._commit_prune(
+            messages, pruned_msgs, pruned_count, before=before, min_reclaim=min_reclaim, current_tokens=current_tokens,
+            accept=accept, account_as_cold=cold_cache if account_as_cold is None else account_as_cold,
+        )
+
+    def prune_for_overflow(
+        self, messages: list[Message], *, accept: Callable[[list[Message]], bool],
+    ) -> tuple[list[Message], int]:
+        """Provider overflow (#170560): commit, on its own, the tool-result prune ``compress()`` makes before it
+        summarizes, when ``accept`` says the pruned request fits. Returns the INPUT object as ``(messages, 0)``
+        when nothing was committed, so the caller falls back to the summary pass.
+
+        The plan is ``compress()``'s own (``_plan_compaction_window``: token-budget tail, every deterministic
+        pass, the protected head kept whole), so the committed rows are a subset of what that pass would have
+        rewritten. Unlike the proactive prune it reaches into the running turn: the provider already refused it
+        whole. Two kinds of row stay as they are: signed-reasoning replay rows (the model saw them so), and the
+        pending tool round, which the model has not read yet. ``compress()`` may excerpt an oversized pending round
+        because its summary reads the originals; a resend with no summary would leave the model to ask for the same
+        output again, and the next round would overflow the same way. Every shortened original is archived first
+        (``_commit_prune``). A transcript already pruned this way plans nothing new, so a second rejection of the
+        same request reaches the summary pass."""
+        if self._session_db is None or not self._session_id:  # the originals would live nowhere else
             return messages, 0
+        pruned_msgs, pruned_count = self._prune_outside_protected_head(
+            messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+            allow_oversized_head=False,
+        )
+        frozen = {*signed_replay_span(messages), *_cc()._pending_tool_round(messages)}
+        pruned_msgs, restored = keep_frozen_rows(messages, pruned_msgs, frozen)
+        pruned_count -= restored
+        if pruned_count <= 0:
+            return messages, 0
+        # A cache-breaking rewrite like a warm prune: the next warm prune waits for a full regrowth.
+        return self._commit_prune(
+            messages, pruned_msgs, pruned_count, before=_rows_tokens(messages), min_reclaim=1, current_tokens=None, accept=accept,
+            account_as_cold=False,
+        )
+
+    def _commit_prune(
+        self, messages: list[Message], pruned_msgs: list[Message], pruned_count: int, *, before: int,
+        min_reclaim: int, current_tokens: int | None, accept: Optional[Callable[[list[Message]], bool]],
+        account_as_cold: bool,
+    ) -> tuple[list[Message], int]:
+        """Archive every shortened original, re-check the reclaim and ``accept`` on what is left, then commit the
+        rows durably (in place, else through the fenced compaction commit). The INPUT object as ``(messages, 0)``
+        whenever nothing was written."""
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
-        from tools.results import archive_pruned_originals, discard_archives
         from agent.compaction.attempt import with_pruned_row_skill_safety_rule
-        pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
+        from tools.results import archive_pruned_originals, discard_archives
+
+        pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, self._session_id)
         pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
         pruned_count -= unarchived
-        after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
+        after = _rows_tokens(pruned_msgs)
         reclaimed = max(0, before - after)
         if not pruned_count or reclaimed < min_reclaim:
             discard_archives(archives)
-            self._warn_reclamation_no_op("prune:archive_write_failed" if unarchived else "prune:reclaim_below_minimum", current_tokens, before=before)
-            return messages, 0
+            reason = "archive_write_failed" if unarchived else "reclaim_below_minimum"
+            return self._skipped_prune(messages, reason, current_tokens, before)
         if accept is not None:
+            accepted = False
             try:
                 accepted = bool(accept(pruned_msgs))
-            except Exception:
-                discard_archives(archives)
-                raise
+            finally:
+                if not accepted:
+                    discard_archives(archives)
             if not accepted:
-                discard_archives(archives)
                 return messages, 0
-        if cold_cache if account_as_cold is None else account_as_cold:
+        if account_as_cold:
             # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
-            next_rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit + reclaimed
+            rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit + reclaimed
         else:  # Require a full trigger-sized regrowth before the next cache-breaking rewrite.
-            next_rearm_tokens, cold_credit = after + max(reclaimed, self.proactive_prune_tokens, gate), 0
-        if session_db and session_id:
-            _cc_ = _cc()
+            rearm_tokens = after + max(reclaimed, self.proactive_prune_tokens, self.proactive_prune_min_reclaim_tokens)
+            cold_credit = 0
+        if self._session_db and self._session_id:
             from persistence.core.errors import HeldRowRewritten
-            from persistence.workers.vocabulary import (
-                PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
-            )
-            model_config_patch = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: next_rearm_tokens,
-                                  PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: cold_credit}
-            StaleHeldHistory = _cc_.StaleHeldHistory
-            _DB_PERSISTED_MARKER = _cc_._DB_PERSISTED_MARKER
-            rewritten = None
+
             try:
-                # Raises StaleHeldHistory when another compaction already won, for both commit paths.
-                store = self._store_interface()
-                watermark = _cc_._archive_watermark_for(session_db, session_id, messages, persistence=store)
-                rewritten = self._rewrite_pruned_rows_in_place(
-                    session_db, session_id, messages, pruned_msgs, model_config_patch, persistence=store)
-                if rewritten is None:
-                    from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
-                    covered_ids, unresolved_held = coverage_for_commit(
-                        session_db, session_id, messages, persistence=store)
-                    commit_compaction(
-                        session_db, store, session_id, pruned_msgs,
-                        model_config_patch=model_config_patch,
-                        watermark=watermark,
-                        covered_ids=covered_ids, unresolved_held=unresolved_held,
-                        held_for_cas=messages)
-            except StaleHeldHistory:
-                # Another compaction already committed this session's history; a lease-less prune of the
-                # generation this process holds would publish beside the winner. Leave the input alone.
-                logger.info("Proactive tool-result prune skipped: another compaction already committed this session")
+                durable = self._store_pruned_rows(messages, pruned_msgs, rearm_tokens, cold_credit)
+            except (_cc().StaleHeldHistory, HeldRowRewritten) as exc:
+                # The generation this process holds lost to another writer, before the commit or inside its
+                # transaction (the CAS fence): a lease-less prune would publish beside the winner. Nothing was written.
+                logger.info(
+                    "Proactive tool-result prune skipped: %s",
+                    "a held row was rewritten in place before the commit" if isinstance(exc, HeldRowRewritten)
+                    else "another compaction already committed this session",
+                )
                 discard_archives(archives)
-                self._warn_reclamation_no_op("prune:stale_generation", current_tokens, before=before)
-                return messages, 0
-            except HeldRowRewritten:
-                # The full writer's in-transaction CAS fence tripped: a held row changed between the
-                # precheck and the commit. Same disposition as StaleHeldHistory — nothing was written.
-                logger.info("Proactive tool-result prune skipped: a held row was rewritten in place before the commit")
-                discard_archives(archives)
-                self._warn_reclamation_no_op("prune:stale_generation", current_tokens, before=before)
-                return messages, 0
+                return self._skipped_prune(messages, "stale_generation", current_tokens, before)
             except Exception as exc:  # health: allow BLE001 -- the commit boundary keeps the original transcript on any store failure (#124102)
                 # Uncertain outcome (a worker may have committed and lost the reply): the transcript may already
                 # point at these archives, so they stay; the reference-aware retention sweep reclaims unused ones.
                 logger.warning("Proactive tool-result prune DB commit failed; keeping the original transcript: %s", exc)
                 return messages, 0
-            # Shared post-commit stamp site with the in-place commit.
-            # See #98450. The in-place rewrite wrote no new rows, so only already-durable messages
-            # carry the marker; unwritten ones reach the DB through the next flush.
-            stamp_db_persisted_markers = _cc_.stamp_db_persisted_markers
-            if rewritten is None:
-                stamp_db_persisted_markers(pruned_msgs)
-            else:
-                stamp_db_persisted_markers([
-                    replacement for original, replacement in zip(messages, pruned_msgs)
-                    if original.get(_DB_PERSISTED_MARKER)])
-        self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit = next_rearm_tokens, cold_credit
+            _cc().stamp_db_persisted_markers(durable)
+        self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit = rearm_tokens, cold_credit
         # Reclamation just ran: let a future lockout warn again.
         self._last_reclaim_block_warn = None
         return pruned_msgs, pruned_count
 
+    def _store_pruned_rows(
+        self, messages: list[Message], pruned_msgs: list[Message], rearm_tokens: int, cold_credit: int,
+    ) -> list[Message]:
+        """Commit the pruned rows and the prune gates to the bound session; return the rows now durable. Raises
+        ``StaleHeldHistory`` when another compaction already won, for both commit paths."""
+        from persistence.workers.vocabulary import (
+            PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
+        )
+
+        cc = _cc()
+        session_db, session_id, store = self._session_db, self._session_id, self._store_interface()
+        config_patch = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: rearm_tokens,
+                        PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: cold_credit}
+        watermark = cc._archive_watermark_for(session_db, session_id, messages, persistence=store)
+        rewritten = self._rewrite_pruned_rows_in_place(
+            session_db, session_id, messages, pruned_msgs, config_patch, persistence=store)
+        if rewritten is None:
+            from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
+
+            covered_ids, unresolved_held = coverage_for_commit(session_db, session_id, messages, persistence=store)
+            commit_compaction(
+                session_db, store, session_id, pruned_msgs, model_config_patch=config_patch, watermark=watermark,
+                covered_ids=covered_ids, unresolved_held=unresolved_held, held_for_cas=messages)
+            return pruned_msgs
+        # The in-place rewrite wrote no new rows, so only already-durable messages carry the marker (#98450);
+        # unwritten ones reach the DB through the next flush.
+        return [new for old, new in zip(messages, pruned_msgs) if old.get(cc._DB_PERSISTED_MARKER)]
+
     def _prune_outside_protected_head(
-        self, messages: list[dict[str, Any]], *, allow_oversized_head: bool = True, **kwargs: Any,
-    ) -> tuple[list[dict[str, Any]], int]:
+        self, messages: list[Message], *, allow_oversized_head: bool = True, **kwargs: Any,
+    ) -> tuple[list[Message], int]:
         """``_prune_old_tool_results`` with the protected head (system prompt plus ``protect_first_n`` rows,
         decayed after the first compaction) put back whole: the head is the part of the transcript a
         configured ``protect_first_n`` promises to keep verbatim, so no pass may stub a row inside it.
@@ -801,17 +850,16 @@ class ProactivePruneMixin:
         pruned, restored = keep_frozen_rows(messages, pruned, head)
         return pruned, max(0, count - restored)
 
-    def _head_exceeds_window(self, messages: list[dict[str, Any]], head: range) -> bool:
+    def _head_exceeds_window(self, messages: list[Message], head: range) -> bool:
         """Whether the rows at *head* alone estimate above the context window."""
-        window = getattr(self, "context_length", 0)
+        window = self._known_context_length()
         if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
             return False
-        estimate = _cc()._estimate_msg_budget_tokens
-        return sum(estimate(messages[i]) for i in head if i < len(messages) and isinstance(messages[i], dict)) > window
+        return _rows_tokens(messages[i] for i in head if i < len(messages) and isinstance(messages[i], dict)) > window
 
     def _rewrite_pruned_rows_in_place(
-        self, session_db: Any, session_id: str, messages: list[dict[str, Any]],
-        pruned_msgs: list[dict[str, Any]], model_config_patch: dict[str, Any], *, persistence: Any = None,
+        self, session_db: Any, session_id: str, messages: list[Message],
+        pruned_msgs: list[Message], model_config_patch: dict[str, Any], *, persistence: Any = None,
     ) -> Optional[int]:
         """Commit a prune by rewriting only its changed rows (#124102); ``None`` means use the full rewrite.
 
@@ -825,30 +873,17 @@ class ProactivePruneMixin:
         handle *persistence* the rewrite goes through it, and each rewritten replacement takes its row's
         new ``_db_row_snapshot``.
         """
-        rewrite = getattr(session_db, "rewrite_pruned_rows", None)
-        if (persistence is None and not callable(rewrite)) or len(messages) != len(pruned_msgs):
+        if (persistence is None and not class_provides(session_db, PrunedRowRewriter)) or len(messages) != len(pruned_msgs):
             return None
         from persistence.core.errors import PruneRowStale, PruneRowUnresolved
 
-        _DB_PERSISTED_MARKER = _cc()._DB_PERSISTED_MARKER
-        ignored = {_DB_PERSISTED_MARKER, "_row_id"}
-        changes: list[tuple] = []
-        unwritten_seen = False
-        for original, replacement in zip(messages, pruned_msgs):
-            if not isinstance(original, dict) or not isinstance(replacement, dict):
-                return None
-            if not original.get(_DB_PERSISTED_MARKER):
-                unwritten_seen = True
-                continue
-            if unwritten_seen:
-                return None
-            if ({k: v for k, v in original.items() if k not in ignored}
-                    != {k: v for k, v in replacement.items() if k not in ignored}):
-                changes.append((original, replacement))
+        changes = _durable_changes(messages, pruned_msgs)
+        if changes is None:
+            return None
         try:
             if persistence is None:
-                assert callable(rewrite)
-                return rewrite(session_id, changes, model_config_patch=model_config_patch)
+                assert class_provides(session_db, PrunedRowRewriter)
+                return session_db.rewrite_pruned_rows(session_id, changes, model_config_patch=model_config_patch)
             from agent.compaction.persistence.store import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange
             result = persistence.messages.rewrite_pruned_rows(session_id, [
@@ -871,7 +906,7 @@ class ProactivePruneMixin:
 
     @classmethod
     def _demote_unread_at(
-        cls, result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        cls, result: list[Message], idx: int, calls: dict[int, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
         """Like ``_demote_tool_result_at`` but keeps a head/tail excerpt: the row is output the model has
@@ -885,20 +920,20 @@ class ProactivePruneMixin:
         if is_unread_excerpt(msg):
             return False
         content = msg.get("content", "")
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        tool_name, tool_args = calls.get(idx, ("unknown", ""))
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
             and not cc._is_protected_skill_row(tool_name, tool_args, protected_skills)
             and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content, msg.get("effect_disposition"))) < len(content)
         ):
-            result[idx] = {**msg, "content": excerpt}
+            result[idx] = shortened_result(msg, excerpt, tool_name)
             mark_unread_excerpt(result[idx])
             return True
-        return cls._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, protected_skills)
+        return cls._demote_tool_result_at(result, idx, calls, min_prune_chars, protected_skills)
 
     def _pressure_demote_tail(
-        self, result: list[dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,
-        call_id_to_tool: dict[str, tuple[str, str]], min_prune_chars: int, spared: range,
+        self, result: list[Message], prune_boundary: int, protect_tail_tokens: int,
+        calls: dict[int, tuple[str, str]], min_prune_chars: int, spared: range,
     ) -> int:
         """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
         budget (#61932). Keeps a short recent floor and the ``spared`` pending tool round verbatim; overrides
@@ -911,44 +946,35 @@ class ProactivePruneMixin:
         # Every row of the round the model has not read yet, hard-share or not: when the round is too big to
         # spare, each of its results still gets an excerpt rather than a one-line stub (kvnloo on #156097).
         pending_round = cc._pending_tool_round(result)
-
-        if demote_end <= prune_boundary:
-            return 0
+        rows = [i for i in range(start, len(result)) if i not in spared]
         # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
-        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
-        if region_tokens <= soft_ceiling:
+        region_tokens = _rows_tokens(result[start:])
+        if demote_end <= prune_boundary or region_tokens <= soft_ceiling:
             return 0
         demoted = 0
 
         def _shrink_at(i: int) -> None:
             nonlocal demoted, region_tokens
-            if i in spared:
-                return
-            # An unread row keeps a head/tail excerpt: a one-line stub for output the model never saw
-            # invites the same blind answer or re-run this PR exists to stop (#137105, kvnloo on #156097).
+            # An unread row keeps a head/tail excerpt so the model can page it: a one-line stub for output it
+            # never saw invites a blind answer or a re-run (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
             original = result[i]
-            if demote(result, i, call_id_to_tool, min_prune_chars):
+            if demote(result, i, calls, min_prune_chars):
                 demoted += 1
                 region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
-        for i in range(start, demote_end):
-            _shrink_at(i)
-            if region_tokens <= soft_ceiling:
+        for i in rows:
+            if i >= demote_end or region_tokens <= soft_ceiling:
                 break
+            _shrink_at(i)
         # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
-        if region_tokens > soft_ceiling:
-            last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), None)
-            for i in (i for i in range(start, len(result)) if i != last_tool_idx):
-                _shrink_at(i)
-            # Last resort, unless it is the spared pending round: the newest body may exceed the soft budget
-            # alone (one 200KB read) and must still give way. An unread row keeps a head/tail excerpt so the
-            # model can page it; any other row takes the plain one-line stub (#137105).
-            if (
-                last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
-                and region_tokens > soft_ceiling
-            ):
-                _shrink_at(last_tool_idx)
+        last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), -1)
+        for i in [i for i in rows if i != last_tool_idx] if region_tokens > soft_ceiling else ():
+            _shrink_at(i)
+        # Last resort, unless it is the spared pending round: the newest body may exceed the soft budget
+        # alone (one 200KB read) and must still give way.
+        if region_tokens > soft_ceiling and last_tool_idx in rows:
+            _shrink_at(last_tool_idx)
         if demoted and not self.quiet_mode:
             logger.info(
                 "Pre-compression pressure demotion: reclaimed protected-tail tool output (%d change(s); "
@@ -957,7 +983,7 @@ class ProactivePruneMixin:
             )
         return demoted
 
-    def _spared_pending_tool_round(self, messages: list[dict[str, Any]]) -> range:
+    def _spared_pending_tool_round(self, messages: list[Message]) -> range:
         """Return the pending round, owning assistant(tool_calls) row included, only when it fits the input window's
         hard share. The call's args are part of the unread round: the model reads its result next to them."""
         cc = _cc()
@@ -965,7 +991,7 @@ class ProactivePruneMixin:
         if pending and pending.start > 0 and messages[pending.start - 1].get("tool_calls"):
             pending = range(pending.start - 1, pending.stop)
         input_window = self._effective_input_window(
-            getattr(self, "context_length", 0) or 0, getattr(self, "max_tokens", None))
+            self._known_context_length() or 0, self.max_tokens)
         hard_share = int(input_window * cc.TAIL_MAX_CONTEXT_FRACTION)
         return pending if sum(cc._estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
 
@@ -1074,7 +1100,26 @@ def _summarize_tool_result(
 
 
 def _sum_terminal(name, args, content, content_len, line_count):
-    return terminal_stub(args, content, line_count)
+    """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
+    literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays
+    under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
+    cmd = _clipped(" ".join(_str_arg(args, "command").splitlines()), 80)
+    body = _json_dict(content)
+
+    def with_tail(stub: str, label: str, text: str, cap: int = _PRUNE_MIN_CHARS) -> str:
+        room = min(cap, _PRUNE_MIN_CHARS - 1 - len(stub) - len(label))
+        return f"{stub}{label}{text[:room]}" if text and room >= 20 else stub
+
+    if body.get("executed") is False:  # refused before execution (terminal_tool ``_Rejected``)
+        return with_tail(f"[terminal] did not run `{cmd}`", " | ", " ".join(str(body.get("error") or "").split()))
+    exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
+    output = body.get("output")
+    lines = output.splitlines() if isinstance(output, str) else []
+    count = len(lines) if isinstance(output, str) else line_count
+    stub = f"[terminal] ran `{cmd}` -> exit {exit_code}, {count} {'line' if count == 1 else 'lines'} output"
+    if exit_code in ("?", "0"):
+        return stub
+    return with_tail(stub, " | last: ", next((line.strip() for line in reversed(lines) if line.strip()), ""), 120)
 
 
 def _sum_write_file(name, args, content, content_len, line_count):
@@ -1082,10 +1127,6 @@ def _sum_write_file(name, args, content, content_len, line_count):
         return f"[write_file] {args.get('path', '?')}{failed}"
     written_lines = _str_arg(args, "content").count("\n") + 1 if args.get("content") else "?"
     return f"[write_file] wrote to {args.get('path', '?')} ({written_lines} lines)"
-
-
-def _sum_search_files(name, args, content, content_len, line_count):
-    return search_stub(args, content)
 
 
 def _sum_browser(name, args, content, content_len, line_count):
@@ -1107,7 +1148,12 @@ def _sum_web_extract(name, args, content, content_len, line_count):
 
 
 def _sum_delegate_task(name, args, content, content_len, line_count):
-    return delegate_stub(args, content, content_len)
+    tasks = args.get("tasks")
+    batch = isinstance(tasks, list) and bool(tasks)  # the tool runs the batch whenever tasks is non-empty
+    first = (tasks[0] if isinstance(tasks[0], dict) else {}) if batch else args
+    goal = _clipped(" ".join(_str_arg(first, "goal").splitlines()), 60)
+    detail = f"{len(tasks)} tasks, first: '{goal}'" if batch else f"'{goal}'"
+    return f"[delegate_task] {detail} ({content_len:,} chars result)" + _result_failure_suffix(content)
 
 
 def _sum_execute_code(name, args, content, content_len, line_count):
@@ -1130,10 +1176,6 @@ _CLARIFY_NON_RESPONSE_PREFIXES = (
     "[clarify prompt could not be delivered",
     "[oneshot mode:",
 )
-_CLARIFY_NON_RESPONSE_TEXTS = (
-    "The user cancelled. Use your best judgement to proceed.",
-)
-
 _CLARIFY_QUOTED_TEXT = r"(?:'[^'\\]*(?:\\.[^'\\]*)*'|\"[^\"\\]*(?:\\.[^\"\\]*)*\")"
 _CLARIFY_HEADLESS_NOTICE = re.compile(
     r"\[(?:oneshot mode: no user available\. |"
@@ -1146,14 +1188,26 @@ _CLARIFY_HEADLESS_NOTICE = re.compile(
 
 
 def _is_clarify_non_response(item) -> bool:
-    if not isinstance(item, str):
-        return False
-    text = item.strip()
+    text = item.strip() if isinstance(item, str) else ""
     return (
-        text in _CLARIFY_NON_RESPONSE_TEXTS
+        text == "The user cancelled. Use your best judgement to proceed."
         or text.startswith(_CLARIFY_NON_RESPONSE_PREFIXES)
         or _CLARIFY_HEADLESS_NOTICE.fullmatch(text) is not None
     )
+
+
+def _clarify_notice_end(values: list, start: int) -> int | None:
+    """Past the headless notice that comma-normalization split into ``values[start:end]``, else None."""
+    text = ""
+    for end in range(start, len(values)):
+        if not isinstance(values[end], str):
+            return None
+        text += ("," if text else "") + values[end].strip()
+        if not text.startswith(("[oneshot mode: no user available.", "[single-query mode: no user available to answer ")):
+            return None
+        if _CLARIFY_HEADLESS_NOTICE.fullmatch(text):
+            return end + 1
+    return None
 
 
 def _filter_legacy_clarify_answers(values):
@@ -1161,120 +1215,91 @@ def _filter_legacy_clarify_answers(values):
     answers = []
     index = 0
     while index < len(values):
-        item = values[index]
-        if isinstance(item, str) and item.strip().startswith((
-            "[oneshot mode: no user available.",
-            "[single-query mode: no user available to answer ",
-        )):
-            text = ""
-            notice_end = None
-            for end in range(index, len(values)):
-                if not isinstance(values[end], str):
-                    break
-                text += ("," if end > index else "") + values[end].strip()
-                if _CLARIFY_HEADLESS_NOTICE.fullmatch(text):
-                    notice_end = end
-                    break
-            if notice_end is not None:
-                index = notice_end + 1
-                continue
-        if not _is_clarify_non_response(item):
-            answers.append(item)
+        if (end := _clarify_notice_end(values, index)) is not None:
+            index = end
+            continue
+        if not _is_clarify_non_response(values[index]):
+            answers.append(values[index])
         index += 1
     return answers
 
 
-def _sum_clarify(name, args, content, content_len, line_count):
-    response_prefix = "[clarify] user responded: "
-    max_summary_chars = _PRUNE_MIN_CHARS - 1
-    payload = _json_dict(content)
+def _clarify_answers(payload: dict) -> list[str]:
+    """What the user answered, over a multi-question payload or a legacy single one (no ``status``)."""
     responses = payload.get("responses")
-    if not isinstance(responses, list) and "user_response" in payload:
-        responses = [payload]
+    if not isinstance(responses, list):
+        responses = [payload] if "user_response" in payload else []
     answers: list = []
-    for entry in responses if isinstance(responses, list) else ():
-        if isinstance(entry, dict) and (
-            entry.get("status") == "answered"
-            or ("status" not in entry and "user_response" in entry)
-        ):
-            value = entry.get("user_response")
-            values = value if isinstance(value, list) else [value]
-            if "status" not in entry:
-                values = _filter_legacy_clarify_answers(values)
-            answers.extend(values)
-    answers = [answer for answer in answers if isinstance(answer, str) and answer]
+    for entry in responses:
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("user_response")
+        values = value if isinstance(value, list) else [value]
+        if "status" not in entry:
+            answers += _filter_legacy_clarify_answers(values)
+        elif entry["status"] == "answered":
+            answers += values
+    return [answer for answer in answers if isinstance(answer, str) and answer]
+
+
+def _sum_clarify(name, args, content, content_len, line_count):
+    answers = _clarify_answers(_json_dict(content))
     if not answers:
         return "[clarify] asked user a question"
     serialized = json.dumps(
         answers[0] if len(answers) == 1 else answers, ensure_ascii=False,
     ).encode("utf-8", errors="backslashreplace")
-    return elide(response_prefix + serialized.decode("utf-8"), max_summary_chars)
+    return elide("[clarify] user responded: " + serialized.decode("utf-8"), _PRUNE_MIN_CHARS - 1)
 
 
 def _sum_skill_manage(name, args, content, content_len, line_count):
     ops = args.get("operations")
-    if isinstance(ops, list) and ops:
-        rendered = []
-        for op in ops:
-            if not isinstance(op, dict):
-                continue
-            action = _str_arg(op, "action", "?")
-            op_name = _str_arg(op, "name", "?")
-            rendered.append(f"{action} {op_name}")
-        summary = f"[skill_manage] {'; '.join(rendered[:3])}"
-        if len(ops) > 3:
-            summary += f" (+{len(ops) - 3} more)"
-    else:
-        action = _str_arg(args, "action", "?")
-        op_name = _str_arg(args, "name", "?")
-        summary = f"[skill_manage] {action} {op_name}"
-    return f"{summary}{_result_failure_suffix(content)} ({content_len:,} chars)"
+    if not isinstance(ops, list) or not ops:
+        ops = [args]
+    shown = [f"{_str_arg(op, 'action', '?')} {_str_arg(op, 'name', '?')}" for op in ops if isinstance(op, dict)][:3]
+    more = f" (+{len(ops) - 3} more)" if len(ops) > 3 else ""
+    return f"[skill_manage] {'; '.join(shown)}{more}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
 def _sum_skills_list(name, args, content, content_len, line_count):
-    category = _str_arg(args, "category")
+    category, count = _str_arg(args, "category"), _json_dict(content).get("count")
     scope = f" category={category}" if category else ""
-    payload = _json_dict(content)
-    count = payload.get("count")
     listed = f" {count} skills" if isinstance(count, int) else ""
     return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
 def _sum_cronjob_manage(name, args, content, content_len, line_count):
     """``[cronjob] <action>``, plus the outcome of the run it triggered."""
-    stub = f"[cronjob] {args.get('action', '?')}"
     payload = _json_dict(content)
     suffix = _payload_failure_suffix(payload)
-    if not suffix:
-        job = payload.get("job")
-        job = job if isinstance(job, dict) else {}
+    job = payload.get("job")
+    if not suffix and isinstance(job, dict):
         error, skipped = job.get("execution_error"), job.get("execution_skipped")
         if error is not None or (skipped is None and job.get("execution_success") is False):
             suffix = _failure_suffix(error)
         elif skipped is not None:
             suffix = _failure_suffix(skipped, "SKIPPED")
-    return stub + suffix
+    return f"[cronjob] {args.get('action', '?')}{suffix}"
 
 
 def _sum_process_manage(name, args, content, content_len, line_count):
     """``[process] <action> session=<id>``, plus how the process itself ended."""
-    stub = f"[process] {args.get('action', '?')} session={args.get('session_id', '?')}"
     payload = _json_dict(content)
     suffix = _payload_failure_suffix(payload)
-    if not suffix:
-        exit_code = payload.get("exit_code")
-        if (
-            isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
-            and payload.get("completion_reason") != "killed"
-        ):
-            suffix = _failure_suffix(f"exit code {exit_code}")
-    return stub + suffix
+    code = payload.get("exit_code")
+    exited_badly = isinstance(code, int) and not isinstance(code, bool) and code != 0
+    if not suffix and exited_badly and payload.get("completion_reason") != "killed":
+        suffix = _failure_suffix(f"exit code {code}")
+    return f"[process] {args.get('action', '?')} session={args.get('session_id', '?')}{suffix}"
 
 
-def _patch_shape(args: dict) -> Any:
+def _sum_patch(name, args, content, content_len, line_count):
+    """The edit shape is its wire value; ``replace`` when the arguments pick neither."""
     from tools.builtin.files.v4a import patch_shape
 
-    return patch_shape(args)
+    shape = patch_shape(args)
+    return (f"[patch] {shape.value if shape is not None else 'replace'} in {args.get('path', '?')} ({content_len:,} chars result)"
+            + _result_failure_suffix(content))
 
 
 def _sum_template(template: str, **defaults):
@@ -1291,9 +1316,8 @@ _TOOL_RESULT_SUMMARIZERS = {
     "terminal": _sum_terminal,
     "read_file": _sum_template("[read_file] read {path} from line {offset} ({content_len:,} chars)", path="?", offset=1),
     "write_file": _sum_write_file,
-    "search_files": _sum_search_files,
-    "patch": lambda name, args, *rest, _sum=_sum_template("[patch] {shape} in {path} ({content_len:,} chars result)", path="?"):
-        _sum(name, {**args, "shape": getattr(_patch_shape(args), "value", "replace")}, *rest),
+    "search_files": lambda name, args, content, *_: search_stub(args, content),
+    "patch": _sum_patch,
     **dict.fromkeys(
         ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
         _sum_browser,
@@ -1338,7 +1362,7 @@ def _summarize_refused_tool_result(
     target = _str_arg(args, "command") or _str_arg(args, "path")
     if not target and not outcome.startswith(("BLOCKED", "awaiting")):
         target = stub_arguments(args).strip()
-    target = f" `{target if len(target) <= 60 else target[:57] + '...'}`" if target else ""
+    target = f" `{_clipped(target, 60)}`" if target else ""
     return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
 
 
@@ -1353,11 +1377,9 @@ def _summarize_tool_result_unguarded(
     content_len = len(content)
     output_text = tool_output_text(tool_name, content)
     line_count = output_text.count("\n") + 1 if output_text.strip() else 0
-    summarizer = _TOOL_RESULT_SUMMARIZERS.get(tool_name)
-    if summarizer is not None:
+    if (summarizer := _TOOL_RESULT_SUMMARIZERS.get(tool_name)) is not None:
         return summarizer(tool_name, args, content, content_len, line_count)
-    first_arg = stub_arguments(args)
-    return f"[{tool_name}]{first_arg} ({content_len:,} chars result)" + _result_failure_suffix(content)
+    return f"[{tool_name}]{stub_arguments(args)} ({content_len:,} chars result)" + _result_failure_suffix(content)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1365,8 +1387,8 @@ def _summarize_tool_result_unguarded(
 # ------------------------------------------------------------------------------------------------
 
 def run_proactive_prune(
-    agent: Any, messages: list[dict[str, Any]], current_tokens: int, effective_task_id: Any,
-) -> list[dict[str, Any]]:
+    agent: Any, messages: list[Message], current_tokens: int, effective_task_id: Any,
+) -> list[Message]:
     """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
     the read dedup resets on a commit. Returns the list the loop continues with."""
     from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
@@ -1425,11 +1447,12 @@ def route_change_offload(
     window = cache_window(agent)
     if window is None or window.reason != "route_changed" or not agent.compression_enabled:
         return RouteOffloadVerdict("fallthrough", messages)
-    seen = (getattr(agent, "_prompt_cache_clock", None), _display_route(agent))
-    previous = getattr(agent, "_route_offload_checked", None)
+    state = turn_state_of(agent)
+    seen = (prompt_cache_event(agent), _display_route(agent))
+    previous = state.route_offload_checked
     if previous is not None and previous[0] is seen[0] and previous[1] == seen[1]:
         return RouteOffloadVerdict("fallthrough", messages)
-    agent._route_offload_checked = seen
+    state.route_offload_checked = seen
     from agent import turn_context as _tc
     from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
@@ -1439,7 +1462,7 @@ def route_change_offload(
     return RouteOffloadVerdict("fallthrough", pruned)
 
 
-def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: Any = None) -> list[dict[str, Any]]:
+def offload_cold_history(agent: Any, messages: list[Message], task_id: Any = None) -> list[Message]:
     """Step 3's offload on an idle chat whose cache is over (``PromptCacheWarmer.claim_edge`` answered
     ``"offload"``):
     the same cold prune a return after expiry runs (byte-exact archive + pointer, protected tail, the
@@ -1452,5 +1475,5 @@ def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: An
     from agent.compaction.modes.manual import estimate_request_tokens
 
     pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
-                                 task_id or getattr(agent, "session_id", None) or "default")
+                                 task_id or (agent.session_id if isinstance(agent, SessionBound) else None) or "default")
     return pruned if pruned is not messages and len(pruned) == len(messages) else messages

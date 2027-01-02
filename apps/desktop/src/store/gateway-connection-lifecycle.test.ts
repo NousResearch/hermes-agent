@@ -1137,7 +1137,7 @@ describe('retainGatewayForSessionTurn', () => {
     })
     vi.useFakeTimers()
     try {
-      $userDevice.set({ agents: { [key]: 'on' }, defaultMode: 'unset', descriptor: {} as never })
+      $userDevice.set({ agents: { [key]: 'on' }, descriptor: {} as never })
       await retainGatewayForSessionTurn('homelab', 'writer', 'session-1')
       await retainGatewayForSessionTurn('elsewhere', 'writer', 'session-2')
       await retainGatewayForSessionTurn('homelab', 'other', 'session-3')

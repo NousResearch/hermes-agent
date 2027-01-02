@@ -69,6 +69,7 @@
           "tts-premium"
           "vercel"
           "voice"
+          "whisper"
         ]
         # matrix is Linux-only (oqs/liboqs lacks aarch64-darwin wheels).
         ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ "matrix" "matrix-e2ee" ];

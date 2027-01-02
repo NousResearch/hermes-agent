@@ -2,13 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginRecords } from '@/contrib/plugins-store'
-import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
+import { refreshPluginPages } from '@/contrib/refresh-plugin-pages'
 import { loadAgentPlugins } from '@/store/agent-plugins'
 import { $notifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-vi.mock('@/contrib/runtime-loader', () => ({ discoverRuntimePlugins: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/contrib/refresh-plugin-pages', () => ({ refreshPluginPages: vi.fn().mockResolvedValue(undefined) }))
 
 const SHA = 'a'.repeat(40)
 
@@ -42,7 +42,7 @@ afterEach(() => {
 describe('followDesktopHalves', () => {
   it('moves the pages this app has to what the other machine reports, then reloads them', async () => {
     await loadAgentPlugins(list(row('board'), row('not-in-this-app')), null)
-    await vi.waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(refreshPluginPages).toHaveBeenCalledOnce())
 
     expect(follow).toHaveBeenCalledExactlyOnceWith({
       follower: JSON.stringify(['spark', 'default']),
@@ -63,7 +63,7 @@ describe('followDesktopHalves', () => {
     await loadAgentPlugins(list(row('board', 'b'.repeat(40))), null)
     await vi.waitFor(() => expect(follow).toHaveBeenCalledTimes(2))
     expect($notifications.get()).toEqual([])
-    expect(discoverRuntimePlugins).not.toHaveBeenCalled()
+    expect(refreshPluginPages).not.toHaveBeenCalled()
   })
 
   it('stays out of the way when Hermes runs on this computer', async () => {

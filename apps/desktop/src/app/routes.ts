@@ -28,6 +28,7 @@ export const WEBHOOKS_ROUTE = '/webhooks'
 export const ARTIFACTS_ROUTE = '/artifacts'
 export const CRON_ROUTE = '/cron'
 export const INBOX_ROUTE = '/inbox'
+export const MAIL_ROUTE = '/mail'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
 export const STARMAP_ROUTE = '/starmap'
@@ -49,6 +50,7 @@ export type AppView =
   // session-title dropdown while a plugin page was showing.
   | 'extension'
   | 'inbox'
+  | 'mail'
   | 'messaging'
   | 'profiles'
   | 'settings'
@@ -65,6 +67,7 @@ export type AppRouteId =
   | 'cron'
   | 'design-system'
   | 'inbox'
+  | 'mail'
   | 'messaging'
   | 'new'
   | 'profiles'
@@ -90,6 +93,7 @@ export const APP_ROUTES = [
   { id: 'artifacts', path: ARTIFACTS_ROUTE, view: 'artifacts' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'inbox', path: INBOX_ROUTE, view: 'inbox' },
+  { id: 'mail', path: MAIL_ROUTE, view: 'mail' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
   { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' },
@@ -308,15 +312,44 @@ export const $workspaceIsPage = atom(false)
 /** True while a full-screen page (settings, agents, …) covers the chats. Published with it. */
 export const $routeOverlayOpen = atom(false)
 
+/** The main pane's last chat address, machine and profile included: what a page opened over it hides. */
+let chatAddress = NEW_CHAT_ROUTE
+
+export function noteChatAddress(pathname: string, search: string): void {
+  if (appViewForPath(pathname) === 'chat') {
+    chatAddress = pathname + search
+  }
+}
+
+/** The way back from a page to the main pane's chat (null: a new chat) as it was addressed. */
+export const chatAddressFor = (sessionId: null | string): string =>
+  routeSessionId(chatAddress) === sessionId ? chatAddress : sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE
+
 /** Page-owned controls (kanban's board switcher) projected into the workspace
  *  panel's tab-header space while `$workspaceIsPage` holds — the page's title
  *  row, not the native band. Distinct from `titleBar.*`, whose slots stay
  *  mounted on every route so plugin components never remount on navigation. */
 export const WORKSPACE_PAGE_HEADER_AREA = 'workspace.pageHeader'
 
+let workspaceReveals = 0
+
 function revealWorkspacePane(): void {
-  noteActiveTreeGroup(null)
-  revealTreePane('workspace')
+  // A reveal lands the workspace pane in front exactly like a click back into the main chat does.
+  // The difference is intent: a page taking the stage is not the user choosing main, so focus
+  // watchers must be able to tell the two apart.
+  workspaceReveals += 1
+
+  try {
+    noteActiveTreeGroup(null)
+    revealTreePane('workspace')
+  } finally {
+    workspaceReveals -= 1
+  }
+}
+
+/** True while a route-driven reveal is switching the focused pane to the workspace. */
+export function isWorkspaceRevealInProgress(): boolean {
+  return workspaceReveals > 0
 }
 
 /**

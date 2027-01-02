@@ -105,7 +105,10 @@ def _bridged_desktop_tools_note(agent: Any) -> str:
     names them."""
     from agent.tool_executor import _tool_search_scoped_names
     from agent.tool_snapshot import agent_tool_names
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
     from tools.toolsets import resolve_toolset
+    if TOOL_CALL_NAME not in agent_tool_names(agent):
+        return ""
     offered = _tool_search_scoped_names(agent).intersection(resolve_toolset("desktop_ui"))
     bridged = sorted(offered.difference(agent_tool_names(agent)))
     if not bridged:

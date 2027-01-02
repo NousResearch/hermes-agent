@@ -8,6 +8,7 @@ pass ``allow_network=False`` and never do I/O. A corrupt/empty disk cache is
 quarantined, never served as ``{}``. ``models_dev.url`` in config.yaml = mirror."""
 
 import contextlib
+import contextvars
 import copy
 import json
 import logging
@@ -492,6 +493,19 @@ def _start_background_refresh_models_dev() -> None:
         logger.debug("Failed to start models.dev refresh thread: %s", e)
 
 
+_cached_only: contextvars.ContextVar[bool] = contextvars.ContextVar("models_dev_cached_only", default=False)
+
+
+@contextlib.contextmanager
+def cached_catalog_only():
+    """No lookup in this block downloads the catalog, however deep its caller sits."""
+    token = _cached_only.set(True)
+    try:
+        yield
+    finally:
+        _cached_only.reset(token)
+
+
 def fetch_models_dev(force_refresh: bool = False, *, allow_network: bool = True) -> dict[str, Any]:
     """Fetch the models.dev registry (dict keyed by provider ID; {} on failure). Cache hierarchy:
     fresh in-memory → stale in-memory (served now, refreshed in one background daemon thread — stale
@@ -500,7 +514,7 @@ def fetch_models_dev(force_refresh: bool = False, *, allow_network: bool = True)
     ``force_refresh=True`` bypasses the cache fast paths and the backoff, falling back to cached data
     only if the call fails. ``allow_network=False`` returns any memory/disk cache and never makes a request."""
     global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
-    if not allow_network:
+    if not allow_network or _cached_only.get():
         if not _models_dev_cache and (disk_data := _load_disk_cache()):
             _models_dev_cache = disk_data
             disk_age = _disk_cache_age_seconds()
@@ -616,6 +630,20 @@ def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
     return candidates
 
 
+# One version separator between single digits: ``qwen2.5`` / ``qwen2-5``, ``deepseek-v3.1`` / ``-v3-1``.
+# A multi-digit right side (``glm-4-32b``, ``qwen3-235b``, ``-20241022``) is a size or date, never a minor.
+_VERSION_DOT = re.compile(r"(?<=\d)\.(?=\d(?!\d))")
+_VERSION_DASH = re.compile(r"(?<=\d)-(?=\d(?!\d))")
+
+
+def _version_spelling_alias(model: str) -> Optional[str]:
+    """The other spelling of *model*'s version (dotted <-> dashed), or None when it has none.
+    models.dev keys ONE spelling per provider (alibaba: ``qwen2-5-vl-72b-instruct``, zai:
+    ``glm-5.3-flash``) while the vendor API and its docs accept the other."""
+    alias = _VERSION_DOT.sub("-", model) if "." in model else _VERSION_DASH.sub(".", model)
+    return alias if alias != model else None
+
+
 def _iter_model_entries(
     models: dict[str, Any], model: str, *, suffix_fallback: bool = True, provider: str = ""
 ):
@@ -624,19 +652,23 @@ def _iter_model_entries(
     ``kimi-k2.6:cloud`` while the live API returns the bare name; without it context lookup falls to
     stale OpenRouter metadata and trips the 64k minimum-context guard. Every consumer shares this
     order so a suffix-keyed catalog model counts as KNOWN for ``model_overrides`` fill-gap ``_default``.
+    The same passes then run on the other version spelling (``_version_spelling_alias``), so the
+    spelling the catalog actually lists always wins over the alias.
 
     ``provider`` enables provider-scoped alias retries as a LAST resort — after
     exact, case-insensitive, and ``:cloud`` matching — so a real catalog SKU
     always wins over its normalized base.
     """
-    for name in ([model] + [model + suffix for suffix in (":cloud", "-cloud")] if suffix_fallback else [model]):
-        entry = models.get(name)
-        if isinstance(entry, dict):
-            yield name, entry
-        name_lower = name.lower()
-        for mid, mdata in models.items():
-            if mid.lower() == name_lower and isinstance(mdata, dict):
-                yield mid, mdata
+    spelled = _version_spelling_alias(model)
+    for base in (model, spelled) if spelled else (model,):
+        for name in ([base] + [base + suffix for suffix in (":cloud", "-cloud")] if suffix_fallback else [base]):
+            entry = models.get(name)
+            if isinstance(entry, dict):
+                yield name, entry
+            name_lower = name.lower()
+            for mid, mdata in models.items():
+                if mid.lower() == name_lower and isinstance(mdata, dict):
+                    yield mid, mdata
     for alias in _catalog_lookup_aliases(provider, model):
         # Recursion is bounded: provider is cleared so the retry cannot loop.
         yield from _iter_model_entries(

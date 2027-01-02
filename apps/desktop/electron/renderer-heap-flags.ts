@@ -10,6 +10,8 @@
 
 export interface DesktopLaunchConfig {
   electronFlags: string[]
+  /** `desktop.ozone_platform_hint`; `auto` for unknown values, unset when the key is absent. */
+  ozonePlatformHint?: 'auto' | 'wayland' | 'x11'
   rendererMaxOldSpaceMb: number
   /** `desktop.renderer_accessibility`; unset when the key is absent or unreadable. */
   rendererAccessibility?: boolean
@@ -22,6 +24,61 @@ export interface PlannedSwitch {
   value?: string
 }
 
+const unquote = (raw: string) => raw.trim().replace(/^(['"])(.*)\1$/, '$2')
+
+// YAML comments run from a `#` at the start or after whitespace, outside quotes,
+// to the end of the line. The comment Hermes' own writer keeps beside the
+// documented opt-out must not make the reader drop it. Only a quote that
+// starts the value or a flow-list element opens a quoted scalar, so the
+// apostrophe in `C:\Users\O'Brien` is literal; inside one, `\"` (double)
+// and `''` (single) are escapes, not the closing quote.
+const stripComment = (raw: string) => {
+  const flow = raw.trimStart().startsWith('[')
+  const opensQuote = (before: string) => (flow ? /^\s*\[(.*,)?\s*$/.test(before) : !before.trim())
+  let quote = ''
+
+  for (let k = 0; k < raw.length; k += 1) {
+    const ch = raw[k]
+
+    if (quote) {
+      const escaped = quote === '"' ? ch === '\\' : ch === "'" && raw[k + 1] === "'"
+
+      if (escaped) {
+        k += 1
+      } else if (ch === quote) {
+        quote = ''
+      }
+    } else if ((ch === '"' || ch === "'") && opensQuote(raw.slice(0, k))) {
+      quote = ch
+    } else if (ch === '#' && (k === 0 || /\s/.test(raw[k - 1]))) {
+      return raw.slice(0, k).trimEnd()
+    }
+  }
+
+  return raw
+}
+
+const takeWhile = (items: string[], keep: (item: string) => boolean) => {
+  const end = items.findIndex(item => !keep(item))
+
+  return end < 0 ? items : items.slice(0, end)
+}
+
+/** `electron_flags` as a flow list, one string, or the four-space `- ` items on the lines after the key. */
+function readElectronFlags(value: string, following: string[]): string[] {
+  if (value.startsWith('[') && value.endsWith(']')) {
+    return value.slice(1, -1).split(',').map(unquote).filter(Boolean)
+  }
+
+  if (value) {
+    return unquote(value).split(/\s+/).filter(Boolean)
+  }
+
+  return takeWhile(following, line => /^ {4}- /.test(line))
+    .map(line => unquote(stripComment(line.slice('    - '.length))))
+    .filter(Boolean)
+}
+
 /**
  * V8 flags every window gets unless the user sets the same flag. Left alone, V8 lets the
  * window's heap grow to several times what is in use before a full collection, and the
@@ -32,7 +89,7 @@ export interface PlannedSwitch {
 const DEFAULT_JS_FLAGS: readonly string[] = ['--heap-growing-percent=50']
 
 /**
- * Read the two launch keys out of `config.yaml` text without a YAML parser
+ * Read launch settings out of `config.yaml` text without a YAML parser
  * (the main bundle ships none). Deliberately narrow: a top-level `desktop:`
  * mapping with two-space-indented `electron_flags` (flow list, block list with
  * four-space `- ` items, or one string) and `renderer_max_old_space_mb`
@@ -51,29 +108,22 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
     return out
   }
 
-  const unquote = (raw: string) => raw.trim().replace(/^(['"])(.*)\1$/, '$2')
+  // The block's lines up to the next top-level key, without the blank and
+  // comment-only lines YAML ignores wherever they sit.
+  const blockLines = takeWhile(
+    lines.slice(start + 1).filter(line => !/^\s*(#.*)?$/.test(line)),
+    line => !/^\S/.test(line)
+  )
 
-  const blockLines: string[] = []
-
-  const splitFlow = (raw: string) => raw.slice(1, -1).split(',').map(unquote).filter(Boolean)
-
-  for (let i = start + 1; i < lines.length; i += 1) {
-    const line = lines[i]
-
-    if (/^\S/.test(line)) {
-      break // next top-level key
-    }
-
-    blockLines.push(line)
-
-    const keyed = /^ {2}([a-z_]+):\s*(.*?)\s*$/.exec(line)
+  for (let i = 0; i < blockLines.length; i += 1) {
+    const keyed = /^ {2}([a-z_]+):\s*(.*?)\s*$/.exec(blockLines[i])
 
     if (!keyed) {
       continue
     }
 
     const [, key, rawValue] = keyed
-    const value = rawValue.replace(/\s+#.*$/, '')
+    const value = stripComment(rawValue)
 
     if (key === 'ssh_path') {
       // YAML double quotes escape backslashes ("C:\\Git\\usr\\bin\\ssh.exe");
@@ -84,6 +134,10 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       if (sshPath) {
         out.sshPath = sshPath
       }
+    } else if (key === 'ozone_platform_hint') {
+      const hint = unquote(value).toLowerCase()
+
+      out.ozonePlatformHint = hint === 'x11' || hint === 'wayland' ? hint : 'auto'
     } else if (key === 'renderer_accessibility') {
       const word = unquote(value).toLowerCase()
 
@@ -96,25 +150,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       const mb = Number.parseInt(unquote(value), 10)
       out.rendererMaxOldSpaceMb = Number.isFinite(mb) && mb > 0 ? mb : 0
     } else if (key === 'electron_flags') {
-      if (value.startsWith('[') && value.endsWith(']')) {
-        out.electronFlags = splitFlow(value)
-      } else if (value) {
-        out.electronFlags = unquote(value).split(/\s+/).filter(Boolean)
-      } else {
-        const items: string[] = []
-
-        for (let j = i + 1; j < lines.length; j += 1) {
-          const item = /^ {4}- (.*)$/.exec(lines[j])
-
-          if (!item) {
-            break
-          }
-
-          items.push(unquote(item[1]))
-        }
-
-        out.electronFlags = items.filter(Boolean)
-      }
+      out.electronFlags = readElectronFlags(value, blockLines.slice(i + 1))
     }
   }
 
@@ -130,7 +166,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       console.warn(
         '[hermes] config.yaml: desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored — ' +
           'the launch reader supports only two-space-indented keys under a top-level `desktop:` with ' +
-          'four-space `- ` list items (see the Desktop docs). Launching with Chromium defaults.'
+          'four-space `- ` list items (see the Desktop docs). Launching without them.'
       )
     }
   }
@@ -214,8 +250,8 @@ export function planLaunchSwitches(
     jsFlagParts.push(`--max-old-space-size=${Math.floor(cfg.rendererMaxOldSpaceMb)}`)
   }
 
-  // V8 reads `_` and `-` in a flag name alike.
-  const flagName = (flag: string) => flag.split('=')[0].replaceAll('_', '-')
+  // V8 reads one or two leading dashes, and `_` and `-` in a flag name, alike.
+  const flagName = (flag: string) => flag.split('=')[0].replace(/^--?/, '').replaceAll('_', '-')
   const chosen = new Set(jsFlagParts.map(flagName))
   jsFlagParts.push(...defaultJsFlags.filter(flag => !chosen.has(flagName(flag))))
 

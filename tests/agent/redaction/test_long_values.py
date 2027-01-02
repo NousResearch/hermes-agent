@@ -33,6 +33,19 @@ def test_a_long_value_is_hidden_without_storing_state_per_character(text, kwargs
     assert peak < 20 * len(text)  # 100 to 300 bytes per character before
 
 
+@pytest.mark.parametrize("key", ["access_token", "access_token[]"])
+def test_a_long_url_value_with_apostrophes_is_hidden_without_storing_state_per_character(key):
+    text = f"https://x.test/?{key}=" + "a'" * 100_000 + "a&view=1"
+    tracemalloc.start()
+    try:
+        out = redact.redact_sensitive_text(text, force=True, redact_url_credentials=True)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out == f"https://x.test/?{key}=***&view=1"
+    assert peak < 20 * len(text)
+
+
 def test_a_doubled_quote_can_still_end_a_yaml_value():
     """``'a''`` holds no closing quote after the pair, so the value ends at the pair's first quote."""
     assert redact.redact_sensitive_text("api_key: 'hunter2hunter2'' # note", force=True) == "api_key: '***'' # note"

@@ -94,8 +94,10 @@ export const $desktopVersion = atom<DesktopVersionInfo | null>(null)
 export const $desktopVersionScope = atom<string | null>(null)
 $desktopVersion.listen(info => $desktopVersionScope.set(info ? versionScopeKey() : null))
 export const $updateApply = atom<UpdateApplyState>(IDLE)
-/** Running work the last install stopped to show: Windows keeps Hermes closed until it ends. */
+/** Running work the last install stopped to show: the update keeps Hermes closed until it ends. */
 export const $updateRunningWork = atom<readonly UpdateActiveWorkUnit[]>([])
+/** Whether that source update can stop the work instead of waiting; undefined for a Windows app update. */
+export const $updateCanStopWork = atom<boolean | undefined>(undefined)
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
 export const $updateStatus = atom<DesktopUpdateStatus | null>(null)
@@ -861,8 +863,9 @@ export function setBackendUpdateChannel(
 }
 
 /** Show the work that stopped an install of the app update; the dialog's button then installs. */
-export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[]): void {
+export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[], canStop?: boolean): void {
   $updateApply.set(STOPPED_FOR_WORK)
+  $updateCanStopWork.set(canStop)
   $updateRunningWork.set(work)
   $updateOverlayTarget.set('client')
   $updateOverlayOpen.set(true)
@@ -871,7 +874,7 @@ export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[]): void 
 /** A failed install ends in the error view; one stopped for running work goes back to the dialog, which names it. */
 function settleFailedApply(result: DesktopUpdateApplyResult | undefined): void {
   if (result?.error === 'active-work') {
-    confirmRunningWork(result.activeWork ?? [])
+    confirmRunningWork(result.activeWork ?? [], result.canStopActiveWork)
 
     return
   }

@@ -1,4 +1,4 @@
-"""Native Windows can install the base Matrix extra without python-olm."""
+"""Native Windows can install Matrix, so the setup picker offers it."""
 
 import pytest
 

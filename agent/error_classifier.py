@@ -1,8 +1,7 @@
 """API error classification for smart failover and recovery.
 
-A priority-ordered pipeline maps an API exception to a ``ClassifiedError``
-whose recovery hints (retry, rotate credential, fallback, compress, abort) the
-retry loop in run_agent.py consults instead of re-matching strings itself.
+A priority-ordered pipeline maps an API exception to a ``ClassifiedError`` whose recovery hints (retry,
+rotate credential, fallback, compress, abort) the retry loop consults instead of re-matching strings itself.
 """
 
 from __future__ import annotations
@@ -16,16 +15,19 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
-from agent.provider_error_resets import body_reset
+from agent.google_quota_errors import google_quota_wall
+from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
+from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
+    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
+    reset_envelope, unwrap_error_list, zero_model_allowance,
 )
 
 logger = logging.getLogger(__name__)
 
-# Synthetic code for the OpenAI SDK rejecting a provider's SSE ``data:`` field
-# before any completion chunk arrives; distinct from generic JSON parse errors.
+# Synthetic code: the OpenAI SDK rejected a provider's SSE ``data:`` field before any completion chunk.
 PROVIDER_STREAM_NON_JSON_ERROR_CODE = "provider_stream_non_json_data"
 
 # Same rejection with an EMPTY payload: the frame carried no ``data`` at all (``data:`` /
@@ -55,6 +57,7 @@ class FailoverReason(enum.Enum):
     payload_too_large = "payload_too_large"  # request body over a byte cap (413) — shrink images, then compress
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
+    too_many_images = "too_many_images"   # Provider rejects more than N images in one prompt — strip oldest and retry
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
     provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
@@ -126,9 +129,8 @@ _BILLING_PATTERNS = (
     "billing hard limit", "exceeded your current quota", "account is deactivated", "plan does not include",
     "out of extra usage", "out of funds", "run out of funds", "balance_depleted", "insufficient funds",
     "can only afford",
-    # OpenRouter org-level monthly cap arrives as 403 "Budget limit exceeded (monthly limit)" (#107166):
-    # account exhaustion, not a credential problem.
-    "budget limit exceeded",
+    # Monthly caps, not a bad request or key: Anthropic Console account/workspace 400 (#80553), OpenRouter org 403 (#107166).
+    "specified api usage limits", "specified workspace api usage limits", "budget limit exceeded",
     *_FREE_TIER_REFUSAL_PATTERNS,
     # LiteLLM proxies word a hard cap as "hard billing limit" (structured twin:
     # ``terminal_quota_exhausted`` in _BILLING_ERROR_CODES). "terminal billing
@@ -171,14 +173,15 @@ _BILLING_ERROR_CODES = frozenset({
     "insufficient_quota", "billing_not_active", "payment_required", "insufficient_credits",
     "no_usable_credits", "balance_depleted", "model_not_supported_on_free_tier",
     "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
-    # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family:
-    # a credit balance or an org/project spend or usage cap is exhausted —
-    # terminal for this credential until limits are raised.
+    # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family: a credit balance or an org/project
+    # spend or usage cap is exhausted, terminal for this credential until limits are raised.
     "credit_balance_exhausted", "organization_spend_limit_exceeded",
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
     "insufficient_credits_for_paid_model",
 })
+# Anthropic ``error.details.error_code`` → our code: its monthly cap, and one model that needs paid credits.
+_DETAIL_WALL_CODES = {"enforced_spend_limit_reached": "monthly_cap", "credits_required": "model_credits"}
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
 # contains an overflow phrase; rate limit is matched first so throttle wins.
@@ -206,7 +209,7 @@ _OVERLOADED_PATTERNS = (
 # the signals that mark such a limit as transient (periodic quota, not billing).
 _USAGE_LIMIT_PATTERNS = ("usage limit", "quota", "limit exceeded", "key limit exceeded")
 _USAGE_LIMIT_TRANSIENT_SIGNALS = (
-    "try again", "retry", "resets at", "reset in", "resets in", "reset after", "available in",
+    "try again", "retry", "resets at", "reset at", "resets until", "rests until", "reset in", "resets in", "reset after", "available in",
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
 
@@ -253,17 +256,13 @@ def _is_byte_size_limit_message(error_msg: str) -> bool:
     return content_length and bool(_REQUEST_WORDS & set(re.split(r"[^a-z0-9_]+", msg)))
 
 
-# Per-image size/dimension 400s (Anthropic 5 MB / 8000 px; MiniMax "media
-# exceeds size limit" #76039) — a specific 400 before the request hits 413. A
-# non-image media hit is harmless: the shrink pass finds no image parts.
-# "patches after processing": OpenAI Codex Responses rejects an image whose
-# tile-patch budget (ceil(w/32)×ceil(h/32)) exceeds its 30000-patch ceiling
-# with wording that names no image-size vocabulary — without this pattern it
-# fell to format_error (non-retryable), bypassing the shrink recovery (#106337).
-# Alibaba DashScope caps the base64 image string with a 400 via Jackson (#112473): "String value
-# length (N) exceeds the maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)".
-# Only an inline image reaches that size, so shrinking is the recovery; the method-scoped Jackson
-# token is used because the bare class name also appears when Jackson caps a *token* length.
+# Per-image size/dimension 400s (Anthropic 5 MB / 8000 px; MiniMax "media exceeds size limit" #76039) — a specific
+# 400 before the request hits 413. A non-image media hit is harmless: the shrink pass finds no image parts.
+# "patches after processing": OpenAI Codex Responses rejects an image whose tile-patch budget (ceil(w/32)×ceil(h/32))
+# exceeds its 30000-patch ceiling with wording that names no image-size vocabulary (#106337).
+# Alibaba DashScope caps the base64 image string with a 400 via Jackson (#112473): "String value length (N) exceeds
+# the maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)". Only an inline image reaches that
+# size, so shrinking is the recovery; the bare class name also appears when Jackson caps a *token* length.
 _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
@@ -278,13 +277,10 @@ _IMAGE_CORRUPT_PATTERNS = (
     "downloaded response does not contain a valid jpg, png, webp, or ico image",
 )
 
-# 400s rejecting list-type ``content`` in tool messages (Xiaomi MiMo "text is
-# not set", Alibaba, OpenAI-compat long tail). Recovery: strip image parts from
-# tool messages, remember (provider, model), retry. (#27344)
-# NVIDIA NIM's Rust gateway never names the field: its serde rejection says the
-# body "did not match any variant of untagged enum
-# ChatCompletionRequestToolMessageContent", which is the same list-type tool
-# content that every other wording here describes (#111231).
+# 400s rejecting list-type ``content`` in tool messages (Xiaomi MiMo "text is not set", Alibaba, OpenAI-compat long
+# tail). Recovery: strip image parts from tool messages, remember (provider, model), retry. (#27344)
+# NVIDIA NIM's Rust gateway never names the field: its serde rejection says the body "did not match any variant of
+# untagged enum ChatCompletionRequestToolMessageContent", the same list-type tool content (#111231).
 _MULTIMODAL_TOOL_CONTENT_PATTERNS = (
     "text is not set", "tool message content must be a string", "tool content must be a string",
     "tool message must be a string", "expected string, got list", "expected string, got array",
@@ -293,18 +289,12 @@ _MULTIMODAL_TOOL_CONTENT_PATTERNS = (
     "chatcompletionrequesttoolmessagecontent",
 )
 
-# Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard,
-# llama.cpp/vLLM OOM, Metal/CUDA allocation ceilings). The server aborts on a
-# prefill memory PEAK, not a window limit, yet its remediation tail says
-# "reduce context length" — so without this list the request routes into
-# compression, which cannot lower a prefill peak: it burns the compression
-# budget, re-hits the wedged server each attempt and ends in a session reset.
-# Every token names memory/allocation in BYTES, never a token count, so the
-# list is disjoint from _CONTEXT_OVERFLOW_PATTERNS. Must be checked BEFORE
-# both overflow AND the usage-limit disambiguation ("memory limit exceeded"
-# contains "limit exceeded", which would otherwise read as billing). oMLX
-# reworded the accounting sentence in 0.5.7 ("predicted peak would require /
-# exceed"); the 0.5.6 wording is still in the field, so both stay. (#52261)
+# Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard, llama.cpp/vLLM OOM, Metal/CUDA
+# allocation ceilings). The server aborts on a prefill memory PEAK, not a window limit, yet its tail says "reduce
+# context length": compression cannot lower a prefill peak, so it would burn its budget re-hitting the wedged
+# server and end in a session reset. Every token names memory in BYTES, never tokens (disjoint from
+# _CONTEXT_OVERFLOW_PATTERNS). Checked BEFORE overflow AND usage limits ("memory limit exceeded" contains "limit
+# exceeded"). oMLX 0.5.7 reworded "predicted peak would require / exceed"; 0.5.6 wording persists: both stay (#52261)
 _MEMORY_CEILING_PATTERNS = (
     "memory guard", "memory limit exceeded", "memory_guard_tier", "dynamic ceiling",
     "memory ceiling", "available memory", "out of memory", "insufficient memory",
@@ -326,19 +316,18 @@ _TGI_OVERFLOW_PATTERNS = ("`inputs` tokens + `max_new_tokens`", "`inputs` must h
 
 # Bare "max_tokens" is load-bearing: the output-cap-retry path keys off it;
 # empty-response advisories mentioning it are intercepted earlier. Groups:
-# generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210); Bedrock; Together.
+# generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210; 1261 "Prompt too long"); Bedrock; Together.
 _CONTEXT_OVERFLOW_PATTERNS = (
     "context length", "context size", "maximum context", "token limit", "too many tokens",
     "reduce the length", "exceeds the limit", "context window", "prompt is too long",
-    "prompt exceeds max length", "max_tokens", "maximum number of tokens",
+    "prompt exceeds max length", "prompt too long", "max_tokens", "maximum number of tokens",
     "exceeds the max_model_len", "max_model_len", "prompt length", "input is too long", "maximum model length",
     "context length exceeded", "truncating input",
-    "slot context", "n_ctx_slot",
+    "slot context", "n_ctx_slot", "cannot truncate prompt with n_keep",
     "超过最大长度", "上下文长度",
     "tokens in request more than max tokens allowed",
     "input is too long", "max input token", "input token", "exceeds the maximum number of input tokens",
-    # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040
-    # tokens."  No other pattern in this list matches that wording.
+    # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040 tokens."
     "maximum allowed input length",
     # DeepInfra: "requested input length 135000 exceeds maximum input length 131072".
     "exceeds maximum input length",
@@ -347,10 +336,10 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # share the "Range of … should be" frame, so the pattern names `input length`.
     "range of input length should be",
     # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
-    # is too large for the model's configured input limit."
-    "input too long: model context limit", "configured input limit",
+    # is too large for the model's configured input limit." BytePlus Ark: "Input exceeds the context limit (N tokens)".
+    "input too long: model context limit", "configured input limit", "input exceeds the context limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
-    "must be less than max_seq_len",
+    "must be less than max_seq_len", MESSAGE_COUNT_LIMIT,
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic
@@ -367,8 +356,8 @@ _400_AUTH_ERROR_INFO_REASONS = frozenset({"API_KEY_INVALID"})
 
 def _error_info_reasons(c: _Ctx) -> set[str]:
     """``reason`` of every ``google.rpc.ErrorInfo``-shaped entry in ``error.details``, plus the one a native
-    client already parsed onto the exception (``error.details["reason"]``): a body that arrived as a JSON
-    list never reaches ``c.body``, so that parsed reason is the only copy."""
+    client already parsed onto the exception (``error.details["reason"]``): when that client left no readable
+    body, the parsed reason is the only copy."""
     details = _error_obj(c.body).get("details")
     reasons = {str(d.get("reason")) for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
     parsed = getattr(c.error, "details", None)
@@ -425,17 +414,15 @@ _MALFORMED_TOOL_ARGS_PATTERNS = (
     "function call arguments are invalid", "function_call arguments are invalid",
 )
 
-# Malformed request, identical on every retry. Some gateways (codex.nekos.me)
-# return these as 5xx, so the 5xx path also checks them.
+# Malformed request, identical on every retry. The 5xx path checks them too: some gateways (codex.nekos.me) say 5xx.
 _REQUEST_VALIDATION_PATTERNS = (
     "unknown parameter", "unsupported parameter", "unrecognized request argument",
     "invalid_request_error", "unknown_parameter", "unsupported_parameter",
 )
 
-# Parameters Hermes sends on SOME routes only → hosts where that is deliberate.
-# A rejection from any other host means the provider's gateway injected the
-# field itself: a server-side flake, not our request shape. prompt_cache_retention
-# is only sent for api.meta.ai / bedrock-mantle (agent/transports/codex.py).
+# Parameters Hermes sends on SOME routes only → hosts where that is deliberate. A rejection from any other host means
+# the provider's gateway injected the field itself: a server-side flake, not our request shape.
+# prompt_cache_retention is only sent for api.meta.ai / bedrock-mantle (agent/transports/codex.py).
 _SERVER_INJECTED_PARAM_SENDERS: dict[str, tuple] = {
     "prompt_cache_retention": ("meta", "muse", "msl", "model-api", "bedrock", "mantle"),
 }
@@ -462,34 +449,36 @@ _MOA_ADAPTER_SHAPE_BUGS = (
 # model_not_found: the model exists, fallback can't help, body has the fix URL.
 _PROVIDER_POLICY_BLOCKED_PATTERNS = (
     "no endpoints available matching your guardrail", "no endpoints available matching your data policy",
-    "no endpoints found matching your data policy",
+    "no endpoints found matching your data policy", "your organization's provider policy is in force",
 )
 
 # Upstream account ban relayed by an aggregator, often as HTTP 200 + an SSE error
 # event (no status): permanent for this account, so never the transient retry ladder.
 _ACCOUNT_POLICY_BLOCK_PATTERNS = ("blocked for a previous policy violation",)
 
-# Per-prompt safety-filter blocks: deterministic for the unchanged request, so
-# fallback immediately. Each phrase is verbatim from one provider (Codex cyber
-# flags #18028, OpenAI moderation, Anthropic safety, Azure token, MiniMax
-# #32421, CommandCode gateway moderation #115218, Alibaba Model Studio
-# guardrail `data_inspection_failed`, input and output side) — never a generic
-# word like "policy" that collides with billing/auth.
-# "content_filter" deliberately excludes the space variant seen in echoed config.
+# Per-prompt safety-filter blocks, deterministic for the unchanged request (fall back at once). Each phrase
+# is verbatim from one provider (#18028, #32421, #115218, Alibaba guardrail in/out, z-ai, opencode's error corpus)
+# — never a bare word like "policy" that collides with billing/auth, nor the spaced "content filter" of echoed
+# config (z-ai's 403 is matched whole), nor xAI's 403 code "permission-denied", which account denials share.
 _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "flagged for possible cybersecurity risk", "trusted access for cyber",
     "violates our usage policies", "violates openai's usage policies", "your request was flagged by",
     "prompt was flagged by our safety", "responses cannot be generated due to safety",
     "content_filter", "responsibleaipolicyviolation", "new_sensitive",
     "content exists risk", "data may contain inappropriate content", "data_inspection_failed",
+    "request blocked by content filter", "potentially violating our usage policy", "claude refused to respond",
+    "blocked by content filtering policy", "rejected by the safety system", "blocked due to safety violations",
+    "rejected as a result of our safety system", "request rejected in accordance with our terms of use",
+    "detected potentially unsafe or sensitive content", "i can't help with that request", "content violates usage guidelines",
 )
+# Structured refusal codes (error.code/type, OpenRouter metadata.error_type, its Anthropic skin's
+# error.error_type); sensitive_words_detected is NewAPI relays' word filter, sent as a generic 500.
+_CONTENT_POLICY_CODES = frozenset({"cyber_policy", "content_policy_violation", "image_content_policy_violation",
+                                   "moderation_blocked", "datainspectionfailed", "refusal", "sensitive_words_detected"})
 
-# Aggregator prompt-injection guardrails (OpenRouter Guardrails' regex detector): the platform
-# scanned the request payload and rejected it before any model was contacted. These scan all
-# message roles by default, so tool output carrying role-tag-looking text trips them as easily
-# as user text (#155460). Verbatim phrase from OpenRouter's documented guardrail-block body;
-# checked in _provider_special_cases ahead of the 403 status rules because its
-# "Request blocked: …" wording collides with the generic "request blocked" WAF pattern below.
+# Aggregator prompt-injection guardrails (OpenRouter Guardrails' regex detector) reject the payload before
+# any model runs, scanning every role, so role-tag-looking tool output trips them too (#155460). Verbatim from
+# OpenRouter's documented body; checked ahead of the 403 rules (its "Request blocked: …" hits the WAF pattern).
 _PROMPT_INJECTION_GUARDRAIL_PATTERNS = ("prompt injection patterns detected",)
 
 # Auth patterns (non-status-code signals).
@@ -533,7 +522,7 @@ _CONNECTION_MESSAGE_PATTERNS = (
 _TRANSPORT_ERROR_TYPES = frozenset({
     "ReadTimeout", "ConnectTimeout", "PoolTimeout", "ConnectError", "RemoteProtocolError",
     "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
-    "TimeoutError", "ReadError", "ServerDisconnectedError",
+    "TimeoutError", "ReadError", "ServerDisconnectedError", "ProtocolError",  # urllib3: connection cut mid-body
     "SSLError", "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLEOFError", "SSLSyscallError",
     "APIConnectionError", "APITimeoutError",
 })
@@ -628,7 +617,7 @@ _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
-_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
+_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT, _V_TOO_MANY_IMAGES = _v(_R.image_too_large), _v(_R.image_corrupt), _v(_R.too_many_images, **_ABORT_FALLBACK)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
 _V_REASONING_CONFIGURATION = _v(_R.reasoning_configuration, retryable=False, should_fallback=False)
@@ -663,7 +652,7 @@ UNSUPPORTED_PARAM_MARKERS = (
 # using this account" is route gating for the provider-fallback rung) nor the adjective in
 # "... not supported with reasoning models".
 _REASONING_FIELD_TOKEN = re.compile(
-    r"(?<![\w\-/])(?:reasoning_effort|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
+    r"(?<![\w\-/])(?:reasoning_?effort|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
     r"|thinkingbudget|reasoning|thinking|think)(?![\w\-/])(?!\s+models?\b)"
 )
 
@@ -689,8 +678,8 @@ _REASONING_REQUIRED_MARKERS = (
 # routes, code ``invalid_parameter_error``). The field is understood and has to stay on the wire;
 # only the disabled level is invalid, so the floor step-up (the weakest accepted level) is the
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
-# without these markers the title lane fails outright instead of retrying at the floor.
-_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+# without these markers the title lane fails outright. Go validators: "field ReasoningEffort invalid, should be one of: low, …".
+_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "should be one of", "invalid value for")
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 
@@ -783,7 +772,7 @@ def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> 
 # bytes need strip not shrink; image-shrink is cheaper than context compression.
 _IMAGE_TOOL_RULES = (
     (_MULTIMODAL_TOOL_CONTENT_PATTERNS, _V_MULTIMODAL), (_IMAGE_CORRUPT_PATTERNS, _V_IMAGE_CORRUPT),
-    (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
+    ((IMAGE_COUNT_LIMIT_RE,), _V_TOO_MANY_IMAGES), (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 
 # Overflow signals arriving as 5xx (llama.cpp reports overflow as 500; busy /
@@ -828,16 +817,20 @@ _MESSAGE_TAIL_RULES = (
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 
-# Structured error code → verdict. The error-code rate_limit verdict rotates
-# but does not set should_fallback (unlike the message/status paths).
+# Structured error code → verdict; the code rate_limit verdict rotates but sets no should_fallback (unlike the
+# message/status paths). A botocore ``EventStreamError`` (ConverseStream fault frame) has no HTTP status: only its
+# ``…exception`` code tells a blip (``throttlingException`` already reads as a rate limit by its text).
 _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys(("resource_exhausted", "throttled", "rate_limit_exceeded"),
                     _v(_R.rate_limit, should_rotate_credential=True)),
+    "serviceunavailableexception": _V_OVERLOADED,
+    **dict.fromkeys(("internalserverexception", "modelstreamerrorexception"), _V_SERVER_ERROR),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
     **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
-    "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
+    "invalid_encrypted_content": _V_INVALID_ENCRYPTED, "provider_policy_may_restrict": _V_POLICY_BLOCKED,
+    "monthly_cap": _V_BILLING, "model_credits": {**_V_MODEL_ENTITLEMENT, "error_context": {"model_credits": True}},
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
@@ -883,6 +876,7 @@ class _Ctx:
         self.error_type = type(self.error).__name__
         self.error_code = _extract_error_code(self.body)
         self.code = self.error_code.lower()
+        self.bare_type = "" if "error" in self.body else str(self.body.get("type") or "").strip().lower()
         if self.rate_limit_error is not None:
             self.headers = _headers_of(self.rate_limit_error) or {}
         else:
@@ -1042,6 +1036,15 @@ def _is_gemini_prompt_block(error: Exception) -> bool:
     return _from_cause_chain(error, _gemini_prompt_block_marker, False)
 
 
+def _has_content_policy_code(c: _Ctx) -> bool:
+    """A structured refusal code in ``c.code``, ``error.metadata.error_type`` or ``error.error_type``."""
+    err = _error_payload(c.body)  # wrapped, or already unwrapped by the OpenAI SDK
+    meta = err.get("metadata")
+    typed = (err.get("type"), err.get("error_type"), meta.get("error_type") if isinstance(meta, dict) else None)
+    return c.code in _CONTENT_POLICY_CODES or any(
+        isinstance(t, str) and t.strip().lower() in _CONTENT_POLICY_CODES for t in typed)
+
+
 def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
     is_block = type(exc).__name__ == "GeminiAPIError" and getattr(exc, "code", None) == "gemini_prompt_blocked"
     return True if is_block else None
@@ -1058,7 +1061,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
         return welcome
     # Safety refusal before status classification so a 400 block isn't downgraded
     # to format_error and a status-less block isn't left retryable (#18028).
-    if any(p in msg for p in _CONTENT_POLICY_BLOCKED_PATTERNS) or _is_gemini_prompt_block(c.error):
+    if any(p in msg for p in _CONTENT_POLICY_BLOCKED_PATTERNS) or _is_gemini_prompt_block(c.error) or _has_content_policy_code(c):
         return _V_CONTENT_BLOCKED
     # A prompt-injection guardrail block (OpenRouter Guardrails) before status classification:
     # its "Request blocked: …" body would otherwise be swallowed by the generic "request
@@ -1085,9 +1088,10 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # strips Anthropic thinking blocks and resends the same encrypted item forever.
     if status == 400 and (c.code == "thinking_signature_invalid" or "thinking_signature_invalid" in msg):
         return _V_INVALID_ENCRYPTED
-    # Anthropic thinking-block 400s (signature mismatch after transcript mutation, or a sealed blob
-    # the upstream cannot open). Not gated on provider — OpenRouter proxies Anthropic errors.
-    if status == 400 and _is_anthropic_thinking_rejection(msg):
+    # Replayed reasoning the upstream cannot open: an Anthropic thinking block (400, also proxied by OpenRouter),
+    # or OpenRouter's 404 once /model, openrouter/auto or changed routing left the endpoint that sealed it.
+    if (status == 400 and _is_anthropic_thinking_rejection(msg)) or (
+            "encrypted payloads can only be replayed to the endpoint" in msg):
         return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:
@@ -1107,8 +1111,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     ) or ("invalid json schema" in msg and "regex lookaround" in msg and "not supported" in msg)
     if status == 400 and grammar_hit and _NO_USER_QUERY_SIGNAL not in msg:
         return _v(_R.llama_cpp_grammar_pattern)
-    # xAI Grok entitlement as an SSE ``type=error`` frame: no status, matches no
-    # pattern list, would otherwise burn max_retries as ``unknown``.
+    # xAI Grok entitlement as a status-less SSE ``type=error`` frame; ``unknown`` would burn max_retries.
     if "do not have an active grok subscription" in msg or ("out of available resources" in msg and "grok" in msg):
         return _V_AUTH_FALLBACK
     return None
@@ -1126,17 +1129,16 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)
 
 
-def _by_error_code(c: _Ctx) -> Optional[Verdict]:
-    """Structured error codes from the response body."""
+def _by_error_code(c: _Ctx, last_resort: bool = False) -> Optional[Verdict]:
+    """Structured error codes from the response body. An unwrapped stream error's bare type counts here only when it
+    names billing: any other is generic, so the message is read first and the type only as the ``last_resort``."""
     # Request-validation failure as plain-text ``event: error`` SSE data behind
     # HTTP 200: retrying cannot succeed, a configured fallback still may.
     if c.code == PROVIDER_STREAM_NON_JSON_ERROR_CODE and "request validation failed:" in c.msg:
         return _V_FORMAT_ERROR
-    verdict = _ERROR_CODE_VERDICTS.get(c.code)
-    if verdict is None:
-        family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
-        verdict = _PROVIDER_CODE_VERDICTS.get(family, {}).get(c.code)
-    return verdict
+    code = c.code or (c.bare_type if last_resort or c.bare_type in _BILLING_ERROR_CODES else "")
+    family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
+    return _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code)
 
 
 def _by_message(c: _Ctx) -> Optional[Verdict]:
@@ -1168,8 +1170,6 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
         return _V_SSL_CERT
     # Disconnect + large session → probable overflow rejection, not a hiccup.
     if any(p in msg for p in _SERVER_DISCONNECT_PATTERNS) and not c.status_code:
-        # Reasoning models: far more likely the gateway idle-killed a long
-        # thinking stream — never compress on a phantom overflow (#52310).
         # Reasoning-model override: a transport disconnect on a reasoning model is much more likely the
         # upstream proxy idle-killing a long thinking stream than a true context overflow — even on large
         # sessions. The default disconnect+large-session routing below would otherwise send the user into
@@ -1206,10 +1206,10 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
 
 # Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
 # HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
-# large session → transport types → unknown (retryable with backoff).
+# large session → transport types → bare stream error type → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
     _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
-    _by_error_code, _by_message, _by_transport,
+    _by_error_code, _by_message, _by_transport, lambda c: _by_error_code(c, last_resort=True),
 )
 
 
@@ -1285,7 +1285,8 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     # policy refusal, benches nothing.
     if (c.status_code in (None, 402, 403, 404, 429)
             and reason is not _R.upstream_rate_limit and reason not in POLICY_REFUSAL_REASONS
-            and any(p in c.msg for p in _QUOTA_WINDOW_PATTERNS)):
+            and any(p in c.msg for p in _QUOTA_WINDOW_PATTERNS)
+            and not (reason is _R.rate_limit and names_spent_minute_window(c.msg))):
         extra["quota_exhausted"] = True
     if (c.status_code in (None, 400) and reason in (_R.format_error, _R.unknown)
             and any(p in c.msg for p in _ROUTE_MODEL_REJECTION_PATTERNS)
@@ -1369,40 +1370,35 @@ def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
 
 
 def _status_403(c: _Ctx) -> Verdict:
-    # Billing and WAF verdicts stay decisive even when the body also carries a
-    # transient-looking code: a "Budget limit exceeded" or a CDN block page
-    # wrapped in ``type=server_error`` needs rotation or WAF fallback, not a
-    # retry loop on the same credential.
+    # Billing and WAF verdicts stay decisive even when the body also carries a transient-looking code
+    # (a CDN block page wrapped in ``type=server_error``): a retry loop on the same key cannot help.
     xai_spend = c.provider_slug == "xai-oauth" and c.code == _XAI_SPENDING_LIMIT_ERROR_CODE
-    # A provider's own structured spending-limit code outranks its type label; anything else that
-    # calls itself a permission refusal is an access-control block — a different provider or a key
-    # with the right allowance can serve it, the credential in hand never did anything wrong.
-    # A permission type is generic: a region or workspace-reasoning code on the same body names the
-    # specific cause, and a reasoning refusal must stop rather than fall back.
+    # A provider's own structured spending-limit code outranks its type label; any other permission
+    # refusal is an access-control block, not a bad key. The type is generic: a region or
+    # workspace-reasoning code on the same body names the cause, and a reasoning refusal must stop.
     if not xai_spend and _permission_refusal_403(c):
         return _region_403(c) or _reasoning_403(c) or _V_POLICY_BLOCKED
     billing = xai_spend or any(p in c.msg for p in _403_404_WALL_PATTERNS)
     if billing:
         return _V_BILLING
-    # The provider itself refuses the request by region/territory (#148727): the key reached it and
-    # was accepted, so this is not auth and rotation is wrong. Checked before the WAF markers so a
-    # provider body that mentions both still reads as a region refusal.
+    # Refused by region (#148727): the key was accepted, so not auth and no rotation. Before the WAF
+    # markers, so a provider body that mentions both still reads as a region refusal.
     if region := _region_403(c):
         return region
-    # A WAF/CDN in front of the provider answered, not the provider: the credential never
-    # reached it, so key guidance and credential rotation are wrong (#53099, #70566). Gated on
-    # 403 and on established block/challenge markers; any other 403 stays auth.
+    # A WAF/CDN answered, not the provider: the credential never reached it, so key guidance and
+    # rotation are wrong (#53099, #70566). Established block/challenge markers only.
     if any(p in c.msg for p in _UPSTREAM_BLOCKED_PATTERNS):
         return _V_UPSTREAM_BLOCKED
     if reasoning := _reasoning_403(c):
         return reasoning
-    # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
-    # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
-    # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
+    # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after 2m)", #42167).
+    # Only the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
     # fairshare bodies) is not the refusal saying it will lift.
     reset = reset_delay_from_message(c.msg)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
+    if throttled := _throttle_behind_auth_status(c):
+        return throttled
     if c.code in _403_TRANSIENT_CODES:
         return _V_OVERLOADED
     if _explicit_error_code_field(c.body) == "server_error" and any(
@@ -1413,27 +1409,35 @@ def _status_403(c: _Ctx) -> Verdict:
 
 
 def _status_404(c: _Ctx) -> Verdict:
-    # Structured billing code first, as in _status_429: this handler always returns,
-    # so _by_error_code never sees it; a bare "Not Found" message has nothing to match.
-    if c.code in _BILLING_ERROR_CODES:
-        return _V_BILLING
+    # Structured billing or policy code first, as in _status_429: _by_error_code never sees a 404's code.
+    if c.code in _BILLING_ERROR_CODES or c.code == "provider_policy_may_restrict":
+        return _ERROR_CODE_VERDICTS[c.code]
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict
-    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404
-    # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
-    # unknown so the real error surfaces instead of a silent misreported fallback.
+    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404 page not found", #78796).
+    # A generic 404 (wrong path, proxy glitch) stays unknown so the real error surfaces.
     return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
 
 
+# The structured code/type is the proof; wording alone is not, since a key refusal may mention limits.
+_THROTTLE_CODES = frozenset({"rate_limit_exceeded", "rate_limit_error", "usage_limit_reached"})
+
+
+def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
+    """The 429 verdict for a 401/403 whose ``error.code`` or ``error.type`` names a limit."""
+    err = _error_payload(c.body)
+    named = {str(err.get(key) or "").strip().lower() for key in ("code", "type")} | {c.code}
+    return _status_429(c) if named & _THROTTLE_CODES and c.code not in _BILLING_ERROR_CODES else None
+
+
 def _status_429(c: _Ctx) -> Verdict:
-    # A structured billing code is decisive: LiteLLM stamps
-    # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
-    # this handler always returns, so _by_error_code never sees the code.
-    if c.code in _BILLING_ERROR_CODES:
-        return _V_BILLING
-    # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
-    # key instead of burning the pool (#14038).
+    # A structured wall code is decisive (LiteLLM's ``terminal_quota_exhausted``); _by_error_code never sees a 429's.
+    if c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values():
+        return _ERROR_CODE_VERDICTS[c.code]
+    if wall := google_quota_wall(_error_payload(c.body), c.msg):
+        return _v(_R(wall[0]), retryable=False, **_ROTATE_FALLBACK, error_context=wall[1])
+    # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same key (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
         return _V_OVERLOADED
     # OpenRouter-wrapped upstream 429: the key is healthy — fall back, don't bench.
@@ -1445,10 +1449,10 @@ def _status_429(c: _Ctx) -> Verdict:
     transient = _has_usage_limit_transient_signal(c.msg, body, c.headers)
     if not transient and any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_BILLING
-    # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing
-    # phrases) are billing ONLY when the body is not itself a rate-limit phrase
-    # ("Rate limit exceeded" contains "limit exceeded") and carries no reset/
-    # retry signal (#93419, #39441).
+    if c.code == "1300" and zero_model_allowance(c.headers):  # Mistral: the plan leaves this model out
+        return _ERROR_CODE_VERDICTS["model_credits"]
+    # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing phrases) are billing ONLY
+    # when the body is not itself a rate-limit phrase and carries no reset/retry signal (#93419, #39441).
     quota_wall = c.code == "usage_limit_reached" or any(
         p in c.msg for p in ("usage_limit_reached",) + _USAGE_LIMIT_PATTERNS + _ACCOUNT_WALL_PATTERNS
     )
@@ -1463,8 +1467,7 @@ def _status_429(c: _Ctx) -> Verdict:
 
 
 def _status_5xx(c: _Ctx) -> Verdict:
-    # Request-validation errors as 5xx (codex.nekos.me) fail fast instead of
-    # retry-flooding — unless the parameter was injected server-side.
+    # Request-validation errors as 5xx (codex.nekos.me) fail fast, unless the parameter was injected server-side.
     validation = any(p in c.msg for p in _REQUEST_VALIDATION_PATTERNS) or c.code in _5XX_VALIDATION_CODES
     if validation and not _is_server_injected_param_rejection(c.msg, c.provider_slug):
         return _V_FORMAT_ERROR
@@ -1482,7 +1485,8 @@ def _is_nous_route(c: _Ctx) -> bool:
 def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None) -> Any:
     """Disambiguate 402: "usage limit, try again in 5 minutes" is a periodic quota, not billing.
     The Nous usage-window code is decisive (its prose names the reset time, which must not
-    demote it to a transient rate limit); every other 402 keeps the text rules. A usage-window 402's
+    demote it to a transient rate limit), and so is OpenRouter's in-flight credit hold, the one 402 that a wait
+    clears; every other 402 keeps the text rules. A usage-window 402's
     optional ``display_message`` (server-set wording) rides in ``error_context`` for the refusal line."""
     if code == _NOUS_USAGE_WINDOW_402_CODE:
         # Tagged so recovery skips the paid-entitlement refresh (none restores included usage before the reset).
@@ -1492,10 +1496,8 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
         # No fallback: another model is the user's call (the limit card offers it), never automatic unless
         # they opted in with ``fallback.on_usage_window`` (read where the fallback walk starts).
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
-    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
-        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS
-    )
-    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING))
+    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)
+    return result_fn(**(_V_RATE_LIMIT if transient or in_flight_credit_hold(body) else _V_BILLING))
 
 
 def _usage_window_display_message(body: Any) -> str:
@@ -1549,8 +1551,7 @@ def _oversized_message_content_rejection(body: Any) -> bool:
 def _classify_400(c: _Ctx) -> Verdict:
     """400 Bad Request — image/tool shapes, request-shape rejections, overflow, or generic."""
     msg, code = c.msg, c.code
-    # A size cap reported *through* a message content field must beat the keyword
-    # multimodal rule, which would otherwise claim "input should be a valid string".
+    # A size cap reported *through* a message content field must beat the multimodal rule's "input should be a valid string".
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
     verdict = _first_match(msg, _IMAGE_TOOL_RULES)
@@ -1560,8 +1561,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     # rotate. Before request-validation, whose "not supported" wording would abort as format_error (#71970).
     if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg:
         return _V_MODEL_ENTITLEMENT
-    # Invalid encrypted reasoning replay blob (OpenAI Responses); before
-    # overflow because "encrypted content … could not be verified" trips it.
+    # Invalid encrypted reasoning replay blob (OpenAI Responses); before overflow, which "content … could not be verified" trips.
     if code == "invalid_encrypted_content" or "invalid_encrypted_content" in msg or (
         "encrypted content for item" in msg and "could not be verified" in msg
     ) or "could not decrypt the provided encrypted_content" in msg or (
@@ -1579,16 +1579,14 @@ def _classify_400(c: _Ctx) -> Verdict:
     # OpenRouter), a chat-only relay that does not accept ``reasoning_effort: none`` at all
     # (#114460), or an endpoint whose closed level set starts above the disable ("must be one of:
     # 'minimal', …" — Alibaba token-plan). Deterministic for the request shape, but the only bad
-    # value is the disable — the loop drops it (or, when the disable is refused rather than the
-    # field, steps the effort up to the floor) and retries once. Must precede request-validation,
-    # which would abort as format_error.
+    # value is the disable — the loop drops it (or, when the disable is refused rather than the field,
+    # steps the effort up to the floor) and retries once, before request-validation aborts as format_error.
     if is_workspace_reasoning_rejection(c.code) or is_workspace_reasoning_rejection(msg):
         return _V_REASONING_CONFIGURATION
     if (_REASONING_MANDATORY_PATTERN in msg or is_reasoning_field_rejection(msg)
             or is_reasoning_level_rejection(msg)):
         return _V_REASONING_MANDATORY
-    # 400 blaming a field this route never sent (Codex OAuth injects then rejects
-    # prompt_cache_retention ~20% of the time): transient, retry identical request.
+    # 400 blaming a field this route never sent (Codex OAuth injects then rejects prompt_cache_retention ~20% of the time).
     if _is_server_injected_param_rejection(msg, c.provider_slug):
         return _V_SERVER_ERROR
     if any(p in msg for p in _MALFORMED_TOOL_ARGS_PATTERNS):
@@ -1600,8 +1598,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     literal = any(p in size_text for p in _PAYLOAD_TOO_LARGE_PATTERNS)
     if (literal and not _TOKEN_COUNT.search(msg) and not _NON_BYTE_MAX_SIZE.search(msg)) or _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
-    # A 400 can mean invalid credentials (xAI, Google). Rotate before validation, except for
-    # an upstream key rejection in OpenRouter metadata.raw: the OpenRouter key is healthy.
+    # A 400 can mean invalid credentials (xAI, Google): rotate before validation, unless it is an OpenRouter key rejection in metadata.raw.
     if (any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c) & _400_AUTH_ERROR_INFO_REASONS) \
             and not _is_openrouter_upstream_error(c.body, c.provider_slug):
         return _V_AUTH_ROTATE
@@ -1626,17 +1623,22 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    verdict = _first_match(size_text, _400_TAIL_RULES)
-    if verdict is not None:
+    return _tail_400(c, size_text)
+
+
+def _tail_400(c: _Ctx, size_text: str) -> Verdict:
+    """The 400 tail: provider rules, the usage-limit quota split (#181661), probable overflow, else format_error."""
+    if (verdict := _first_match(size_text, _400_TAIL_RULES)) is not None:
         return verdict
-    # Generic 400 + large session → probable overflow (Anthropic can return a
-    # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
-    body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
-    is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
-    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
-        return _V_CONTEXT_OVERFLOW
-    return _V_FORMAT_ERROR
+    # A usage-limit wall in a 400 ("Subscription Sharing usage limit … try again after the limit resets") takes
+    # the 402/429 split: wording plus a reset/retry signal is a periodic quota (#181661); reset-less stays format_error.
+    if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
+        return _V_RATE_LIMIT
+    # Proxy shapes are read so a descriptive rejection is not a "bare" one.
+    bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
+    generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
+        size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))
+    return _V_CONTEXT_OVERFLOW if generic else _V_FORMAT_ERROR
 
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:
@@ -1673,10 +1675,9 @@ def _is_connect_flavored_refusal(msg: str) -> bool:
     return any(p in msg for p in _CONNECT_REFUSAL_PATTERNS) or bool(_CONNECT_TO_UPSTREAM_RE.search(msg))
 
 
-# An auth edge relaying its OWN upstream failure inside a 401 never judged the credential either.
-# openai-codex under load: `401: authentication failed (status=503): {"error":"Too many concurrent
-# requests"}`; the same login succeeds seconds later. The wrapped status picks the verdict; revoked/
-# invalid-key wording beside the wrapper keeps the auth reading.
+# An auth edge relaying its OWN upstream failure inside a 401 never judged the credential either (openai-codex:
+# `401: authentication failed (status=503): {"error":"Too many concurrent requests"}`). The wrapped status
+# picks the verdict; revoked/invalid-key wording beside the wrapper keeps the auth reading.
 _WRAPPED_STATUS_RE = re.compile(
     r"\b(?:authentication failed|failed to authenticate)\s*\(\s*(?:http\s+)?(?:status\s*[:=]\s*)?(429|5\d\d)\s*\)")
 _WRAPPED_STATUS_VERDICTS = {"429": _V_RATE_LIMIT, "503": _V_OVERLOADED, "529": _V_OVERLOADED,
@@ -1696,7 +1697,8 @@ def _status_401(c: _Ctx) -> Verdict:
     wrapped = _WRAPPED_STATUS_RE.search(c.msg)
     if wrapped:
         return _WRAPPED_STATUS_VERDICTS.get(wrapped.group(1), _V_SERVER_ERROR)
-    return _V_OVERLOADED if "too many concurrent requests" in c.msg else _V_AUTH_ROTATE
+    busy = _V_OVERLOADED if "too many concurrent requests" in c.msg else _throttle_behind_auth_status(c)
+    return busy or _V_AUTH_ROTATE
 
 
 # 401 not retryable on its own (rotation/refresh run first, then the client-error abort path) EXCEPT
@@ -1728,7 +1730,7 @@ def names_quota_exhaustion(text: str) -> bool:
     (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
     explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
     msg = (text or "").lower()
-    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+    if not msg or names_spent_minute_window(msg) or any(p in msg for p in _OVERLOADED_PATTERNS):
         return False
     if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
         return True
@@ -1737,7 +1739,7 @@ def names_quota_exhaustion(text: str) -> bool:
 
 def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_headers) -> bool:
     """Whether a usage-limit response identifies a reset window (message, body fields, or headers)."""
-    if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):
+    if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS) or names_spent_minute_window(error_msg):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
     if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):
@@ -1881,12 +1883,15 @@ def is_cert_verify_failure(error: Exception) -> bool:
 
 
 def _body_of(exc: Any) -> Optional[dict]:
-    body = getattr(exc, "body", None)
+    body = unwrap_error_list(getattr(exc, "body", None))
     if isinstance(body, dict):
         return body
     response = getattr(exc, "response", None)
+    if isinstance(response, dict):  # botocore ClientError (and its EventStreamError): keep the code
+        err = response.get("Error")
+        return {"error": {"message": err.get("Message"), "code": err.get("Code")}} if isinstance(err, dict) else None
     try:
-        json_body = response.json() if response is not None else None
+        json_body = unwrap_error_list(response.json()) if response is not None else None
     except Exception:
         return None
     return json_body if isinstance(json_body, dict) else None
@@ -1915,19 +1920,13 @@ def server_forbids_retry(error: Exception) -> bool:
 
 def _status_code_from_body(body: Any) -> Optional[int]:
     """Numeric HTTP error status (400-599) from ``error.code``/``code`` in a structured body.
-    An aggregator/relay can deliver the upstream failure only this way — as an
-    error object inside an HTTP-200 SSE stream — leaving the SDK to raise a
-    status-less ``APIError`` whose ``body`` carries the status (#121270). String
-    codes stay symbolic (``_code_from_payload``'s ``"400" is not a code``), unlike the
-    string-parsing text-SSE sibling ``chat_completion_helpers._status_code_from_payload``."""
+    A relay can deliver the upstream failure only as an error object inside an HTTP-200 SSE stream, which
+    the SDK raises status-less (#121270). String codes stay symbolic, unlike the text-SSE sibling."""
     if not isinstance(body, dict):
         return None
     error_obj = _error_obj(body)
     candidates = [error_obj.get(k) for k in ("status_code", "status", "http_status", "code")] + [body.get("code")]
-    return next(
-        (c for c in candidates if isinstance(c, int) and not isinstance(c, bool) and 400 <= c < 600),
-        None,
-    )
+    return next((c for c in candidates if isinstance(c, int) and not isinstance(c, bool) and 400 <= c < 600), None)
 
 
 def _extract_status_code(error: Exception) -> Optional[int]:
@@ -1970,8 +1969,10 @@ def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool
 
 
 def _extract_error_code(body: dict) -> str:
-    """Extract an error code string from the response body."""
-    return _code_from_payload(body, ("code", "error_code", "errorCode"), True) if body else ""
+    """The body's error code; Anthropic's walls carry ``type: rate_limit_error`` like a throttle, so ``details`` wins."""
+    details = _error_payload(body).get("details")
+    wall = _DETAIL_WALL_CODES.get(str(details.get("error_code"))) if isinstance(details, dict) else None
+    return wall or (_code_from_payload(body, ("code", "error_code", "errorCode"), True) if body else "")
 
 
 def _extract_message(error: Exception, body: dict) -> str:
@@ -1981,8 +1982,7 @@ def _extract_message(error: Exception, body: dict) -> str:
 
 
 def _is_openrouter_upstream_error(body: Any, provider: str) -> bool:
-    """OpenRouter's "Provider returned error" wrapper: the key is healthy, the
-    upstream failed, so credential rotation is the wrong recovery."""
+    """OpenRouter's "Provider returned error" wrapper: the key is healthy, so rotating credentials is no recovery."""
     err = _error_obj(body)
     if str(err.get("message") or "").strip().lower() != "provider returned error":
         return False

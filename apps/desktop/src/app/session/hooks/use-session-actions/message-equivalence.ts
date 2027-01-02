@@ -15,6 +15,8 @@ import { persistedTurnsEquivalent } from './pending-turn-identity'
 //   serverRowSpan — backend rows the folded message covers; the older-page offset
 //                   accounting reads it, the transcript never paints it
 //   submissionIds — a batched prompt row's send ids; set with submissionId
+//   afterSummary, resumesTurn — read off a freshly loaded page to find where a turn ends; never painted
+//   slashSegments — set once with the row's text, which is compared
 //   resolvedError — paint-only (error-cards.ts derives it at render); never in session state
 //
 // If your new field affects what the user sees in the transcript, add it to
@@ -37,6 +39,7 @@ const COMPARED_FIELDS = [
   'asyncResult',
   'asyncResultKind',
   'legacyProcessNotice',
+  'processNotice',
   'pluginCard',
   'id',
   'role',
@@ -67,6 +70,7 @@ const COMPARED_FIELDS = [
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',
   'reactions',
+  'reactionRowId',
   'timestamp',
   'completedAt',
   // Turn wall-clock duration — stamps the visible "⏱ 38s" badge, so a change
@@ -74,7 +78,16 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionIds'] as const
+const IGNORED_FIELDS = [
+  'afterSummary',
+  'attachmentRefs',
+  'parts',
+  'resolvedError',
+  'resumesTurn',
+  'serverRowSpan',
+  'slashSegments',
+  'submissionIds'
+] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.
@@ -117,7 +130,7 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
   }
 
   if (aPart.type === 'text' || aPart.type === 'reasoning') {
-    if (aPart.sourceRowId !== bPart.sourceRowId) {
+    if (aPart.sourceRowId !== bPart.sourceRowId || aPart.sourceMessageUid !== bPart.sourceMessageUid) {
       return false
     }
 
@@ -235,6 +248,7 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
     a.timestamp !== b.timestamp ||
     a.completedAt !== b.completedAt ||
     flagsDiffer(a, b) ||
+    a.reactionRowId !== b.reactionRowId ||
     !chatReactionsEquivalent(a.reactions, b.reactions)
   ) {
     return false

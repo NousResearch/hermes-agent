@@ -1,4 +1,5 @@
 import { isPathUnder, pathDepth, type SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
+import { isSamePath } from '@/lib/path-compare'
 
 // The paths a tree project owns when matching a cwd, each with the depth of the root
 // it rests on: its declared folders, the repos inside them, and their worktree lanes
@@ -19,7 +20,8 @@ function projectOwnedPaths(project: SidebarProjectTree): OwnedPath[] {
   if (!folders) {
     return [
       project.path,
-      ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])
+      ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)]),
+      ...((project.inArchivedProject && project.linkedCwds) || [])
     ].flatMap(own)
   }
 
@@ -74,4 +76,21 @@ export function projectForCwd(projects: SidebarProjectTree[], cwd: string): null
   }
 
   return best
+}
+
+/** `projects` without the folders of archived projects, except the one `cwd` works in. When no project or
+ *  chat on its machine (`known`) places `cwd`, it can be a symlink into any of them: then all stay. */
+export function withoutArchivedProjects(
+  projects: SidebarProjectTree[],
+  cwd: string,
+  known: SidebarProjectTree[] = projects
+): SidebarProjectTree[] {
+  const own = projectForCwd(projects, cwd)?.id
+
+  const placed =
+    !cwd.trim() ||
+    projectForCwd(known, cwd) !== null ||
+    known.some(project => project.linkedCwds?.some(path => isSamePath(path, cwd)))
+
+  return projects.filter(project => !project.inArchivedProject || project.id === own || !placed)
 }

@@ -103,11 +103,11 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
           if (/^data:/i.test(image)) {
             void download()
           } else if (isRemoteGateway() && isFileMediaPath(image)) {
-            void downloadGatewayMediaFile(image).catch(error => notifyError(error, copy.imageDownloadFailed))
+            void downloadGatewayMediaFile(image).catch(error => notifyError(error, copy.imageDownloadFailed, { durationMs: 0 }))
           } else if (isRemoteGateway() && !isInlineMediaSrc(image)) {
             void sessionFileOrigin(storedSessionId, runtimeId)
               .then(origin => downloadGatewayMediaFile(image, origin))
-              .catch(error => notifyError(error, copy.imageDownloadFailed))
+              .catch(error => notifyError(error, copy.imageDownloadFailed, { durationMs: 0 }))
           } else {
             void window.hermesDesktop?.openExternal(mediaExternalUrl(image))
           }

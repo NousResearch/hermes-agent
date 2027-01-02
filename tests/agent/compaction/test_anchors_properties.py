@@ -27,6 +27,7 @@ from agent.compaction.anchors import (
     _LEAN_ANCHOR_BUDGET_CHARS,
     _LEAN_ANCHOR_HEADING,
     _SCANNERS,
+    anchor_index_entries,
     build_anchor_index,
 )
 from agent.compaction.context_accounting import (
@@ -123,11 +124,9 @@ def test_index_lists_only_identifiers_present_and_stays_in_budget(text: str) -> 
     assert len(body.replace("\n", "")) <= _LEAN_ANCHOR_BUDGET_CHARS
     labels = {label for label, _, _ in _ANCHOR_PATTERNS}
     for line in body.splitlines():
-        label, values = line.split(": ", 1)
-        assert label in labels
-        for value in values.split(", "):
-            value = re.sub(r"\(x\d+\)$", "", value)
-            assert value in text
+        assert line.split(": ", 1)[0] in labels | {"error"}  # each error value has a line of its own
+    entries = anchor_index_entries(index)
+    assert entries and all(e.label in labels and e.value in text for e in entries)
 
 
 def test_index_of_empty_text_is_empty() -> None:
@@ -267,7 +266,7 @@ def test_user_turn_anchor_restores_intent_without_new_user_pairs(original: list,
 def test_scoped_twin_stamping_only_stamps_twins_and_never_unstamps(targets: list, source: dict) -> None:
     """A second plain pass may widen to content twins once the exact twin is stamped (by design); counting an
     already-stamped exact twin as a hit (``exact_counts_stamped``) makes the pass idempotent."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     counting = copy.deepcopy(targets)
     _stamp_scoped_twins(targets, source)

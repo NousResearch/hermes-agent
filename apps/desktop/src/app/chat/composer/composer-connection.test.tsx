@@ -10,6 +10,7 @@ import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { addComposerAttachment, clearComposerAttachments } from '@/store/composer'
 import { $resumeExhaustedSessionId, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $silentGateways } from '@/store/silent-gateways'
 
 import { useChatConnectionStatus } from '../connection-status'
 
@@ -30,6 +31,7 @@ afterEach(() => {
   clearComposerAttachments()
   $backendTransitions.set({})
   $resumeExhaustedSessionId.set(null)
+  $silentGateways.set(new Set())
   setGatewayState('open')
 })
 
@@ -152,6 +154,18 @@ describe('useChatConnectionStatus', () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000))
     expect(status.current.banner).toBe('Reconnecting this chat…')
     expect(composer.current.reconnecting).toBe(true)
+  })
+
+  it('says calmly that a stuck gateway is slow, and still takes the message', () => {
+    $silentGateways.set(new Set(['local']))
+
+    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+
+    expect(result.current).toMatchObject({ connectionLost: false, connectionUnusable: false, reconnecting: true })
+    expect(result.current.banner).toContain('taking too long to answer')
+
+    act(() => $silentGateways.set(new Set()))
+    expect(result.current.banner).toBeNull()
   })
 
   it('disables Send while a painted resume failed but the machine answers', () => {

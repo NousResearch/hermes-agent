@@ -201,6 +201,15 @@ class TestBridgeEventMetadata:
         assert event.media_types[idx] == "image/jpeg"
 
     @pytest.mark.asyncio
+    async def test_a_quoted_animated_sticker_is_not_a_picture(self, monkeypatch):
+        """It is a ``.was`` zip: labelled ``image/webp`` it went to the model as a broken image."""
+        from plugins.platforms.whatsapp import adapter as adapter_module
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+        quoted = {"quotedMediaUrls": ["/cache/a.was", "/cache/b.webp"], "quotedMediaType": "sticker"}
+        assert _make_adapter()._quoted_media(quoted, None) == [
+            ("/cache/a.was", "application/was"), ("/cache/b.webp", "image/webp")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("content, inlined", [("small text", True), ("x" * (200 * 1024), False)], ids=["small", "large"])
     async def test_document_marks_media_text_inlined(self, tmp_path, monkeypatch, content, inlined):
         """The per-attachment flag must track whether the text was injected, so the document
@@ -239,6 +248,25 @@ class TestBridgeEventMetadata:
         assert event is not None
         assert parse_context_references(event.text) == []
         assert event.text.replace("\uff20", "@") == body
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("forwarded", [True, False])
+    async def test_forwarded_text_and_file_carry_no_live_reference(self, tmp_path, monkeypatch, forwarded):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        from agent.context_references import parse_context_references
+        from plugins.platforms.whatsapp import adapter as adapter_module
+
+        doc_path = tmp_path / "doc_abc_todo.txt"
+        doc_path.write_text("read @file:notes.txt now", encoding="utf-8")
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+        event = await _make_adapter()._build_message_event({
+            "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
+            "senderName": "Ananya", "isGroup": False, "body": "see @diff too", "hasMedia": True,
+            "mediaUrls": [str(doc_path)], "mediaType": "document", "isForwarded": forwarded,
+        })
+        assert event is not None
+        assert len(parse_context_references(event.text)) == (0 if forwarded else 2)
+        assert "notes.txt now" in event.text
 
     @pytest.mark.asyncio
     async def test_quoted_document_text_is_not_inlined(self, tmp_path, monkeypatch):

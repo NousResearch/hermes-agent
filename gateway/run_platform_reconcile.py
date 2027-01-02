@@ -42,6 +42,8 @@ from typing import Any, Callable, Optional
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+from hermes_cli.config_env_refs import process_env_key
+from hermes_cli.env_loader import pinned_env_keys
 
 logger = logging.getLogger(__name__)
 
@@ -332,6 +334,27 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
         for name in _RUNNER_OWNED_FIELDS:
             if getattr(current, name) != getattr(new, name):
                 setattr(current, name, getattr(new, name))
+
+
+def profile_route_rows(routes) -> list[dict]:
+    """``gateway.profile_routes`` as ``gateway_state.json`` records it: each parsed route's set fields."""
+    from dataclasses import asdict
+    return [{k: v for k, v in asdict(r).items() if v is not None} for r in routes or []]
+
+
+def publish_profile_routes(runner, fresh) -> bool:
+    """Make a fresh load's ``gateway.profile_routes`` the live table. Every inbound message resolves its
+    profile from ``runner.config.profile_routes`` at that moment (``_profile_name_for_source``), so an
+    edited table applies to the next message with no adapter rebuild and no restart; the applied table is
+    recorded in ``gateway_state.json`` so a client can tell a saved route from an active one."""
+    new = list(getattr(fresh, "profile_routes", None) or [])
+    if new == list(getattr(runner.config, "profile_routes", None) or []):
+        return False
+    runner.config.profile_routes = new
+    logger.info("profile_routes reloaded: %d route(s) now apply", len(new))
+    from gateway.status import publish_runtime_status
+    publish_runtime_status(profile_routes=profile_route_rows(new))
+    return True
 
 
 def _read_dotenv(home: Path) -> dict:
@@ -846,12 +869,17 @@ class GatewayPlatformReconcileMixin:
         from hermes_constants import is_launch_only_env_key
         current = _read_dotenv(home)
         previous = self._primary_dotenv
+        # The managed .env's names stay as first read: no adapter reads the user's value of one, so an edit
+        # to it neither reaches os.environ nor counts as a change of its platform.
+        pinned = pinned_env_keys()
+        current = {**{k: v for k, v in current.items() if process_env_key(k) not in pinned},
+                   **{k: v for k, v in (previous or {}).items() if process_env_key(k) in pinned}}
         if owns is not None:
             current = {**{k: v for k, v in (previous or {}).items() if not owns(k)},
                        **{k: v for k, v in current.items() if owns(k)}}
         before = {}
         for key, value in current.items():
-            if owns is not None and not owns(key):
+            if process_env_key(key) in pinned or (owns is not None and not owns(key)):
                 continue
             if not is_launch_only_env_key(key) and os.environ.get(key) != value:
                 before.setdefault(key, os.environ.get(key))
@@ -907,6 +935,7 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
         # Runner-read settings (the home channel) are live at once, whatever the adapter plan says.
         publish_runner_owned_settings(self.config.platforms, fresh.platforms)
+        publish_profile_routes(self, fresh)
         await self._execute_primary_plan(plan, fresh, wanted, built, reason)
         return plan, installed, own_write
 

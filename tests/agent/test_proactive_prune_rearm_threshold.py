@@ -17,7 +17,7 @@ import logging
 from typing import Any, Dict, List
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 
 LARGE_WINDOW = 1_000_000
 
@@ -33,7 +33,7 @@ def _compressor(**kw: Any) -> ContextCompressor:
     )
     defaults.update(kw)
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=LARGE_WINDOW,
     ):
         return ContextCompressor(**defaults)

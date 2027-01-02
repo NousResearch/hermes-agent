@@ -1,5 +1,6 @@
 import { translateNow } from '@/i18n'
 import { DEFAULT_AGENT_NAME } from '@/lib/machine-label'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 
@@ -39,4 +40,23 @@ export function loginOwnerName(connectionId: null | string, profile: null | stri
   const machine = severalMachines ? savedRow(connectionId)?.label.trim() : ''
 
   return machine && machine !== name ? `${name} (${machine})` : name
+}
+
+/** `loginOwnerName`, live. */
+export function useLoginOwnerName(
+  connectionId: null | string | undefined,
+  profile: null | string | undefined
+): null | string {
+  return useStoresSelector([$connectionsRegistry, $fleetRoster], () => loginOwnerName(connectionId ?? null, profile))
+}
+
+/** Who a setup sheet saves to. A blank profile is the agent that backend was started for, whose name the app does
+ *  not know: only the machine is named. */
+export function setupTargetName(connectionId: null | string | undefined, profile: null | string | undefined) {
+  return profile?.trim() ? loginOwnerName(connectionId ?? null, profile) : savedRow(connectionId)?.label.trim() || null
+}
+
+/** `setupTargetName`, live. */
+export function useSetupTargetName(connectionId: null | string | undefined, profile: null | string | undefined) {
+  return useStoresSelector([$connectionsRegistry, $fleetRoster], () => setupTargetName(connectionId, profile))
 }

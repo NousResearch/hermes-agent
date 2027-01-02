@@ -26,7 +26,7 @@ _CREATE_SQL = (
     f"CREATE TRIGGER IF NOT EXISTS messages_reply_holds_release AFTER UPDATE OF display_metadata ON messages "
     f"WHEN {_HELD_SQL.format('old.')} AND NOT {_HELD_SQL.format('new.')} "
     f"BEGIN DELETE FROM {REPLY_HOLDS_TABLE} WHERE session_id = new.session_id AND id = new.id; END",
-    f"INSERT INTO {REPLY_HOLDS_TABLE}(session_id, id) SELECT '', (SELECT COALESCE(MAX(id) + 1, 0) FROM messages) "
+    f"INSERT INTO {REPLY_HOLDS_TABLE}(session_id, id) SELECT '', (SELECT COALESCE(MAX(rowid) + 1, 0) FROM messages) "
     f"WHERE NOT EXISTS (SELECT 1 FROM {REPLY_HOLDS_TABLE} WHERE session_id = '')",
 )
 
@@ -44,7 +44,7 @@ def held_row_parts(conn, session_id: str) -> list[tuple[str, tuple[Any, ...]]]:
     covered = covered_from(conn, REPLY_HOLDS_TABLE)
     parts: list[tuple[str, tuple[Any, ...]]] = []
     if covered:
-        parts.append(("id < ?", (covered,)))
+        parts.append(("rowid < ?", (covered,)))
     if covered != _MAX_ID:
         parts.append((f"id IN (SELECT id FROM {REPLY_HOLDS_TABLE} WHERE session_id = ?)", (session_id,)))
     return parts
@@ -53,5 +53,5 @@ def held_row_parts(conn, session_id: str) -> list[tuple[str, tuple[Any, ...]]]:
 def backfill_reply_holds(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> None:
     """One step of the walk over existing history (a no-op once done)."""
     walk_history(holder, REPLY_HOLDS_TABLE, create_reply_holds,
-                 f"SELECT session_id, id FROM messages WHERE id >= ? AND id < ? AND {_HELD_SQL.format('')}",
+                 f"SELECT session_id, id FROM messages WHERE rowid >= ? AND rowid < ? AND {_HELD_SQL.format('')}",
                  lambda found: [tuple(row) for row in found], budget_s=budget_s)

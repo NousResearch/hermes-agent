@@ -265,10 +265,8 @@ class TestWelcomeRouteCopy:
         verdict = nous_rate_limit_guard(
             agent,
             _retry=None,
-            api_messages=[],
             messages=[],
             conversation_history=[],
-            active_system_prompt="system",
             retry_count=0,
             compression_attempts=0,
             api_call_count=0,

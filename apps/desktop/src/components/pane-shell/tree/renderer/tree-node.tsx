@@ -1,9 +1,18 @@
-import { memo } from 'react'
+import { type ComponentProps, memo } from 'react'
 
 import type { LayoutNode } from '../model'
 
+import { useZoneExpansion } from './expanded-zone'
 import { TreeGroup } from './tree-group'
 import { TreeSplit } from './tree-split'
+
+/** A zone, touching every window edge while it fills the work area: its header then clears the
+ *  window controls and moves the window, wherever its track stands. */
+function Zone(props: ComponentProps<typeof TreeGroup>) {
+  const edges = useZoneExpansion(props.node.active, props.node.minimized).expanded ? { bottomEdge: true, leftEdge: true, rightEdge: true, topEdge: true } : {}
+
+  return <TreeGroup {...props} {...edges} />
+}
 
 /** Dispatch a layout node to its renderer — the split/group recursion point.
  *  `root` marks the tree's top split (side collapse applies only there).
@@ -27,6 +36,7 @@ export const TreeNode = memo(function TreeNode({
   root,
   rootRow,
   topEdge = false,
+  bottomEdge = false,
   leftEdge = false,
   rightEdge = false
 }: {
@@ -36,13 +46,23 @@ export const TreeNode = memo(function TreeNode({
   root?: boolean
   rootRow?: boolean
   topEdge?: boolean
+  bottomEdge?: boolean
   leftEdge?: boolean
   rightEdge?: boolean
 }) {
   return node.type === 'split' ? (
-    <TreeSplit leftEdge={leftEdge} node={node} rightEdge={rightEdge} root={root} rootRow={rootRow} topEdge={topEdge} />
+    <TreeSplit
+      bottomEdge={bottomEdge}
+      leftEdge={leftEdge}
+      node={node}
+      rightEdge={rightEdge}
+      root={root}
+      rootRow={rootRow}
+      topEdge={topEdge}
+    />
   ) : (
-    <TreeGroup
+    <Zone
+      bottomEdge={bottomEdge}
       leftEdge={leftEdge}
       node={node}
       parentAxis={parentAxis}

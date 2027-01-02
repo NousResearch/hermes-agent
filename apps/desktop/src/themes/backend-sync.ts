@@ -9,7 +9,7 @@
  *      built-in does — Appearance, Cmd-K, `/skin` — with no per-surface wiring
  *      (`listAllThemes` merges this store).
  *   2. When asked to apply (an explicit change), requests the switch via
- *      `$pendingSkinApply`, which the ThemeProvider drains through `setTheme`.
+ *      `$pendingSkinApply`, which the ThemeProvider applies to that agent alone.
  *
  * `gateway.ready` seeds the baseline WITHOUT applying, so a fresh connect never
  * stomps the user's persisted desktop theme; only a genuine name change (Hermes
@@ -111,6 +111,10 @@ const ownerKey = (connection: string, profile: string) => `${connection}${OWNER_
  *  a single-gateway session and a failed reconnect (`$connection` dropped to null) name none.
  *  Reports and activations both resolve through here, so one gateway never sits under two keys. */
 const ownerConnection = (connectionId?: null | string) => connectionId?.trim() || activeConnectionKey
+
+/** Whether `$backendProfileSkins` speaks for `connectionId`'s agents. */
+export const skinConnectionOnScreen = (connectionId?: null | string): boolean =>
+  ownerConnection(connectionId) === activeConnectionKey
 
 // Electron's boot-time local skin (`localSkin`): this computer's `display.skin`, i.e. the local
 // gateway's, read before that gateway reports. It is the boot profile's fallback until the local

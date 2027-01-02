@@ -313,7 +313,7 @@ def test_a_marker_repeated_in_the_task_snapshot_survives_snapshot_grounding() ->
     """The summarizer marks a skill in Historical Task Snapshot and again in Completed Actions. Grounding replaces
     the snapshot section, so the surviving marker must be the one outside it (zero-mock: the real compressor's
     summary path with its one model call answering a fixed text)."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from session_rules.turns import HISTORICAL_TASK_HEADING
 
     skill = "git-workflow"

@@ -13,7 +13,8 @@ Where nothing near the cut is hidden the cut stays, so text without a secret is 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any
 
 from utils.text import strip_ansi
 
@@ -57,6 +58,18 @@ def clean_cut(text: str, at: int, hide: Hide, *, keep: str) -> int:
 def hidden_head(text: str, limit: int, hide: Hide) -> str:
     """The first *limit* characters of *text* with its secrets hidden, less when a secret crosses that end."""
     return hide(text[:clean_cut(text, limit, hide, keep="head")])
+
+
+def hidden_strings(value: Any, limit: int, hide: Hide) -> Any:
+    """*value* with the secrets in its strings hidden, for a value of which *limit* characters are shown as JSON or
+    ``repr``. Those write a line break as ``\\n``, and with that ``n`` in front of it a token is not recognised."""
+    if isinstance(value, str):
+        return hidden_head(value, limit, hide) + ("…" if len(value) > limit else "")
+    if isinstance(value, Mapping):
+        return {hidden_strings(key, limit, hide): hidden_strings(item, limit, hide) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [hidden_strings(item, limit, hide) for item in value]
+    return value
 
 
 def hidden_tail(text: str, limit: int, hide: Hide) -> str:

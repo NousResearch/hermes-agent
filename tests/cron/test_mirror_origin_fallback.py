@@ -236,11 +236,11 @@ class TestInChannelSeedUserIdGuard:
     an orphan session. DM targets are safe (key has no user_id)."""
 
     def test_seed_requires_dm_or_user_id(self):
-        from cron.scheduler_delivery import _inchannel_seed_allowed
+        from cron.scheduler_delivery_origin import inchannel_seed_allowed
 
         # DM-shaped chat, no user_id: allowed (DM keys don't embed user).
-        assert _inchannel_seed_allowed(is_dm=True, user_id=None)
+        assert inchannel_seed_allowed(is_dm=True, user_id=None)
         # Group chat with known user: allowed.
-        assert _inchannel_seed_allowed(is_dm=False, user_id="U123")
+        assert inchannel_seed_allowed(is_dm=False, user_id="U123")
         # Group chat, no user: refused — would orphan the session.
-        assert not _inchannel_seed_allowed(is_dm=False, user_id=None)
+        assert not inchannel_seed_allowed(is_dm=False, user_id=None)

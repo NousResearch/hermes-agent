@@ -16,6 +16,11 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'Ich habe bereits einen API-Key',
   chooseLater: 'Ich wähle später einen Anbieter',
   recommended: 'Empfohlen',
+  otherProvider: {
+    title: provider => `${provider} kann gerade nicht verwendet werden`,
+    message: other => `${other} ist weiterhin verbunden. Wählen Sie eines der Modelle aus, um weiter zu chatten.`,
+    chooseModel: 'Modell auswählen'
+  },
   connected: 'Verbunden',
   featuredPitch: 'Ein Abo, 300+ Frontier-Modelle – die empfohlene Art, Hermes zu nutzen',
   fireworksPitch: 'Direkte Model-API – Fireworks-gehostete Frontier-Modelle',

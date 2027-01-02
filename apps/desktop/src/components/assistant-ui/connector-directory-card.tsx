@@ -122,7 +122,7 @@ function DirectoryBody({ onContinue, owner, returnRoute, suggested = NO_SUGGESTI
   // What was connected when the list first answered; `newly_connected` is measured against it.
   const [baseline, setBaseline] = useState<null | ReadonlySet<string>>(null)
 
-  if (baseline === null && hosted.phase === 'ready') {
+  if (baseline === null && hosted.listPhase === 'ready') {
     setBaseline(new Set(connectedSlugs(cards)))
   }
 
@@ -259,7 +259,7 @@ function DirectoryBody({ onContinue, owner, returnRoute, suggested = NO_SUGGESTI
       </div>
       <div className="px-3.5">
         {/* Continue reports the apps connected; while the list loads it would report none. */}
-        <Button className={CARD_ACTION_CLASS} disabled={hosted.phase === 'loading'} onClick={finish} size="sm">
+        <Button className={CARD_ACTION_CLASS} disabled={hosted.listPhase === 'loading'} onClick={finish} size="sm">
           {t.common.continue}
         </Button>
       </div>

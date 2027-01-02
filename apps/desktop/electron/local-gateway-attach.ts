@@ -13,7 +13,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
@@ -21,6 +21,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { platformDefaultHermesHome } from './data-paths'
+import { unnamedProfile } from './launch-profile'
 import { type GatewayEndpoint, localGatewayConnection, privateNode, reservedHome, resolveControlSocket } from './local-gateway'
 
 /** A gateway too busy to answer in this long is `ensure`'s to wait for. */
@@ -58,27 +59,6 @@ function cliMayUseAnotherRoot(hermesHome: string, env: NodeJS.ProcessEnv): boole
     return below !== '' && below.split(path.sep)[0] !== '..' && !path.isAbsolute(below)
   } catch {
     return true
-  }
-}
-
-/** `_under_gateway_supervisor` in `hermes_cli/main.py`: with any of these set, `hermes gateway ensure` without
- *  `--profile` runs the root home whatever `active_profile` says. A systemd desktop session hands its apps
- *  INVOCATION_ID. */
-function ignoresSavedProfile(env: NodeJS.ProcessEnv): boolean {
-  return (
-    Boolean(env.HERMES_SUPERVISED_CHILD || env.HERMES_S6_SUPERVISED_CHILD || env.INVOCATION_ID) ||
-    [env.HERMES_GATEWAY_EXTERNAL_SUPERVISOR, env.HERMES_GATEWAY_PROFILE_PIN].some(value =>
-      ['1', 'on', 'true', 'yes'].includes((value ?? '').trim().toLowerCase())
-    )
-  )
-}
-
-/** The profile `hermes gateway ensure` runs without `--profile`. The name is as saved: not yet known to be valid. */
-function unnamedProfile(rootHome: string, env: NodeJS.ProcessEnv): string {
-  try {
-    return (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
-  } catch {
-    return 'default'
   }
 }
 

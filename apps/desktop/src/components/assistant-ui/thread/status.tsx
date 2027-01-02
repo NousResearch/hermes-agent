@@ -8,12 +8,13 @@ import {
   lastPartIsSettledTool,
   resolveWaitStatus,
   tailContent,
+  TOOL_QUIET_S,
   toolNarratesWait,
   toolsAbove,
   TURN_QUIET_S,
   type WaitPhaseKind
 } from '@/components/assistant-ui/thread/turn-activity'
-import { toolPresentVerb } from '@/components/assistant-ui/tool/run-summary'
+import { toolDraftingLabel } from '@/components/assistant-ui/tool/run-summary'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
@@ -22,7 +23,7 @@ import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
@@ -30,14 +31,14 @@ import { sessionCompacting } from '@/store/compaction'
 import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
-import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
+import { parseModelLoadWait, parseNetworkWait, sessionFinishing, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
-import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
+import { DRAFT_START_GRACE_MS, type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
 import type { LocalModelLoadProgress } from '@/types/hermes'
 
-// A status line is scaffolding like any other — "Editing" while the model
+// A status line is scaffolding like any other — "Preparing edit…" while the model
 // drafts a call is the same kind of line as "Explored 3 files" once it has run,
 // and reads as one continuous column only if it shares their type and colour.
 const StatusRow: FC<{ children: ReactNode; label: string } & React.ComponentPropsWithoutRef<'div'>> = ({
@@ -65,9 +66,18 @@ const StatusRow: FC<{ children: ReactNode; label: string } & React.ComponentProp
 // Fixed label while auto-compaction runs — decoupled from backend status text.
 const COMPACTION_LABEL = 'Summarizing thread'
 
-const HintText: FC<{ children: ReactNode }> = ({ children }) => (
-  <span className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}>{children}</span>
+const HintText: FC<{ children: ReactNode; wrap?: boolean }> = ({ children, wrap = false }) => (
+  <span className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0', wrap ? 'whitespace-normal' : 'truncate')}>
+    {children}
+  </span>
 )
+
+/** What a wait frame reads as here: the network wait in the user's language, every other frame as sent. */
+function hintLabel(copy: Translations['assistant']['thread'], hint: string): string {
+  const host = parseNetworkWait(hint)
+
+  return host ? copy.waitingForNetwork(host) : hint
+}
 
 const WaitGlyph: FC<{ portal: boolean; prolonged: boolean }> = ({ portal, prolonged }) =>
   portal ? (
@@ -162,7 +172,8 @@ const WaitHint: FC<{ hint: string }> = ({ hint }) => {
   const load = parseModelLoadWait(hint)
 
   if (!load) {
-    return <HintText>{hint}</HintText>
+    // The network wait says what to do about it, so it wraps on a narrow chat instead of losing its end.
+    return <HintText wrap={parseNetworkWait(hint) !== null}>{hintLabel(t.assistant.thread, hint)}</HintText>
   }
 
   const label =
@@ -204,6 +215,8 @@ function useThreadSessionStatus() {
   const compacting = useStore(useMemo(() => sessionCompacting(sessionId), [sessionId]))
   const drafting = useStore(useMemo(() => sessionDraftingTool(sessionId), [sessionId]))
   const providerWait = useStore(useMemo(() => sessionProviderWait(sessionId), [sessionId]))
+  const modelThinking = useStore(useMemo(() => sessionModelThinking(sessionId), [sessionId]))
+  const finishing = useStore(useMemo(() => sessionFinishing(sessionId), [sessionId]))
   // A pending clarify / approval / sudo / secret means the turn is paused on the
   // user, not working — so don't resurrect the "thinking" timer while they
   // decide (matches the pet's awaitingInput pose taking priority over busy).
@@ -214,6 +227,8 @@ function useThreadSessionStatus() {
     busy,
     compacting,
     drafting,
+    finishing,
+    modelThinking,
     providerWait,
     // Epoch ms this surface's turn began, or undefined between turns. The
     // origin for anything measuring the WHOLE turn rather than one phase of
@@ -232,20 +247,35 @@ const DRAFTING_REVEAL_MS = 200
  * it's rarer, slower, and explains a transcript that looks like it reset.
  */
 function useStatusHint(compacting: boolean, drafting: DraftingTool | null, providerWait: string): string {
-  const [revealed, setRevealed] = useState(false)
-  const name = drafting?.name ?? ''
+  // The draft each timer fired for, not a flag: another draft, or another chat's, starts from neither.
+  const [revealed, setRevealed] = useState<DraftingTool['since']>()
+  const [abandoned, setAbandoned] = useState<DraftingTool['closedAt']>()
+  const { closedAt, name = '', since } = drafting ?? {}
 
   useEffect(() => {
-    setRevealed(false)
-
     if (!name) {
       return
     }
 
-    const id = window.setTimeout(() => setRevealed(true), DRAFTING_REVEAL_MS)
+    const id = window.setTimeout(() => setRevealed(since), DRAFTING_REVEAL_MS)
+
+    return () => {
+      window.clearTimeout(id)
+      setRevealed(undefined)
+    }
+  }, [name, since])
+
+  // Its reply ended and the tool did not start: the call was dropped, so stop saying it is being written.
+  useEffect(() => {
+    if (closedAt === undefined) {
+      return
+    }
+
+    const left = closedAt + DRAFT_START_GRACE_MS - Date.now()
+    const id = window.setTimeout(() => setAbandoned(closedAt), Math.max(0, left))
 
     return () => window.clearTimeout(id)
-  }, [name])
+  }, [closedAt])
 
   if (compacting) {
     return COMPACTION_LABEL
@@ -255,7 +285,9 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
     return providerWait
   }
 
-  return revealed && name ? toolPresentVerb(name) : ''
+  const live = revealed === since && (closedAt === undefined || abandoned !== closedAt)
+
+  return live && name ? toolDraftingLabel(name) : ''
 }
 
 // A prompt and its answer, twice: the shape of the tail about to land.
@@ -326,11 +358,12 @@ export const PendingReplyIndicator: FC = () => {
   return tools === 'running' ? null : <ResponseLoadingIndicator toolsEndedAt={tools} />
 }
 
-const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking }) => {
+const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking: hiddenText }) => {
   const { t } = useI18n()
   const portal = usePortalShell()
   const modelName = useSessionModelName()
-  const { compacting, drafting, providerWait } = useThreadSessionStatus()
+  const { compacting, drafting, finishing, modelThinking, providerWait } = useThreadSessionStatus()
+  const thinking = hiddenText || modelThinking
   const elapsed = useElapsedSeconds(true, undefined, since)
   // Track when hidden reasoning started separately from the wait's start so a long
   // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
@@ -352,7 +385,7 @@ const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> =
   const waitStatus = resolveWaitStatus({
     copy: t.assistant.thread,
     elapsed: thinking ? thinkingElapsed : elapsed,
-    kind: thinking ? 'hidden-thinking' : 'ttft',
+    kind: finishing ? 'finishing' : thinking ? 'hidden-thinking' : 'ttft',
     modelName
   })
 
@@ -360,7 +393,7 @@ const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> =
     <StatusRow
       data-prolonged={waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_response-loading"
-      label={hint || waitStatus.label}
+      label={hintLabel(t.assistant.thread, hint) || waitStatus.label}
     >
       <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
       {hint ? (
@@ -448,7 +481,7 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
       data-prolonged={active && !hint && !localLoad && waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_turn-activity"
       data-state={active ? 'active' : 'idle'}
-      label={active ? hint || waitStatus.label : ''}
+      label={active ? hintLabel(t.assistant.thread, hint) || waitStatus.label : ''}
     >
       {active && (
         <>
@@ -472,6 +505,9 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
     </StatusRow>
   )
 }
+
+const gapKind = (finishing: boolean, modelThinking: boolean, afterTool: boolean): WaitPhaseKind =>
+  finishing ? 'finishing' : modelThinking ? 'hidden-thinking' : afterTool ? 'after-tool' : 'gap'
 
 // Tail activity row. The pre-first-token spinner goes away once content flows,
 // but a turn keeps working through gaps it produces nothing during — between
@@ -499,7 +535,9 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // timer read "quiet for 12s" rather than the age of this component, which is
   // the whole turn so far.
   const [quietSince, setQuietSince] = useState<number | undefined>(undefined)
-  const { awaitingInput, busy, compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
+  const { awaitingInput, busy, compacting, drafting, finishing, modelThinking, providerWait, turnStartedAt } =
+    useThreadSessionStatus()
+
   const hint = useStatusHint(compacting, drafting, providerWait)
 
   // A tool run at the tail already narrates the wait — its summary counts the
@@ -521,10 +559,10 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   useEffect(() => {
     setQuietSince(undefined)
     const seenAt = Date.now()
-    const id = window.setTimeout(() => setQuietSince(seenAt), TURN_QUIET_S * 1000)
+    const id = window.setTimeout(() => setQuietSince(seenAt), (afterTool ? TOOL_QUIET_S : TURN_QUIET_S) * 1000)
 
     return () => window.clearTimeout(id)
-  }, [activity])
+  }, [activity, afterTool])
 
   // The user handing the turn back is progress too: a hidden setup prompt
   // starts a fresh turn under the card it answers, and an answered question
@@ -534,9 +572,9 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   useHandBackQuiet(awaitingInput, turnStartedAt, setQuietSince)
 
   // Every second the app claims to be working belongs to something. A named
-  // wait says what it is straight away; an unnamed gap has to go quiet for
-  // TURN_QUIET_S first, or a run of quick calls would strobe a row between
-  // each one. The two exemptions are waits already accounted for elsewhere: a
+  // wait says what it is straight away; an unnamed gap has to go quiet first
+  // (TOOL_QUIET_S after a tool, else TURN_QUIET_S), or a run of quick calls
+  // would strobe a row between each one. The two exemptions are waits already accounted for elsewhere: a
   // question the user is answering, and a tool call carrying its own timer.
   // A live local-model load is a named wait too — it must not wait out the
   // quiet window (the load IS the story from second one).
@@ -581,7 +619,7 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
       hint={hint}
       localLoad={localLoad}
       modelName={modelName}
-      waitKind={afterTool ? 'after-tool' : 'gap'}
+      waitKind={gapKind(finishing, modelThinking, afterTool)}
     />
   )
 }

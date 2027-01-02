@@ -5,15 +5,15 @@ maintainer: 33hodl
 tier: community
 repo: "https://github.com/33hodl/hermes-catalog-agents"
 subdir: agents/install-auditor
-sha: "2b2abe14f64fd1e5ef880a2c380d051b7257eccf"
+sha: "b5f471e480d5722d3858616cd15713716bbd3448"
 requires_hermes: ">=1.1.3"
 title: Install Auditor
 category: operations
 tags: [hermes, maintenance, updates, config, cron, audit]
 toolsets: [terminal, file, memory, session_search, skills, cronjob, clarify]
 job: "I check your Hermes install for upgrades it missed and jobs that quietly stopped working."
-not_my_job: "I don't change your model, spend money, or rewrite files without telling you first."
-instructions: "Ask me for a health check. I'll read your installed version, config, plugins, skills and scheduled jobs, then show the fixes worth making, strongest first. Uses your own Hermes model; no paid services or keys."
+not_my_job: "I don't switch your model, spend money, delete anything, or change a setting without your agreement."
+instructions: "Ask me for a health check. I'll read your installed version, config, plugins, skills and scheduled jobs, then show the fixes worth making, strongest first. Uses your own Hermes model; no paid services or keys. The weekly routine uses it only once you turn the routine on."
 starters:
   - label: "Check my install"
     prompt: "Run an install audit on this Hermes setup. Show what is out of date or pinned in a way that blocks a free upgrade, and what to fix first."

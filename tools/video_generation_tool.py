@@ -112,11 +112,17 @@ def check_video_generation_requirements() -> bool:
 
 
 def _resolve_active_provider():
-    """Active provider or None; a miss forces a discovery refresh (sessions older than the plugin install)."""
+    """Active provider or None.
+
+    An *empty* registry forces a discovery refresh (sessions older than the plugin install). A populated but
+    ambiguous one (several available providers, none configured) must not: a forced rediscovery reloads every
+    plugin and bumps ``tools.registry._generation``, which is part of the gateway agent-cache signature, so the
+    cached agent would be evicted and rebuilt on every turn.
+    """
     try:
         registry_mod, ensure_discovered = _discovered_registry()
         provider = registry_mod.get_active_provider()
-        if provider is None:
+        if provider is None and not registry_mod.list_providers():
             ensure_discovered(force=True)
             provider = registry_mod.get_active_provider()
         return provider

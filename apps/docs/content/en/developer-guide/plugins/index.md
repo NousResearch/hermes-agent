@@ -1801,7 +1801,7 @@ requires_env:
   - WEATHER_API_KEY
 ```
 
-If `WEATHER_API_KEY` isn't set, the plugin is disabled with a clear message. No crash, no error in the agent — just "Plugin weather disabled (missing: WEATHER_API_KEY)".
+If `WEATHER_API_KEY` isn't set, plugin load logs a warning naming the missing variable. The plugin still loads. No crash, no error in the agent — look for "Plugin weather is missing required environment variable(s): WEATHER_API_KEY". A bundled backend that the profile has not selected stays quiet, so unused providers do not warn about keys you never chose. The check reads the profile `.env` as well as the process environment.
 
 When users run `hermes plugins install`, they're **prompted interactively** for any missing `requires_env` variables. Values are saved to `.env` automatically.
 

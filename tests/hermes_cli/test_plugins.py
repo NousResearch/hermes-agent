@@ -113,6 +113,239 @@ def _make_plugin_dir(base: Path, name: str, *, register_body: str = "pass",
     return plugin_dir
 
 
+def _tool_register_body(tool_name: str) -> str:
+    return (
+        "ctx.register_tool(\n"
+        f"        name={tool_name!r},\n"
+        "        description='test tool',\n"
+        "        parameters={'type': 'object', 'properties': {}},\n"
+        "        handler=lambda **kw: 'ok',\n"
+        "    )"
+    )
+
+
+class TestPluginMissingEnvWarnings:
+    """Warnings when required env vars are absent or nothing is registered (#2765)."""
+
+    def test_missing_requires_env_logs_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "needs_env_plugin",
+            manifest_extra={"requires_env": ["MY_PLUGIN_API_URL"]},
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+        monkeypatch.delenv("MY_PLUGIN_API_URL", raising=False)
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert any(
+            "needs_env_plugin" in r.getMessage() and "MY_PLUGIN_API_URL" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+
+    def test_requires_env_dict_form_logs_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "dict_env_plugin",
+            manifest_extra={"requires_env": [{
+                "name": "HINDSIGHT_API_URL",
+                "description": "do-not-log-this-token",
+                "secret": True,
+            }]},
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+        monkeypatch.delenv("HINDSIGHT_API_URL", raising=False)
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert any("HINDSIGHT_API_URL" in r.getMessage() for r in caplog.records), caplog.text
+        assert "do-not-log-this-token" not in caplog.text
+
+    def test_present_requires_env_no_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "has_env_plugin",
+            register_body=_tool_register_body("has_env_tool"),
+            manifest_extra={"requires_env": ["PRESENT_VAR"]},
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+        monkeypatch.setenv("PRESENT_VAR", "super-secret-value")
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert not any(
+            "missing required environment" in r.getMessage() and "has_env_plugin" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+        assert "super-secret-value" not in caplog.text
+
+    def test_profile_dotenv_counts_as_present(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "dotenv_plugin",
+            register_body=_tool_register_body("dotenv_tool"),
+            manifest_extra={"requires_env": ["DOTENV_ONLY_KEY"]},
+        )
+        home = tmp_path / "hermes_test"
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.delenv("DOTENV_ONLY_KEY", raising=False)
+        (home / ".env").write_text("DOTENV_ONLY_KEY=from-profile\n", encoding="utf-8")
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert not any(
+            "missing required environment" in r.getMessage() and "dotenv_plugin" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+        assert "from-profile" not in caplog.text
+
+    def _bundled_image_backend(self, tmp_path, monkeypatch, name, env_name, selected):
+        """A backend under the real bundled root, so discovery marks it bundled.
+
+        A copy under HERMES_HOME/plugins is a user plugin and is not auto-loaded.
+        """
+        from hermes_cli.plugins import get_bundled_plugins_dir
+
+        bundled = get_bundled_plugins_dir() / "image_gen" / name
+        bundled.mkdir(parents=True)
+        (bundled / "plugin.yaml").write_text(
+            yaml.safe_dump({
+                "name": name,
+                "version": "0.1.0",
+                "kind": "backend",
+                "requires_env": [env_name],
+            }),
+            encoding="utf-8",
+        )
+        (bundled / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+        home = tmp_path / "hermes_test"
+        home.mkdir(exist_ok=True)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.delenv(env_name, raising=False)
+        (home / "config.yaml").write_text(
+            yaml.safe_dump({"image_gen": {"provider": selected}}), encoding="utf-8",
+        )
+        return bundled
+
+    def test_unselected_bundled_backend_stays_quiet(self, tmp_path, monkeypatch, caplog):
+        bundled = self._bundled_image_backend(
+            tmp_path, monkeypatch, "unused_fal", "UNUSED_FAL_KEY", "openai",
+        )
+        try:
+            mgr = PluginManager()
+            with caplog.at_level(logging.WARNING):
+                mgr.discover_and_load()
+            assert not any(
+                "unused_fal" in r.getMessage() and "UNUSED_FAL_KEY" in r.getMessage()
+                for r in caplog.records
+            ), caplog.text
+        finally:
+            import shutil
+            shutil.rmtree(bundled, ignore_errors=True)
+
+    def test_selected_bundled_backend_warns(self, tmp_path, monkeypatch, caplog):
+        bundled = self._bundled_image_backend(
+            tmp_path, monkeypatch, "picked_fal", "PICKED_FAL_KEY", "picked_fal",
+        )
+        try:
+            mgr = PluginManager()
+            with caplog.at_level(logging.WARNING):
+                mgr.discover_and_load()
+            assert any(
+                "picked_fal" in r.getMessage() and "PICKED_FAL_KEY" in r.getMessage()
+                for r in caplog.records
+            ), caplog.text
+        finally:
+            import shutil
+            shutil.rmtree(bundled, ignore_errors=True)
+
+    def test_zero_registration_logs_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(plugins_dir, "empty_plugin", register_body="pass")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert any(
+            "empty_plugin" in r.getMessage() and "zero tools" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+
+    def test_registering_plugin_no_zero_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "busy_plugin", register_body=_tool_register_body("busy_tool"),
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert not any(
+            "busy_plugin" in r.getMessage() and "zero tools" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+
+    def test_provider_only_plugin_no_zero_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "provider_only_plugin",
+            register_body=(
+                "from agent.image_gen_provider import ImageGenProvider\n"
+                "    class _P(ImageGenProvider):\n"
+                "        name = 'provider_only'\n"
+                "        def generate(self, prompt, aspect_ratio='landscape', **kwargs):\n"
+                "            return {'ok': True}\n"
+                "    ctx.register_image_gen_provider(_P())"
+            ),
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert not any(
+            "provider_only_plugin" in r.getMessage() and "zero tools" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+
+    def test_cli_only_plugin_no_zero_warning(self, tmp_path, monkeypatch, caplog):
+        plugins_dir = tmp_path / "hermes_test" / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "cli_only_plugin",
+            register_body=(
+                "ctx.register_cli_command(\n"
+                "        'cli_only_cmd',\n"
+                "        help='CLI-only test command',\n"
+                "        setup_fn=lambda p: None,\n"
+                "        handler_fn=lambda args: None,\n"
+                "    )"
+            ),
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
+
+        mgr = PluginManager()
+        with caplog.at_level(logging.WARNING):
+            mgr.discover_and_load()
+
+        assert not any(
+            "cli_only_plugin" in r.getMessage() and "zero tools" in r.getMessage()
+            for r in caplog.records
+        ), caplog.text
+
+
 # ── TestPluginDiscovery ────────────────────────────────────────────────────
 
 

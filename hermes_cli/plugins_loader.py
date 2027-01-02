@@ -36,6 +36,201 @@ if TYPE_CHECKING:  # pragma: no cover
 
 logger = logging.getLogger("hermes_cli.plugins")
 
+# Bookkeeping the loader records for every plugin, or lifecycle callbacks that
+# are not a user-facing surface. A zero-registration warning must ignore these
+# or every load (tool-override policy) and every on_unload-only plugin matches.
+_NON_SURFACE_KINDS = frozenset({
+    "tool_override_policy",
+    "on_unload",
+    "background_task",
+    "locale",
+})
+
+# Bundled backends auto-load. A missing required env is only a warning when the
+# profile has selected that backend. Path parent -> config section, then the
+# provider names the manifest advertises (or the plugin name).
+_BACKEND_SECTIONS = {
+    "image_gen": "image_gen",
+    "video_gen": "video_gen",
+    "web": "web",
+    "browser": "browser",
+    "dashboard_auth": "dashboard",
+    "delegation": "delegation",
+}
+_BACKEND_PROVIDER_FIELDS = {
+    "web": "provides_web_providers",
+    "browser": "provides_browser_providers",
+}
+
+
+def _required_env_specs(manifest: PluginManifest) -> list[dict]:
+    """``requires_env`` as ``{name, ...}`` dicts. Nameless entries are dropped.
+
+    Same shape as ``plugins_cmd._missing_env_specs``. Descriptions, URLs, and
+    secret values stay on the dict and are never logged.
+    """
+    entries = manifest.requires_env or ()
+    if isinstance(entries, str) or not isinstance(entries, (list, tuple)):
+        return []
+    specs: list[dict] = []
+    for entry in entries:
+        if isinstance(entry, str) and entry.strip():
+            specs.append({"name": entry.strip()})
+        elif isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+            specs.append({**entry, "name": entry["name"].strip()})
+    return specs
+
+
+def _declared_env_present(name: str) -> bool:
+    """Whether *name* is set for the profile currently being loaded.
+
+    ``get_env_value`` reads the active Hermes home (the loader binds it) and
+    the scoped process env, matching ``declared_secret``. A value is never
+    returned. An intentionally empty string counts as missing.
+    """
+    from hermes_cli.config import get_env_value
+
+    try:
+        value = get_env_value(name)
+    except Exception:
+        logger.debug("Could not resolve required env %s for the active profile", name, exc_info=True)
+        return False
+    return bool(value)
+
+
+def _missing_required_env_names(manifest: PluginManifest) -> list[str]:
+    """Declared ``requires_env`` names that are unset for this profile.
+
+    Only names are returned. Values are checked for presence and never copied.
+    """
+    return [spec["name"] for spec in _required_env_specs(manifest) if not _declared_env_present(spec["name"])]
+
+
+def _backend_section(manifest: PluginManifest) -> str:
+    """Config section a bundled backend is selected in, or "" when unknown."""
+    if not manifest.path:
+        return ""
+    parent = Path(manifest.path).parent.name
+    return _BACKEND_SECTIONS.get(parent, parent)
+
+
+def _manifest_provider_names(manifest: PluginManifest, section: str) -> list[str]:
+    """Provider names a backend advertises, plus its plugin name and folder.
+
+    ``provides_*_providers`` is a known manifest field but is not stored on
+    ``PluginManifest``, so it is read back from the plugin file. A missing
+    file falls back to the name and key, which cover image/video backends.
+    """
+    names = [(manifest.name or "").strip().lower()]
+    key = (manifest.key or "").rsplit("/", 1)[-1].strip().lower()
+    if key:
+        names.append(key)
+    field = _BACKEND_PROVIDER_FIELDS.get(section)
+    if not field or not manifest.path:
+        return names
+    try:
+        from utils import fast_safe_load
+        for filename in ("plugin.yaml", "plugin.yml"):
+            path = Path(manifest.path) / filename
+            if not path.is_file():
+                continue
+            data = fast_safe_load(path.read_text(encoding="utf-8-sig")) or {}
+            raw = data.get(field) if isinstance(data, dict) else None
+            if isinstance(raw, list):
+                names.extend(str(item).strip().lower() for item in raw if str(item).strip())
+            break
+    except Exception:
+        logger.debug("Could not read %s from %s", field, manifest.path, exc_info=True)
+    return names
+
+
+def _backend_selected(manifest: PluginManifest) -> bool:
+    """Whether the active profile selected this bundled backend.
+
+    Unselected bundled backends always load so ``hermes tools`` can list them.
+    Their missing API keys are not a warning. A backend with no readable
+    selection is treated as selected so a real miss is not hidden.
+    """
+    if manifest.source != "bundled" or manifest.kind != "backend":
+        return True
+    section = _backend_section(manifest)
+    if not section:
+        return True
+    try:
+        from tools.tool_backend_helpers import read_selection
+        selected = (read_selection(section) or "").strip().lower()
+    except Exception:
+        logger.debug("Could not read %s selection; warning anyway", section, exc_info=True)
+        return True
+    if not selected:
+        return False
+    return selected in _manifest_provider_names(manifest, section)
+
+
+def _warn_missing_required_env(manifest: PluginManifest) -> None:
+    """Warn when declared required env vars are absent for this profile (#2765).
+
+    Called before the module import. Unused bundled backends are skipped.
+    Names only — never the variable's value.
+    """
+    if not _backend_selected(manifest):
+        return
+    missing = _missing_required_env_names(manifest)
+    if not missing:
+        return
+    logger.warning(
+        "Plugin '%s' is missing required environment variable(s): %s. "
+        "The plugin still loads. Tools or other surfaces may not be registered — "
+        "set these in the profile .env or the process environment that loads plugins.",
+        manifest.name,
+        ", ".join(missing),
+    )
+
+
+def _active_registration_ids(manager: Any, plugin_key: str) -> set[int]:
+    """Ids of ledger rows this plugin already owns (including persistent ones)."""
+    owned = getattr(manager, "_ownership_ledger", {}).get(plugin_key, ())
+    return {id(reg) for reg in owned if getattr(reg, "active", False)}
+
+
+def _registered_surface_kinds(
+    manager: Any, plugin_key: str, before_ids: set[int],
+) -> set[str]:
+    """Surface kinds added during this load. Bookkeeping kinds are excluded."""
+    owned = getattr(manager, "_ownership_ledger", {}).get(plugin_key, ())
+    return {
+        reg.kind
+        for reg in owned
+        if reg.active
+        and id(reg) not in before_ids
+        and reg.kind not in _NON_SURFACE_KINDS
+    }
+
+
+def _warn_zero_registration(
+    manager: Any, manifest: PluginManifest, plugin_key: str,
+    before_ids: set[int], loaded: Any,
+) -> None:
+    """Warn when ``register()`` finished without adding a surface (#2765).
+
+    Deferred platform loaders register nothing at discovery time and are
+    exempt. Providers, skills, CLI commands, secret sources, middleware,
+    slash commands, and other ledgered surfaces count, so those plugins
+    are not false positives. The loader's own tool-override policy row is
+    ignored. Env values are not read.
+    """
+    if getattr(loaded, "deferred", False):
+        return
+    if _registered_surface_kinds(manager, plugin_key, before_ids):
+        return
+    logger.warning(
+        "Plugin '%s' registered zero tools, hooks, middleware, "
+        "commands, CLI commands, and other surfaces. If it "
+        "requires environment variables, set them in the profile "
+        ".env or the process environment that loads plugins.",
+        manifest.name,
+    )
+
 _NS_PARENT = "hermes_plugins"
 _MODULE_NAMESPACE_LOCK = threading.RLock()
 _BARE_MODULE_SCOPE: dict[str, str] = {}  # bare module name -> owning scope_key
@@ -833,6 +1028,7 @@ class PluginLoaderMixin:
             plugin_key, manifest.source, manifest.kind, manifest.path,
         )
         if manifest.portable:
+            _warn_missing_required_env(manifest)
             self._load_portable_plugin(manifest, loaded)
             return
         # Version gate: skip cleanly (no import, no traceback) on a version mismatch.
@@ -850,6 +1046,13 @@ class PluginLoaderMixin:
         self._track_tool_override_policy(manifest, module_name)
         ctx = PluginContext(manifest, self)
         in_host = self._runs_in_plugin_host(manifest)
+        # Snapshot after the tool-override policy row so that bookkeeping
+        # registration is not mistaken for a surface this load added.
+        surfaces_before = _active_registration_ids(self, plugin_key)
+        # Before the import, so a plugin that returns early still explains
+        # itself. Names only — never the variable's value. Unused bundled
+        # backends are quiet.
+        _warn_missing_required_env(manifest)
 
         def _import_and_register() -> bool:
             """Import + register() — the part a plugin controls, so the part the deadline covers."""
@@ -898,6 +1101,9 @@ class PluginLoaderMixin:
                 from hermes_cli.plugins_ledger import _loaded_hook_source
 
                 self._drop_fallback_hooks(_loaded_hook_source(loaded))
+                _warn_zero_registration(
+                    self, manifest, plugin_key, surfaces_before, loaded,
+                )
         except (Exception, SystemExit) as exc:
             # SystemExit too: a plugin module with an unguarded ``main()``/``sys.exit()`` must not take the
             # whole process (and every other plugin's registry) down with it; KeyboardInterrupt still propagates.

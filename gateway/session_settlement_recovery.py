@@ -473,7 +473,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             waiter_replies(authority).pop(admission_id, None)
             # Taken on every exit, so a turn that never settled leaves no reset for a later one.
             reset = authority.deferred_resets.pop(live.route, None)
-        await authority._run_deferred_reset(live.route, reset)
+        await _run_deferred_reset(live.route, reset)
         from gateway.session_ingress import deliver_settled, fire_post_delivery
         await deliver_settled(authority, admission_id)
         await fire_post_delivery(authority, admission_id)
@@ -524,6 +524,16 @@ def release_media_after_delivery(authority, row):
 async def _collect_queued_media(authority, queue):
     while queue:
         await asyncio.to_thread(_release_media, authority, queue.pop(0))
+
+
+async def _run_deferred_reset(route, reset):
+    """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
+    waiter wakes: a delivery retry or the next DM then reads the fresh target."""
+    if reset is not None:
+        try:
+            await reset()
+        except Exception:
+            logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)
 
 
 async def run_claimed_admission(authority, ref, live, row, *, resume=None):

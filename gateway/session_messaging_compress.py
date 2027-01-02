@@ -62,6 +62,17 @@ def _check_durable_idle(runtime, keys) -> None:
             raise AuthorityRefusal('session_busy')
 
 
+def _check_boundary_idle(persistence, keys) -> None:
+    """``_check_durable_idle`` for a queued compress between two turns: a waiting message is what it runs
+    ahead of, so only a running or unknown admission or a live worker refuses."""
+    for key in filter(None, keys):
+        states = {row.status for row in persistence.admissions.list(session_id=key)} - {'queued'}
+        if 'unknown' in states:
+            raise AuthorityRefusal('unknown_execution')
+        if states or persistence.admissions.ledger_busy('', key):  # no session: the workers on *key* alone
+            raise AuthorityRefusal('session_busy')
+
+
 async def apply_chat_compress(authority, ref, owner, live, params, *, principal_id, commit_lock=None):
     """Run ``/compress`` on the messaging chat *live* mounted on *owner* (caller authorized control
     and holds ``claim_gate``). Fences and receipts are keyed on *owner* (the mount ``session.resume``
@@ -128,10 +139,11 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
             if runner._is_session_running(session_entry.session_key) or getattr(live, 'settling', None):
                 raise AuthorityRefusal('session_busy')
             before_id = session_entry.session_id
-            await asyncio.to_thread(
-                _check_durable_idle, runtime,
-                dict.fromkeys((owner.session_id, before_id, session_entry.session_key)),
-            )
+            keys = dict.fromkeys((owner.session_id, before_id, session_entry.session_key))
+            if live.deferred_compress is not None:  # the drain runs it between turns (session_deferred_compress)
+                await asyncio.to_thread(_check_boundary_idle, persistence, keys)
+            else:
+                await asyncio.to_thread(_check_durable_idle, runtime, keys)
             history = await _load_history(runner, before_id)
 
             messages = _countable_messages(history)

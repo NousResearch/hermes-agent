@@ -238,7 +238,7 @@ def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturate
         live = types.SimpleNamespace(
             claim_gate=asyncio.Lock(), mutation_lock=asyncio.Lock(),
             source=types.SimpleNamespace(platform=Platform.TELEGRAM),
-            detached=False, held_requests=set(), hold_successors={}, hold_version=0, rescan=False, route="r1",
+            detached=False, held_requests=set(), hold_successors={}, hold_version=0, rescan=False, deferred_compress=None, route="r1",
         )
         async with _saturated_default_pool():
             return await asyncio.wait_for(SessionAuthority._claim_next(cast(Any, authority), ref, live), 10)
@@ -416,7 +416,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
         live = types.SimpleNamespace(
             claim_gate=asyncio.Lock(), mutation_lock=asyncio.Lock(),
             source=types.SimpleNamespace(platform=Platform.API_SERVER),
-            detached=False, held_requests=set(), hold_successors={}, hold_version=0, rescan=False, route="r1")
+            detached=False, held_requests=set(), hold_successors={}, hold_version=0, rescan=False, deferred_compress=None, route="r1")
         async with _saturated_default_pool():
             return await asyncio.wait_for(SessionAuthority._claim_next(cast(Any, authority), ref, live), 10)
 

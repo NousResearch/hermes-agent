@@ -895,7 +895,7 @@ class GatewayAgent:
                                       operation="compress", payload=payload) or {}
         if isinstance(result.get("summary"), dict):
             self.compression_summary = result["summary"]
-        if result.get("status") == "noop":
+        if result.get("status") in {"noop", "deferred"}:  # deferred: another client's turn runs, it follows that
             return list(messages), system_message
         for row in verbatim_tail or ():
             row[_DB_PERSISTED_MARKER] = True

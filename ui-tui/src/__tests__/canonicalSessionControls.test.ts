@@ -267,6 +267,22 @@ it('a /compress that removes nothing prints main\'s "No changes" report without 
   expect(getUiState().usage.compressions).toBe(0)
 })
 
+it('a /compress queued behind a running reply says so and keeps the transcript', async () => {
+  const { ctx, request, slash } = harness()
+  request.mockImplementation(
+    async (method: string) =>
+      (method === 'session.resume'
+        ? { session_id: 'owner', revision: 8, execution_generation: 4, info, messages: [] }
+        : { session_id: 'owner', operation: 'compress', status: 'deferred', message: '/compress queued' }) as any
+  )
+
+  slash('/compress')
+  await flush()
+  await flush()
+  expect(ctx.transcript.sys).toHaveBeenCalledWith('/compress queued')
+  expect(ctx.transcript.setHistoryItems).not.toHaveBeenCalled()
+})
+
 it("a committed /compress drops the previous reply's context meter and counts the compaction", async () => {
   patchUiState({
     usage: {

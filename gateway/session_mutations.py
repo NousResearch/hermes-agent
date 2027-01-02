@@ -271,7 +271,17 @@ async def _owned_mutation(authority, actor, ref, params):
         # Messaging /compress holds ``commit_lock`` across its write because its transcript rewrite
         # cannot be rolled back before ``commit_chat_pick``. Claims wait on ``claim_gate`` either way.
         async with live.claim_gate:
-            result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
+            try:
+                result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
+            except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
+                # A running turn: the compress waits for it. Kept while the gate is still held, so no
+                # queued message can be claimed in between.
+                from gateway.session_deferred_compress import defer_compress
+                deferred = (await defer_compress(authority, actor, ref, owner, params, live)
+                            if getattr(exc, 'reason', 'session_busy') == 'session_busy' else None)
+                if deferred is None:
+                    raise
+                return deferred
     else:
         async with live.mutation_lock:
             try:

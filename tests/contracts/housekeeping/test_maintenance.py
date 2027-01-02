@@ -12,7 +12,8 @@ from typing import Any, Callable
 
 import pytest
 
-from persistence import RetiredSessionError, SessionId
+from persistence import AuthorityRefusal, RetiredSessionError, SessionId
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.sessions import NewSession
 from persistence.housekeeping.maintenance import (
     GHOST_SESSION_MIN_AGE,
@@ -26,6 +27,7 @@ from persistence.housekeeping.maintenance import (
 )
 from tests.contracts._concurrency import run_concurrently
 from tests.contracts._scopes import MEDIA_ROOT
+from tests.contracts.authority.test_bindings_contract import make_binding
 
 
 _BASE = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC).timestamp()
@@ -374,6 +376,136 @@ def test_stale_open_empty_prune_sweeps_a_local_conversation_only_whole(backend, 
     # CONTRACT: an empty segment of a local reset conversation whose other segment is kept is spared, as retire_prunable fences it.
     assert store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT) == ()
     assert store_a.sessions.get(SessionId("soe-conv-own")) is not None
+
+
+def _suppressed(session_id: str, started_at: float, *, end_reason: str = "cron_suppressed",
+                ended_at: float | None = None, **kw: Any) -> dict[str, Any]:
+    """An ended, titled, empty cron row: the shape a gated fire whose agent never ran leaves behind."""
+    return _payload(session_id, source="cron", messages=[], started_at=started_at,
+                    ended_at=started_at + 1 if ended_at is None else ended_at,
+                    end_reason=end_reason, title=f"gate {session_id}", **kw)
+
+
+def test_suppressed_cron_prune_reaps_old_suppressed_cron_fires(backend, scope_a):
+    store_a = backend.open(scope_a)
+    now = time.time()
+    old = now - 8 * _DAY  # past the 7-day retry horizon, measured from ended_at
+    _seed(
+        backend, scope_a,
+        _suppressed("sup-old", old),
+        _suppressed("sup-young", now - _HOUR),
+        _suppressed("sup-late", old, ended_at=now - 60),
+        _suppressed("sup-recent", now - 2 * _DAY - 1),
+        _payload("sup-ran", source="cron", started_at=old, ended_at=old + 1, end_reason="cron_complete", title="ran"),
+        _suppressed("sup-other", old, end_reason="cron_complete"),
+        _suppressed("sup-busy", old),
+        _suppressed("sup-parent", old),
+        dict(_suppressed("sup-child", old), parent_session_id="sup-parent"),
+        _suppressed("sup-pinned", old),
+        _suppressed("sup-inbox", old),
+        _payload("sup-telegram", source="telegram", messages=[], started_at=old, ended_at=old + 1,
+                 end_reason="cron_suppressed", title="not a cron row"),
+    )
+    assert store_a.sessions.set_pinned(SessionId("sup-pinned"), True)
+    # A pre-agent failure's notice filed into the Inbox (cron/inbox.py) lives on the suppressed row.
+    store_a.sessions.patch_model_config_at_tip(SessionId("sup-inbox"), {"cron_inbox": {"job_id": "j", "preview": "failed"}})
+    epoch = store_a.runtime.begin_epoch(instance_id="sup-test")
+    store_a.admissions.admit(epoch=epoch, principal_id="human", session_id="sup-busy", request_id="req", payload={"input": "work"})
+    assert store_a.admissions.claim(epoch=epoch, session_id="sup-busy") is not None
+    # CONTRACT: an ended, empty, childless cron row the gate suppressed is deleted once it ENDED more
+    # than RETRY_HORIZON_S ago, despite its title; a row that ended inside the retry horizon (even one
+    # started long ago), and a ran, other-reason, busy, parent, pinned, Inbox-filed or non-cron row is kept.
+    # CONTRACT: the open-empty prune never touches an ended row.
+    assert store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT) == ()
+    assert set(store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT)) == {
+        SessionId("sup-old"), SessionId("sup-child")}
+    for sid in ("sup-old", "sup-child"):
+        assert store_a.sessions.get(SessionId(sid)) is None, sid
+    for sid in ("sup-young", "sup-late", "sup-recent", "sup-ran", "sup-other", "sup-busy", "sup-parent", "sup-pinned",
+                "sup-inbox", "sup-telegram"):
+        assert store_a.sessions.get(SessionId(sid)) is not None, sid
+    # CONTRACT: a reaped suppressed fire is retired like a deleted one.
+    with pytest.raises(RetiredSessionError):
+        store_a.sessions.create(NewSession(SessionId("sup-old"), "cron"))
+
+
+def test_suppressed_cron_prune_reclaims_expired_tombstones(backend, scope_a, monkeypatch):
+    # CONTRACT: every suppressed-cron prune pass (including an empty pass) reclaims deletion
+    # tombstones retired more than RETRY_HORIZON_S ago (the sweep's retired-session marker and
+    # retired terminal admissions), while keeping a user delete's retirement marker permanently.
+    clock = [time.time()]
+    monkeypatch.setattr("time.time", lambda: clock[0])
+    store_a = backend.open(scope_a)
+    old = clock[0] - RETRY_HORIZON_S - _DAY
+    _seed(
+        backend, scope_a,
+        _suppressed("tomb-sup", old),
+        _payload("tomb-user", source="telegram", started_at=clock[0] - _DAY, ended_at=clock[0] - _HOUR, end_reason="user_exit"),
+    )
+    epoch = store_a.runtime.begin_epoch(instance_id="tomb-test")
+    req = dict(epoch=epoch, principal_id="cron", session_id="tomb-sup", request_id="fire-1", payload={"input": "tick"})
+    admission, _ = store_a.admissions.admit(**req)
+    store_a.admissions.cancel(epoch=epoch, admission_id=admission.admission_id)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == (SessionId("tomb-sup"),)
+    assert store_a.sessions.delete(SessionId("tomb-user"), media_root=MEDIA_ROOT) == (SessionId("tomb-user"),)
+    # Inside the horizon: both ids stay fenced and the reaped admission still replays.
+    for sid in ("tomb-sup", "tomb-user"):
+        with pytest.raises(RetiredSessionError):
+            store_a.sessions.create(NewSession(SessionId(sid), "cron"))
+    replayed = store_a.admissions.retired_replay(**req)
+    assert replayed is not None and replayed.admission_id == admission.admission_id
+    assert admission.admission_id in store_a.admissions.terminal_ids([admission.admission_id])
+    clock[0] += RETRY_HORIZON_S - 60
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    with pytest.raises(RetiredSessionError):
+        store_a.sessions.create(NewSession(SessionId("tomb-sup"), "cron"))
+    # Past the horizon: an empty pass reclaims the sweep marker and terminal admission, not the user delete.
+    clock[0] += 120
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    store_a.sessions.create(NewSession(SessionId("tomb-sup"), "cron"))
+    assert store_a.sessions.get(SessionId("tomb-sup")) is not None
+    with pytest.raises(RetiredSessionError):
+        store_a.sessions.create(NewSession(SessionId("tomb-user"), "telegram"))
+    assert store_a.admissions.retired_replay(**req) is None
+    assert store_a.admissions.terminal_ids([admission.admission_id]) == frozenset()
+
+
+def test_suppressed_cron_prune_retires_local_creation_receipt(backend, scope_a, monkeypatch):
+    # CONTRACT: reaping a suppressed cron fire past RETRY_HORIZON_S drops its local creation receipt
+    # (leaving unrelated receipts intact) so a retry refuses not_found while the sweep retirement
+    # marker holds, and succeeds again once a later pass reclaims the expired marker.
+    store_a = backend.open(scope_a)
+    epoch = store_a.runtime.begin_epoch(instance_id="receipt-test")
+    sid = SessionId("local-cron")
+    keep = SessionId("local-cron-keep")
+    binding = make_binding(sid, route="route-local-cron", request_id="cron:fire",
+                           policy={"source": "cron"}, created_source="cron")
+    keep_binding = make_binding(keep, route="route-local-cron-keep", request_id="cron:keep",
+                                policy={"source": "cron"}, created_source="cron")
+    assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
+    assert store_a.bindings.reserve(epoch=epoch, binding=keep_binding, owner=None).created is True
+    store_a.sessions.end(sid, "cron_suppressed")
+    row = store_a.sessions.get(sid)
+    assert row is not None and row.ended_at is not None
+    ended = row.ended_at
+    # Inside RETRY_HORIZON_S: row and receipt remain.
+    monkeypatch.setattr("time.time", lambda: ended + RETRY_HORIZON_S)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    assert set(store_a.bindings.local_session_ids()) == {sid, keep}
+    # Past RETRY_HORIZON_S: row and receipt are gone; retry refuses not_found while the marker lives.
+    monkeypatch.setattr("time.time", lambda: ended + RETRY_HORIZON_S + 1)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == (sid,)
+    assert store_a.sessions.get(sid) is None
+    assert store_a.bindings.local_session_ids() == [keep]
+    with pytest.raises(AuthorityRefusal) as exc_info:
+        store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+    assert exc_info.value.reason == "not_found"
+    # Past another RETRY_HORIZON_S: empty pass reclaims the sweep marker; reserve succeeds again.
+    monkeypatch.setattr("time.time", lambda: ended + RETRY_HORIZON_S * 2 + 2)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
+    assert store_a.sessions.get(sid) is not None
+    assert set(store_a.bindings.local_session_ids()) == {sid, keep}
 
 
 def test_prune_counts_mirror_candidates_and_open_skips(backend, scope_a):

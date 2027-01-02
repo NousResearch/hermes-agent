@@ -14,7 +14,7 @@ from persistence.housekeeping.maintenance import PruneResult
 from persistence.sqlite import _registry
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from persistence.sqlite.housekeeping.maintenance import SQLiteSessionMaintenance
-from session_retention import run_auto_archive, run_auto_prune_and_vacuum
+from session_retention import run_auto_archive, run_auto_prune_and_vacuum, run_suppressed_cron_reap
 from tests.persistence_sqlite.core._lent_store import lent_store
 
 MEDIA_ROOT = "/nonexistent/native-inputs"
@@ -48,6 +48,32 @@ def test_maintenance_steps_renew_the_armed_watchdog_lease(tmp_path, monkeypatch)
         assert handle._lease_count - before == 5
         assert handle._lease_phase == "state_db_auto_vacuum"
         assert handle._lease_until > time.monotonic()
+    finally:
+        _registry.release(db)
+        sw._reset_for_tests()
+
+
+def test_suppressed_cron_reap_renews_the_armed_watchdog_lease(tmp_path, monkeypatch):
+    # The reap runs in construction-time maintenance on every install, before the opt-in steps.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    sw._reset_for_tests()
+    handle = sw.arm_startup_watchdog(timeout_s=300.0)
+    db = _registry.acquire(tmp_path / "state.db")
+    try:
+        store, seen = lent_store(db), []
+        before = handle._lease_count
+        monkeypatch.setattr(
+            SQLiteSessionMaintenance, "prune_suppressed_cron_sessions",
+            lambda self, **kw: seen.append(handle._lease_phase) or (),
+        )
+        run_suppressed_cron_reap(store, store_home=tmp_path, media_root=MEDIA_ROOT)
+        assert seen == ["state_db_suppressed_cron_reap"]  # leased before the delete starts
+        assert handle._lease_count - before == 1
+        assert handle._lease_until > time.monotonic()
+        leases = handle._lease_count
+        # Throttled inside 24 h: no work, so no lease.
+        run_suppressed_cron_reap(store, store_home=tmp_path, media_root=MEDIA_ROOT)
+        assert len(seen) == 1 and handle._lease_count == leases
     finally:
         _registry.release(db)
         sw._reset_for_tests()

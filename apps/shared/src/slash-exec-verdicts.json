@@ -89,7 +89,7 @@
   "/stop": false,
   "/suggest": true,
   "/suggestions": true,
-  "/swarm": false,
+  "/swarm": true,
   "/tasks": false,
   "/timestamps": false,
   "/title": true,

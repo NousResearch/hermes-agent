@@ -35,7 +35,7 @@ _ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
 _OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
                                    'queue', 'steer', 'resume', 'voice', 'rollback', 'bg', 'btw',
                                    'discard', 'save', 'agents'})
-_CONTROL_COMMANDS = frozenset({'title'})
+_CONTROL_COMMANDS = frozenset({'title', 'swarm'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
 # cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have
@@ -774,6 +774,11 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if canonical in _OWNER_COMMANDS:
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)
+    if canonical == 'swarm':
+        from agent.swarm import handle_swarm_command
+        store = getattr(authority, 'persistence', None) or getattr(authority.runner, 'persistence', None)
+        db = store or getattr(authority.runner, 'session_db', None)
+        return {'type': 'exec', 'output': handle_swarm_command(db, ref.session_id, arg, persistence=store)}
 
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')

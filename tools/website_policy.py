@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import re
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from hermes_cli.managed_scope import apply_managed_overlay
 from hermes_constants import get_hermes_home
-from utils.url_safety import _normalize_hostname as _normalize_host
+from utils.url_safety import _dialed_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -47,14 +48,26 @@ class WebsitePolicyError(Exception):
     """Raised when a website policy file is malformed."""
 
 
+def _normalize_host(host: Optional[str]) -> str:
+    """*host* as a client dials it, so a Unicode name and its ``xn--`` form compare equal."""
+    return _dialed_hostname(unquote(host or ""))
+
+
 def _normalize_rule(rule: Any) -> Optional[str]:
     """Reduce a rule (bare host, URL, or ``host/path``) to a lowercase host; None for blanks/comments."""
     if not isinstance(rule, str) or not (value := rule.strip().lower()) or value.startswith("#"):
         return None
-    if "://" in value:
-        parsed = urlparse(value)
-        value = parsed.netloc or parsed.path
-    return value.split("/", 1)[0].strip().rstrip(".").removeprefix("www.") or None
+    # Requests match on bare hostname, so a rule must drop any port/userinfo or it can never match. Cut by hand:
+    # urlparse would end a ``*.cdn?.example.com`` wildcard at its ``?``.
+    scheme = re.match(r"[a-z][a-z0-9+.-]*://", value)  # only its own: a path or query can hold another URL
+    authority = re.split(r"[/?#]" if scheme else "/", value[scheme.end() if scheme else 0:], maxsplit=1)[0].rpartition("@")[2].strip()
+    if authority.startswith("["):
+        host = authority[1:].partition("]")[0]
+    elif authority.count(":") == 1:
+        host = authority.partition(":")[0]
+    else:
+        host = authority  # no port, or a bare IPv6 address
+    return _normalize_host(host).removeprefix("www.") or None
 
 
 def _iter_blocklist_file_rules(path: Path) -> list[str]:

@@ -17,6 +17,7 @@ import os
 import socket
 import asyncio
 import re
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
@@ -61,7 +62,7 @@ def normalize_url_for_request(url: str) -> str:
     netloc, hostname = parsed.netloc, parsed.hostname
     if hostname:
         try:
-            ascii_host = hostname.encode("idna").decode("ascii")
+            ascii_host = _idna_ascii(hostname)
         except UnicodeError:
             ascii_host = hostname
         if ascii_host != hostname:
@@ -292,10 +293,20 @@ def _url_hostname(url: str, *, percent_decode: bool = False) -> str:
     return _dialed_hostname(unquote(host) if percent_decode else host)
 
 
+def _idna_ascii(host: str) -> str:
+    """*host* in ASCII as browsers and HTTP clients encode it. ``ß`` and ``ς`` make their own domains
+    (straße.de is not strasse.de), but Python's codec folds them to ``ss`` and ``σ``."""
+    if host.isascii() or not {"ß", "ẞ", "ς"} & set(host):
+        return host.encode("idna").decode("ascii")
+    mapped = unicodedata.normalize("NFKC", host.translate(_IDNA_DOTS).lower()).replace("\u00ad", "")
+    return ".".join("xn--" + label.encode("punycode").decode("ascii") if "ß" in label or "ς" in label
+                    else label.encode("idna").decode("ascii") for label in mapped.split("."))
+
+
 def _dialed_hostname(host: str) -> str:
     """*host* IDNA-encoded, lowercased, trailing dot dropped."""
     try:
-        host = host.encode("idna").decode("ascii")
+        host = _idna_ascii(host)
     except UnicodeError:
         host = host.translate(_IDNA_DOTS)
     return _normalize_hostname(host)

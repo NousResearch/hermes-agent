@@ -26,6 +26,7 @@ import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
+import { dePreviewTable } from './de_preview_table'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { dePromptCache } from './de_prompt_cache'
@@ -5427,7 +5428,8 @@ export const deOverrides = {
     },
     web: dePreviewWeb,
     reportExport: deReportExport,
-    versionHistory: deVersionHistory
+    versionHistory: deVersionHistory,
+    table: dePreviewTable
   },
   interfaceMode: {
     title: 'Oberflächenmodus',

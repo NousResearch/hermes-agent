@@ -24,6 +24,7 @@ import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
+import { tableDelimiterForPath } from '@/lib/delimited-table'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -79,6 +80,7 @@ import { MarkdownSpan } from './preview-math'
 import { type SaveRequest, useQueuedSave } from './preview-queued-save'
 import { EditorPlaceBox, editorStart, readingPlace, type ReadingPlace, RestoreReadingPlace } from './preview-reading-place'
 import { usePreviewSelectAll } from './preview-select-all'
+import { DelimitedTablePreview } from './preview-table'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
 
@@ -387,6 +389,37 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
   // ```mermaid / ```svg fences route to the shared lazy renderers (same
   // registry the chat transcript uses); everything else stays on the highlighter.
   return <RichCodeBlock code={code} fallback={highlighted} language={language} />
+}
+
+/** The view switcher's modes (left→right) and the active one. `rendersInline`:
+ *  the file pane draws `rendered` itself (Markdown, CSV/TSV table);
+ *  `htmlRendered`: the pane owns `rendered` (live HTML). */
+function planPreviewModes({
+  hasDiff,
+  htmlRendered,
+  rendersInline,
+  userMode
+}: {
+  hasDiff: boolean
+  htmlRendered: boolean
+  rendersInline: boolean
+  userMode: null | PreviewViewMode | undefined
+}): { mode: PreviewViewMode; modes: PreviewViewMode[] } {
+  const modes: PreviewViewMode[] = [
+    ...(rendersInline || htmlRendered ? (['rendered'] as const) : []),
+    'source',
+    ...(hasDiff ? (['diff'] as const) : [])
+  ]
+
+  const autoMode: PreviewViewMode = hasDiff ? 'diff' : rendersInline ? 'rendered' : 'source'
+
+  // The pane hands an HTML file over only once Source was picked; that pick
+  // outranks the diff-first default.
+  if (userMode && modes.includes(userMode)) {
+    return { mode: userMode, modes }
+  }
+
+  return { mode: htmlRendered ? 'source' : autoMode, modes }
 }
 
 function MarkdownTable({ className, ...rest }: ComponentProps<'table'>) {
@@ -1629,24 +1662,15 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
-    const hasDiff = Boolean(state.diff && state.diff.trim())
-    // Order the toggle reads left→right; default lands on the most useful view.
-    const modes: PreviewViewMode[] = []
+    const tableDelimiter = tableDelimiterForPath(filePath)
 
-    if (isMarkdown || onSelectRendered) {
-      modes.push('rendered')
-    }
+    const { mode, modes } = planPreviewModes({
+      hasDiff: Boolean(state.diff && state.diff.trim()),
+      htmlRendered: Boolean(onSelectRendered),
+      rendersInline: isMarkdown || Boolean(tableDelimiter),
+      userMode
+    })
 
-    modes.push('source')
-
-    if (hasDiff) {
-      modes.push('diff')
-    }
-
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
-    // The pane hands an HTML file over only once Source was picked; that pick
-    // outranks the diff-first default.
-    const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
     const selectMode = (next: PreviewViewMode) => {
       placeRef.current = null
 
@@ -1678,7 +1702,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           }
         />
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
-        {mode === 'rendered' ? (
+        {mode === 'rendered' && tableDelimiter ? (
+          <div className="min-h-0 flex-1 overflow-auto outline-none" data-find-scope="preview" tabIndex={-1}>
+            <DelimitedTablePreview
+              delimiter={tableDelimiter}
+              label={target.label}
+              text={state.text}
+              truncated={Boolean(state.truncated)}
+            />
+          </div>
+        ) : mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
             <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>

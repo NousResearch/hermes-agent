@@ -27,6 +27,7 @@ import { esPersonalities } from './es_personalities'
 import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
+import { esPreviewTable } from './es_preview_table'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esPromptCache } from './es_prompt_cache'
@@ -5411,7 +5412,8 @@ export const esOverrides = {
     },
     web: esPreviewWeb,
     reportExport: esReportExport,
-    versionHistory: esVersionHistory
+    versionHistory: esVersionHistory,
+    table: esPreviewTable
   },
   interfaceMode: {
     title: 'Modo de interfaz',

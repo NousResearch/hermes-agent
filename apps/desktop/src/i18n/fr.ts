@@ -27,6 +27,7 @@ import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
+import { frPreviewTable } from './fr_preview_table'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frPromptCache } from './fr_prompt_cache'
@@ -5435,7 +5436,8 @@ export const frOverrides = {
     },
     web: frPreviewWeb,
     reportExport: frReportExport,
-    versionHistory: frVersionHistory
+    versionHistory: frVersionHistory,
+    table: frPreviewTable
   },
   interfaceMode: {
     title: 'Mode d’interface',

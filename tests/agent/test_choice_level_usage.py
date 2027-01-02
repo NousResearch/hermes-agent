@@ -7,7 +7,7 @@ import pytest
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-from agent.auxiliary_client import _ChatStreamAccumulator
+from agent.auxiliary_stream_watchdog import _ChatStreamAccumulator
 from agent.codex_runtime import _consume_codex_event_stream
 from agent.usage_pricing import hoist_choice_usage, normalize_usage
 

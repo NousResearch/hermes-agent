@@ -6,6 +6,9 @@ Ported from [JimLiu/baoyu-skills](https://github.com/JimLiu/baoyu-skills) v1.56.
 
 Only `SKILL.md` was modified. All 45 reference files are verbatim copies.
 
+Hermes addition (not upstream): `scripts/locked_photo.py` and the
+**Locked Photo Placement** section of `SKILL.md`. Keep both when syncing.
+
 ### SKILL.md adaptations
 
 | Change | Upstream | Hermes |

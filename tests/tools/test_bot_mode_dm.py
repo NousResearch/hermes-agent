@@ -124,21 +124,37 @@ def test_restores_allowlist_when_schema_survives_surface_refresh(tmp_path):
     "title",
     ["", "My research chat", "Group: room-abc123", "handoff-12ab34cd"],
 )
-def test_injects_whatever_the_session_title(tmp_path, title):
-    """CLI sessions, ordinary chats, group-room member sessions: the tool is there."""
+def test_never_injects_outside_bot_chat(tmp_path, title):
+    """CLI sessions, ordinary chats, group-room member sessions: no tool."""
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title=title)
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+    assert agent.valid_tool_names == set()
+
+
+@pytest.mark.parametrize("platform", ["cli", "tui", "desktop", "local", "bot_room"])
+def test_injects_into_owner_surfaces(tmp_path, platform):
+    agent = _FakeAgent(_managed_home(tmp_path), title="My research chat")
+    agent.platform = platform
     assert ensure_message_agent_tool(agent) is True
     assert agent.valid_tool_names == {MESSAGE_AGENT_TOOL_NAME}
 
 
-def test_never_injects_into_delegated_subagent(tmp_path):
-    home = _managed_home(tmp_path)
-    agent = _FakeAgent(home)
-    agent._delegate_depth = 1
+@pytest.mark.parametrize("platform", ["telegram", "whatsapp", "discord", "slack", "cron", "api_server",
+                                      "a2a", "acp", "subagent", None])
+def test_never_injects_into_other_surfaces(tmp_path, platform):
+    agent = _FakeAgent(_managed_home(tmp_path), title="My research chat")
+    agent.platform = platform
     assert ensure_message_agent_tool(agent) is False
     assert agent.tools == []
-    assert agent.valid_tool_names == set()
+
+
+def test_never_injects_into_delegated_subagent(tmp_path):
+    agent = _FakeAgent(_managed_home(tmp_path))
+    agent.platform = "cli"
+    agent._delegate_depth = 1
+    assert ensure_message_agent_tool(agent) is False
 
 
 def test_never_injects_on_unmanaged_install(tmp_path):

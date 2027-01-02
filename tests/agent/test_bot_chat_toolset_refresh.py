@@ -72,7 +72,7 @@ def test_first_submit_claims_bot_chat_before_prompt_and_tool_selection(tmp_path,
             owns_chat = sid == "first"
             assert (db.sessions.get_title(sid) == "Bot Chat") is owns_chat
             assert ('"Kevin"' in "\n".join(_bot_mode_parts(agent))) is owns_chat
-            assert message_agent_authorized(agent)  # the tool no longer follows chat ownership
+            assert message_agent_authorized(agent) is owns_chat
 
 
 def test_branch_does_not_inherit_bot_chat_identity(tmp_path, monkeypatch):
@@ -107,7 +107,7 @@ def test_branch_does_not_inherit_bot_chat_identity(tmp_path, monkeypatch):
             child = agent_for("child")
             try:
                 _restore_or_build_system_prompt(child, None, history)
-                assert message_agent_authorized(child)
+                assert message_agent_authorized(child)  # an owner CLI session
                 assert "Capability epoch:" not in child._cached_system_prompt
             finally:
                 child.close()
@@ -123,7 +123,10 @@ def test_branch_does_not_inherit_bot_chat_identity(tmp_path, monkeypatch):
             refresh_warm_prompt(parent, None, history)
             if parent._cached_system_prompt is None:
                 _restore_or_build_system_prompt(parent, None, history)
-            assert message_agent_authorized(parent) and ensure_message_agent_tool(parent)
+            assert message_agent_authorized(parent)  # still the owner's CLI session
+            parent.platform = "telegram"
+            assert not message_agent_authorized(parent) and not ensure_message_agent_tool(parent)
+            assert "message_agent" not in parent.valid_tool_names
             assert "Capability epoch:" not in parent._cached_system_prompt
         finally:
             parent.close()

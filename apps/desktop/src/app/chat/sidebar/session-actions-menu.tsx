@@ -32,7 +32,7 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
-import { isTouchInteraction } from '@/lib/touch-interaction'
+import { isTouchOnlyDevice } from '@/lib/touch-interaction'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
@@ -642,7 +642,7 @@ function useSessionActions({
         ]
       : []),
     // A phone shows one window, so a pop-out would replace the app with a chat that has no rail back.
-    ...(canOpenSessionWindow() && !isTouchInteraction()
+    ...(canOpenSessionWindow() && !isTouchOnlyDevice()
       ? [
           spec({
             disabled: !sessionId,

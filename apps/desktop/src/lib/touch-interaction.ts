@@ -16,6 +16,10 @@ export const $touchPointer = atom(isBrowserHostedDesktop() && Boolean(touchPoint
 
 touchPointerQuery?.addEventListener('change', event => $touchPointer.set(isBrowserHostedDesktop() && event.matches))
 
+/** The browser-hosted Desktop on a device with touch and nothing finer: a phone, or a tablet without a
+ * mouse. A touch laptop, or a phone with a mouse connected, is not one. */
+export const isTouchOnlyDevice = (): boolean => isTouchInteraction() && !matchesQuery('(any-pointer: fine)')
+
 const BROWSER_OWNED_TOUCH_TARGET =
   '[data-slot="aui_user-message-root"], [data-slot="aui_assistant-message-content"], [data-slot="aui_system-message-root"], [data-selectable-text="true"], input, textarea, [contenteditable]:not([contenteditable="false"]), a[href], img, video, audio'
 

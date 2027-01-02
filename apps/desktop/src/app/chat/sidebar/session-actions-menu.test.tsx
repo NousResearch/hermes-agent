@@ -317,12 +317,15 @@ describe('SessionActionsMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'New window' })).toBeTruthy()
   })
 
-  it('offers a tab but no New window on a touch Webapp, where the window would replace the app', async () => {
+  it.each([
+    ['not on a phone, where the window would replace the app', false],
+    ['on a touch laptop with a mouse', true]
+  ])('offers a tab always, and New window %s', async (_where, mouse) => {
     windowState.browserHosted = true
     windowState.canOpenSessionWindow = true
     vi.stubGlobal('matchMedia', (query: string) => ({
       addEventListener: vi.fn(),
-      matches: query.includes('pointer: coarse'),
+      matches: query.includes('pointer: coarse') || (mouse && query.includes('any-pointer: fine')),
       removeEventListener: vi.fn()
     }))
 
@@ -334,7 +337,7 @@ describe('SessionActionsMenu', () => {
     fireEvent.click(trigger)
 
     expect(await screen.findByRole('menuitem', { name: 'Open in new tab' })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'New window' })).toBeNull()
+    expect(Boolean(screen.queryByRole('menuitem', { name: 'New window' }))).toBe(mouse)
   })
 
   it('opens the rename dialog focused on its input, not the row trigger', async () => {

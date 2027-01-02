@@ -130,9 +130,10 @@ describe('openSessionInNewWindow', () => {
 })
 
 describe('canOpenNewWindow', () => {
-  it('is off on a touch Webapp only: a mouse Webapp and a native touchscreen keep it', () => {
+  it('is off on a touch-only Webapp: any mouse, and a native touchscreen, keep it', () => {
     const host = document.documentElement.dataset
-    const pointer = (coarse: boolean) => vi.stubGlobal('matchMedia', () => ({ matches: coarse }))
+    const pointer = (coarse: boolean, mouse = !coarse) =>
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('any-pointer: fine') ? mouse : coarse }))
 
     installBridge(undefined, vi.fn())
 
@@ -140,6 +141,8 @@ describe('canOpenNewWindow', () => {
       host.hermesDesktopHost = 'browser'
       pointer(true)
       expect(canOpenNewWindow()).toBe(false)
+      pointer(true, true) // a touch laptop
+      expect(canOpenNewWindow()).toBe(true)
       pointer(false)
       expect(canOpenNewWindow()).toBe(true)
       delete host.hermesDesktopHost

@@ -837,6 +837,22 @@ docker compose up -d
 Set `HERMES_SKIP_CONFIG_MIGRATION=1` only if you need to inspect or migrate the
 persisted config manually before letting the new image rewrite it.
 
+### Reclaim the old image after an upgrade
+
+Every pull leaves the previous image behind: the container no longer references
+it, but Docker keeps it until something prunes it, and each Hermes image is
+several gigabytes. On a small root disk that adds up after just a few upgrades.
+
+```sh
+docker image prune -a --filter "until=168h"
+```
+
+The `until=168h` filter keeps anything pulled in the last week, so a recent
+image stays available as a rollback target; drop the filter to reclaim every
+unreferenced image right away. If you would rather not remember it, run the
+same command at the end of your upgrade step, or put it on a schedule (cron,
+systemd timer, or a compose wrapper that prunes after `docker compose up -d`).
+
 ## Skills and credential files
 
 When using Docker as the execution environment (not the methods above, but when the agent runs commands inside a Docker sandbox — see [Configuration → Docker Backend](./configuration.mdx#docker-backend)), Hermes reuses a single long-lived container for all tool calls and automatically bind-mounts the skills directory (`~/.hermes/skills/`) and any credential files declared by skills into that container as read-only volumes. Skill scripts, templates, and references are available inside the sandbox without manual configuration, and because the container persists for the life of the Hermes process, any dependencies you install or files you write stay around for the next tool call.

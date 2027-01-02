@@ -9403,34 +9403,34 @@ async function ensureRegistryBackend(
     // A remote process can die while its local SSH forward stays LISTENing.
     // Validate the exact cached descriptor at dispatch time; background
     // revalidation is renderer-driven and may never run while the Bots pane is
-    // closed. Concurrent clicks share one retire/reconnect sequence.
-    return registryDispatchRevalidation.run(connectionPromise, () =>
-      ensureHealthyPooledRemoteBackendForDispatch({
-        connectionPromise,
-        currentConnectionPromise: () => backendPool.get(key)?.connectionPromise || null,
-        log: rememberLog,
-        probe: (connection, requestPath, options) => fetchJsonForBackend(connection, requestPath, options),
-        reconnect: () => ensureRegistryBackend(id, profile, '', { passive }),
-        retire: async (error: any) => {
-          // A late failure from an old descriptor must never tear down a newer
-          // entry that another caller has already installed.
-          if (backendPool.get(key) !== existing) {
-            return
-          }
-
-          rememberLog(
-            `Pooled remote backend "${key}" failed its dispatch probe (${error?.message || error}); reconnecting on demand.`
-          )
-          await stopPoolBackend(key)
-
-          if (source.kind === 'ssh') {
-            // Teardown runs INSIDE the bootstrap drain barrier so a reconnect
-            // cannot start a new SSH bootstrap into a dying scope (#106935).
-            await sshBootstrapCoordinator.cancelAndWait(key, () => teardownSshConnection(key))
-          }
+    // closed. Concurrent clicks share one retire/reconnect sequence when the
+    // route policy allows coalescing.
+    return ensureHealthyPooledRemoteBackendForDispatch({
+      connectionPromise,
+      coordinator: registryDispatchRevalidation,
+      currentConnectionPromise: () => backendPool.get(key)?.connectionPromise || null,
+      log: rememberLog,
+      probe: (connection, requestPath, options) => fetchJsonForBackend(connection, requestPath, options),
+      reconnect: () => ensureRegistryBackend(id, profile, '', { passive }),
+      retire: async (error: any) => {
+        // A late failure from an old descriptor must never tear down a newer
+        // entry that another caller has already installed.
+        if (backendPool.get(key) !== existing) {
+          return
         }
-      })
-    )
+
+        rememberLog(
+          `Pooled remote backend "${key}" failed its dispatch probe (${error?.message || error}); reconnecting on demand.`
+        )
+        await stopPoolBackend(key)
+
+        if (source.kind === 'ssh') {
+          // Teardown runs INSIDE the bootstrap drain barrier so a reconnect
+          // cannot start a new SSH bootstrap into a dying scope (#106935).
+          await sshBootstrapCoordinator.cancelAndWait(key, () => teardownSshConnection(key))
+        }
+      }
+    })
   }
 
   assertNotPassiveSpawn(passive, key)

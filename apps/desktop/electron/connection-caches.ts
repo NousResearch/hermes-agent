@@ -12,6 +12,8 @@
  * being three loose `Map`s in main.ts.
  */
 
+import { forgetDispatchProbes } from './pooled-dispatch-policy'
+
 /** Last known profile list per ssh connection (reused so switching back to local doesn't empty Bot Mode). */
 export const sshRosterCache = new Map<string, string[]>()
 
@@ -101,6 +103,8 @@ export function evictConnectionCaches(connectionId: string): void {
   if (!id) {
     return
   }
+
+  forgetDispatchProbes(id)
 
   for (const cache of CONNECTION_SCOPED_CACHES) {
     cache.delete(id)

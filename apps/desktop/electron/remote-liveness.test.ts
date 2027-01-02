@@ -148,6 +148,76 @@ describe('RemoteRevalidationCoordinator', () => {
     await expect(coordinator.run(connection, probe)).resolves.toBe('healthy')
     expect(probe).toHaveBeenCalledTimes(2)
   })
+
+  it('starts a fresh flight when the in-flight entry is no longer current', async () => {
+    const coordinator = new RemoteRevalidationCoordinator()
+    const connection = Promise.resolve({ baseUrl: 'https://gateway.example.com' })
+    const stale = Promise.withResolvers<string>()
+    const fresh = Promise.withResolvers<string>()
+    let current = true
+
+    const first = coordinator.run(connection, () => stale.promise, { isCurrent: () => current })
+    expect(coordinator.run(connection, () => fresh.promise)).toBe(first)
+
+    current = false
+    const second = coordinator.run(connection, () => fresh.promise)
+    expect(second).not.toBe(first)
+
+    stale.resolve('old')
+    await expect(first).resolves.toBe('old')
+    // Settling the stale flight must not evict the replacement flight.
+    expect(coordinator.run(connection, () => Promise.resolve('duplicate'))).toBe(second)
+
+    fresh.resolve('new')
+    await expect(second).resolves.toBe('new')
+  })
+
+  it('invalidates only the matching in-flight entry so re-entrant tasks do not circularly wait', async () => {
+    const coordinator = new RemoteRevalidationCoordinator()
+    const connection = Promise.resolve({ baseUrl: 'https://gateway.example.com' })
+    const fresh = Promise.withResolvers<string>()
+    let attempts = 0
+
+    let firstPromise: Promise<string> | undefined
+    let secondPromise: Promise<string> | undefined
+
+    const run = (): Promise<string> => {
+      const attempt = ++attempts
+
+      const promise = coordinator.run(connection, async () => {
+        if (attempt === 1) {
+          coordinator.invalidate(connection, firstPromise)
+
+          return run()
+        }
+
+        return fresh.promise
+      })
+
+      if (attempt === 1) {
+        firstPromise = promise
+      } else if (attempt === 2) {
+        secondPromise = promise
+      }
+
+      return promise
+    }
+
+    const pending = run()
+    await vi.waitFor(() => expect(attempts).toBe(2))
+
+    // Invalidating with the already-replaced promise must not drop the active flight.
+    coordinator.invalidate(connection, firstPromise)
+    expect(coordinator.run(connection, () => Promise.resolve('duplicate'))).toBe(secondPromise)
+
+    fresh.resolve('reconnected')
+    await expect(
+      Promise.race([
+        pending,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('circular wait')), 200))
+      ])
+    ).resolves.toBe('reconnected')
+  })
 })
 
 describe('revalidateRemoteConnection', () => {

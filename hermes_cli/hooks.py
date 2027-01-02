@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
+from hermes_constants import display_hermes_home
+
 
 # ``"name": `` with its string or number, or up to the bracket of its list or object, in text that is not valid
 # JSON as a whole; a truncated string runs to the end.
@@ -121,14 +123,14 @@ def _cmd_list(_args) -> None:
     _print_config_problems(cfg)
 
     if not specs and not outbound:
-        print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
+        print(f"No shell hooks or outbound webhooks configured in {display_hermes_home()}/config.yaml.")
         print("See `hermes hooks --help` or")
         print("    apps/docs/content/en/user-guide/features/hooks.md")
         print("for the config schema and worked examples.")
         return
 
     if not specs:
-        print("No shell hooks configured in ~/.hermes/config.yaml.")
+        print(f"No shell hooks configured in {display_hermes_home()}/config.yaml.")
     else:
         by_event: dict[str, list] = {}
         for spec in specs:

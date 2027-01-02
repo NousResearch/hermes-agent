@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hermes_cli._subprocess_compat import bounded_git_probe
 
 _GIT_TIMEOUT = 1.5
+_SHOW_TOPLEVEL = ("rev-parse", "--show-toplevel")
 _WARM_WORKERS = 8
 _NEG_TTL = 30.0  # "not a git repo" TTL: a fresh `git init` shows within seconds
 
@@ -31,6 +32,17 @@ def run_git(cwd: str, *args: str) -> str:
     # session history's cwds, so the stat pays off.
     if not cwd or not os.path.isdir(cwd):
         return ""
+    # A workspace refresh can visit thousands of scratch directories. A Git
+    # directory with core.worktree may have HEAD but no .git entry. Either
+    # marker is just a hint: let Git validate it and resolve the worktree.
+    if args == _SHOW_TOPLEVEL:
+        directory = os.path.realpath(cwd)
+        while not (os.path.exists(os.path.join(directory, ".git"))
+                   or os.path.lexists(os.path.join(directory, "HEAD"))):
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                return ""
+            directory = parent
     return bounded_git_probe(["git", "-C", cwd, *args], timeout=_GIT_TIMEOUT)
 
 
@@ -108,7 +120,7 @@ def invalidate() -> None:
 
 def repo_root(cwd: str) -> str:
     """Top-level git repo root for ``cwd`` (``""`` when not a repo)."""
-    return _cache.resolve(cwd, lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
+    return _cache.resolve(cwd, lambda: run_git(cwd, *_SHOW_TOPLEVEL)) if cwd else ""
 
 
 def common_repo_root(cwd: str) -> str:

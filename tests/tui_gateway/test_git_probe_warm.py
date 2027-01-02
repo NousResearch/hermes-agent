@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -41,6 +42,48 @@ def counted(monkeypatch):
     monkeypatch.setattr(os.path, "realpath", lambda p: p)
     yield spawned
     git_probe.invalidate()
+
+
+def test_cold_scratch_folders_skip_git_until_a_checkout_appears(tmp_path, monkeypatch):
+    calls = []
+
+    def probe(argv, *, timeout):
+        calls.append(argv)
+        return tmp_path.as_posix()
+
+    monkeypatch.setattr(git_probe, "bounded_git_probe", probe)
+    monkeypatch.setattr(git_probe, "_NEG_TTL", 0)
+    folders = [tmp_path / name for name in ("first", "second")]
+    for folder in folders:
+        folder.mkdir()
+
+    git_probe.warm_roots(str(folder) for folder in folders)
+    assert calls == []
+    assert all(git_probe.repo_root(str(folder)) == "" for folder in folders)
+
+    (tmp_path / ".git").mkdir()
+    assert git_probe.repo_root(str(folders[0])) == tmp_path.as_posix()
+
+
+def test_worktree_git_file_still_lets_git_resolve_the_root(tmp_path, monkeypatch):
+    (tmp_path / ".git").write_text("gitdir: ../main/.git/worktrees/linked\n", encoding="utf-8")
+    child = tmp_path / "nested"
+    child.mkdir()
+    monkeypatch.setattr(git_probe, "bounded_git_probe", lambda *a, **kw: tmp_path.as_posix())
+    assert git_probe.repo_root(str(child)) == tmp_path.as_posix()
+
+
+def test_git_admin_directory_with_explicit_worktree(tmp_path):
+    # A Git directory can have a custom name and still resolve a working tree.
+    store = tmp_path / "store"
+    work = tmp_path / "work"
+    work.mkdir()
+    subprocess.run(["git", "init", "--bare", "-q", str(store)], check=True)
+    subprocess.run(["git", "config", "core.bare", "false"], cwd=store, check=True)
+    subprocess.run(["git", "config", "core.worktree", work.as_posix()], cwd=store, check=True)
+
+    for cwd in (store, store / "objects"):
+        assert git_probe.repo_root(str(cwd)) == work.resolve().as_posix()
 
 
 def test_all_warm_call_creates_no_executor_and_submits_nothing(counted):

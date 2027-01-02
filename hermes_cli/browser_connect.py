@@ -32,6 +32,7 @@ from typing import Literal
 from agent.deadline import poll_until
 from agent.proxy_bypass import is_loopback_host
 from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -1003,6 +1004,42 @@ def _locked_profile_error(browser: str) -> str:
     return _PROFILE_LOCKED_PREFIX + msg
 
 
+def _strip_extension_registry(dst: str) -> None:
+    """Remove the user's extension registry and shortcut bindings from the snapshot.
+
+    The snapshot's ignore list drops the ``Extensions/`` tree, so store extensions never arrive, but
+    developer/unpacked extensions (``location: 4``) live outside it and are registered by ABSOLUTE PATH
+    into the user's real filesystem. A copied registry therefore re-registers those extensions in the
+    snapshot browser, which then loads the user's own unpacked code and inherits their global keyboard
+    shortcuts (a ``global: true`` command is broadcast per OS USER, so a background/headless instance
+    steals the keystroke from the visible browser).
+
+    Both keys go from both files: Chromium keeps ``extensions.settings`` (the registry) in
+    ``Secure Preferences`` on macOS and Windows but in ``Preferences`` on Linux, and
+    ``extensions.commands`` (the bindings) in ``Preferences``. Each re-sync brings that file back from
+    the live profile, so the strip runs before every launch, not once.
+
+    A missing or malformed file is not an error: Chromium starts without it. Raises OSError when a
+    file that names extensions can't be rewritten, so the browser never starts on that copy.
+    """
+    for rel in ("Secure Preferences", "Preferences"):
+        path = os.path.join(dst, "Default", rel)
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                prefs = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        ext = prefs.get("extensions") if isinstance(prefs, dict) else None
+        if not isinstance(ext, dict):
+            continue
+        removed = [key for key in ("settings", "commands") if ext.pop(key, None) is not None]
+        if not removed:
+            continue
+        atomic_json_write(path, prefs, indent=None)
+        logger.debug("real-profile snapshot: removed extensions.%s from the copy's %s",
+                     " and extensions.".join(removed), rel)
+
+
 def _copy_profile_tree(src: str, dst: str, source_profile: str) -> None:
     """Fresh (or torn-and-rebuilding) copy of the ACTIVE profile dir into the copy's Default,
     minus caches AND the SQLite auth DBs (raw copytree of a Chrome-held file raises on Windows);
@@ -1106,10 +1143,15 @@ def _holds_sign_ins(src: str, dst: str, source_profile: str) -> bool:
                for live, copied in needed if os.path.isfile(os.path.join(src, live)))
 
 
-def _reuse_snapshot(browser: str, dst: str) -> tuple[str, None]:
+def _reuse_snapshot(browser: str, dst: str) -> tuple[str | None, str | None]:
     """Serve the last completed snapshot as-is when the live profile is locked. Its logins are as
     fresh as that copy; the next launch with the browser closed re-syncs them. Refusing instead
     would drop the session to a signed-out browser although a usable copy is on disk."""
+    # Completed snapshots from earlier Hermes versions can still carry user extensions.
+    try:
+        _strip_extension_registry(dst)
+    except OSError as e:
+        return None, f"could not remove your extensions from the '{browser}' profile copy in {dst}: {e}"
     _drop_singleton_leftovers(dst)
     logger.info("real-profile: %s holds its profile lock; reusing the last snapshot in %s "
                 "(logins as of that copy)", browser, dst)
@@ -1162,6 +1204,10 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
             _copy_profile_tree(src, dst, source_profile)
         # Both paths: lock-aware auth DB copy into Default — also the per-launch re-sync.
         failed_dbs = _mirror_profile_auth(src, dst, source_profile)
+        # Strip the extension registry + shortcut bindings AFTER the auth mirror: the mirror
+        # re-copies Preferences from the live profile on EVERY launch, so a one-shot strip
+        # would be undone by the next refresh.
+        _strip_extension_registry(dst)
         if failed_dbs:  # no session cookies: a "real profile" launch would be signed out
             return None, _unavailable_auth_dbs_error(browser, failed_dbs)
         _drop_singleton_leftovers(dst)

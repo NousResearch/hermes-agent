@@ -366,6 +366,8 @@ default profile directory. The auth files (cookies/logins/preferences) are
 re-synced from your real profile whenever a fresh session is launched, so logins
 you do in your own browser show up in the agent's session. Only that one
 profile is copied — your other profiles are never snapshotted.
+Your extensions are not copied either, including unpacked ones you loaded in
+developer mode, and neither are their keyboard shortcuts.
 
 The snapshot browser runs **headless** — it drives your profile in the
 background with no visible window and never steals focus, so you can keep

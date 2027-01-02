@@ -718,6 +718,31 @@ def drive_upload(args):
     }, indent=2, ensure_ascii=False))
 
 
+def _default_download_path(cwd, name, file_id, default_ext=""):
+    """Where `drive download` saves a file without --output: always directly in `cwd`.
+
+    The Drive name comes from whoever owns the file: keep its last component only, without a
+    Windows drive, so the default destination stays in the working directory. A name that had to
+    be cut gets the file ID before its extension: `2025/report.pdf` and `2026/report.pdf` are
+    different files and must not share `report.pdf`. `default_ext` (Google-native exports) is
+    added when the last component has no extension of its own."""
+    leaf = str(name).replace("\\", "/")
+    while (shorter := type(cwd)(leaf).name) != leaf:
+        leaf = shorter
+    whole = leaf == name
+    if leaf.strip() in ("", ".", ".."):
+        leaf, whole = file_id, True
+    # Judged before the ID is added: after `Meeting.-<id>` the ID would read as an extension.
+    suffix = type(cwd)(leaf).suffix
+    if whole:
+        return cwd / (leaf if suffix else leaf + default_ext)
+    # The ID must not push a name that fits past the usual 255-byte limit for a file name: the
+    # part before it gives way.
+    tail = f"-{file_id}{suffix or default_ext}"
+    body = leaf[:len(leaf) - len(suffix)].encode()[:max(255 - len(tail.encode()), 0)]
+    return cwd / (body.decode(errors="ignore") + tail)
+
+
 def drive_download(args):
     """Download a Drive file to a local path. Google-native files (Docs/Sheets/Slides)
     must be exported; binary files are downloaded as-is."""
@@ -739,13 +764,12 @@ def drive_download(args):
         "application/vnd.google-apps.drawing": ("image/png", ".png"),
     }
 
-    out_path = Path(args.output).expanduser() if args.output else Path.cwd() / name
+    default_ext = native_export_map[mime][1] if mime in native_export_map else ""
+    out_path = Path(args.output).expanduser() if args.output else _default_download_path(
+        Path.cwd(), name, args.file_id, default_ext)
 
     if mime in native_export_map:
         export_mime = args.export_mime or native_export_map[mime][0]
-        default_ext = native_export_map[mime][1]
-        if not args.output and not out_path.suffix:
-            out_path = out_path.with_suffix(default_ext)
         request = service.files().export_media(fileId=args.file_id, mimeType=export_mime)
     else:
         request = service.files().get_media(fileId=args.file_id)

@@ -1750,13 +1750,15 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         return
 
+      // Side results (/bg, /btw) are the content the user asked for, so the
+      // transcript opens their bodies; ordinary long system rows stay collapsed.
       case 'background.complete':
         if (!ev.payload) {
           return
         }
 
         dropBgTask(ev.payload.task_id)
-        sys(`[bg ${ev.payload.task_id}] ${ev.payload.text}`)
+        sys(`[bg ${ev.payload.task_id}] ${ev.payload.text}`, { expanded: true })
 
         return
 
@@ -1765,7 +1767,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           return
         }
 
-        sys(`[btw${ev.payload.question ? ` "${ev.payload.question}"` : ''}] ${ev.payload.text}`)
+        sys(`[btw${ev.payload.question ? ` "${ev.payload.question}"` : ''}] ${ev.payload.text}`, { expanded: true })
 
         return
 

@@ -195,6 +195,11 @@ export interface Msg {
   todos?: TodoItem[]
   todoIncomplete?: boolean
   todoCollapsedByDefault?: boolean
+  // A long system row whose body is the answer the user asked for (a /bg or
+  // /btw side result): the transcript renders it open; the header still
+  // collapses it. Other long system rows (system prompt, AGENTS.md) keep the
+  // compact default.
+  expandedByDefault?: boolean
 }
 
 export type Role = 'assistant' | 'system' | 'tool' | 'user'

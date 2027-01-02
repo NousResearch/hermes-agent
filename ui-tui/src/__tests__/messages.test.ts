@@ -10,6 +10,7 @@ import { MAX_HISTORY } from '../config/limits.js'
 import { toTranscriptMessages } from '../domain/messages.js'
 import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_THEME } from '../theme.js'
+import type { Msg } from '../types.js'
 
 describe('toTranscriptMessages', () => {
   it('preserves assistant tool-call rows so resume does not drop prior turns', () => {
@@ -243,6 +244,50 @@ describe('MessageLine', () => {
 
     expect(rendered).toContain('step one')
     expect(rendered).toContain('step two')
+  })
+})
+
+describe('long system rows', () => {
+  const renderLine = (msg: Msg) => {
+    const stdout = new PassThrough()
+    const stdin = new PassThrough()
+    const stderr = new PassThrough()
+    let output = ''
+
+    Object.assign(stdout, { columns: 80, isTTY: false, rows: 24 })
+    Object.assign(stdin, { isTTY: false })
+    Object.assign(stderr, { isTTY: false })
+    stdout.on('data', chunk => {
+      output += chunk.toString()
+    })
+
+    const instance = renderSync(React.createElement(MessageLine, { cols: 80, msg, t: DEFAULT_THEME }), {
+      patchConsole: false,
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
+    })
+
+    instance.unmount()
+    instance.cleanup()
+
+    return stripAnsi(output)
+  }
+
+  const longBody = `${'word '.repeat(90)}TAIL_MARK_END`
+
+  it('keeps an ordinary long system message collapsed by default', () => {
+    const rendered = renderLine({ role: 'system', text: longBody })
+
+    expect(rendered).not.toContain('TAIL_MARK_END')
+    expect(rendered).toContain('▸')
+  })
+
+  it('opens a side result marked expandedByDefault, with a header that can still collapse it', () => {
+    const rendered = renderLine({ expandedByDefault: true, role: 'system', text: longBody })
+
+    expect(rendered).toContain('TAIL_MARK_END')
+    expect(rendered).toContain('▾')
   })
 })
 

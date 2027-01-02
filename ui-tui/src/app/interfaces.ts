@@ -579,7 +579,8 @@ export interface GatewayEventHandlerContext {
     bellOnComplete: boolean
     bellOnPrompt?: boolean
     stdout?: NodeJS.WriteStream
-    sys: (text: string) => void
+    /** Emit a transcript system line; `expanded` opens a long side-result body. */
+    sys: (text: string, opts?: { expanded?: boolean }) => void
   }
   transcript: {
     appendMessage: (msg: Msg) => void

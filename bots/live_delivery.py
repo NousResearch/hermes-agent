@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hermes_cli.active_sessions import _FileLock
+from hermes_cli.gateway_client import GatewayRPCError
 from persistence.conversation.sessions import BotChatHead
 from tools.context import run_async
 
@@ -96,6 +97,24 @@ def authority_settle(home, params):
     return _authority_rpc(home, 'bot_relay.settle', params)
 
 
+async def _call_authority(client, method, params):
+    try:
+        return await client.rpc(method, **params)
+    except GatewayRPCError as exc:
+        # Older gateways reject unknown keys before admission. Only that exact
+        # schema refusal is safe to retry: an operator refusal also says
+        # invalid_params, but never names presentation in fields.
+        if not (method == "bot_relay.deliver" and params.get("presentation") == "notice"
+                and "author" not in params and exc.code == 4001 and str(exc) == "invalid_params"
+                and exc.data.get("fields") == ["presentation"]):
+            raise
+    log.warning("Bot Chat gateway rejected notice presentation; retrying without display metadata. "
+                "Check that the running gateway and CLI use matching releases.")
+    legacy = params.copy()
+    del legacy["presentation"]
+    return await client.rpc(method, **legacy)
+
+
 def _authority_rpc(home, method, params):
     import asyncio
     from hermes_cli.gateway_runtime import discover_gateway_endpoint
@@ -119,7 +138,7 @@ def _authority_rpc(home, method, params):
                 raise ValueError('authority protocol mismatch')
             async with GatewayClient(ws) as client:
                 rpc_started = True  # the RPC is going out: past here a failure may have been admitted
-                return await client.rpc(method, **params)
+                return await _call_authority(client, method, params)
 
     try:
         try:

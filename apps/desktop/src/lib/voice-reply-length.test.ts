@@ -117,4 +117,22 @@ describe('capSpokenReply', () => {
     expect(capSpokenReply(long)).toMatchObject({ ask: '', options: [] })
     expect(spoken(long)).toBe(`${capSpokenReply(long).text} The full answer is in the chat.`)
   })
+
+  it('honours a configured word cap instead of the default', () => {
+    const long = Array.from({ length: 20 }, (_, i) => sentence(i + 1)).join(' ')
+    const capped = capSpokenReply(long, { maxWords: 15 })
+
+    expect(capped.cut).toBe(true)
+    expect(capped.text.split(/\s+/).length).toBeGreaterThanOrEqual(15)
+    expect(capped.text.split(/\s+/).length).toBeLessThan(22)
+  })
+
+  it('a zero cap reads the whole answer: no cut, no pointer to the chat', () => {
+    const long = Array.from({ length: 20 }, (_, i) => sentence(i + 1)).join(' ')
+    const list = ['Intro line.', '1. First item.', '2. Second item.'].join('\n')
+
+    for (const raw of [long, list, RESTAURANTS]) {
+      expect(capSpokenReply(raw, { maxWords: 0 })).toEqual({ ask: '', cut: false, options: [], remainingItems: 0, text: raw })
+    }
+  })
 })

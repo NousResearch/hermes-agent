@@ -7,18 +7,21 @@ vi.mock('@/hermes', () => ({
 }))
 
 import { saveHermesConfig } from '@/hermes'
+import { LONG_REPLY_WORDS } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
   $voiceInputDevice,
+  $voiceLongReplyWords,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
   applyVoiceInputDeviceFromConfig,
+  applyVoiceLongReplyWordsFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
 } from './voice-prefs'
@@ -282,5 +285,26 @@ describe('applyVoiceSilenceMsFromConfig', () => {
       applyVoiceSilenceMsFromConfig({ voice: { silence_duration: raw } }, backendDefault)
       expect($voiceSilenceMs.get()).toBe(1_250)
     }
+  })
+})
+
+describe('applyVoiceLongReplyWordsFromConfig', () => {
+  it('adopts a configured voice.long_reply_words, including 0 (read the whole answer)', () => {
+    applyVoiceLongReplyWordsFromConfig({ voice: { long_reply_words: 120 } })
+    expect($voiceLongReplyWords.get()).toBe(120)
+
+    applyVoiceLongReplyWordsFromConfig({ voice: { long_reply_words: 0 } })
+    expect($voiceLongReplyWords.get()).toBe(0)
+  })
+
+  it('unset or malformed values keep the 60-word default', () => {
+    for (const voice of [{}, { long_reply_words: 'loud' }, { long_reply_words: -5 }, { long_reply_words: true }]) {
+      applyVoiceLongReplyWordsFromConfig({ voice: { long_reply_words: 120 } })
+      applyVoiceLongReplyWordsFromConfig({ voice })
+      expect($voiceLongReplyWords.get()).toBe(LONG_REPLY_WORDS)
+    }
+
+    applyVoiceLongReplyWordsFromConfig(null)
+    expect($voiceLongReplyWords.get()).toBe(LONG_REPLY_WORDS)
   })
 })

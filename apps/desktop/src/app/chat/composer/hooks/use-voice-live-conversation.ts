@@ -23,6 +23,7 @@ import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { notify, notifyError } from '@/store/notifications'
+import { $voiceLongReplyWords } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
@@ -320,6 +321,8 @@ export function useVoiceLiveConversation({
   const sentNoteRef = useRef<null | string>(null)
   // The delegation whose turn the voice was told is finished, as soon as its answer was complete.
   const doneNotedRef = useRef<null | string>(null)
+  // The word cap of the delegation's answer, read once when it first shows (`driveReply`).
+  const capRef = useRef<null | { id: string; words: number }>(null)
   // Who is speaking (lib/voice-live-floor.ts), and when the voice last gave unprompted progress.
   // A fresh floor per call: a call that ended mid-utterance must not leave the next one "talking"
   // (GPT-Live has no VAD event to clear it), or no result would ever be spoken.
@@ -424,12 +427,31 @@ export function useVoiceLiveConversation({
         activeEntryRef.current = null
       }
 
+      // A delegation's answer is spoken under the word cap it started with (`driveReply`), and a new
+      // one reads the setting afresh. A new call can reuse a delegation id, so the latch cannot key
+      // on the id alone.
+      if (id !== delegationRef.current) {
+        capRef.current = null
+      }
+
       delegationRef.current = id
       corrections.requestChanged()
       setActiveDelegation(id)
     },
     [corrections]
   )
+
+  /** The delegation's word cap (`voice.long_reply_words`), read when its answer first shows and held
+   *  for all of it: the sentences already handed to the voice stay handed over, so a cap lowered
+   *  mid-answer would cut the text back under them and the closing question would never reach the
+   *  voice. The next delegation reads the setting afresh. */
+  const replyWords = useCallback((id: string): number => {
+    if (capRef.current?.id !== id) {
+      capRef.current = { id, words: $voiceLongReplyWords.get() }
+    }
+
+    return capRef.current.words
+  }, [])
 
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
@@ -1518,7 +1540,7 @@ export function useVoiceLiveConversation({
 
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
       // A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
-      const capped = capSpokenReply(stopped ? '' : response.text, { streaming: !final })
+      const capped = capSpokenReply(stopped ? '' : response.text, { streaming: !final, maxWords: replyWords(delegationId) })
       const unsaid = ledger.unsaid(
         replyHandOff(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut }, final)
       )
@@ -1680,6 +1702,7 @@ export function useVoiceLiveConversation({
     promoteStarted,
     pruneStarts,
     refreshStatus,
+    replyWords,
     setDelegation,
     stillOwns,
     status

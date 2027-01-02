@@ -3,6 +3,7 @@ import { atom, map, subscribeKeys } from 'nanostores'
 import type { ResolvedOwner } from '@/api/client'
 import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
 import { DEFAULT_ENDPOINT_MAX_MS, DEFAULT_ENDPOINT_MS } from '@/lib/voice-endpointing'
+import { LONG_REPLY_WORDS } from '@/lib/voice-reply-length'
 
 // Desktop read-aloud is local; voice.auto_tts belongs to the messaging gateway.
 const AUTO_SPEAK_KEY = 'hermes.desktop.autoSpeakReplies'
@@ -245,6 +246,19 @@ export function subscribeVoiceRecordingCap(owner: ResolvedOwner, apply: (seconds
   const key = recordingCapKey(owner)
 
   return subscribeKeys($recordingCaps, [key], caps => apply(caps[key] ?? DEFAULT_MAX_RECORDING_SECONDS))
+}
+
+// `voice.long_reply_words` — words of an ordinary reply the voice reads before
+// pointing to the chat (lib/voice-reply-length.ts); `0` reads the whole answer.
+// Absent or malformed → the backend default (60).
+export const $voiceLongReplyWords = atom<number>(LONG_REPLY_WORDS)
+
+/** Seed the spoken-reply word cap from a loaded config payload. */
+export function applyVoiceLongReplyWordsFromConfig(config: ConfigPayload) {
+  const value = voiceValue(config, 'long_reply_words')
+  const words = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : NaN
+
+  $voiceLongReplyWords.set(Number.isFinite(words) && words >= 0 ? words : LONG_REPLY_WORDS)
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a

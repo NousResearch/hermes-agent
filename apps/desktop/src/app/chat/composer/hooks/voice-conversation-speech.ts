@@ -1,7 +1,8 @@
-import { type RefObject, useCallback, useEffect, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import type { SpeechStreamSession } from '@/lib/voice-playback'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
+import { $voiceLongReplyWords } from '@/store/voice-prefs'
 
 export interface PendingVoiceResponse {
   id: string
@@ -103,6 +104,20 @@ export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply,
   const [hold, setHold] = useState<AsideHold | null>(null)
   const fullAnswerInChat = voiceCopy.fullAnswerInChat
   const toolRunning = useCallback(() => Boolean(activeToolLabel?.()), [activeToolLabel])
+  // The word cap of the reply being spoken, read once (see `replyWords`).
+  const capRef = useRef<null | { id: string; words: number }>(null)
+
+  /** The reply's word cap (`voice.long_reply_words`), read when the reply first shows and held for
+   *  all of it: the speech paths only append, so a cap lowered mid-reply would cut the text back
+   *  under what was already fed and the closing question would never reach the voice. The next
+   *  reply reads the setting afresh. */
+  const replyWords = useCallback((id: string): number => {
+    if (capRef.current?.id !== id) {
+      capRef.current = { id, words: $voiceLongReplyWords.get() }
+    }
+
+    return capRef.current.words
+  }, [])
 
   const held = useCallback(() => {
     if (!hold || hold.released) {
@@ -139,7 +154,7 @@ export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply,
 
   const pendingResponse = useCallback((): null | PendingVoiceResponse => {
     const reply = held() ? null : pendingReply()
-    const capped = reply && capSpokenReply(reply.text, { streaming: reply.pending })
+    const capped = reply && capSpokenReply(reply.text, { streaming: reply.pending, maxWords: replyWords(reply.id) })
 
     if (!reply || !capped?.cut) {
       return reply
@@ -149,7 +164,7 @@ export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply,
       ...reply,
       text: reply.pending ? capped.text : `${capped.text}\n\n${cutReplyClosing(capped, fullAnswerInChat)}`
     }
-  }, [fullAnswerInChat, held, pendingReply])
+  }, [fullAnswerInChat, held, pendingReply, replyWords])
 
   const holdForAside = useCallback(() => {
     if (!toolRunning()) {

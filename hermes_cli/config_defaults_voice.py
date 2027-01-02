@@ -99,6 +99,9 @@ VOICE_DEFAULTS = {
     "client_direct": True,
     # Brief, speakable reply guidance on spoken voice turns (agent/voice_turn_route.py).
     "concise_responses": True,
+    # Words of an ordinary reply the Desktop voice reads before pointing to the chat
+    # (apps/desktop/src/lib/voice-reply-length.ts); 0 = read the whole answer, no cut.
+    "long_reply_words": 60,
     # Your own words for every voice conversation (language, tone, pace): added to each spoken turn
     # (chained mode) and to the GPT-Live persona. Typed turns never see them.
     "instructions": "",

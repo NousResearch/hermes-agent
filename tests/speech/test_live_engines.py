@@ -522,7 +522,8 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
     """With only the ChatGPT sign-in, the renderer's offer goes to the subscription call endpoint
     on the sign-in (never the metered API) and its SDP answer comes back in the API's shape."""
     openai_creds.signed_in = True
-    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": "cedar"}})
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "instructions": "Always reply in Indonesian.",
+                              "gpt_live": {"voice": "cedar", "instructions": "Speak slowly."}})
     seen = {}
 
     class _Answer(_Resp):
@@ -552,7 +553,13 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
     assert body["sdp"] == "v=0 offer"
     assert body["session"]["model"] == live.CHATGPT_LIVE_MODEL
     assert body["session"]["delegation"] == {"type": "client"}
-    assert body["session"]["initial_items"] == history
+    # This endpoint ignores ``instructions``: who the voice is, the hand-off rule and the user's own
+    # words reach it as a developer message ahead of the chat, never the whole persona (it stops hand-offs).
+    brief, *chat = body["session"]["initial_items"]
+    assert (brief["role"], chat) == ("developer", history)
+    text = brief["content"][0]["text"]
+    assert text == "\n\n".join([live_policy.LIVE_BRIEF, "Always reply in Indonesian.", "Speak slowly."])
+    assert LIVE_PERSONA not in text
     # An API-only voice is not sent to the subscription endpoint; its own default speaks.
     assert "audio" not in body["session"]
 

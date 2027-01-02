@@ -1,5 +1,7 @@
 """Accounts Connected must follow Claude Code token validity, not token presence."""
 
+import json
+
 from hermes_cli.web_server import _SESSION_TOKEN, app
 from fastapi.testclient import TestClient
 
@@ -24,20 +26,36 @@ def test_expired_claude_code_token_is_not_connected(monkeypatch):
     assert providers["claude-code"]["status"]["logged_in"] is False
 
 
-def test_windows_claude_code_removal_command_is_unambiguous_powershell():
-    """PowerShell must not see ``rm -f``: ``-f`` is an ambiguous Remove-Item parameter."""
-    from hermes_cli.web_routers.oauth import _oauth_provider_disconnect_command
+def test_disconnect_stops_hermes_using_the_login_and_leaves_claude_code_signed_in(tmp_path, monkeypatch):
+    """The login file is Claude Code's own: disconnecting here never deletes it or hands out a command that does."""
+    from agent.anthropic_credentials import resolve_anthropic_token
 
-    command = _oauth_provider_disconnect_command(
-        {"id": "claude-code", "flow": "external"}, platform="win32"
-    )
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    login = tmp_path / ".credentials.json"
+    login.write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "sk-ant-oat01-fake", "refreshToken": "fake-refresh", "expiresAt": 4102444800000}}))
+    before = login.read_bytes()
 
-    assert command is not None
-    assert "Remove-Item" in command
-    assert "-LiteralPath" in command
-    assert "-Force" in command
-    assert "rm -f" not in command
-    assert " -f " not in command and not command.strip().endswith(" -f")
+    def card():
+        listed = client.get("/api/providers/oauth", headers=HEADERS).json()["providers"]
+        return next(p for p in listed if p["id"] == "claude-code")
+
+    assert card()["status"]["logged_in"] is True and card()["disconnect_command"] is None
+    assert resolve_anthropic_token() == "sk-ant-oat01-fake"
+
+    resp = client.delete("/api/providers/oauth/claude-code", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert card()["status"]["logged_in"] is False
+    assert resolve_anthropic_token() is None
+    assert login.read_bytes() == before
+
+    resp = client.post("/api/providers/oauth/claude-code/re-enable", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert card()["status"]["logged_in"] is True
+    assert resolve_anthropic_token() == "sk-ant-oat01-fake"
 
 
 def test_disconnect_is_not_success_when_nothing_was_cleared(monkeypatch):

@@ -10,6 +10,7 @@ import {
   OAUTH_LONG_POLL_SECONDS,
   pollOAuthSession,
   type ProfileScope,
+  reEnableOAuthProvider,
   setEnvVar,
   startOAuthLogin,
   submitOAuthCode,
@@ -1647,6 +1648,10 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
     return
   }
 
+  // Lifts an earlier disconnect of Claude Code's own login; an older gateway has no such route or marker.
+  if (provider.id === 'claude-code') {
+    await reEnableOAuthProvider(provider.id, ctx.scope).catch(() => undefined)
+  }
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
   // confirm that choice instead of writing this card's provider back as the default (#161244).
   const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]

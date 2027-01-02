@@ -349,6 +349,16 @@ export interface DisconnectOAuthResult {
   revoked?: boolean
 }
 
+/** Use Claude Code's own login again after a disconnect here. */
+export function reEnableOAuthProvider(providerId: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return hermesApi<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/re-enable`,
+    method: 'POST',
+    body: {}
+  })
+}
+
 export function disconnectOAuthProvider(
   providerId: string,
   profile?: ProfileScope,

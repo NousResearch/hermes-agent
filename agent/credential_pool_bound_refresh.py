@@ -22,7 +22,7 @@ from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredentia
 from agent.credential_pool_selection import persisted_row
 from agent.credential_sources import claude_code_row_off
 from agent.interrupt_compat import _accepts_keyword
-from hermes_cli.auth import _credential_token_pair, read_credential_pool
+from hermes_cli.auth import _credential_token_pair, is_source_suppressed, read_credential_pool
 
 
 def _is_benched(pool: Any, entry: PooledCredential) -> bool:
@@ -124,7 +124,11 @@ def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = Tru
     claude_code_creds = read_login(entry)
     with pool._lock:
         entry = _find(pool, credential_id)  # re-find: a sibling may have replaced the row meanwhile
-        if entry is None or claude_code_row_off(pool.provider, entry):
+        if entry is None:
+            return None
+        if claude_code_row_off(pool.provider, entry):
+            if is_source_suppressed(pool.provider, entry.source):
+                _forget_removed_row(pool, entry)
             return None
         entry = available(entry, claude_code_creds)
         if entry is None or not entry.refresh_token or not pool._entry_needs_refresh(entry):

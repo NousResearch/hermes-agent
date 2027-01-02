@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import sys
 import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Callable, Dict, Optional
@@ -608,51 +607,14 @@ async def _start_device_code_flow(provider_id: str, profile: Optional[str] = Non
     return await starter(profile)
 
 
-def _claude_code_disconnect_command(platform: str) -> str:
-    """Host-native command that removes Claude Code's borrowed credential file.
-
-    Windows must not emit ``rm -f``. PowerShell aliases ``rm`` to ``Remove-Item``,
-    and ``-f`` binds both ``-Force`` and ``-Filter`` (AmbiguousParameter).
-    """
-    if platform == "win32":
-        literal = '"$HOME/.claude/.credentials.json"'
-        return (
-            f"if (Test-Path -LiteralPath {literal}) {{ "
-            f"Remove-Item -LiteralPath {literal} -Force -ErrorAction Stop }}"
-        )
-    rm_file = "rm -f ~/.claude/.credentials.json"
-    if platform == "darwin":
-        return f'security delete-generic-password -s "Claude Code-credentials" 2>/dev/null; {rm_file}'
-    return rm_file
-
-
-def _oauth_provider_disconnect_command(
-    provider: dict[str, Any], platform: Optional[str] = None
-) -> Optional[str]:
-    """Shell command that clears an external provider's credentials, or None.
-
-    The disconnect API never silently deletes files another CLI owns; the GUI runs
-    this in its embedded terminal so the user sees exactly what executes. Claude Code
-    has no scriptable logout, so remove what logout would: the macOS Keychain entry
-    and/or ``~/.claude/.credentials.json`` (the two ``read_claude_code_credentials()`` sources).
-    ``platform`` is the host the command will run on (default: this process). Pass it
-    explicitly in tests; do not fake ``sys.platform``.
-    """
-    if provider.get("flow") != "external" or provider.get("id") != "claude-code":
-        return None
-    return _claude_code_disconnect_command(platform or sys.platform)
-
-
 def _oauth_provider_disconnect_hint(provider: dict[str, Any], status: dict[str, Any]) -> Optional[str]:
     """Return the manual disconnect path when the API cannot clear this provider."""
     # "anthropic" is flow == "external" (no in-dashboard login) but Hermes still
     # OWNS its credential (the PKCE file ~/.hermes/.anthropic_oauth.json and its
     # credential-pool entry, written by `hermes auth add anthropic`), so it is
     # excluded from the "external providers can't be auto-disconnected" rule.
-    if provider.get("flow") == "external" and provider.get("id") != "anthropic":
-        if _oauth_provider_disconnect_command(provider):
-            # Fallback wording for surfaces without the one-click "run in terminal" path.
-            return "Managed outside Hermes — run the disconnect command to remove it."
+    # "claude-code" is Claude Code's own login: its disconnect only stops Hermes using it.
+    if provider.get("flow") == "external" and provider.get("id") not in ("anthropic", "claude-code"):
         return "Managed by that provider's CLI; remove it there."
     if status.get("source") == "env_var":
         return "Remove the API key from Settings → Keys instead."
@@ -711,7 +673,7 @@ def _profile_account_row(d) -> Optional[dict[str, Any]]:
 @router.get("/api/providers/oauth")
 async def list_oauth_providers(profile: Optional[str] = None):
     """Every OAuth-capable provider with current status (token_preview is the last
-    N chars, never the full token; disconnect_command only for external providers)."""
+    N chars, never the full token)."""
     def _run():
         providers = []
         for p in _build_oauth_catalog():
@@ -721,7 +683,7 @@ async def list_oauth_providers(profile: Optional[str] = None):
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
                 "cli_command": cli_command,
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
-                "disconnect_command": _oauth_provider_disconnect_command(p),
+                "disconnect_command": None,  # shipped Desktops read it; Hermes never hands out a delete command
                 "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),
                 **(oauth_cli_login.card_extras(p["id"]) if p["flow"] == "external" else {}),
                 # Only a card that declares it carries `completion`; absent means `provider` (Desktop default).
@@ -780,6 +742,29 @@ def _disconnect_http_error(status_code: int, provider_name: str) -> HTTPExceptio
     return HTTPException(status_code=status_code, detail=detail)
 
 
+def _set_claude_code_login_used(provider: dict[str, Any], used: bool) -> dict[str, Any]:
+    """Start or stop using Claude Code's login in this profile, the marker ``hermes auth remove`` writes.
+    The login file and Keychain entry are Claude Code's: Hermes never deletes them."""
+    from hermes_cli.auth import suppress_credential_source, unsuppress_credential_source
+    try:
+        (unsuppress_credential_source if used else suppress_credential_source)("anthropic", "claude_code")
+    except OSError:
+        _log.exception("oauth: could not save whether to use %s", provider["id"])
+        raise HTTPException(500, f"Could not save this change for {provider['name']}.")
+    _log.info("oauth/%s: %s (its own login file is untouched)", "re-enable" if used else "disconnect", provider["id"])
+    return {"ok": True, "provider": provider["id"]}
+
+
+@router.post("/api/providers/oauth/{provider_id}/re-enable")
+async def re_enable_oauth_provider(provider_id: str, request: Request, profile: Optional[str] = None):
+    """Undo a claude-code disconnect. Other providers sign in again instead. Token-protected."""
+    _require_token(request)
+    if provider_id != "claude-code":
+        raise HTTPException(400, f"{provider_id} has nothing to re-enable; sign in again.")
+    card = next(p for p in _OAUTH_PROVIDER_CATALOG if p["id"] == provider_id)
+    return await scoped_to_thread(profile, lambda: _set_claude_code_login_used(card, True))
+
+
 @router.delete("/api/providers/oauth/{provider_id}")
 async def disconnect_oauth_provider(
     provider_id: str,
@@ -801,6 +786,9 @@ async def disconnect_oauth_provider(
         # Flow-only rejection first so external providers never reach status resolution.
         _reject_if_not_disconnectable(provider, {})
         _reject_if_not_disconnectable(provider, _resolve_provider_status(provider_id, provider.get("status_fn")))
+
+        if provider_id == "claude-code":
+            return _set_claude_code_login_used(provider, False)
 
         prof = get_provider_profile(provider_id)
         disconnect_fn = getattr(prof, "disconnect_account", None) if prof is not None else None

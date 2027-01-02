@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional
 
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
+from agent.credential_persistence import fingerprint_secret_value
 from agent.secret_scope import get_secret as _get_secret
 
 logger = logging.getLogger(__name__)
@@ -321,7 +322,6 @@ def _append_spent_rotation_sidecar(source_path: Path, fingerprints: list) -> Non
 
 
 def _fingerprint(secret: Any) -> Optional[str]:
-    from agent.credential_persistence import fingerprint_secret_value
     value = str(secret or "").strip()
     return fingerprint_secret_value(value) if value else None
 
@@ -504,19 +504,32 @@ def _read_claude_code_credentials_from_file() -> Optional[dict[str, Any]]:
     return _claude_oauth_record(data, "claude_code_credentials_file") if data is not None else None
 
 
+_claude_code_token_fingerprints: set[str] = set()  # of every login token read or renewed by this process
+
+
+def claude_code_token_disconnected(token: Any) -> bool:
+    """*token* came from Claude Code's login and the user has since disconnected that login here. An open chat
+    holds the token in memory, where the pool row that named its source is already gone."""
+    from hermes_cli.auth import is_source_suppressed
+    return (fingerprint_secret_value(token) in _claude_code_token_fingerprints
+            and is_source_suppressed("anthropic", "claude_code"))
+
+
 def read_claude_code_credentials() -> Optional[dict[str, Any]]:
     """Read refreshable Claude Code OAuth credentials (Keychain and/or file). When both exist: prefer the only
     non-expired one (Claude Code 2.1.x refreshes one source but not the other), else the later ``expiresAt`` so a
     refresh uses the freshest refreshToken. ~/.claude.json primaryApiKey is deliberately excluded.
 
-    This is the only reader of the borrowed login, so ``auth.adopt_external_logins: false`` and a provider plugin
-    serving this login are enforced here: every resolver, pool seed/sync and 401 refresher then sees "no Claude
-    Code login" and never touches the file."""
+    This is the only reader of the borrowed login, so ``auth.adopt_external_logins: false``, a provider plugin
+    serving this login and a disconnect (``hermes auth remove``) are enforced here: every resolver, pool seed/sync
+    and 401 refresher then sees "no Claude Code login" and never touches the file."""
     from agent.credential_sources import adopt_claude_code_login_enabled
     if not adopt_claude_code_login_enabled():
         return None
     kc_creds = _read_claude_code_credentials_from_keychain()
     file_creds = _read_claude_code_credentials_from_file()
+    _claude_code_token_fingerprints.update(
+        fp for creds in (kc_creds, file_creds) if creds and (fp := fingerprint_secret_value(creds.get("accessToken"))))
     if not (kc_creds and file_creds):
         return kc_creds or file_creds
     kc_valid, file_valid = is_claude_code_token_valid(kc_creds), is_claude_code_token_valid(file_creds)
@@ -761,6 +774,8 @@ def _write_claude_code_credentials(
         _record_of_spent_login(existing.get("claudeAiOauth"), spent_refresh_token),
         access_token, refresh_token, expires_at_ms, scopes=scopes)
     _commit_private_json(cred_path, existing, "credentials")
+    if fingerprint := fingerprint_secret_value(access_token):  # sent from here on, maybe before the next read
+        _claude_code_token_fingerprints.add(fingerprint)
     _mirror_claude_code_credentials_to_keychain(
         access_token, refresh_token, expires_at_ms, scopes=scopes, spent_refresh_token=spent_refresh_token)
 
@@ -1077,9 +1092,13 @@ def run_oauth_setup_token() -> Optional[str]:
         raise FileNotFoundError("The 'claude' CLI is not installed. Install it with: npm install -g @anthropic-ai/claude-code")
     # Interactive: stdio inherited so the user can complete the OAuth prompt.  noqa: subprocess-stdin
     try:
-        subprocess.run([claude_path, "setup-token"], check=False)
+        # health: allow HX006 -- the user is signing in in a browser; Ctrl-C ends the wait
+        finished = subprocess.run([claude_path, "setup-token"], check=False)
     except (KeyboardInterrupt, EOFError):
         return None
+    if finished.returncode == 0:  # signing in again lifts an earlier disconnect, like `hermes auth add`
+        from hermes_cli.auth import unsuppress_credential_source
+        unsuppress_credential_source("anthropic", "claude_code")
     creds = read_claude_code_credentials()
     if creds and is_claude_code_token_valid(creds):
         return creds["accessToken"]

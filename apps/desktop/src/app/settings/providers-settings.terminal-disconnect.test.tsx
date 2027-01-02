@@ -94,6 +94,17 @@ describe('connected external provider row', () => {
     expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Account removed' }))
   })
 
+  it("never runs an older gateway's command that deletes Claude Code's own login", async () => {
+    listOAuthProviders.mockResolvedValue({
+      providers: [connectedExternal({ disconnect_command: 'rm -f ~/.claude/.credentials.json', id: 'claude-code' })]
+    })
+
+    await renderAccounts()
+
+    expect((await screen.findAllByText('Connected')).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: /^Disconnect/ })).toBeNull()
+  })
+
   it('does not toast success when an API clear reports nothing was removed', async () => {
     listOAuthProviders.mockResolvedValue({
       providers: [

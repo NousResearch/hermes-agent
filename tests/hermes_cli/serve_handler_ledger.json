@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 406
+   "undecided": 407
   },
   "rpc": {
    "authority": 135,
@@ -365,6 +365,7 @@
   {"current_path": "hermes_cli.web_routers.config_env:upsert_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:validate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/validate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:activate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/{endpoint_id}/activate", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.oauth:re_enable_oauth_provider", "decision": "undecided", "handler": "POST /api/providers/oauth/{provider_id}/re-enable", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:start_oauth_login", "decision": "undecided", "handler": "POST /api/providers/oauth/{provider_id}/start", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:submit_oauth_code", "decision": "undecided", "handler": "POST /api/providers/oauth/{provider_id}/submit", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:validate_provider_credential", "decision": "undecided", "handler": "POST /api/providers/validate", "kind": "http", "ref": ""},

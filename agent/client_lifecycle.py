@@ -1119,6 +1119,9 @@ class ClientLifecycleMixin:
         # Claude Code credentials and the pool's first row, so it would send another account's token
         # while errors were still attributed to the bound row.
         pool = self._bound_anthropic_pool()
+        from agent.anthropic_credentials import claude_code_token_disconnected
+        if claude_code_token_disconnected(current_key):
+            return self._leave_disconnected_login(pool)
         if pool is not None:
             return not after_401 and self._refresh_bound_anthropic_pool_entry(pool)
         from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
@@ -1233,6 +1236,20 @@ class ClientLifecycleMixin:
         if not self._swap_credential(entry):
             return False
         self._move_anthropic_token_holders(old_token, entry.runtime_api_key)
+        return True
+
+    def _leave_disconnected_login(self, pool) -> bool:
+        """The user disconnected the Claude Code login this chat runs on: move to another account of the pool, as
+        a new chat would, else refuse the request. Asked per request, so connecting again resumes the chat.
+        An account on another server is not one to move to: the chat would be sent there (#68237)."""
+        old_token = str(self._anthropic_api_key or "")
+        model = self.model  # ty: ignore[missing-attribute] -- supplied by AIAgent
+        entry = pool.select(model=model, endpoint_url=self.base_url) if pool is not None else None
+        if entry is None or not self._swap_credential(entry):
+            # ValueError: not worth a retry on this route, while a configured fallback still takes over.
+            raise ValueError("Claude Code's login is disconnected in Hermes. Connect it again under Accounts, "
+                             "or pick another model.")
+        self._move_anthropic_token_holders(old_token, str(self._anthropic_api_key or ""))
         return True
 
     def _refresh_bound_anthropic_pool_entry(self, pool) -> bool:

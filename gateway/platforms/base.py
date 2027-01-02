@@ -431,7 +431,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted, hash_for_log)
+    typing_refresh_wanted, hash_for_log, routes_to_audio_sender)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
@@ -3970,7 +3970,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         async def _send_one(path: str, *, is_voice: bool, media_tag: bool) -> SendResult:
             """MEDIA tags may route to send_voice (bare files never); an adapter's own failure notice is not repeated."""
             ext = Path(path).suffix.lower()
-            if media_tag and should_send_media_as_audio(self.platform, ext, is_voice=is_voice):
+            if media_tag and routes_to_audio_sender(self, ext, is_voice=is_voice):
                 result = await self.send_voice(chat_id=chat_id, audio_path=path, metadata=metadata, is_voice=is_voice)
             elif ext in _VIDEO_EXTS:
                 if media_tag:
@@ -4121,8 +4121,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
 
     async def _extract_response_content(self, response: str, event: MessageEvent, session_key: str,
                                         *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
-        """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
-        dedup against history; recover text if extraction leaves nothing to send."""
+        """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths dedup,
+        against MEDIA tags and history; recover text if extraction leaves nothing to send."""
         if isinstance(response, TextReply):
             return _ExtractedResponse(str(response), [], [], [], force_document_attachments=False, pre_extract=response)
         force_document, pre_extract = "[[as_document]]" in response, response
@@ -4140,7 +4140,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             local_files = []
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
+                local_files = [p for p in self.filter_local_delivery_paths(local_files, session_key) if p not in dict(media_files)]
         history = await self._bounded_history_media_paths_for_session(session_key) if local_files else None
         if history:
             suppressed = [p for p in local_files if p in history]

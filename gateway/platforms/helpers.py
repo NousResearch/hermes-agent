@@ -1487,6 +1487,15 @@ def reply_file_parts(text: str, limit_bytes: int) -> list[bytes]:
     return [*parts, data] if data or not parts else parts
 
 
+def routes_to_audio_sender(adapter: Any, ext: str, *, is_voice: bool = False) -> bool:
+    """True when a MEDIA-tagged file goes out through ``send_voice``. An adapter that uploads files but has
+    no audio sender of its own (Email) gets a document: the base ``send_voice`` only posts a failure notice."""
+    from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
+    no_audio_sender = getattr(adapter.send_voice, "__func__", None) is BasePlatformAdapter.send_voice
+    uploads_files = getattr(adapter.send_document, "__func__", None) is not BasePlatformAdapter.send_document
+    return should_send_media_as_audio(adapter.platform, ext, is_voice=is_voice) and not (no_audio_sender and uploads_files)
+
+
 def reply_document_sender(adapter: Any) -> Any:
     """The adapter's upload for a reply file: ``send_reply_document`` (an upload whose failure is a
     failed result, never a text notice reported as sent), else a native ``send_document``; None when

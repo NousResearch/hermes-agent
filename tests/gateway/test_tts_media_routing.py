@@ -68,6 +68,73 @@ def _allowed_media_path(tmp_path, monkeypatch, name):
 
 
 @pytest.mark.asyncio
+async def test_base_adapter_deduplicates_explicit_and_bare_file_paths(tmp_path, monkeypatch):
+    """An explicit MEDIA tag wins over the same path named in report text."""
+    adapter = _MediaRoutingAdapter()
+    event = _event()
+    report = _allowed_media_path(tmp_path, monkeypatch, "report.md")
+    adapter._message_handler = AsyncMock(
+        return_value=f"Report saved: {report}\nMEDIA:{report}"
+    )
+    adapter.send_document = AsyncMock(return_value=SendResult(success=True, message_id="doc"))
+
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    adapter.send_document.assert_awaited_once_with(
+        chat_id="chat-1",
+        file_path=str(report),
+        metadata={"notify": True},
+    )
+
+
+@pytest.mark.asyncio
+async def test_bare_path_without_a_media_tag_is_still_delivered(tmp_path, monkeypatch):
+    """Only the tagged file is deduplicated; another file named in the text still goes out."""
+    adapter = _MediaRoutingAdapter()
+    event = _event()
+    tagged = _allowed_media_path(tmp_path, monkeypatch, "report.md")
+    other = _allowed_media_path(tmp_path, monkeypatch, "appendix.md")
+    adapter._message_handler = AsyncMock(return_value=f"See also {other}\nMEDIA:{tagged}")
+    adapter.send_document = AsyncMock(return_value=SendResult(success=True, message_id="doc"))
+
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    sent = [call.kwargs["file_path"] for call in adapter.send_document.await_args_list]
+    assert sent == [str(tagged), str(other)]
+
+
+class _DocumentOnlyAdapter(_MediaRoutingAdapter):
+    """Like Email: uploads files, with no audio sender of its own."""
+
+    def __init__(self):
+        BasePlatformAdapter.__init__(self, PlatformConfig(enabled=True, token="test"), Platform.EMAIL)
+        self.uploads: list[str] = []
+        self.texts: list[str] = []
+
+    async def send(self, chat_id, content=None, **kwargs):
+        self.texts.append(content or "")
+        return SendResult(success=True, message_id="text")
+
+    async def send_document(self, chat_id, file_path, caption=None, file_name=None, reply_to=None, **kwargs):
+        self.uploads.append(file_path)
+        return SendResult(success=True, message_id="doc")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["Recording saved: {path}\nMEDIA:{path}", "MEDIA:{path}"])
+async def test_audio_is_attached_once_when_the_adapter_has_no_audio_sender(tmp_path, monkeypatch, reply):
+    adapter = _DocumentOnlyAdapter()
+    event = _event()
+    audio = _allowed_media_path(tmp_path, monkeypatch, "speech.mp3")
+    adapter._message_handler = AsyncMock(return_value=reply.format(path=audio))
+
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert adapter.uploads == [str(audio)]
+    assert not any("Couldn't deliver" in text for text in adapter.texts)
+
+
+@pytest.mark.asyncio
 async def test_base_adapter_routes_voice_tagged_telegram_ogg_media_tag_to_voice_sender(tmp_path, monkeypatch):
     adapter = _MediaRoutingAdapter()
     event = _event()

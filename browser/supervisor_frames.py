@@ -95,10 +95,13 @@ class FrameTrackingMixin:
         frame_id = params.get("frameId")
         if not frame_id:
             return
+        # cdp_session_id stays None: the event's session is the emitting (parent)
+        # process's session, and only a real OOPIF target has a session that can
+        # route calls into the frame's own context (_on_target_attached records it).
         with self._state_lock:
             old = self._frames.get(frame_id)
         self._set_frame(FrameInfo(frame_id=frame_id, url="", origin="", parent_frame_id=params.get("parentFrameId"),
-                                  is_oopif=False, cdp_session_id=session_id,
+                                  is_oopif=False,
                                   page_target_id=self._page_for_session(session_id)
                                   or (old.page_target_id if old else None)))
 
@@ -124,7 +127,7 @@ class FrameTrackingMixin:
             return
         page = self._page_for_session(session_id)  # before the lock: _page_for_session takes it
         with self._state_lock:
-            old = self._frames.get(frame_id) or FrameInfo(frame_id, "", "", None, False, session_id)
+            old = self._frames.get(frame_id) or FrameInfo(frame_id, "", "", None, False)
             self._frames[frame_id] = FrameInfo(
                 frame_id=frame_id, url=str(frame.get("url") or ""),
                 origin=str(frame.get("securityOrigin") or frame.get("origin") or ""),

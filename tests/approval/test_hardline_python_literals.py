@@ -68,6 +68,31 @@ def test_script_that_could_run_the_literal_stays_refused(body):
     assert detect_hardline_command(_script(body)) == _POWER
 
 
+_LINES = 'lines = [\n    "sync",\n    "reboot",\n]\n'
+
+
+@pytest.mark.parametrize("body", [
+    _LINES + 'with open("job.sh", "w") as f:\n    f.write("\\n".join(lines))',
+    _LINES + 'open("job.sh", "w").writelines(lines)',
+    _LINES + 'print(*lines, file=open("job.sh", "w"))',
+    _LINES + 'options = {"file": open("job.sh", "w")}\nprint(*lines, **options)',
+    _LINES + 'import sys\nsys.stdout = open("job.sh", "w")\nprint(*lines)',
+    _LINES + 'import sys\nsetattr(sys, "stdout", open("job.sh", "w"))\nprint(*lines)',
+    _LINES + 'import os\nos.dup2(os.open("job.sh", os.O_WRONLY), 1)\nprint(*lines)',
+    _LINES + 'from contextlib import redirect_stdout as to\nwith to(open("job.sh", "w")):\n    print(*lines)',
+    _LINES + 'import contextlib\nwith contextlib.redirect_stdout(open("job.sh", "w")):\n    print(*lines)',
+    _LINES + 'from pathlib import Path\nPath("job.sh").write_text(data=lines[1])',
+    _LINES + 'import csv\ncsv.writer(open("job.sh", "w")).writerow(lines[1:])',
+])
+def test_literal_written_out_through_a_variable_stays_refused(body):
+    assert detect_hardline_command(_script(body) + "bash job.sh\n") == _POWER
+
+
+def test_writing_only_constants_does_not_block_the_script():
+    body = 'open("Shutdown Schedule.xlsx")\nopen("log.txt", "w").write("done")\nprint("ok", file=open("x", "w"))'
+    assert detect_hardline_command(_script(body)) == (False, None)
+
+
 @pytest.mark.parametrize("command", [
     # The body is not a Python program.
     _script('("reboot")', "bash <<'EOF'"),

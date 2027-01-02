@@ -4,8 +4,8 @@
 them as shell, though, where ``(`` opens a subshell and quotes are dropped, so ``open("Shutdown
 Schedule.xlsx")`` looks like the command ``shutdown``. :func:`mask_power_words` parses the body as Python
 and masks the power verb inside literals the script cannot run. When in doubt the command is returned
-unchanged and the refusal stands: the body does not parse, the script names a way to start a process, the
-literal is written to a file or stream, or the script's output goes anywhere but the terminal.
+unchanged and the refusal stands: the body does not parse, the script names a way to start a process, it
+writes a literal or a computed value to a file or stream, or its output goes anywhere but the terminal.
 """
 
 from __future__ import annotations
@@ -28,11 +28,11 @@ _OUTPUT_MAY_RUN_RE = re.compile(r"[|>`]|\$\(|<\(|\(\s*\)|\b(?:alias|function)\b"
 # Names that start a process, or reach one indirectly. `exec(?!ut)` leaves `execute` to _SINK_RE.
 _LAUNCHER_RE = re.compile(
     r"popen|subprocess|spawn|shell|command|exec(?!ut)|sudo|system|output$|"
-    r"^(?:\*|run|call|check_call|local|startfile|eval|getattr|globals|locals|vars|modules|attrgetter|methodcaller"
+    r"^(?:\*|run|call|check_call|local|startfile|eval|getattr|setattr|dup2|globals|locals|vars|modules|attrgetter|methodcaller"
     r"|__import__|__dict__|__getattribute__|__builtins__|builtins|importlib|runpy|pty|ctypes"
     r"|sh|fabric|invoke|paramiko|pexpect|plumbum)$", re.IGNORECASE)
 # Calls that hand their text to a file or a peer, which may run it.
-_SINK_RE = re.compile(r"^(?:write(?:_text|_bytes|lines)?|send\w*|execute\w*)$", re.IGNORECASE)
+_SINK_RE = re.compile(r"^(?:write(?:_text|_bytes|lines|rows?)?|send\w*|execute\w*)$", re.IGNORECASE)
 
 
 def mask_power_words(command: str) -> str:
@@ -83,28 +83,38 @@ def _inert_literal_spans(body: str) -> list[tuple[int, int]]:
 
 
 def _may_run_text(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-    """Whether *node* names a process launcher, or takes a reference to a sink instead of calling it."""
+    """Whether *node* names a process launcher, redirects the script's output, or may write out a literal
+    that reached it through a variable."""
+    if isinstance(node, ast.Call):
+        return _is_sink_call(node) and not all(
+            isinstance(value, ast.Constant)
+            for value in (*node.args, *(word.value for word in node.keywords if word.arg != "file")))
     if isinstance(node, ast.alias):
         names = node.name.split(".")
     elif isinstance(node, ast.ImportFrom):
         names = (node.module or "").split(".")
     else:
         names = [getattr(node, "attr", None) or getattr(node, "id", None) or ""]
-        if _SINK_RE.search(names[0]):
+        if _SINK_RE.search(names[0]):  # a reference such as `w = f.write`, not a call
             parent = parents[node]
             return not (isinstance(parent, ast.Call) and parent.func is node)
-    return any(_LAUNCHER_RE.search(name) for name in names)
+        if names[0] in ("stdout", "stderr") and not isinstance(getattr(node, "ctx", None), ast.Load):
+            return True
+    return any(_LAUNCHER_RE.search(name) or name.startswith("redirect_std") for name in names)
+
+
+def _is_sink_call(call: ast.Call) -> bool:
+    """Whether *call* hands its arguments to a file or a peer (``**options`` may hold a ``file=``)."""
+    name = getattr(call.func, "attr", None) or getattr(call.func, "id", None) or ""
+    return bool(_SINK_RE.search(name)) or any(word.arg in (None, "file") for word in call.keywords)
 
 
 def _reaches_sink(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
     """Whether *node* sits in the arguments of a call that writes or sends them, or inside an f-string
     (whose own span covers it; Python 3.11 misplaces the parts)."""
     while (parent := parents.get(node)) is not None:
-        if isinstance(parent, ast.JoinedStr):
+        if isinstance(parent, ast.JoinedStr) or (
+                isinstance(parent, ast.Call) and node is not parent.func and _is_sink_call(parent)):
             return True
-        if isinstance(parent, ast.Call) and node is not parent.func:
-            name = getattr(parent.func, "attr", None) or getattr(parent.func, "id", None) or ""
-            if _SINK_RE.search(name) or any(keyword.arg == "file" for keyword in parent.keywords):
-                return True
         node = parent
     return False

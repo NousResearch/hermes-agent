@@ -95,6 +95,8 @@ class TestDetectDefaultWindows:
         ({"UserChoiceLatest\\ProgId": "MSEdgeHTM", "UserChoice": None}, "edge"),
         ({"UserChoiceLatest\\ProgId": "ChromeHTML", "UserChoice": "MSEdgeHTM"}, "chrome"),
         ({"UserChoice": "BraveHTML"}, "brave"),  # pre-25H2
+        ({"UserChoice": "YandexHTML"}, "yandex"),  # Yandex Browser stable ProgId
+        ({"UserChoiceLatest\\ProgId": "YandexHTML.ABC"}, "yandex"),  # versioned suffix
         ({"UserChoice": "FirefoxURL-308046B0AF4A39CB"}, None),
     ])
     def test_registry_fallback_prefers_userchoicelatest(self, values, expected):
@@ -140,6 +142,7 @@ class TestDetectDefaultDarwin:
             ("com.google.Chrome", "chrome"),
             ("com.brave.Browser", "brave"),
             ("com.brave.Browser.origin", "brave-origin"),
+            ("ru.yandex.desktop.yandex-browser", "yandex"),
             ("com.microsoft.edgemac", "edge"),
             ("org.chromium.Chromium", "chromium"),
             ("com.brave.Browser.origin.beta", bc.UNSUPPORTED_CHANNEL),
@@ -168,6 +171,9 @@ class TestDetectDefaultLinux:
             ("brave-browser.desktop", "brave"),
             ("com.brave.Browser.desktop", "brave"),
             ("brave-origin.desktop", "brave-origin"),
+            ("yandex-browser.desktop", "yandex"),
+            ("yandex-browser-beta.desktop", bc.UNSUPPORTED_CHANNEL),
+            ("yandex-browser-corporate.desktop", bc.UNSUPPORTED_CHANNEL),
             ("brave-origin-beta.desktop", bc.UNSUPPORTED_CHANNEL),
             ("brave-origin-nightly.desktop", bc.UNSUPPORTED_CHANNEL),
             ("microsoft-edge.desktop", "edge"),
@@ -224,6 +230,25 @@ class TestLinuxProfileDir:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("XDG_CONFIG_HOME", "/home/t/.config")
         assert bc.real_profile_data_dir("edge", "Linux") == "/home/t/.config/microsoft-edge"
+
+    def test_yandex_native_profile_dir(self, tmp_path, monkeypatch):
+        self._env(monkeypatch, tmp_path)
+        assert bc.real_profile_data_dir("yandex", "Linux") == posixpath.join(
+            tmp_path.as_posix(), ".config", "yandex-browser")
+
+
+class TestWindowsProfileDir:
+    def test_yandex_profile_dir_and_executable(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+        monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "Program Files"))
+        monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "Program Files (x86)"))
+        exe = tmp_path / "Program Files" / "Yandex" / "YandexBrowser" / "Application" / "browser.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        assert bc.real_profile_data_dir("yandex", "Windows") == str(
+            tmp_path / "Local" / "Yandex" / "YandexBrowser" / "User Data")
+        assert bc.chromium_executable("yandex", "Windows") == str(exe)
+        assert "yandex" in bc.real_profile_browser_keys()
 
 
 class TestRealProfileBlocker:

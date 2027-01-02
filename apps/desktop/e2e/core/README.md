@@ -64,6 +64,10 @@ A small, deterministic Electron suite that guards three issue classes end to end
   cold relaunch (#121148). `lineage-compaction-prompt.spec.ts`: a redirect
   prompt acknowledged mid-turn whose turn then compacts; the refresh passes
   through `preserveLocalPendingTurnMessages` (#121088).
+- **Quit and close questions** — `quit-questions.spec.ts`: quitting mid-reply asks
+  nothing and the reply is there on the next launch; an unsaved file edit or Browser
+  page holds a quit or a close in Hermes's own dialog, which a reload key cannot take
+  away; a hung window falls back to the native box.
 - **Remote topology** — `remote-topology.spec.ts`: the whole app on a remote
   `hermes serve` (`HERMES_DESKTOP_REMOTE_URL` + token): a client-only image is
   shipped as bytes, never as a client path (#120730, env-remote shape); remote

@@ -9,6 +9,9 @@ import { type Translations, useI18n } from '@/i18n'
 import { CornerDownLeft, iconSize, Pencil, SteeringWheel } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { isSteerableEntry, MAX_AUTO_DRAIN_ATTEMPTS, type QueuedPromptEntry } from '@/store/composer-queue'
+import { sentCardAttachments } from '@/store/pending-submissions'
+
+import { QueuedThumbs } from './queue-thumbs'
 
 interface QueuePanelProps {
   busy: boolean
@@ -29,12 +32,20 @@ interface QueuePanelProps {
   onSteerNow?: (id: string) => void
   /** True after an explicit halt: entries wait until resumed / sent / edited. */
   parked: boolean
+  /** The chat this queue belongs to: a sent picture is read from that chat's machine. */
+  sessionKey?: string
 }
 
-const entryPreview = (entry: QueuedPromptEntry, c: Translations['composer']) =>
+const entryPreview = (entry: QueuedPromptEntry, attachmentsCount: number, c: Translations['composer']) =>
   entry.displayKind === 'hidden'
     ? c.hiddenQueued
-    : (entry.displayText ?? entry.text).trim() || (entry.attachments.length > 0 ? c.attachmentOnly : c.emptyTurn)
+    : (entry.displayText ?? entry.text).trim() || (attachmentsCount > 0 ? c.attachmentOnly : c.emptyTurn)
+
+/** The files a card shows: its own, still on this computer, or the ones already sent to the chat's machine. */
+const cardFiles = (entry: QueuedPromptEntry, sessionKey?: string) =>
+  entry.attachments.length > 0
+    ? { attachments: entry.attachments }
+    : { attachments: sentCardAttachments(entry), sentTo: sessionKey }
 
 /** A preview long enough (or multiline enough) that two lines may still hide
  *  part of it — the entry gets an in-place expand/collapse toggle (#45664). */
@@ -49,12 +60,19 @@ const heldReason = (entry: QueuedPromptEntry, offline: boolean, c: Translations[
   return !offline && (entry.drainFailures ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS ? c.queueNotSentNote : null
 }
 
-function RowNotes({ entry, isEditing, note }: { entry: QueuedPromptEntry; isEditing: boolean; note: null | string }) {
+interface RowNotesProps {
+  entry: QueuedPromptEntry
+  files: ReturnType<typeof cardFiles>
+  isEditing: boolean
+  note: null | string
+}
+
+function RowNotes({ entry, files, isEditing, note }: RowNotesProps) {
   const c = useI18n().t.composer
   const lost = entry.serverStatus === 'unknown'
-  const files = entry.attachments.length
+  const count = files.attachments.length
 
-  if (!(entry.automatic || files > 0 || isEditing || lost || note)) {
+  if (!(entry.automatic || count > 0 || isEditing || lost || note)) {
     return null
   }
 
@@ -63,7 +81,8 @@ function RowNotes({ entry, isEditing, note }: { entry: QueuedPromptEntry; isEdit
       {entry.automatic && <span>{c.queueAutomaticNote}</span>}
       {lost && <span data-slot="queue-lost-note">{c.queueLostNote}</span>}
       {note && <span data-slot="queue-held-note">{note}</span>}
-      {files > 0 && <span>{c.attachments(files)}</span>}
+      <QueuedThumbs {...files} />
+      {count > 0 && <span>{c.attachments(count)}</span>}
       {isEditing && (
         <span className="text-[color-mix(in_srgb,var(--dt-composer-ring)_78%,var(--muted-foreground))]">
           {c.editingInComposer}
@@ -84,7 +103,8 @@ export function QueuePanel({
   onResume,
   onSendNow,
   onSteerNow,
-  parked
+  parked,
+  sessionKey
 }: QueuePanelProps) {
   const { t } = useI18n()
   const c = t.composer
@@ -110,6 +130,7 @@ export function QueuePanel({
 
   const renderRow = (entry: QueuedPromptEntry) => {
     const isEditing = editingId === entry.id
+    const files = cardFiles(entry, sessionKey)
     const [icon, tone] = entry.automatic ? ['robot', 'text-muted-foreground/75'] : ['comment', 'text-foreground/92']
 
     // Steer only surfaces where it can actually deliver: a live turn to
@@ -125,7 +146,7 @@ export function QueuePanel({
     const lost = entry.serverStatus === 'unknown'
 
     const heldNote = heldReason(entry, offline, c)
-    const preview = entryPreview(entry, c)
+    const preview = entryPreview(entry, files.attachments.length, c)
     const canExpand = shouldOfferExpandedPreview(preview)
     const isExpanded = expandedIds.has(entry.id)
 
@@ -186,7 +207,7 @@ export function QueuePanel({
           >
             {preview}
           </p>
-          <RowNotes entry={entry} isEditing={isEditing} note={heldNote} />
+          <RowNotes entry={entry} files={files} isEditing={isEditing} note={heldNote} />
         </div>
       </StatusRow>
     )

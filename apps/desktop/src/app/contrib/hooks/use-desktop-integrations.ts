@@ -468,6 +468,7 @@ export function useDesktopIntegrations({
   //    names toast an error and never fall back to a git-path install.
   //  - plugin/install?… (and legacy plugin-agent/plugin-desktop) → plugin install
   //    modal awaiting explicit confirmation. Never auto-installs.
+  //  - agent/install?id=… → open the Market sheet for review, never auto-install
   //  - skill/install?identifier=… → confirmation, then the existing hub pipeline
   //  - blueprint/<name>?… → reviewable /blueprint command in the composer
   //  - <plugin>/<path>?… → in-app navigate (e.g. index-network/intent/1)
@@ -521,6 +522,12 @@ export function useDesktopIntegrations({
         return
       }
 
+      if (action.type === 'agent-catalog-install') {
+        navigate(`/capabilities?tab=agents&agent=${encodeURIComponent(action.name)}`)
+
+        return
+      }
+
       if (action.type === 'plugin-catalog-install') {
         void requestPluginCatalogInstallFromDeepLink(action.name)
 
@@ -544,7 +551,7 @@ export function useDesktopIntegrations({
         return
       }
 
-      if (payload.kind === 'skill') {
+      if (payload.kind === 'skill' || (payload.kind === 'agent' && payload.name === 'install')) {
         return
       }
 

@@ -132,6 +132,80 @@ afterEach(() => {
   $cronRunReadOnlyVerdicts.set(new Map())
 })
 
+const DUMP = [
+  'Approved 5 memory write(s).',
+  'Agent notes: 456 → 239 of 2,200 characters (1,961 free)',
+  'Still waiting for approval: 0',
+  ...Array.from({ length: 10 }, (_, n) => `line ${n + 4}`)
+].join('\n')
+
+/** jsdom measures every block as 0 tall; this one reports a tall one. */
+class TallResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+
+  observe(target: Element) {
+    if (!target.classList.contains('scrollbar-overlay')) {
+      return
+    }
+
+    Object.defineProperty(target, 'scrollHeight', { configurable: true, value: 260 })
+    this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver)
+  }
+
+  unobserve() {}
+  disconnect() {}
+}
+
+function SlashHarness({ movedOn }: { movedOn: boolean }) {
+  const slash = {
+    id: 'slash-1',
+    role: 'system',
+    content: [{ type: 'text', text: `slash:/memory approve all\n${DUMP}` }],
+    createdAt: timestamp,
+    metadata: { custom: {} }
+  } as unknown as ThreadMessage
+
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: movedOn ? [slash, ...laterTurnMessages()] : [slash],
+    isRunning: false,
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread />
+    </AssistantRuntimeProvider>
+  )
+}
+
+// #174384: a command's long answer stayed fully open for the rest of the chat, with no way to fold it.
+describe('long command output', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is open until the next message, then folds in place, and the reader can open and fold it', async () => {
+    vi.stubGlobal('ResizeObserver', TallResizeObserver)
+    const { container, findByRole, getByRole, queryByRole, rerender } = render(<SlashHarness movedOn={false} />)
+
+    expect(getByRole('button', { name: 'Collapse' })).toBeTruthy()
+
+    rerender(<SlashHarness movedOn />)
+    fireEvent.click(await findByRole('button', { name: 'Expand' }))
+    fireEvent.click(getByRole('button', { name: 'Collapse' }))
+    expect(queryByRole('button', { name: 'Collapse' })).toBeNull()
+
+    // Folded, the preview starts at the summary and fades into whatever it lies on, without a colour of its own.
+    const preview = container.querySelector('[data-slot="aui_command-output"] .scrollbar-overlay')!
+    expect(preview.textContent?.trimStart().startsWith('Approved 5 memory write(s).')).toBe(true)
+    expect(preview.className).toContain('mask-b-from-')
+    expect(container.querySelector('[data-slot="aui_command-output"] [class*="ui-chat-surface-background"]')).toBeNull()
+
+    // Folding hides nothing from search or copy, and the row keeps its place above the later turn.
+    const text = container.textContent ?? ''
+    expect(text).toContain('line 13')
+    expect(text.indexOf('line 13')).toBeLessThan(text.indexOf('a newer prompt'))
+  })
+})
+
 describe('background report inline code', () => {
   // The report body is the same `aui-md prose` markdown renderer the
   // assistant turn uses, rendered with no assistant/room slot ancestor. The

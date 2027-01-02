@@ -36,6 +36,7 @@ import { CONTROL_TEXT } from './constants'
 import { GatewayAutostartSetting, useGatewayAutostartShown } from './gateway-autostart-setting'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
+import { LocalAgentSettings, useGatewayForm } from './local-agent-settings'
 import { ManagedUpdatesSection } from './managed-updates-section'
 import { EmptyState, ListRow, Pill, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsCard, SettingsLinkRow, SettingsOverview, SettingsPageDescription } from './settings-card'
@@ -284,7 +285,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
-  const [state, setState] = useState<GatewaySettingsState>(EMPTY_STATE)
+  const registry = useStore($connectionsRegistry)
+  const { accept, choose, chosen, setState, state } = useGatewayForm<GatewaySettingsState>(EMPTY_STATE, registry)
 
   const remote = useRemoteSetup({
     host: 'settings',
@@ -304,7 +306,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const saveOwner = useRef<number | null>(null)
   const signingSeq = useRef(0)
   const contextSeq = useRef(0)
-  const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
 
   useEffect(() => {
@@ -322,7 +323,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
     // takes its token from the environment: neither is a token for this address.
     const ownsToken = normalized.remoteAuthMode === 'token' && !normalized.envOverride
 
-    setState(normalized)
+    accept(config.mode, normalized)
     remote.reset({
       url: normalized.remoteUrl,
       authMode: normalized.remoteAuthMode,
@@ -730,13 +731,13 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
         <GatewayModeSection
           disabled={state.envOverride}
-          mode={state.mode}
-          onSelect={mode => setState(current => ({ ...current, mode }))}
+          mode={chosen}
+          onSelect={choose}
         />
 
         {/* Hermes Cloud: the Nous account the gateway holds, its machines and the saved Cloud rows.
           Replaces the URL/token form while in cloud mode. */}
-        {state.mode === 'cloud' && !state.envOverride ? (
+        {chosen === 'cloud' && !state.envOverride ? (
           <CloudModePanel
             activeConnectionId={activeConnectionId}
             connectingId={cloudConnectingId}
@@ -988,6 +989,7 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
         }
         afterMachines={
           <>
+            <LocalAgentSettings />
             <ThisComputerSection />
             {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
             {webAccessAvailable && (
@@ -1016,6 +1018,8 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
       </div>
       {/* Preserve the full legacy page outside subpage navigation, without
         mounting registry editors in connection-only or recovery views. */}
+      {/* Classic always opens a subpage, so this cannot sit with the registry below. */}
+      <LocalAgentSettings />
       {/* Classic has no agent pages: the agent it is talking to gets its row on the primary gateway page. */}
       <ThisComputerSection />
       {standalone ? null : (

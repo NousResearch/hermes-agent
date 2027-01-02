@@ -98,6 +98,7 @@ export type DesktopActionId =
   | 'profile'
   | 'queue'
   | 'reasoning'
+  | 'restart'
   | 'retry'
   | 'rollback'
   | 'save'
@@ -284,6 +285,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   // every other subcommand (`approve`, `reject`, `approval`) still runs on the
   // backend through the handler's `runExec` fallback.
   { name: '/memory', surface: action('memory') },
+
+  // Typed as the whole message the composer runs it (typed-restart.ts); the action only answers one
+  // that came another way.
+  { name: '/restart', surface: action('restart'), hidden: true },
 
   // Overlay pickers
   { name: '/model', description: 'Switch the model for this session', surface: picker('model'), hidden: true },

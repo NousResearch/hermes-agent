@@ -517,7 +517,7 @@ class PluginHost:
             return ModelSecrets(loaded(), get_secret).get(name)
 
         def require_host() -> ModelHost:
-            return ProfileModelHost(loaded())
+            return ProfileModelHost(loaded(), Path(plugin_dir))
 
         entries = [] if manifest is None else [*manifest.requires_env, *manifest.optional_env]
         env_names = [entry.get("name") if isinstance(entry, dict) else entry for entry in entries]
@@ -1055,9 +1055,16 @@ def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Call
     """A fresh ref for each fact a hosted model package reads from this process, resolved when asked."""
     facts: dict[str, Callable[..., object]] = {
         "login_dir": lambda: host().login_dir(),
+        "inherited_login_dir": lambda: host().inherited_login_dir(),
         "cli_prefix": lambda: host().cli_prefix(),
         "owner_setting": lambda key: host().owner_setting(key),
+        "plugin_setting": lambda key: host().plugin_setting(key),
         "process_env": lambda keep: host().process_env(tuple(keep)),
+        "env_present": lambda names: host().env_present(tuple(names)),
+        "logins": lambda provider, operation, arguments: host().logins(provider, operation, arguments),
+        "serves_other_profile": lambda: host().serves_other_profile(),
+        "owner_secret": lambda name: host().owner_secret(name),
+        "is_owner_path": lambda name, path: host().is_owner_path(name, path),
     }
     return {name: (-1 - secrets.randbits(128), fn) for name, fn in facts.items()}
 

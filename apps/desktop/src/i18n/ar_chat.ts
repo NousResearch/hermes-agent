@@ -582,6 +582,8 @@ export const arChat = {
     attachImages: 'إرفاق الصور',
     clipboard: 'الحافظة',
     noClipboardImage: 'لا توجد صورة في الحافظة',
+    clipboardFileElsewhere:
+      'الملف الذي نسخته غير محفوظ على هذا الكمبيوتر (ربما نُسخ عبر سطح المكتب البعيد)، لذلك لا يمكن لصقه هنا. الصقه أولًا في مجلد على هذا الكمبيوتر، ثم أرفقه من هناك.',
     clipboardPasteFailed: 'فشل اللصق من الحافظة',
     dropFiles: 'أفلت الملفات هنا',
     dropFilesMore: (count: number) => `و${count} أخرى`,

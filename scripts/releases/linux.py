@@ -25,7 +25,7 @@ from typing import Any, Literal
 import hermes_yaml as yaml
 
 from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
-from scripts.releases import channel_page, downloads_page, handoff, r2
+from scripts.releases import channel_page, downloads_page, handoff, local_agent, r2
 from scripts.releases.channels import R2ChannelStore
 from scripts.releases.semver import compare as semver_compare, is_valid_version
 
@@ -897,6 +897,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "publish":
         result = publish_from_env()
+        tag = os.environ.get("RELEASE_TAG", "").strip()
+        if result["published"] and is_canary_tag(tag):
+            result["agents"] = local_agent.publish(
+                tag, os.environ.get("RELEASE_ARCHIVE_TAG", "").strip() or tag, os.environ["RELEASE_COMMIT"].strip())
         print(json.dumps(result, sort_keys=True))
         return 0
     if args.command == "record-evidence":

@@ -429,3 +429,21 @@ it("a status update reads only its own chat's records, and deleting a chat drops
   expect(readPendingSubmissions('mine-too')['send-mine-too']).toMatchObject({ status: 'queued' })
   expect(JSON.stringify({ ...window.localStorage })).not.toContain('text of elsewhere')
 })
+
+// The owner lists only text, so a queued screenshot landed on a text-only card. What was sent is for
+// showing only: in `attachments` an edit would load it as chips, and a server row then refuses to save.
+it('a queued card names the files sent with it, never as editable chips, whichever arrives first', () => {
+  const listing = [{ admission_id: 'adm', input_id: 'sub', status: 'queued', user: 'look at this' }]
+  const sentAttachments = [{ id: 'img', kind: 'image' as const, label: 'shot.png', path: '/work/shot.png' }]
+
+  // Another window can see the owner's listing before the sender's record reaches it.
+  reconcilePendingSubmissions('chat', listing)
+  trackPendingSubmission('chat', { id: 'sub', text: 'look at this', sentAttachments })
+  trackPendingSubmission('chat', { id: 'sub', text: 'look at this', status: 'queued' })
+
+  // The second listing comes after the input's own record has retired.
+  reconcilePendingSubmissions('chat', listing)
+  reconcilePendingSubmissions('chat', listing)
+
+  expect(getQueuedPrompts('chat')).toMatchObject([{ id: 'adm', attachments: [], sentAttachments }])
+})

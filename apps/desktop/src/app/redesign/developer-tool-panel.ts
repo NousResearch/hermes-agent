@@ -45,6 +45,7 @@ import {
   revealTreePane,
   setTreePaneHidden,
   setTreeSideCollapsed,
+  type TreeSide,
   treeSideOfPane
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
@@ -58,7 +59,7 @@ import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
-import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
+import { $previewTabs, $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
@@ -578,6 +579,30 @@ function hideTool(id: string): void {
 
     setTreePaneHidden(id, true)
   }
+}
+
+/** The Browser page the user pinned beside every chat, when it is on screen in the sidebar: a tab of the panel
+ *  (`inPanel`), or stacked above or below it. `side` is null where the column never folds, as between two
+ *  main surfaces. */
+export function pinnedSidebarPage(): { inPanel: boolean; side: null | TreeSide } | null {
+  const tree = panelDocked() ? $layoutTree.get() : null
+  const side = treeSideOfPane(OVERVIEW_PANE_ID)
+
+  if (!tree || (side && $collapsedTreeSides.get().has(side))) {
+    return null
+  }
+
+  const panel = findGroupOfPane(tree, OVERVIEW_PANE_ID)
+
+  const pages = $previewTabs
+    .get()
+    .filter(tab => tab.pinned)
+    .map(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}`)
+    .filter(id => !$hiddenTreePanes.get().has(id))
+
+  const inPanel = pages.some(id => panel?.panes.includes(id))
+
+  return inPanel || (side && pages.some(id => treeSideOfPane(id) === side)) ? { inPanel, side } : null
 }
 
 // On screen: visible, or the tab a zone paints in place of an active tab that can't show (hidden, as

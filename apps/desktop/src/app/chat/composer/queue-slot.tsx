@@ -69,7 +69,7 @@ export function useComposerQueueScopeKey(
 
 /** The panel, told whether the chat's own machine is connected. */
 function RoutedQueuePanel({ queueKey, ...panel }: ComponentProps<typeof QueuePanel> & { queueKey: string }) {
-  return <QueuePanel {...panel} offline={useQueuedChatOffline(queueKey)} />
+  return <QueuePanel {...panel} offline={useQueuedChatOffline(queueKey)} sessionKey={queueKey} />
 }
 
 /**

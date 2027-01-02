@@ -1,7 +1,8 @@
-"""Which credential a memoized ``/models`` catalog belongs to, in process and on disk.
+"""Which credential a memoized ``/models`` catalog or local probe belongs to, in process and on disk.
 
 An endpoint may answer ``/models`` differently, or not at all (401/403), depending on the key, so a
-catalog fetched with one credential must never answer a lookup made with another.
+catalog fetched with one credential must never answer a lookup made with another. The same holds for
+a local server's context probe: one URL may serve the same model id with a different window per key.
 """
 
 from typing import Optional
@@ -38,3 +39,17 @@ def endpoint_disk_slot(memo_key: tuple[str, str]) -> Optional[str]:
     if not slot:
         return normalized
     return None if slot.startswith(_MINTED) else f"{normalized} [{slot}]"
+
+
+def forget_local_probe_memo(cache: dict, model: str, base_url: str, slot: Optional[str]) -> None:
+    """Drop the probe memos of ``(model, URL)``: ``slot``'s entries only, or every credential's.
+
+    On a local endpoint only the invalidated credential's probe is stale — a sibling's result was
+    asked for with another key and is still a fact, so evicting it would re-ask for a value already
+    known. A hosted endpoint keeps one shared row, so its stale row is stale for every credential
+    that probed it (#181569).
+    """
+    url = (base_url or "").rstrip("/")
+    for memo_key in list(cache):  # snapshot: another thread may be memoising
+        if memo_key[1:3] == (model, url) and slot in (None, memo_key[3]):  # (kind, model, URL, credential slot)
+            cache.pop(memo_key, None)

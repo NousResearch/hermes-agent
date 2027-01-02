@@ -346,6 +346,8 @@ COPY scripts/build/*.mjs scripts/build/
 # change reuses this layer and the build below reuses its install.
 RUN node apps/desktop/scripts/build-webapp.mjs --deps-only
 COPY apps/ apps/
+# Agents Marketplace imports each bundled agent's picture; without them its cards show a letter.
+COPY agent-catalog/bundled/ agent-catalog/bundled/
 RUN node apps/desktop/scripts/build-webapp.mjs
 
 FROM python_deps AS runtime

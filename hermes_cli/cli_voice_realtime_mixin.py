@@ -92,7 +92,7 @@ class CLIVoiceRealtimeMixin:
     _approval_state: Any
     _slash_confirm_state: Any
     _no_speech_count: int
-    _voice_start_recording: Callable[[], None]
+    _voice_start_recording: Callable[..., None]
     _disable_voice_mode: Callable[[], None]
     _voice_record_key_label: Callable[[], str]
     _voice_beeps_enabled: Callable[[], bool]
@@ -110,6 +110,7 @@ class CLIVoiceRealtimeMixin:
         self._voice_rt_output_ended_at = None
         # Call generation: every stop bumps it under ``_voice_rt_lock``, so a start scheduled
         # before that stop finds it moved and never connects (``_voice_realtime_schedule_start``).
+        # The classic recorder reads the same number (``CLIVoiceMixin._voice_call``).
         self._voice_rt_generation = 0
 
     # ── Grok Voice (speech/voice/grok_live_client.py owns the session) ────

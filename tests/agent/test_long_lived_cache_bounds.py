@@ -34,6 +34,26 @@ def test_endpoint_catalog_memo_drops_expired_credentials_on_write(monkeypatch):
     assert set(mm._endpoint_model_metadata_cache_time) == {live, fresh}
 
 
+def test_local_probe_memo_drops_expired_credentials_on_write(monkeypatch):
+    """A rotating credential adds a local-probe slot no reader can use again; the next memo write
+    sheds the expired ones, so a long-lived gateway does not keep one entry per rotation."""
+    clock = [1_000_000.0]
+    monkeypatch.setattr(mm, "_LOCAL_CTX_PROBE_CACHE", {})
+    monkeypatch.setattr(mm, "_query_local_context_length_uncached", lambda model, base_url, api_key="": 65_536)
+    monkeypatch.setattr(mm.time, "monotonic", lambda: clock[0])
+    url = "http://127.0.0.1:9/v1"
+    rotated = mm.local_probe_memo_key("local", "m", url, "rotated-credential")[-1]
+
+    assert mm._query_local_context_length("m", url, api_key="rotated-credential") == 65_536
+    assert [key[-1] for key in mm._LOCAL_CTX_PROBE_CACHE] == [rotated]
+
+    clock[0] += mm._LOCAL_CTX_PROBE_TTL_SECONDS + 1
+    fresh = mm.local_probe_memo_key("local", "m", url, "fresh-credential")[-1]
+    assert mm._query_local_context_length("m", url, api_key="fresh-credential") == 65_536
+
+    assert [key[-1] for key in mm._LOCAL_CTX_PROBE_CACHE] == [fresh]
+
+
 class _RefreshDuringPop(dict):
     """A memo table whose first ``pop`` of ``key`` runs ``refresh`` on another thread before returning,
     i.e. a concurrent refresh lands between a sweep's paired pops (value, then stamp)."""

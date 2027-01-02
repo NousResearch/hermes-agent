@@ -39,6 +39,8 @@ if TYPE_CHECKING:
         RouteResponse,
         TypingTransport,
         VoiceTransport,
+        WebhookRequest,
+        WebhookTransport,
     )
     from gateway.platforms.plugin import CardAdapter, PluginAdapter
 
@@ -68,6 +70,8 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "RouteResponse",
     "TypingTransport",
     "VoiceTransport",
+    "WebhookRequest",
+    "WebhookTransport",
 })
 _PLUGIN_ADAPTER_EXPORTS = frozenset({"PluginAdapter", "CardAdapter"})
 
@@ -127,6 +131,9 @@ __all__ = [
     "SendPolicy",
     "TypingTransport",
     "VoiceTransport",
+    "WebhookRequest",
+    "WebhookSpec",
+    "WebhookTransport",
     "button_data",
     "is_silent",
     "strip_silence_marker",
@@ -183,6 +190,53 @@ class SendPolicy:
             raise ValueError("text_direct needs media or all_sends")
 
 
+_WEBHOOK_PATH = re.compile(r"/|(?:/[A-Za-z0-9._~-]+)+/?")
+_MAX_WEBHOOK_BODY = 16 * 1024 * 1024
+
+
+def webhook_path(text: str) -> str:
+    """`text` as the path of a webhook. A pattern such as `/{name}` would also match other paths."""
+    path = text if text.startswith("/") else f"/{text}"
+    if not _WEBHOOK_PATH.fullmatch(path) or {".", ".."} & set(path.split("/")):
+        raise ValueError("A webhook path starts with / and uses plain segments")
+    return path
+
+
+@record(frozen=True, slots=True, kw_only=True)
+class WebhookSpec:
+    """An HTTP endpoint that Hermes opens for the transport, which must implement `WebhookTransport`.
+
+    Hermes accepts POST requests on one path and passes them on unchecked: the transport verifies each one.
+    The host and path come from the platform's `extra` settings under `host_key` and `path_key`, the port
+    from `PlatformTraits.listen_port`. `Platform.seed` can fill all three from the environment. An unset or
+    empty setting uses its default.
+
+    When one gateway serves several profiles, only the default profile opens the port. The others receive
+    their webhooks at `/p/<profile><path>` on the default profile's API server or webhook listener, and
+    `connect` fails when another platform of that profile already uses the path. Paths that listener serves
+    itself, such as `/v1/...` and `/webhooks/...`, stay with it.
+
+    Only plugins bundled with Hermes and official or verified catalog plugins installed at the reviewed
+    version may declare one. Any other plugin that does fails to load.
+    """
+
+    host_key: str
+    path_key: str
+    default_path: str
+    default_host: str = "127.0.0.1"
+    max_body_bytes: int = 1024 * 1024
+    """Hermes answers 413 to a larger body. At most 16 MiB. For a profile served through the default profile's
+    API server, that server first refuses a request that declares more than 10,000,000 bytes."""
+
+    def __post_init__(self) -> None:
+        if not self.host_key.strip() or not self.path_key.strip() or not self.default_host.strip():
+            raise ValueError("Expected the names of the host and path settings and a default host")
+        if webhook_path(self.default_path) != self.default_path:
+            raise ValueError("default_path must start with /")
+        if not 0 < self.max_body_bytes <= _MAX_WEBHOOK_BODY:
+            raise ValueError(f"max_body_bytes must be between 1 and {_MAX_WEBHOOK_BODY}")
+
+
 @record(frozen=True, slots=True, kw_only=True)
 class PlatformTraits:
     """Facts about the platform that change how Hermes formats and paces messages."""
@@ -208,23 +262,28 @@ class PlatformTraits:
     """Whether voice notes must be Ogg/Opus. Hermes converts others before `send` or `standalone_send` gets
     them. Without ffmpeg the original file arrives."""
     listen_port: tuple[str, int] | None = None
-    """The setting that holds the port the transport opens, and its default. When one gateway serves
-    several profiles, only the default profile may run such a platform. `Platform.binds_port` narrows
-    this to the settings that open the port."""
+    """The setting that holds the port the platform listens on, and its default. The transport opens that
+    port itself, unless `webhook` is set. When one gateway serves several profiles, only the default profile
+    may run a transport that opens its own port. `Platform.binds_port` narrows this to the settings that
+    open the port."""
+    webhook: WebhookSpec | None = None
+    """Lets Hermes open the port and pass requests to the transport, for every profile. Needs `listen_port`."""
     supports_code_blocks: bool = False
     """Whether chats show fenced code blocks as code."""
     serial_receive_loop: bool = False
     """Whether the transport reads its next message only after `dispatch` returns."""
     serves_profile_prefix: bool = False
     """Whether the transport answers other profiles under `/p/<profile>/` on the default profile's listener.
-    `hermes gateway migrate` then accepts it. Hermes has no way yet to give a plugin transport
-    that listener, and still refuses to connect one for another profile."""
+    `hermes gateway migrate` then accepts it. Not needed with `webhook`, which always does. A transport
+    that opens its own port is still refused for another profile."""
 
     def __post_init__(self) -> None:
         if self.max_message_length < 0:
             raise ValueError("max_message_length cannot be negative")
         if not self.command_prefix.strip():
             raise ValueError("Expected a command prefix")
+        if self.webhook is not None and self.listen_port is None:
+            raise ValueError("webhook needs listen_port")
 
 
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")

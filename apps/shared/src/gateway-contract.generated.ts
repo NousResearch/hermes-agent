@@ -2294,6 +2294,7 @@ export interface ClientCapabilitiesParams {
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
+  control_refusal_generation?: boolean
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -2347,6 +2348,7 @@ export interface ClientCapabilitiesResult {
   device_bridge_connections?: boolean
   device_bridge_allowlist?: boolean
   device_bridge_hardware?: boolean
+  control_refusal_generation?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -7021,6 +7023,7 @@ export interface MessageCompletePayload {
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
+  stop_reason?: 'max_tokens' | 'max_turn_requests' | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'

@@ -287,6 +287,9 @@ class CLITuiRuntimeMixin:
 
         # Continuous voice: restart recording off-thread (beep + recorder start would block process_loop).
         if self._voice_mode and self._voice_continuous and not self._voice_recording:
+            # /voice off also wakes the wait below: it must not reopen the microphone.
+            call = self._voice_call()  # ty: ignore[missing-attribute]
+
             def _restart_recording():
                 try:
                     if self._voice_tts:
@@ -295,7 +298,9 @@ class CLITuiRuntimeMixin:
                     # A barge-in capture already owns the mic and submits the interruption itself.
                     if self._voice_barge_capture.is_set():
                         return
-                    self._voice_start_recording()
+                    if not self._voice_continuous:  # ty: ignore[missing-attribute]
+                        return
+                    self._voice_start_recording(call)
                     self._app.invalidate()
                 except Exception as e:
                     _cprint(f"{_DIM}{t('cli.voice.autorestart_failed', error=e)}{_RST}")

@@ -29,7 +29,7 @@ from agent.coding_context import project_facts_for
 from agent.verification_evidence import mark_workspace_edited
 from terminal_backends.hosted_scope import current_sandbox_key, hosted_scope
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
-from tools.builtin.files.state import _evict_oldest
+from tools.builtin.files.state import _evict_oldest, get_ledger
 
 logger = logging.getLogger("tools.builtin.files.tool")
 
@@ -235,7 +235,10 @@ def reset_file_dedup(task_id: str | None = None):
 
     Preserves ``dedup`` metadata and every ledger view. A view whose file changed since is what
     makes the next patch warn and write_file refuse; dropping it here would silence that patch.
+    Only what earlier turns saw stops allowing whole-file writes (``FileLedger.history_dropped``).
     """
+    if task_id:
+        get_ledger().history_dropped(task_id)
     with _read_tracker_lock:
         if task_id:
             targets = [_read_tracker[task_id]] if _read_tracker.get(task_id) else []

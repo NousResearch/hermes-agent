@@ -173,7 +173,7 @@ import {
   useGatewayProjectTree,
   useRepoWorktreeMap
 } from './projects'
-import type { NewSessionOwner } from './projects/gateway-project-rows'
+import { type NewSessionOwner, takenOffTree } from './projects/gateway-project-rows'
 import { WorktreeDialog } from './projects/worktree-dialog'
 import { searchResultToSession } from './search-result-to-session'
 import {
@@ -1104,15 +1104,16 @@ export function ChatSidebar({
   // A row's "Show all" hydrates raw backend lanes, which — like the drill-in —
   // must go through the same exclusion as the previews above (pins, filter
   // misses, optimistic removals), or a pinned chat renders twice and a
-  // just-deleted one comes back. The per-project count of loaded sessions
-  // that exclusion hides also corrects the backend's `sessionCount` in the
-  // "Show all N" label (a pin is always loaded — it renders in Pinned).
+  // just-deleted one comes back. The per-project count of loaded sessions that
+  // exclusion hides also corrects the backend's `sessionCount` in the "Show all
+  // N" label, except the rows projectModel already took off the tree's count.
   const overviewHidden = useMemo(() => {
     const isHidden = (session: SessionInfo) => isHiddenFromProjects(session) || removedSessionIds.has(session.id)
     const counts: Record<string, number> = {}
+    const isOffTree = takenOffTree(gatewayProjectTree, ownerKey, isHiddenFromProjects)
 
     for (const session of sessions) {
-      const projectId = isHidden(session) ? sessionBucketId(session, projects, projectOwners) : null
+      const projectId = isHidden(session) && !isOffTree(session) ? sessionBucketId(session, projects, projectOwners) : null
 
       if (projectId) {
         counts[projectId] = (counts[projectId] ?? 0) + 1
@@ -1120,7 +1121,7 @@ export function ChatSidebar({
     }
 
     return { isHidden, counts, ownerKey }
-  }, [sessions, projects, projectOwners, isHiddenFromProjects, removedSessionIds, ownerKey])
+  }, [sessions, projects, projectOwners, gatewayProjectTree, isHiddenFromProjects, removedSessionIds, ownerKey])
 
   const onEnterProject = useCallback(
     (id: string) => {

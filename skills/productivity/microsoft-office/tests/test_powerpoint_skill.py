@@ -275,11 +275,12 @@ def test_edit_swap_image(deck, workdir):
 # polish (background/hyperlink/slide-number/footer), notes editing
 # ---------------------------------------------------------------------------
 
-def run_raw(script, *args):
+def run_raw(script, *args, timeout=None):
     env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8")
     return subprocess.run(
         [sys.executable, os.path.join(SCRIPTS, script), *args],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+        capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+        timeout=timeout)
 
 
 def test_render_all_slides(workdir):
@@ -481,3 +482,110 @@ def test_set_and_append_notes(deck, workdir):
     run("pptx_edit.py", str(edited), "--append-notes", "0", "Second line")
     notes = run("pptx_read.py", str(edited), "--notes")
     assert notes["notes"][0] == "Fresh notes\nSecond line"
+
+
+_INVALID_COMMON_SPECS = [
+    ([], "deck spec"),
+    ({"slides": 42}, "slides"),
+    ({"slides": [42]}, "slides[0]"),
+    ({"slides": [{"bullets": "text"}]}, "slides[0].bullets"),
+    ({"slides": [{"bullets": [42]}]}, "slides[0].bullets[0]"),
+    ({"slides": [{"title": "valid"}, {"bullets": [42]}]}, "slides[1].bullets[0]"),
+]
+
+
+def assert_spec_error(error_field, script, *args):
+    proc = run_raw(script, *args, timeout=30)
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["ok"] is False
+    assert error_field in result["error"]
+    if error_field.endswith(".chart"):
+        assert "use charts" in result["error"]
+
+
+@pytest.mark.parametrize(("spec", "error_field"), [
+    *_INVALID_COMMON_SPECS,
+    ({"slides": [{"layout": "blank", "chart": {}}]}, "slides[0].chart"),
+    ({"slides": [{"charts": 42}]}, "slides[0].charts"),
+    ({"slides": [{"images": 42}]}, "slides[0].images"),
+    ({"slides": [{"tables": 42}]}, "slides[0].tables"),
+    ({"slides": [{"shapes": 42}]}, "slides[0].shapes"),
+    ({"slides": [{"charts": [42]}]}, "slides[0].charts[0]"),
+])
+def test_create_rejects_invalid_spec_shape(tmp_path, spec, error_field):
+    source = tmp_path / "spec.json"
+    output = tmp_path / "output.pptx"
+    write_json(source, spec)
+    assert_spec_error(error_field, "pptx_create.py", str(source), str(output))
+    assert not output.exists()
+
+
+def test_create_allows_null_bullets(tmp_path):
+    source = tmp_path / "spec.json"
+    output = tmp_path / "output.pptx"
+    write_json(source, {"slides": [{"layout": "blank", "title": "Title", "bullets": None}]})
+    result = run("pptx_create.py", str(source), str(output))
+    assert result["slides"] == 1
+    outline = run("pptx_read.py", str(output))
+    assert "Title" in outline["slides"][0]["texts"]
+
+
+@pytest.mark.parametrize(("spec", "error_field"), _INVALID_COMMON_SPECS)
+def test_template_rejects_invalid_add_slides(deck, tmp_path, spec, error_field):
+    source = tmp_path / "add.json"
+    output = tmp_path / "output.pptx"
+    with open(deck, "rb") as fh:
+        original = fh.read()
+    write_json(source, spec)
+    args = ("pptx_from_template.py", deck, str(output), "--add-slides", str(source))
+    assert_spec_error(error_field, *args)
+    assert not output.exists()
+
+    output.write_bytes(b"previous output")
+    assert_spec_error(error_field, *args)
+    assert output.read_bytes() == b"previous output"
+    with open(deck, "rb") as fh:
+        assert fh.read() == original
+
+
+def test_template_allows_null_bullets(deck, tmp_path):
+    source = tmp_path / "add.json"
+    output = tmp_path / "output.pptx"
+    write_json(source, {"slides": [{"layout": 6, "title": "Title", "bullets": None}]})
+    run("pptx_from_template.py", deck, str(output), "--add-slides", str(source))
+    outline = run("pptx_read.py", str(output))
+    assert outline["slide_count"] == 5
+    assert "Title" in outline["slides"][-1]["texts"]
+
+
+def test_template_does_not_apply_creator_chart_check(deck, tmp_path):
+    source = tmp_path / "add.json"
+    output = tmp_path / "output.pptx"
+    write_json(source, {"slides": [{"title": "Agenda", "chart": {}}]})
+    run("pptx_from_template.py", deck, str(output), "--add-slides", str(source))
+    slide = run("pptx_read.py", str(output))["slides"][-1]
+    assert "Agenda" in slide["texts"]
+    assert not slide["charts"]
+
+
+@pytest.mark.parametrize("bom_input", ["spec.json", "values.json", "add.json"])
+def test_pptx_reads_bom_prefixed_json(tmp_path, bom_input):
+    spec = tmp_path / "spec.json"
+    values = tmp_path / "values.json"
+    extra = tmp_path / "add.json"
+    write_json(spec, {"slides": [{"title": "{{city}}"}]})
+    write_json(values, {"city": "Zürich"})
+    write_json(extra, {"slides": [{"title": "Next"}]})
+    source = tmp_path / bom_input
+    source.write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
+
+    template = tmp_path / "template.pptx"
+    output = tmp_path / "output.pptx"
+    run("pptx_create.py", str(spec), str(template))
+    run("pptx_from_template.py", str(template), str(output),
+        "--values", str(values), "--add-slides", str(extra))
+    slides = run("pptx_read.py", str(output))["slides"]
+    assert "Zürich" in slides[0]["texts"]
+    assert "Next" in slides[1]["texts"]

@@ -196,6 +196,47 @@ def build_slide(prs, spec):
     return slide
 
 
+def common_spec_error(spec):
+    """Return the first deck, slide or bullet structure error, if any."""
+    if not isinstance(spec, dict):
+        return "deck spec must be a JSON object"
+    slides = spec.get("slides", [])
+    if not isinstance(slides, list):
+        return "slides must be a list"
+    for index, slide in enumerate(slides):
+        path = f"slides[{index}]"
+        if not isinstance(slide, dict):
+            return f"{path} must be a JSON object"
+        bullets = slide.get("bullets")
+        if bullets is None:
+            continue
+        if not isinstance(bullets, list):
+            return f"{path}.bullets must be a list"
+        for item_index, item in enumerate(bullets):
+            if not isinstance(item, (str, dict)):
+                return f"{path}.bullets[{item_index}] must be a string or object"
+    return None
+
+
+def spec_error(spec):
+    """Return the first structural error in a creator deck spec, if any."""
+    error = common_spec_error(spec)
+    if error is not None:
+        return error
+    for index, slide in enumerate(spec.get("slides", [])):
+        path = f"slides[{index}]"
+        if "chart" in slide:
+            return f"{path}.chart is not supported; use charts (a list)"
+        for field in ("images", "tables", "shapes", "charts"):
+            items = slide.get(field, [])
+            if not isinstance(items, list):
+                return f"{path}.{field} must be a list"
+            for item_index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    return f"{path}.{field}[{item_index}] must be an object"
+    return None
+
+
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -206,8 +247,13 @@ def main(argv=None):
     parser.add_argument("output", help="output .pptx path")
     args = parser.parse_args(argv)
 
-    with open(args.spec, encoding="utf-8") as fh:
+    with open(args.spec, encoding="utf-8-sig") as fh:
         spec = json.load(fh)
+
+    error = spec_error(spec)
+    if error is not None:
+        print(json.dumps({"ok": False, "error": error}))
+        return 1
 
     prs = Presentation()
     if spec.get("slide_size", "16:9") == "16:9":

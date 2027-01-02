@@ -1932,7 +1932,7 @@ export const frOverrides = {
       sshHostTitle: 'Hôte SSH',
       headersTitle: 'En-têtes supplémentaires du gateway',
       headersDesc:
-        "Envoyés avec chaque requête HTTP et WebSocket vers ce gateway, notamment pour les proxys d'accès comme Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Les valeurs sont stockées chiffrées. Les en-têtes gérés par Hermes (Authorization, Cookie, Host…) sont ignorés.",
+        "Envoyés avec chaque requête HTTP et WebSocket vers ce gateway, notamment pour les proxys d'accès comme Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Les valeurs sont stockées en clair. Les en-têtes gérés par Hermes (Authorization, Cookie, Host…) sont ignorés.",
       headerValuePlaceholder: 'Valeur',
       headerValueSaved: 'Enregistrée — laissez vide pour la conserver',
       headerAdd: 'Ajouter un en-tête',
@@ -2025,7 +2025,7 @@ export const frOverrides = {
         'Le stockage sécurisé est indisponible : le jeton enregistré est donc stocké sans chiffrement dans le fichier des paramètres de connexion de l’application sur cette machine. Installez ou activez le trousseau de votre système (GNOME Keyring ou KWallet sous Linux) pour le chiffrer.',
       keychainEncryptionTitle: 'Chiffrer les secrets enregistrés avec le trousseau du système',
       keychainEncryptionDesc:
-        "Désactivé par défaut. Une fois activé, les jetons du gateway et les identifiants de connexion sont chiffrés avec le trousseau du système (Trousseaux d'accès, GNOME Keyring ou Windows DPAPI) ; le système peut demander une autorisation ou un mot de passe. Sinon, ils sont stockés dans des fichiers ordinaires lisibles uniquement par votre compte utilisateur.",
+        "Désactivé par défaut. Lorsque ce réglage est activé, les jetons et les en-têtes supplémentaires des réglages de connexion propres à cette app, y compris ceux de chaque profil, sont chiffrés avec le trousseau du système (Trousseaux d'accès, GNOME Keyring ou Windows DPAPI) ; le système peut demander une autorisation ou un mot de passe. Cela ne couvre ni les jetons d'authentification ni la liste des gateways enregistrés, qui garde sa propre copie du jeton et des en-têtes du gateway de toute l'app : la Webapp les lit aussi, ils restent donc toujours des fichiers en clair lisibles uniquement par votre compte utilisateur. Une authentification dans une fenêtre de l'app conserve un cookie de session dans le stockage de cookies de l'app, que ce réglage ne modifie pas.",
       keychainEncryptionFailed: 'Impossible de modifier le chiffrement des secrets',
       testRemote: 'Tester le distant',
       saveForRestart: 'Enregistrer pour le prochain redémarrage',

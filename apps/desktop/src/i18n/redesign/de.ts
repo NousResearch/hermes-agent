@@ -240,7 +240,7 @@ export const deRedesign: RedesignOverlay = {
       urlTitle: 'Rechner-URL',
       headersTitle: 'Zusätzliche Verbindungsheader',
       headersDesc:
-        'Wird mit jeder HTTP- und WebSocket-Anfrage an diesen Rechner gesendet – für Zugriffs-Proxys wie Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Werte werden verschlüsselt gespeichert. Header, die Hermes verwaltet (Authorization, Cookie, Host…), werden ignoriert.',
+        'Wird mit jeder HTTP- und WebSocket-Anfrage an diesen Rechner gesendet – für Zugriffs-Proxys wie Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Werte werden als Klartext gespeichert. Header, die Hermes verwaltet (Authorization, Cookie, Host…), werden ignoriert.',
       duplicateUrl: (label: string) => `Eine Verbindung zu dieser Rechner-URL existiert bereits („${label}“).`
     },
     managedUpdates: {
@@ -301,7 +301,7 @@ export const deRedesign: RedesignOverlay = {
         `Dieser Rechner verwendet OAuth. Melden Sie sich mit ${provider} an, um diese Desktop-App zu autorisieren.`,
       plainTextConfirmTitle: 'Verbindungstoken im Klartext speichern?',
       keychainEncryptionDesc:
-        'Standardmäßig aus. Wenn aktiv, werden Verbindungstokens und Anmeldedaten mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Wenn aus, werden sie als Klartextdateien gespeichert, die nur Ihr Benutzerkonto lesen kann.',
+        'Standardmäßig aus. Wenn aktiv, werden die Tokens und zusätzlichen Header in den eigenen Verbindungseinstellungen dieser App, auch die pro Agent, mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Ausgenommen sind Anmeldetokens und die Liste der gespeicherten Rechner, die eine eigene Kopie von Token und Headern des app-weiten Rechners enthält: Auch die Webapp liest sie, daher bleiben sie immer Klartextdateien, die nur Ihr Benutzerkonto lesen kann. Bei einer Anmeldung in einem Fenster der App bleibt ein Sitzungscookie im eigenen Cookie-Speicher der App, an dem diese Einstellung nichts ändert.',
       diagnosticsDesc: 'Zeigt desktop.log in Ihrem Dateimanager an – nützlich, wenn Hermes nicht startet.',
       incompleteTitle: 'Remote-Rechner unvollständig eingerichtet',
       restartingTitle: 'Rechnerverbindung wird wiederhergestellt',

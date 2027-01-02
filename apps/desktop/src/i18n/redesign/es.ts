@@ -233,7 +233,7 @@ export const esRedesign: RedesignOverlay = {
       urlTitle: 'URL de la máquina',
       headersTitle: 'Encabezados de conexión adicionales',
       headersDesc:
-        'Se envían con cada solicitud HTTP y WebSocket a esta máquina, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan cifrados. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
+        'Se envían con cada solicitud HTTP y WebSocket a esta máquina, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan sin cifrar. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
       duplicateUrl: (label: string) => `Ya existe una conexión a la URL de esta máquina (“${label}”).`
     },
     managedUpdates: {
@@ -286,7 +286,7 @@ export const esRedesign: RedesignOverlay = {
       authNeedsOauth: provider => `Esta máquina usa OAuth. Inicia sesión con ${provider} para autorizar esta app.`,
       plainTextConfirmTitle: '¿Guardar el token de conexión en texto plano?',
       keychainEncryptionDesc:
-        'Desactivado por defecto. Si está activado, los tokens de conexión y las credenciales de inicio de sesión se cifran con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. Si está desactivado, se guardan como archivos normales que solo tu cuenta de usuario puede leer.',
+        'Desactivado por defecto. Si está activado, los tokens y los encabezados adicionales de los ajustes de conexión propios de esta app, incluidos los de cada agente, se cifran con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. No incluye los tokens de inicio de sesión ni la lista de máquinas guardadas, que guarda su propia copia del token y los encabezados de la máquina de toda la app: la Webapp también los lee, así que siempre se guardan como archivos sin cifrar que solo tu cuenta de usuario puede leer. Al iniciar sesión en una ventana de la app, se guarda una cookie de sesión en el almacén de cookies de la propia app, que este ajuste no cambia.',
       diagnosticsDesc: 'Muestra desktop.log en tu gestor de archivos; útil cuando Hermes no arranca.',
       incompleteTitle: 'Configuración de la máquina remota incompleta',
       restartingTitle: 'Restableciendo la conexión con la máquina',

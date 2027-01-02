@@ -169,7 +169,7 @@ When no usable local runtime or saved remote connection exists, the first-run
 screen offers **Connect to existing Hermes** before starting the local installer.
 Desktop probes the gateway to discover token or OAuth authentication, requires a
 successful HTTP and WebSocket connection test, and saves the connection using
-the same encrypted Desktop configuration used by Settings. A saved remote
+the same Desktop configuration used by Settings. A saved remote
 connection bypasses this choice on later launches. The regular Desktop build
 still includes the local-install option; this is a remote operating mode, not a
 separate client-only application.

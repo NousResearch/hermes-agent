@@ -1927,7 +1927,7 @@ export const esOverrides = {
       sshHostTitle: 'Host SSH',
       headersTitle: 'Encabezados adicionales del gateway',
       headersDesc:
-        'Se envían con cada solicitud HTTP y WebSocket a este gateway, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan cifrados. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
+        'Se envían con cada solicitud HTTP y WebSocket a este gateway, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan sin cifrar. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
       headerValuePlaceholder: 'Valor',
       headerValueSaved: 'Guardado: déjalo en blanco para conservarlo',
       headerAdd: 'Añadir encabezado',
@@ -2015,7 +2015,7 @@ export const esOverrides = {
         'El almacenamiento seguro no está disponible, así que el token guardado está sin cifrar en el archivo de ajustes de conexión de la app en este equipo. Instala o activa el llavero del sistema (GNOME Keyring o KWallet en Linux) para cifrarlo.',
       keychainEncryptionTitle: 'Cifrar los secretos guardados con el llavero del sistema',
       keychainEncryptionDesc:
-        'Desactivado por defecto. Si está activado, los tokens del gateway y las credenciales de inicio de sesión se cifran con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. Si está desactivado, se guardan como archivos normales que solo tu cuenta de usuario puede leer.',
+        'Desactivado por defecto. Si está activado, los tokens y los encabezados adicionales de los ajustes de conexión propios de esta app, incluidos los de cada perfil, se cifran con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. No incluye los tokens de inicio de sesión ni la lista de gateways guardados, que guarda su propia copia del token y los encabezados del gateway de toda la app: la Webapp también los lee, así que siempre se guardan como archivos sin cifrar que solo tu cuenta de usuario puede leer. Al iniciar sesión en una ventana de la app, se guarda una cookie de sesión en el almacén de cookies de la propia app, que este ajuste no cambia.',
       keychainEncryptionFailed: 'No se pudo cambiar el cifrado de secretos',
       testRemote: 'Probar remoto',
       saveForRestart: 'Guardar para el próximo reinicio',

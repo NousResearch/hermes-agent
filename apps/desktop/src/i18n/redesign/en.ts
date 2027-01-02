@@ -307,7 +307,7 @@ export const enRedesign: RedesignOverlay = {
       urlTitle: 'Machine URL',
       headersTitle: 'Extra connection headers',
       headersDesc:
-        'Sent with every HTTP and WebSocket request to this machine — for access proxies such as Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Values are stored encrypted. Headers Hermes manages (Authorization, Cookie, Host…) are ignored.',
+        'Sent with every HTTP and WebSocket request to this machine — for access proxies such as Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Values are stored as plain text. Headers Hermes manages (Authorization, Cookie, Host…) are ignored.',
       duplicateUrl: (label: string) => `A connection to this machine URL already exists (“${label}”).`
     },
     managedUpdates: {
@@ -360,7 +360,7 @@ export const enRedesign: RedesignOverlay = {
       authNeedsOauth: provider => `This machine uses OAuth. Sign in with ${provider} to authorize this desktop app.`,
       plainTextConfirmTitle: 'Store the access token in plain text?',
       keychainEncryptionDesc:
-        'Off by default. When on, access tokens and sign-in credentials are encrypted with your system keychain (Keychain Access, GNOME Keyring, or Windows DPAPI) — your system may ask for permission or a password. When off, they are stored as plain files readable only by your user account.',
+        'Off by default. When on, the tokens and extra headers in this app’s own connection settings, including per-agent ones, are encrypted with your system keychain (Keychain Access, GNOME Keyring, or Windows DPAPI) — your system may ask for permission or a password. This does not cover sign-in tokens or the saved machines list, which keeps its own copy of the app-wide machine’s token and headers: the Webapp reads them too, so they always stay plain files readable only by your user account. Signing in through a window inside the app keeps a sign-in cookie in the app’s own cookie store, which this setting does not change.',
       diagnosticsDesc: 'Reveal desktop.log in your file manager — useful when Hermes fails to start.',
       incompleteTitle: 'Remote machine setup incomplete',
       restartingTitle: 'Machine connection restarting',

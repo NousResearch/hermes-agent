@@ -275,7 +275,7 @@ export const frRedesign: RedesignOverlay = {
       urlTitle: 'URL de la machine',
       headersTitle: 'En-têtes de connexion supplémentaires',
       headersDesc:
-        'Envoyés avec chaque requête HTTP et WebSocket vers cette machine, notamment pour les proxys d’accès comme Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Les valeurs sont stockées chiffrées. Les en-têtes gérés par Hermes (Authorization, Cookie, Host…) sont ignorés.',
+        'Envoyés avec chaque requête HTTP et WebSocket vers cette machine, notamment pour les proxys d’accès comme Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Les valeurs sont stockées en clair. Les en-têtes gérés par Hermes (Authorization, Cookie, Host…) sont ignorés.',
       duplicateUrl: label => `Une connexion à cette URL de machine existe déjà (« ${label} »).`,
       title: 'Machines enregistrées'
     },
@@ -335,7 +335,7 @@ export const frRedesign: RedesignOverlay = {
         `Cette machine utilise OAuth. Connectez-vous avec ${provider} pour autoriser cette application desktop.`,
       plainTextConfirmTitle: 'Stocker le jeton de connexion en clair ?',
       keychainEncryptionDesc:
-        "Désactivé par défaut. Une fois activé, les jetons de connexion et les identifiants de connexion sont chiffrés avec le trousseau du système (Trousseaux d'accès, GNOME Keyring ou Windows DPAPI) ; le système peut demander une autorisation ou un mot de passe. Sinon, ils sont stockés dans des fichiers ordinaires lisibles uniquement par votre compte utilisateur.",
+        "Désactivé par défaut. Lorsque ce réglage est activé, les jetons et les en-têtes supplémentaires des réglages de connexion propres à cette app, y compris ceux de chaque agent, sont chiffrés avec le trousseau du système (Trousseaux d'accès, GNOME Keyring ou Windows DPAPI) ; le système peut demander une autorisation ou un mot de passe. Cela ne couvre ni les jetons d'authentification ni la liste des machines enregistrées, qui garde sa propre copie du jeton et des en-têtes de la machine de toute l'app : la Webapp les lit aussi, ils restent donc toujours des fichiers en clair lisibles uniquement par votre compte utilisateur. Une authentification dans une fenêtre de l'app conserve un cookie de session dans le stockage de cookies de l'app, que ce réglage ne modifie pas.",
       diagnosticsDesc: 'Afficher desktop.log dans votre gestionnaire de fichiers — utile quand Hermes ne démarre pas.',
       incompleteTitle: 'Configuration de la machine distante incomplète',
       restartingTitle: 'Reconnexion à la machine',

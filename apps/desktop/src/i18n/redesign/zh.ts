@@ -234,7 +234,7 @@ export const zhRedesign: RedesignOverlay = {
       urlTitle: '机器 URL',
       headersTitle: '额外机器请求头',
       headersDesc:
-        '随发往此机器的每个 HTTP 和 WebSocket 请求一起发送——用于 Cloudflare Access 等访问代理（CF-Access-Client-Id / CF-Access-Client-Secret）。值加密存储。由 Hermes 管理的请求头（Authorization、Cookie、Host 等）会被忽略。',
+        '随发往此机器的每个 HTTP 和 WebSocket 请求一起发送——用于 Cloudflare Access 等访问代理（CF-Access-Client-Id / CF-Access-Client-Secret）。值以明文存储。由 Hermes 管理的请求头（Authorization、Cookie、Host 等）会被忽略。',
       duplicateUrl: (label: string) => `已存在指向此机器 URL 的连接（“${label}”）。`
     },
     managedUpdates: {
@@ -284,7 +284,7 @@ export const zhRedesign: RedesignOverlay = {
       authNeedsOauth: provider => `此机器使用 OAuth。请使用 ${provider} 登录以授权此桌面应用。`,
       plainTextConfirmTitle: '以明文存储访问令牌？',
       keychainEncryptionDesc:
-        '默认关闭。开启后，机器 token 和登录凭据将使用系统钥匙串（Keychain Access、GNOME Keyring 或 Windows DPAPI）加密——系统可能会请求授权或密码。关闭时，它们以仅当前用户可读的普通文件形式存储。',
+        '默认关闭。开启后，此应用自身连接设置中的 token 和额外请求头（包括各智能体单独设置的）将使用系统钥匙串（Keychain Access、GNOME Keyring 或 Windows DPAPI）加密——系统可能会请求授权或密码。登录 token 和已保存的机器列表不在此范围内，该列表还单独保存了一份应用全局机器的 token 和请求头：Webapp 也需要读取它们，因此它们始终以仅当前用户可读的明文文件形式存储。通过应用内窗口登录时，会话 Cookie 保存在应用自己的 Cookie 存储中，不受此设置影响。',
       diagnosticsDesc: '在文件管理器中显示 desktop.log， Hermes 启动失败时很有用。',
       incompleteTitle: '远程机器配置不完整',
       restartingTitle: '正在重新连接机器',

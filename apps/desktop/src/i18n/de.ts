@@ -1927,7 +1927,7 @@ export const deOverrides = {
       sshHostTitle: 'SSH-Host',
       headersTitle: 'Zusätzliche Gateway-Header',
       headersDesc:
-        'Wird mit jeder HTTP- und WebSocket-Anfrage an dieses Gateway gesendet – für Zugriffs-Proxys wie Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Werte werden verschlüsselt gespeichert. Header, die Hermes verwaltet (Authorization, Cookie, Host…), werden ignoriert.',
+        'Wird mit jeder HTTP- und WebSocket-Anfrage an dieses Gateway gesendet – für Zugriffs-Proxys wie Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Werte werden als Klartext gespeichert. Header, die Hermes verwaltet (Authorization, Cookie, Host…), werden ignoriert.',
       headerValuePlaceholder: 'Wert',
       headerValueSaved: 'Gespeichert – leer lassen, um zu behalten',
       headerAdd: 'Header hinzufügen',
@@ -2019,7 +2019,7 @@ export const deOverrides = {
         'Sichere Speicherung ist nicht verfügbar, daher wird das gespeicherte Token unverschlüsselt in der Verbindungseinstellungsdatei der App auf diesem Gerät gespeichert. Installieren oder aktivieren Sie GNOME Keyring oder KWallet, um es zu verschlüsseln.',
       keychainEncryptionTitle: 'Gespeicherte Geheimnisse mit dem OS-Keychain verschlüsseln',
       keychainEncryptionDesc:
-        'Standardmäßig aus. Wenn aktiv, werden Gateway-Tokens und Anmeldedaten mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Wenn aus, werden sie als Klartextdateien gespeichert, die nur Ihr Benutzerkonto lesen kann.',
+        'Standardmäßig aus. Wenn aktiv, werden die Tokens und zusätzlichen Header in den eigenen Verbindungseinstellungen dieser App, auch die pro Profil, mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Ausgenommen sind Anmeldetokens und die Liste der gespeicherten Gateways, die eine eigene Kopie von Token und Headern des app-weiten Gateways enthält: Auch die Webapp liest sie, daher bleiben sie immer Klartextdateien, die nur Ihr Benutzerkonto lesen kann. Bei einer Anmeldung in einem Fenster der App bleibt ein Sitzungscookie im eigenen Cookie-Speicher der App, an dem diese Einstellung nichts ändert.',
       keychainEncryptionFailed: 'Geheimnis-Verschlüsselung konnte nicht geändert werden',
       testRemote: 'Remote testen',
       saveForRestart: 'Für den nächsten Neustart speichern',

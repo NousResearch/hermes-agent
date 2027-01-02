@@ -1166,7 +1166,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # one — silence before it is prompt build, silence after it is the summary provider.
         logger.info(
             "Compression summary call dispatched: model=%s prompt_chars=%s prompt_build_ms=%s",
-            self.summary_model or self.model, f"{sum(len(m.get('content') or '') for m in messages):,}",
+            call_kwargs.get("model") or "auto", f"{sum(len(m.get('content') or '') for m in messages):,}",
             _latency_info["prompt_build_ms"],
         )
         try:
@@ -1183,7 +1183,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 # max_tokens is intentionally absent; .get() keeps the telemetry hook from breaking the call.
                 max_tokens=call_kwargs.get("max_tokens"),
                 duration_ms=int((self._summary_monotonic() - _aux_call_start) * 1000),
-                aux_provider=_aux_route.get("provider") or self.provider or "",
+                aux_route=_aux_route,
                 aux_model=_aux_model,
                 effective_aux_context=self.context_length if route_known and _aux_model == self.model else None,
                 phase_timings=_latency_info,

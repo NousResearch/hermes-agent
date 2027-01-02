@@ -15,6 +15,8 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger("agent.compaction.conversation_compression")
+# The summary's logger, so its "dispatched" and "finished" lines sit together.
+_summary_logger = logging.getLogger("agent.compaction.summary")
 
 _Record = dict[str, Any]
 
@@ -143,8 +145,17 @@ class CompressionTelemetryMixin:
         self, *, prompt_messages: list[_Record], max_tokens: int | None, duration_ms: int,
         aux_provider: str | None = None, aux_model: str | None = None,
         effective_aux_context: int | None = None, phase_timings: _Record | None = None,
+        aux_route: _Record | None = None,
     ) -> None:
         from agent.model_metadata_token_memo import forget_message_token_memo
+
+        if aux_route is not None:
+            # The route call_llm recorded, with no stand-in; "dispatched" can't know it yet (#143576).
+            _summary_logger.info(
+                "Compression summary call finished: provider=%s model=%s duration_ms=%s",
+                aux_route.get("provider") or "unknown", aux_route.get("model") or "unknown", duration_ms,
+            )
+            aux_provider = aux_route.get("provider") or self.provider or ""
 
         telemetry = self._active_compression_telemetry
         if telemetry is None:

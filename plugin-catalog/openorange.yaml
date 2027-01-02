@@ -1,0 +1,27 @@
+name: openorange
+title: OpenOrange
+repo: https://github.com/OpenOrangeAI/hermes-provider-openorange
+sha: f5eefb5cf7b47c4d3c5f465b14a031735e6c9604
+description: >-
+  Run Hermes on the models of your own OpenOrange Sunport, with one model key. Hermes asks for the key
+  and your Sunport's address, and /model lists every model the key may use. Maintained by OpenOrange.
+  Disclosure — a Sunport is a paid service with a free trial, and calls are billed to it. Prompts, tool
+  definitions, tool results, attached images and OPENORANGE_API_KEY go through Hermes' own client to the
+  address you enter as OPENORANGE_BASE_URL (/chat/completions and /models), and your Sunport passes each
+  request to the model you picked. The plugin registers one model provider and nothing else: no tools,
+  hooks, commands, file access, telemetry or network requests of its own.
+maintainer: OpenOrangeAI
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/OpenOrangeAI/hermes-provider-openorange#readme
+version: "1.0.0"
+known_issues:
+  - "The picker also lists models that can't chat, such as image and speech models."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OPENORANGE_API_KEY
+    - OPENORANGE_BASE_URL

@@ -151,6 +151,13 @@ class TestAspectRatioFamily:
         assert (p["resolution"], p["thinking_level"], p["limit_generations"]) == ("1K", "medium", True)
         assert p["num_images"] == 2
 
+    def test_muse_image_2_sends_only_declared_keys(self, image_tool):
+        """Muse Image 2's schema declares no seed: generate sends aspect_ratio, edits follow the input image."""
+        p = image_tool._build_fal_payload("meta/muse-image-2", "hello", "landscape", seed=7)
+        assert p == {"prompt": "hello", "aspect_ratio": "16:9", "num_images": 1, "output_format": "png"}
+        e = image_tool._build_fal_edit_payload("meta/muse-image-2", "make it night", ["https://x/a.png"], "landscape", seed=7)
+        assert e == {"prompt": "make it night", "image_urls": ["https://x/a.png"], "num_images": 1, "output_format": "png"}
+
 
 class TestGptImage2Presets:
     """GPT Image 2 uses preset enum sizes (not literal strings like 1.5).

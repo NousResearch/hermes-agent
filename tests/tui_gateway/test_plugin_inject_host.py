@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import hermes_yaml as yaml
 
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+from tests.waiting import wait_until
 from tui_gateway import server
 
 
@@ -177,3 +178,66 @@ def test_cli_injection_still_bypasses_the_tui_host(tmp_path, monkeypatch):
 
     assert pending == ["typed"]
     assert origin.get("queued_prompt") is None
+
+
+def test_unattached_agent_returns_false_until_attached(tmp_path, monkeypatch):
+    """Regression for #159694: a resumed session whose deferred agent build has not attached yet
+    must reject plugin injection with False instead of returning True and dropping the prompt at
+    _admit_prompt_turn with agent_init_failed; retrying once the agent attaches delivers it."""
+    _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
+    context, manager = _context()
+    fired = {}
+    emitted_errors = []
+
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda session: False)
+    monkeypatch.setattr(server, "_emit", lambda event, sid, payload: emitted_errors.append((event, sid, payload)))
+
+    def fake_run_prompt_submit(rid, sid, session, text, **kwargs):
+        if session.get("agent") is None:
+            emitted_errors.append(("agent_init_failed", sid, text))
+            return
+        fired["sid"] = sid
+        fired["text"] = text
+
+    monkeypatch.setattr(server, "_run_prompt_submit", fake_run_prompt_submit)
+
+    ready = threading.Event()
+    building = _session("ses_building", agent=None, agent_ready=ready, running=False)
+    failed_ready = threading.Event()
+    failed_ready.set()
+    failed = _session("ses_failed", agent=None, agent_ready=failed_ready, agent_error="init boom", running=False)
+    monkeypatch.setattr(server, "_sessions", {"ui-build": building, "ui-failed": failed})
+    server.install_tui_message_injector(manager)
+    try:
+        assert context.inject_message("scheduled ping", session_key="ses_building") is False
+        assert building.get("queued_prompt") is None
+        assert context.inject_message("scheduled ping", session_key="ses_failed") is False
+        assert failed.get("queued_prompt") is None
+        assert emitted_errors == []
+
+        building["agent"] = SimpleNamespace()
+        ready.set()
+        assert context.inject_message("scheduled ping", session_key="ses_building") is True
+        wait_until(lambda: fired.get("text") == "scheduled ping", timeout=2.0)
+    finally:
+        server.clear_tui_message_injector(manager)
+
+    assert fired == {"sid": "ui-build", "text": "scheduled ping"}
+    assert emitted_errors == []
+
+
+def test_unattached_agent_on_compute_host_still_injects(tmp_path, monkeypatch):
+    """Compute-host isolated sessions intentionally leave session['agent'] as None in the parent;
+    plugin injection must still accept and queue prompts for them."""
+    _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
+    context, manager = _context()
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda session: True)
+    isolated = _session("ses_isolated", agent=None, agent_ready=threading.Event(), running=True)
+    monkeypatch.setattr(server, "_sessions", {"ui-iso": isolated})
+    server.install_tui_message_injector(manager)
+    try:
+        assert context.inject_message("isolated ping", session_key="ses_isolated") is True
+    finally:
+        server.clear_tui_message_injector(manager)
+
+    assert isolated["queued_prompt"]["text"] == "isolated ping"

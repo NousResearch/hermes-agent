@@ -2072,6 +2072,9 @@ class CLITuiMixin:
         from hermes_cli.cli_subagent_monitor import install_dock
         install_dock(self)
         input_area = self._tui_build_input_area()
+        # Keep a handle on the composer: prompt_suggestion.painted_suggestion() reads its buffer
+        # text to tell a draft from an empty composer (Tab/Right accept only a painted suggestion).
+        self._input_area = input_area
         spinner_widget = Window(
             content=FormattedTextControl(self._tui_spinner_text),
             height=self._tui_spinner_height,

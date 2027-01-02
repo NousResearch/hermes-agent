@@ -6,6 +6,24 @@ import uuid
 from typing import Any
 
 
+# Retry only explicit storage refusals that recovery proves never admitted this fire.
+_SUBMIT_RETRY_DELAYS = (0.25, 0.5, 1.0)
+
+
+def _retryable_submit_storage_error(exc):
+    import sqlite3
+    from hermes_cli.gateway_client import GatewayRPCError
+    from persistence.core.errors import StoreContention
+    from storage_errors import is_sqlite_lock_error
+
+    if isinstance(exc, GatewayRPCError):
+        return (exc.code == 5001 and str(exc) == 'storage_unavailable'
+                and exc.data.get('cause') != 'disk_full')
+    return isinstance(exc, StoreContention) or (
+        isinstance(exc, sqlite3.OperationalError) and is_sqlite_lock_error(exc)
+    )
+
+
 class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
 
@@ -127,15 +145,27 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             return await poll(call, {'session_id': state['session_id'], 'admission_id': state['admission_id']})
         attempted = True
         await save()
-        try:
-            receipt = await call('submit', params)
-        except Exception as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
-            # A returned owner exception is definite; a transport disconnect is not. Even an
-            # owner error after commit must retain the admitted identity, so verify its absence.
-            if owner is not None or isinstance(exc, GatewayRPCError):
+        retry_delays = iter(_SUBMIT_RETRY_DELAYS)
+        while True:
+            try:
+                receipt = await call('submit', params)
+                break
+            except Exception as exc:
+                from hermes_cli.gateway_client import GatewayRPCError
+                # A returned owner exception is definite; a transport disconnect is not. Even an
+                # owner error after commit must retain the admitted identity, so verify its absence.
+                if owner is None and not isinstance(exc, GatewayRPCError):
+                    raise
                 state = await call('recover', params)
                 if state['status'] == 'missing':
+                    delay = next(retry_delays, None)
+                    if (delay is not None and _retryable_submit_storage_error(exc)
+                            and not (cancel_event is not None and cancel_event.is_set())):
+                        # The same request_id is idempotent; only a proven missing admission
+                        # is eligible for another attempt. Do not repeat pregate or the fire.
+                        await asyncio.sleep(delay)
+                        if cancel_event is None or not cancel_event.is_set():
+                            continue
                     error = f'{error_type_name(exc)}: {exc}'
                     result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
                     record['refusal'] = result
@@ -146,8 +176,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                     raise
                 # Admitted before the answer was lost: observe it through the recovered receipt.
                 receipt = {'session_id': state['session_id'], 'admission_id': state['admission_id']}
-            else:
-                raise
+                break
         record['receipt'] = receipt
         await save()
         return await poll(call, receipt)

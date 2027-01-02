@@ -68,7 +68,7 @@ _NOT_VISIBLE = ("sent earlier in this chat and not visible in this request; if a
 _ATTACHMENT_LOCATION = re.compile(
     r"(?m)^(?P<label>\[Image attached at: |(?P<timed>\[(?:Audio|Video) attached at: |\[Video frames from )|"
     r"\[The user attached (?:an audio file|a video) at: |\[User attached file: |"
-    r"\[User sent (?:audio|an image|a video|a file): |\[Shared attachment\] file: |"
+    r"\[User sent (?:audio|an image|a video|a file): |(?P<shared>\[Shared attachment\] file: )|"
     r"\[If you need a closer look, use vision_analyze with image_url: |"
     r"\[Examine it with the vision_analyze tool using image_url: |"
     r"\[The user (?:sent|attached) an image but [^\n]*?vision_analyze using image_url: |"
@@ -79,6 +79,8 @@ _ATTACHMENT_LOCATION = re.compile(
     r"(?P<location>(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
     # Timed labels end in the last " | " separator, even if the name itself resembles metadata.
     r"(?P<name>(?(timed)[^/\\\r\n\x00]{1,255}|[^/\\\r\n\x00]{1,255}?)))"
+    # A shared document occupies the rest of the line. A trailing "]" or ". Its " can be part of its name.
+    r"(?(shared)$)"
     r"(?=(?(timed) \| |(?: ~\]|\](?:\n|$)|\. Its |\n|$)))"
     # A steering note repeats the identical location as a tool argument on this line.
     r"(?:(?P<repeat>\. Its content is not inlined here: look at it yourself with "
@@ -107,6 +109,8 @@ def shorten_attachment_text(text: str, *, native_images: int | None) -> str:
                     # The native frame label is also the host video reader's file handle.
                     if match['label'] == '[Video frames from ' and shown != str(alias):
                         return match[0]
+                    if match['shared']:
+                        return f"{match['label']}{shown} ({path.name})"
                     return match['label'] + shown + (match['repeat'] + shown if match['repeat'] else '')
         except (OSError, ValueError, RuntimeError):
             pass

@@ -291,6 +291,9 @@ export const arSettings = {
         'إشعارات سطح المكتب الأصلية، منفصلة عن التنبيهات داخل التطبيق. هذه محلية على الجهاز — كل حاسوب يحتفظ بإعداداته الخاصة.',
       enableAll: 'تفعيل الإشعارات',
       enableAllDesc: 'إيقافه يصمت كل الإشعارات أدناه.',
+      dockBounce: 'ارتداد أيقونة Dock',
+      dockBounceDesc: 'ما إذا كانت أيقونة Hermes ترتد عند وصول إشعار في الخلفية.',
+      dockBounceModes: { off: 'إيقاف', once: 'مرة واحدة', persistent: 'حتى الفتح' },
       focusedHint: 'تنبيهات الاكتمال تظهر فقط عندما يكون Hermes في الخلفية.',
       kinds: {
         approval: {

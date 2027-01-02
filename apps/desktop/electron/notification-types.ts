@@ -1,6 +1,8 @@
 export interface HermesNotification {
   title?: string
   body?: string
+  /** macOS Dock bounce for this notification; absent means `persistent` (until focus). */
+  dockBounce?: 'off' | 'once' | 'persistent'
   silent?: boolean
   kind?: string
   sessionId?: string

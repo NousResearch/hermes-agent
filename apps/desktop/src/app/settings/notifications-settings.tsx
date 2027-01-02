@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { useI18n } from '@/i18n'
@@ -26,6 +27,7 @@ import {
   setCompletionSoundVariantId,
   setCompletionSoundVolume
 } from '@/store/completion-sound'
+import { $dockBounce, DOCK_BOUNCE_MODES, setDockBounce } from '@/store/dock-bounce'
 import { $gateway } from '@/store/gateway'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
 import {
@@ -42,7 +44,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { CONTROL_TEXT } from './constants'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview } from './settings-card'
-import { notificationKindSettingId, SETTING_IDS, settingElementId } from './settings-manifest'
+import { NATIVE_CONTROL_OFFERED, notificationKindSettingId, SETTING_IDS, settingElementId } from './settings-manifest'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
@@ -158,6 +160,35 @@ function PhonePresenceRow() {
   )
 }
 
+/** macOS app only: how the Dock icon asks for attention alongside a notification. */
+function DockBounceRow({ disabled }: { disabled: boolean }) {
+  const { t } = useI18n()
+  const copy = t.settings.notifications
+  const mode = useStore($dockBounce)
+
+  return (
+    <ListRow
+      action={
+        <SegmentedControl
+          disabled={disabled}
+          onChange={next => {
+            triggerHaptic('selection')
+
+            if (!setDockBounce(next)) {
+              notify({ kind: 'error', message: t.settings.config.autosaveFailed })
+            }
+          }}
+          options={DOCK_BOUNCE_MODES.map(id => ({ id, label: copy.dockBounceModes[id] }))}
+          value={mode}
+        />
+      }
+      description={copy.dockBounceDesc}
+      id={settingElementId(SETTING_IDS.notifications.dockBounce)}
+      title={copy.dockBounce}
+    />
+  )
+}
+
 function NotificationsAlertsCard({
   kindRows,
   prefs,
@@ -181,6 +212,7 @@ function NotificationsAlertsCard({
         label={copy.enableAll}
         onChange={setNativeNotifyEnabled}
       />
+      {NATIVE_CONTROL_OFFERED.dockBounce() && <DockBounceRow disabled={!prefs.enabled} />}
       {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
       {kindRows.map(renderKind)}
       {redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}

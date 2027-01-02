@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { HermesNotification } from './notification-types'
 
 const host = vi.hoisted(() => ({
+  bounce: vi.fn(),
   handle: vi.fn(),
   fromWebContents: vi.fn(),
   shown: [] as EventEmitter[],
@@ -13,6 +14,7 @@ const host = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { dock: { bounce: host.bounce } },
   BrowserWindow: { fromWebContents: host.fromWebContents },
   ipcMain: { handle: host.handle },
   Notification: class extends EventEmitter {
@@ -38,6 +40,7 @@ function windowStub(focused = true) {
 }
 
 beforeEach(() => {
+  host.bounce.mockReset()
   host.handle.mockReset()
   host.fromWebContents.mockReset()
   host.shown.length = 0
@@ -133,6 +136,29 @@ it('delivers plugin callbacks to their source and falls back only for navigation
       notifyId: undefined
     })
   )
+})
+
+it.each([
+  ['darwin', undefined, 'flash'],
+  ['darwin', 'persistent', 'flash'],
+  ['darwin', 'once', 'bounce'],
+  ['darwin', 'off', 'nothing'],
+  ['win32', 'once', 'flash'],
+  ['win32', 'off', 'flash']
+] as const)('on %s, dockBounce=%s asks for attention with %s and still delivers', async (platform, dockBounce, attention) => {
+  const source = windowStub(false)
+  host.fromWebContents.mockReturnValue(source)
+  const focusWindow = vi.fn()
+  registerNativeNotifications({ getMainWindow: () => null, focusWindow, platform })
+  const notify = host.handle.mock.calls[0][1]
+  const payload = { kind: 'turnDone', title: 'Done', ...(dockBounce === undefined ? {} : { dockBounce }) }
+
+  expect(await notify({ sender: source.webContents }, payload)).toBe(true)
+  expect(host.shown).toHaveLength(1)
+  expect(source.flashFrame.mock.calls).toEqual(attention === 'flash' ? [[true]] : [])
+  expect(host.bounce.mock.calls).toEqual(attention === 'bounce' ? [['informational']] : [])
+  host.shown[0].emit('click')
+  expect(focusWindow).toHaveBeenCalledWith(source)
 })
 
 it('flashes an unfocused source window until it regains focus, and leaves a focused one alone', async () => {

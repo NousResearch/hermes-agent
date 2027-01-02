@@ -4,6 +4,9 @@ export interface NotificationSettingsTranslations {
   intro: string
   enableAll: string
   enableAllDesc: string
+  dockBounce: string
+  dockBounceDesc: string
+  dockBounceModes: Record<'off' | 'once' | 'persistent', string>
   focusedHint: string
   kinds: Record<
     'approval' | 'backgroundDone' | 'credits' | 'inbox' | 'input' | 'plugin' | 'turnDone' | 'turnError',

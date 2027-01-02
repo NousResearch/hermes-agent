@@ -371,6 +371,18 @@ class TestStreamedFinal:
         response = _mark(consumer, confirmed=False)
         assert "already_sent" not in response and fired == []
 
+    @pytest.mark.parametrize("raw", [None, {"message_ids": ["55", "56", "57"]}])
+    def test_confirmed_overflow_reconcile_reports_ordered_final_chunk(self, fired, raw):
+        result = SendResult(success=True, message_id="57", continuation_message_ids=("56", "57"), raw_response=raw)
+        adapter = SimpleNamespace(edit_message=AsyncMock(return_value=result))
+        consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False, adapter=adapter)
+        response = _mark(consumer, confirmed=False)
+        assert response["already_sent"] is True
+        (_, payload), = fired
+        assert payload["message_ids"] == ["55", "56", "57"]
+        assert payload["last_message_id"] == "57"
+        assert payload["text"] == "complete answer" and payload["session_id"] == "sid-start"
+
     @pytest.mark.parametrize("success", [False, True])
     def test_uncertain_overflow_reconcile_does_not_notify(self, fired, success):
         result = SendResult(success=success, message_id="56", raw_response={

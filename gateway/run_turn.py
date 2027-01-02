@@ -1720,23 +1720,26 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, _sc, source, response, content, session_key: Optional[str], *,
         session_id: Optional[str] = None, **kwargs,
     ) -> None:
-        """``edit_streamed_message`` plus ``gateway_message_delivered`` (kind="final", streamed=True)
-        when the in-place edit delivered the final reply (``response["already_sent"]`` set)."""
+        """Notify only the confirmed reconcile outcome, never the duplicate-send suppression flag."""
+        from gateway.delivery_hooks import delivered_message_ids
         from gateway.run_turn_final_reconcile import edit_streamed_message
+        preview_id = getattr(_sc, "message_id", None)
         outcome = await edit_streamed_message(_sc, source, response, content, **kwargs)
         if outcome is not None and not getattr(_sc, "_delivery_ambiguous", False):
-            self._notify_streamed_final_delivered(_sc, source, session_key, content, session_id=session_id)
+            self._notify_streamed_final_delivered(
+                _sc, source, session_key, content, session_id=session_id,
+                message_ids=[preview_id, *delivered_message_ids(outcome)])
 
-    def _notify_streamed_final_delivered(self, _sc, source, session_key, text, *, session_id=None) -> None:
-        """``gateway_message_delivered`` (kind="final", streamed=True) once the runner has confirmed the
-        stream delivered the final reply. Scheduled in the turn's profile scope as a background task.
-        Only the final message id is known here (the consumer keeps no ordered id list); never raises."""
+    def _notify_streamed_final_delivered(self, _sc, source, session_key, text, *, session_id=None, message_ids=None) -> None:
+        """Notify in turn scope after confirmation. Reconcile carries its ordered outcome IDs;
+        ordinary streams only expose the consumer's final ID. Never raises."""
         try:
             from gateway.delivery_hooks import notify_message_delivered
 
             notify_message_delivered(
                 kind="final", platform=getattr(source, "platform", None), chat_id=getattr(source, "chat_id", None),
-                thread_id=getattr(source, "thread_id", None), message_ids=[getattr(_sc, "message_id", None)],
+                thread_id=getattr(source, "thread_id", None),
+                message_ids=message_ids if message_ids is not None else [getattr(_sc, "message_id", None)],
                 text=text, session_key=session_key, session_id=session_id, streamed=True)
         except Exception:
             logger.debug("gateway_message_delivered notify failed (streamed final)", exc_info=True)

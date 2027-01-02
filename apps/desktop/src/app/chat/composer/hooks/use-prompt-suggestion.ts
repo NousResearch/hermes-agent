@@ -24,8 +24,13 @@ interface UsePromptSuggestionOptions {
 
 export interface PromptSuggestion {
   accept: () => void
-  /** Overrides for the editor's placeholder attributes while a suggestion is painted. */
+  /** Dismiss the current turn's suggestion until the next turn arrives. */
+  dismiss: () => void
+  /** Overrides for the editor's placeholder attributes while an empty-composer suggestion is painted. */
   editorProps: { 'aria-placeholder'?: string; 'data-placeholder'?: string; 'data-prompt-suggestion'?: '' }
+  /** Active turn suggestion eligible for inline match-as-you-type completion via HistoryGhost. */
+  inlineOffer: null | string
+  /** Empty-composer placeholder text, or null once the composer holds a draft. */
   text: null | string
   /** Runs ahead of the editor's own key handler: Tab / Right arrow accept, Esc dismisses; every
    *  other key, and every key while nothing is painted, reaches `handler` untouched. */
@@ -35,7 +40,8 @@ export interface PromptSuggestion {
 const plainKey = (event: KeyboardEvent) =>
   !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.nativeEvent.isComposing
 
-/** The gateway's next-prompt suggestion for this composer's session, painted as its placeholder. */
+/** The gateway's next-prompt suggestion for this composer's session: empty-composer placeholder
+ *  plus the priority offer passed to HistoryGhost for match-as-you-type inline completion. */
 export function usePromptSuggestion({
   attachmentCount,
   blocked,
@@ -48,12 +54,15 @@ export function usePromptSuggestion({
   sessionId
 }: UsePromptSuggestionOptions): PromptSuggestion {
   const track = useStore(useMemo(() => sessionPromptSuggestionTrack(sessionId), [sessionId]))
-  // Any character hides it, whitespace included: the ghost is for an empty composer only.
+  // Any character hides the empty-composer placeholder; HistoryGhost takes over inline suffix completion.
   const hasText = useAuiState(s => s.composer.text.length > 0)
-  const text = offeredPromptSuggestion(track, { blocked, busy, hasDraft: hasText || attachmentCount > 0 })
+  const inlineOffer = offeredPromptSuggestion(track, { blocked, busy, hasDraft: attachmentCount > 0 })
+  const text = hasText ? null : inlineOffer
 
   // The store's text lags a fast keystroke by a frame; the live editor is the truth here.
   const painted = () => Boolean(text) && !liveComposerDraft(editorRef.current, draftRef.current ?? '').trim()
+
+  const dismiss = () => dismissSessionPromptSuggestion(sessionId)
 
   const accept = () => {
     if (text && painted()) {
@@ -69,7 +78,7 @@ export function usePromptSuggestion({
 
     if (event.key === 'Escape' && plainKey(event)) {
       event.preventDefault()
-      dismissSessionPromptSuggestion(sessionId)
+      dismiss()
 
       return true
     }
@@ -97,5 +106,5 @@ export function usePromptSuggestion({
     ? { 'aria-placeholder': text, 'data-placeholder': text, 'data-prompt-suggestion': '' }
     : {}
 
-  return { accept, editorProps, text, withKeys }
+  return { accept, dismiss, editorProps, inlineOffer, text, withKeys }
 }

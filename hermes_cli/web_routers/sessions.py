@@ -585,6 +585,7 @@ async def search_sessions(
                     payload.update({
                         "id": row.session_id or sid,
                         "source": row.source,
+                        "created_source": row.created_source,
                         "model": row.model,
                         "title": row.title,
                         "started_at": row.started_at,

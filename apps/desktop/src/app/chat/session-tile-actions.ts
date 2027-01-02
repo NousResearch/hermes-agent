@@ -566,7 +566,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           // accepted steer joins this one after its running tool.
           if (mode === 'steer') {
             flushStreamDeltas(sessionId)
-            mutate(state => sealAcceptedCorrection(state, messageId, { keepRunningTools: true }))
+            mutate(state => sealAcceptedCorrection(state, messageId))
           } else {
             moveOptimisticMessageToEnd()
           }

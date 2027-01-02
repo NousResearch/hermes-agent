@@ -1,3 +1,4 @@
+import { promptSuggestionSuffix } from '@hermes/shared/prompt-suggestion'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
@@ -19,6 +20,7 @@ import { composerPlainText, insertComposerContentsAtCaret } from './rich-editor'
 import { useComposerScope } from './scope'
 
 interface Ghost {
+  fromPriority: boolean
   text: string
   suffix: string
 }
@@ -67,15 +69,28 @@ function caretAtEnd(editor: HTMLElement): boolean {
 
 /** The suggestion for the editor as it is right now, or null. Plain-text drafts only: a chip's
  *  rendered width differs from its text, so the ghost could not line up behind it. */
-function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null {
+function ghostFor(
+  editor: HTMLElement,
+  entries: readonly string[],
+  prioritySuggestion?: null | string
+): Ghost | null {
   if (document.activeElement !== editor || editor.querySelector('[data-ref-text]') || !caretAtEnd(editor)) {
     return null
   }
 
   const text = composerPlainText(editor)
+
+  if (text && prioritySuggestion) {
+    const suffix = promptSuggestionSuffix(prioritySuggestion, text)
+
+    if (suffix) {
+      return { fromPriority: true, suffix, text }
+    }
+  }
+
   const suffix = suggestFromHistory(text, entries)
 
-  return suffix ? { suffix, text } : null
+  return suffix ? { fromPriority: false, suffix, text } : null
 }
 
 /**
@@ -150,6 +165,8 @@ export function HistoryGhost({
   disabled,
   editorRef,
   onBeforeAccept,
+  onDismissPriority,
+  prioritySuggestion,
   trigger
 }: {
   candidates: () => readonly string[]
@@ -157,6 +174,10 @@ export function HistoryGhost({
   editorRef: RefObject<HTMLDivElement | null>
   /** Banks the pre-accept draft so Undo takes the accepted text back out. */
   onBeforeAccept: () => void
+  /** Called when Esc dismisses a painted prioritySuggestion. */
+  onDismissPriority?: () => void
+  /** Next-prompt suggestion checked ahead of history for match-as-you-type inline completion. */
+  prioritySuggestion?: null | string
   /** An open `/` or `@` completion list owns the keys and the draft's tail. */
   trigger: unknown
 }) {
@@ -167,6 +188,8 @@ export function HistoryGhost({
   const suppressed = disabled || Boolean(trigger)
   const beforeAcceptRef = useRef(onBeforeAccept)
   beforeAcceptRef.current = onBeforeAccept
+  const dismissPriorityRef = useRef(onDismissPriority)
+  dismissPriorityRef.current = onDismissPriority
   // Retract the taken suffix before the frame that would repaint it: a Tab pressed again in the
   // same tick must fall through to focus, not re-match (or re-take) a ghost already completed.
   const clearPainted = useCallback(() => {
@@ -187,9 +210,13 @@ export function HistoryGhost({
 
     const compute = () => {
       frame = undefined
-      const next = ghostFor(editor, candidates())
+      const next = ghostFor(editor, candidates(), prioritySuggestion)
 
-      setGhost(prev => (prev?.text === next?.text && prev?.suffix === next?.suffix ? prev : next))
+      setGhost(prev =>
+        prev?.text === next?.text && prev?.suffix === next?.suffix && prev?.fromPriority === next?.fromPriority
+          ? prev
+          : next
+      )
     }
 
     // Typing, a programmatic clear or restore, and caret moves all land here;
@@ -211,7 +238,28 @@ export function HistoryGhost({
     // key handling, which then never sees an accepted key. The suggestion is
     // re-derived from the live editor, and taken only while that is what shows.
     const accept = (event: KeyboardEvent) => {
-      const current = isAcceptKey(event) ? ghostFor(editor, candidates()) : null
+      const plainEsc =
+        event.key === 'Escape' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !event.isComposing
+
+      if (plainEsc) {
+        const current = ghostFor(editor, candidates(), prioritySuggestion)
+
+        if (current?.fromPriority && current.suffix === paintedRef.current) {
+          event.preventDefault()
+          event.stopPropagation()
+          clearPainted()
+          dismissPriorityRef.current?.()
+        }
+
+        return
+      }
+
+      const current = isAcceptKey(event) ? ghostFor(editor, candidates(), prioritySuggestion) : null
 
       if (!current || current.suffix !== paintedRef.current) {
         return
@@ -246,7 +294,7 @@ export function HistoryGhost({
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [candidates, clearPainted, editorRef, suppressed])
+  }, [candidates, clearPainted, editorRef, prioritySuggestion, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
   const place = useCallback(() => {

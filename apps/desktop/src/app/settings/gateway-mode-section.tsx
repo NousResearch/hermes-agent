@@ -89,7 +89,7 @@ function ModeCard({ active, description, disabled, hint, icon: Icon, mode, onSel
 }
 
 interface GatewayModeSectionProps {
-  mode: GatewayMode
+  mode: GatewayMode | null
   disabled: boolean
   onSelect: (mode: GatewayMode) => void
 }

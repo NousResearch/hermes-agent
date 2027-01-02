@@ -3533,6 +3533,7 @@ export const en: Translations = {
     results: 'Results',
     pinned: 'Pinned',
     resizePinned: 'Resize Pinned (double-click to reset)',
+    resizeGroupChats: 'Resize Group chats (double-click to reset)',
     hidePinnedDetails: 'Hide profile and gateway',
     showPinnedDetails: 'Show profile and gateway',
     sessions: 'Sessions',
@@ -5556,6 +5557,8 @@ export const en: Translations = {
     attachImages: 'Attach images',
     clipboard: 'Clipboard',
     noClipboardImage: 'No image found in clipboard',
+    clipboardFileElsewhere:
+      'The file you copied isn’t saved on this computer (it may come from Remote Desktop), so it can’t be pasted here. Paste it into a folder on this computer first, then attach it from there.',
     clipboardPasteFailed: 'Clipboard paste failed',
     dropFiles: 'Drop files',
     dropFilesMore: (count: number) => `and ${count} more`,

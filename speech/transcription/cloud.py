@@ -23,11 +23,11 @@ from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
 from speech.transcription.languages import agreed_language, language_codes, single_language
 from speech.transcription.settings import (
-    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, STTResponseError,
-    XAI_STT_BASE_URL,
+    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, OPENAI_SUCCESSOR_MODEL,
+    RETIRING_OPENAI_MODELS, STTResponseError, XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    elevenlabs_request_fields, normalize_xai_stt_model, openai_language_fields, served_stt_model,
-    stt_provider_label, xai_request_fields)
+    elevenlabs_request_fields, env_base_url, normalize_xai_stt_model, openai_language_fields, served_stt_model,
+    serves_openai_models, stt_provider_label, xai_request_fields)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -132,7 +132,8 @@ def _transcribe_groq(
         return _error_result("GROQ_API_KEY not set")
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
-    model_name = served_stt_model("groq", model_name, GROQ_BASE_URL)
+    base_url = env_base_url("GROQ_BASE_URL", GROQ_BASE_URL)
+    model_name = served_stt_model("groq", model_name, base_url)
     language = single_language(language or _resolve_stt_language("groq"))
 
     def _run(client):
@@ -146,7 +147,17 @@ def _transcribe_groq(
         logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
                      Path(file_path).name, model_name, language or "auto", len(transcript_text))
         return _ok_result(transcript_text, "groq")
-    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label("groq"), _run)
+
+
+# (api_key, model) pairs OpenAI answered 404 for: later recordings skip the doomed upload.
+_refused_openai_models: set[tuple[str, str]] = set()
+
+
+def served_openai_model(api_key: str, model: str, base_url: Optional[str]) -> str:
+    """*model*, or OpenAI's replacement once OpenAI has refused it for this key."""
+    refused = (api_key, model) in _refused_openai_models and serves_openai_models(base_url)
+    return OPENAI_SUCCESSOR_MODEL if refused else model
 
 
 def _transcribe_openai(
@@ -169,7 +180,7 @@ def _transcribe_openai(
         return _error_result("openai package not installed")
     model_name = served_stt_model(provider_label, model_name, base_url)
 
-    def _run(client):
+    def _run(client, model_name=model_name):
         from openai import APIStatusError
 
         def _create_transcription(path: str):
@@ -211,7 +222,27 @@ def _transcribe_openai(
         heard = getattr(transcription, "languages", None)
         language_heard = agreed_language(getattr(item, "code", item) for item in heard) if isinstance(heard, list) else None
         return _ok_result(transcript_text, provider_label, language=language_heard)
-    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
+
+    def _run_past_shutdown(client):
+        """``_run``, moved to OpenAI's named replacement once OpenAI has shut the model down (a 404)."""
+        if served_openai_model(api_key, model_name, base_url) == model_name:
+            try:
+                return _run(client)
+            except Exception as exc:
+                if getattr(exc, "status_code", None) != 404:
+                    raise
+                logger.warning("OpenAI no longer serves %s (%s); transcribing with %s instead. "
+                               "Set stt.openai.model: %s to silence this.",
+                               model_name, _status_error_detail(exc), OPENAI_SUCCESSOR_MODEL, OPENAI_SUCCESSOR_MODEL)
+        result = _run(client, OPENAI_SUCCESSOR_MODEL)
+        if result["success"]:  # only once the replacement really answered
+            _refused_openai_models.add((api_key, model_name))
+        return result
+
+    follows_openai = (provider_label == "openai" and model_name in RETIRING_OPENAI_MODELS
+                      and serves_openai_models(base_url))
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label),
+                               _run_past_shutdown if follows_openai else _run)
 
 
 _BIAS_TOKEN_SPLIT = re.compile(r"[,\s]+")
@@ -542,14 +573,15 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
     constructs a client) > env key; None if none apply."""
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
     cfg_base_url = (cfg_base_url or "").strip()  # whitespace-only -> default OPENAI_BASE_URL
+    base_url = cfg_base_url or env_base_url("STT_OPENAI_BASE_URL", OPENAI_BASE_URL)
     if cfg_api_key:
-        return cfg_api_key, (cfg_base_url or OPENAI_BASE_URL)
+        return cfg_api_key, base_url
     # A local OpenAI-compatible server needs no key — send a placeholder so the SDK doesn't refuse to
     # construct a client (#25193, credit @nnnet).
     if cfg_base_url and _is_local_or_private_url(cfg_base_url):
         return "not-needed", cfg_base_url
     direct_api_key = resolve_openai_audio_api_key()
-    return (direct_api_key, cfg_base_url or OPENAI_BASE_URL) if direct_api_key else None
+    return (direct_api_key, base_url) if direct_api_key else None
 
 
 def _resolve_openai_audio_client_config() -> tuple[str, str]:

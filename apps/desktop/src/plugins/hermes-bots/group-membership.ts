@@ -8,6 +8,7 @@ import { $botMeta, $lastRoster, botFriendlyNames, botHandle, botMentionTag, botM
 import { $groupChats, groupChatRoomKey } from './group-chat'
 import { roomsNamed, sharedGroupName } from './group-chat-identity'
 import { memberProvenAt, servedAgents } from './group-chat-scope'
+import { heldOrRowTitle } from './labels'
 import { botConnectionRoute, botRosterMeta, resolveBotConnectionRoute } from './routing'
 import type { BotMeta, GroupChat, GroupMember, GroupMessageAuthor, RosterRow } from './types'
 
@@ -490,9 +491,7 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
     // Keep the friendly identity on the stored descriptor: after a
     // connection switch the live roster row may be gone, and renamed-tag
     // mentions must still resolve against the persisted member.
-    const title = String(
-      botRosterMeta(bot, $botMeta.get())?.title || bot.ui_meta?.['hermes-bots']?.title || bot.title || ''
-    ).trim()
+    const title = heldOrRowTitle(bot, botRosterMeta(bot, $botMeta.get()))
 
     const rawTag = botMentionTag(bot)
     const boundedTag = rawTag && rawTag.length <= 128 ? rawTag : ''

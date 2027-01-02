@@ -75,15 +75,15 @@ vi.mock('@/store/voice-playback', async () => {
   return { $voicePlayback: atom({ sequence: 0, status: 'idle' }) }
 })
 
-vi.mock('@/store/voice-prefs', async () => {
+vi.mock('@/store/voice-prefs', async importOriginal => {
   const { atom } = await import('nanostores')
 
   return {
+    ...(await importOriginal<Record<string, unknown>>()),
     $autoSpeakReplies: atom(false),
     $bargeInEnabled: atom(true),
     $bargeInThresholdMultiplier: atom(1),
-    $voiceSilenceMs: atom(1250),
-    knownVoiceMaxRecordingSeconds: () => 120
+    $voiceSilenceMs: atom(1250)
   }
 })
 

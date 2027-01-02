@@ -32,7 +32,7 @@ export interface DirectSpeechHost {
   closePlayer?: (player: PcmPlayer, context: AudioContext) => void
   openContext?: (rate?: number) => AudioContext
   /** Register the session's barge stop until it settles; returns the unregister. */
-  track: (stop: () => void) => () => void
+  track: (stop: (dismissed?: boolean) => void) => () => void
   /** The session's first audio is sounding now. */
   onFirstAudio: () => void
   /** Where the session's audio goes in `context` (its destination, through the talk-over mute). */
@@ -129,7 +129,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     timers.add(timer)
   }
 
-  const stop = () => settle(started ? 'done' : 'fallback')
+  const stop = (dismissed = false) => settle(started || dismissed ? 'done' : 'fallback')
   const untrack = host.track(stop)
 
   const done = new Promise<'done' | 'fallback'>(resolve => {

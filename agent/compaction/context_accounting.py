@@ -461,7 +461,7 @@ def agent_context_suffix(agent) -> str:
     return _MARKER_SUFFIX[agent_context_marker(agent)]
 
 
-def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
+def advertised_context_length(model: str, base_url: str = "", api_key: object = "") -> Optional[int]:
     """Provider-advertised window from LOCAL sources only (persistent cache learned on this
     endpoint, models.dev disk cache, hardcoded catalog). Never a network probe: users pin
     precisely when the endpoint cannot report its window, so the check must not add startup
@@ -473,7 +473,7 @@ def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
     model = _strip_provider_prefix(str(model or ""))
     if not model:
         return None
-    if base_url and (cached := get_cached_context_length(model, base_url)):
+    if base_url and (cached := get_cached_context_length(model, base_url, api_key=api_key)):
         return int(cached)
     entry = _load_model_metadata_disk_cache().get(model)
     ctx = entry.get("context_length") if isinstance(entry, dict) else None
@@ -483,12 +483,12 @@ def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
     return hit[1] if hit else None
 
 
-def warn_once_on_pin_disagreement(model: str, base_url: str, config_context_length) -> bool:
+def warn_once_on_pin_disagreement(model: str, base_url: str, config_context_length, api_key: object = "") -> bool:
     """Log ONE warning per (model, pin) when ``model.context_length`` disagrees with the
     advertised window. Returns True when the warning fired (the pin still wins)."""
     if not is_context_pinned(config_context_length, config_context_length):
         return False
-    advertised, key = advertised_context_length(model, base_url), (str(model), int(config_context_length))
+    advertised, key = advertised_context_length(model, base_url, api_key=api_key), (str(model), int(config_context_length))
     if not advertised or advertised == config_context_length or key in _warned_pins:
         return False
     _warned_pins.add(key)

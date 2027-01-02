@@ -29,7 +29,8 @@ workflow wins. Fix this file in the same PR.
 pull_request / push main
  ├─ ci.yaml  (CI)  ── detect ──┬─ tests.yml ─────────────── (e2e jobs: release/dispatch only)
  │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
- │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml, plugin-catalog-ci.yml
+ │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml, plugin-catalog-ci.yml,
+ │                             │  agent-catalog-ci.yml
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
  │                             ├─ e2e-desktop-update.yml (release/dispatch only)
@@ -237,8 +238,9 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `python_prod` | as `python`, excluding `tests/` |
 | `frontend` | `ui-tui/`, `web/`, `apps/` (except `apps/docs/`), `tests-js/`, root pnpm manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), the WhatsApp bridge, JS under `scripts/build/` |
 | `rust` | `.rs`, Cargo files, bootstrap-installer crate paths |
-| `catalog` | `plugin-catalog/*.yaml`, `contributors/emails/` (a diff with only these runs catalog tests **instead of** the Python suite) |
+| `catalog` | `plugin-catalog/*.yaml`, `agent-catalog/` (except scripts in `bundled/`), `contributors/emails/` (a diff with only these runs catalog tests **instead of** the Python suite) |
 | `plugin_catalog` | any file under `plugin-catalog/` |
+| `agent_catalog` | any file under `agent-catalog/`, `bundled/` included |
 | `site` | the Fumadocs docs app (`apps/docs/`), the legacy `website/` model-catalog copy, `skills/`, `optional-skills/` |
 | `bootstrap` | `install.sh` and its pin fragments and stamp |
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
@@ -281,6 +283,9 @@ of every suite that reads it.
 | Plugin Catalog CI | `plugin-catalog-ci.yml` | `plugin_catalog` | no file under `plugin-catalog/` changed |
 | ↳ `structural` (schema of the whole directory) | | always inside `plugin-catalog-ci.yml` | |
 | ↳ `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`) | | PR; its steps skip when no entry file changed. See [When a plugin's repository is down](#when-a-plugins-repository-is-down) | push, dispatch, release |
+| Agent Catalog CI | `agent-catalog-ci.yml` | `agent_catalog` | no file under `agent-catalog/` changed |
+| ↳ `structural` (schema of the whole directory) | | always inside `agent-catalog-ci.yml` | |
+| ↳ `pinned-source-validate` (the pinned SHA is reachable and the package passes `hermes profile validate`; agents under `bundled/` are checked in place). Runs nothing from the submitted repository | | PR; its steps skip when no entry file changed. An author's outage is handled [as for a plugin](#when-a-plugins-repository-is-down) | push, dispatch, release |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) or `desktop_core_deflake` (PR touching 1–6 core specs) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes to `main` |
@@ -320,8 +325,8 @@ ones. OSV runs on a weekly schedule.
 - **Regular mode (PR / push / dispatch without `release`):** any non-success
   that is not an allowed skip fails the gate. Skips are allowed, except for
   the lane-bound consumers `tests`, `tests-os`, `e2e-desktop-core`,
-  `e2e-desktop-update`, `remote-backends`, `catalog-tests` and
-  `plugin-catalog-ci`: when `detect` selected their lane, they must succeed.
+  `e2e-desktop-update`, `remote-backends`, `catalog-tests`,
+  `plugin-catalog-ci` and `agent-catalog-ci`: when `detect` selected their lane, they must succeed.
 - **Cancelled duplicate (PR runs, `--allow-superseded`):** GitHub can deliver
   one push as two `pull_request` runs (seen when the push also dismisses a
   stale review). The per-PR concurrency group cancels the older copy, and
@@ -450,7 +455,7 @@ branch protection.
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
 | `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
-| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay; `schedule` every 15 min | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto, off or between those tiers, deletes one that had such a tier, renames its file or changes its `name`, `repo` or `subdir`, sets or changes `default`, changes `platforms`, `requires_hermes` or `category` on an entry with `default` on, takes a plugin off `removed.yaml`, touches a catalog YAML file whose path is not all lower case, or leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys, without an approval from teknium1 or unsupportedpastels; also when an entry, `removed.yaml` or the full file list cannot be read. Success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. The scheduled run judges again each open head whose gate run failed in the last 3 hours (GitHub's hourly API budget was used up) and that has no newer verdict. |
+| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay; `schedule` every 15 min | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds a plugin or agent entry at `official`/`verified`, moves one onto, off or between those tiers, deletes one that had such a tier, renames its file or changes its `name`, `repo` or `subdir`, sets or changes `default`, changes `platforms`, `requires_hermes` or `category` on an entry with `default` on, takes a plugin or agent off `removed.yaml`, changes a bundled agent's package (`agent-catalog/bundled/`) or whether a listing uses one, deletes or renames a bundled listing, touches a catalog YAML file whose path is not all lower case, or leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys, without an approval from teknium1 or unsupportedpastels; also when an entry, `removed.yaml` or the full file list cannot be read. Success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. The scheduled run judges again each open head whose gate run failed in the last 3 hours (GitHub's hourly API budget was used up) and that has no newer verdict. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
 | `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview <full head SHA>` builds that PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
@@ -914,6 +919,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 
 | File | Name | Triggers | Called by |
 |---|---|---|---|
+| `agent-catalog-ci.yml` | Agent Catalog CI | R | ci |
 | `archive-inputs.yml` | Archive pinned PM inputs | main (paths), dispatch, call | none |
 | `bootstrap-installer-build.yml` | Bootstrap installer build | dispatch | none |
 | `bootstrap-installer.yml` | Bootstrap installer | R | ci |

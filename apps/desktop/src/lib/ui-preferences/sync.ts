@@ -1,9 +1,18 @@
-import { isMergeableJson, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
+import { isMergeableJson, parseRecord, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electron/ui-preferences'
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
 import { isSharedPreferenceKey, LATE_SHARED_KEYS } from './keys'
-import { adoptOrphanedOutboxes, outboxTakenOver, readOutbox, saveOutbox, siblingPendingKeys, watchOutbox } from './outbox'
+import {
+  adoptOrphanedOutboxes,
+  mergePending,
+  outboxTakenOver,
+  type PendingChange,
+  readOutbox,
+  saveOutbox,
+  siblingPendingKeys,
+  watchOutbox
+} from './outbox'
 
 export type { UiPreferencesSnapshot, UiPreferencesWrite }
 
@@ -62,12 +71,18 @@ function adopt(key: string, value: null | string, prune: boolean, live: boolean)
 /** `mine`, a change made from `base`, rebased onto `current` (see ui-preferences-merge.ts);
  *  the cache takes the result, announced, when it differs from `mine`. An explicit `null`
  *  delete (e.g. Edit Models reset) is never merged back into a non-empty container. */
-function rebaseLocal(key: string, base: null | string, current: null | string, mine: null | string): null | string {
+function rebaseLocal(
+  key: string,
+  base: null | string,
+  current: null | string,
+  mine: null | string,
+  fill?: ReadonlySet<string>
+): null | string {
   if (mine === null) {
     return null
   }
 
-  const rebased = rebaseWrite(base, current, mine)
+  const rebased = rebaseWrite(base, current, mine, fill)
 
   if (rebased !== mine && writeRaw(key, rebased)) {
     announce(key, mine, rebased)
@@ -188,6 +203,15 @@ function announce(key: string, oldValue: null | string, newValue: null | string)
   window.dispatchEvent(new StorageEvent('storage', { key, newValue, oldValue }))
 }
 
+export interface UiPreferencesSyncOptions {
+  /** Called once right after the store's own answer has been APPLIED here, before the first flush.
+   *  Supplying it costs the host's preload fast path — `connect` reads the store itself — because
+   *  that preload can predate a write a peer made while the app loaded, and a follow-up write made
+   *  against it would undo that write. Boot uses it only when it has a plugin migration to publish
+   *  (#167887 review). */
+  onSynced?: () => void
+}
+
 /**
  * Keep this window's shared preferences and the machine store in step:
  * - first contact with a store generation (or with no store) imports this
@@ -198,7 +222,10 @@ function announce(key: string, oldValue: null | string, newValue: null | string)
  * - a change another window, tab or device made lands here live;
  * - a provisional value (a write marked `provisional`) never leaves this origin.
  */
-export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | undefined): () => void {
+export function startUiPreferencesSync(
+  bridge: null | UiPreferencesBridge | undefined,
+  options: UiPreferencesSyncOptions = {}
+): () => void {
   if (!bridge) {
     return () => undefined
   }
@@ -209,7 +236,11 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
   // rebased too), and what this window's stores last saw per key (read at
   // load, read again, or written): a store that never re-reads must not undo
   // the entries a newer value brought.
-  const { bases: pendingBase, values: pending } = readOutbox()
+  const restored = readOutbox()
+  const { bases: pendingBase, values: pending } = restored
+  // Entries a pending write only fills where the store has none (a migration): a commit must not
+  // overwrite an answer a peer saved meanwhile (#167887 review).
+  const fillFields = new Map([...restored.fillFields].map(([key, fields]) => [key, new Set(fields)]))
   const loaded = new Map(localSharedKeys().map(key => [key, readRaw(key)]))
   const seen = new Map<string, null | string>()
   const seenOf = (key: string) => (seen.has(key) ? (seen.get(key) ?? null) : (loaded.get(key) ?? null))
@@ -276,8 +307,27 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       return false
     }
 
-    pending.set(key, rebaseLocal(key, pendingBase.get(key) ?? null, current, pending.get(key) ?? null))
+    const fill = fillFields.get(key)
+    const before = parseRecord(pending.get(key) ?? null)
+
+    pending.set(key, rebaseLocal(key, pendingBase.get(key) ?? null, current, pending.get(key) ?? null, fill))
     pendingBase.set(key, current)
+
+    // A migrated entry the store's answer overrode is spent; one it took as written stays
+    // fill-only, so a later peer answer still wins.
+    if (fill) {
+      const answered = parseRecord(current)
+
+      for (const field of [...fill]) {
+        if (answered && before && Object.hasOwn(answered, field) && answered[field] !== before[field]) {
+          fill.delete(field)
+        }
+      }
+
+      if (fill.size === 0) {
+        fillFields.delete(key)
+      }
+    }
 
     return true
   }
@@ -292,6 +342,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
 
     pending.clear()
     pendingBase.clear()
+    fillFields.clear()
 
     if (ready && !stopped) {
       void bridge.read().then(
@@ -305,7 +356,11 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
 
   const save = (options: { closed?: boolean } = {}) => {
     if (!takenOver()) {
-      saveOutbox(pending, { bases: pendingBase, ...options })
+      saveOutbox(pending, {
+        bases: pendingBase,
+        fillFields: new Map([...fillFields].map(([key, fields]) => [key, [...fields]])),
+        ...options
+      })
     }
   }
 
@@ -355,7 +410,14 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
   // One write in flight at a time: two independent requests could commit out
   // of order, and the older batch's later revision would win.
   const flush = async () => {
-    flushTimer = null
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+
+    if (writing) {
+      return
+    }
 
     if (takenOver() || pending.size === 0 || (stale && !(await refresh()))) {
       return
@@ -375,8 +437,11 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       }
     }
 
+    const fill = fillFieldsFor(batch)
+
     const payload: UiPreferencesWrite = {
       ...(Object.keys(bases).length > 0 ? { bases } : {}),
+      ...(Object.keys(fill).length > 0 ? { fillFields: fill } : {}),
       values: Object.fromEntries(batch)
     }
 
@@ -423,9 +488,27 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     }
   }
 
+  /** The fill-only record entries this batch carries, per key. */
+  const fillFieldsFor = (batch: Map<string, null | string>): Record<string, string[]> => {
+    const fill: Record<string, string[]> = {}
+
+    for (const key of batch.keys()) {
+      const fields = fillFields.get(key)
+
+      if (fields && fields.size > 0) {
+        fill[key] = [...fields]
+      }
+    }
+
+    return fill
+  }
+
   const settle = (batch: Map<string, null | string>) => {
     for (const [key, value] of batch) {
       if (pending.get(key) === value) {
+        // A newer edit advanced the key while this batch was in flight: it keeps its fills (and
+        // its rebase) until that edit is written.
+        fillFields.delete(key)
         pending.delete(key)
         pendingBase.delete(key)
       }
@@ -466,6 +549,30 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     }
 
     refused.delete(event.key)
+
+    // A migration's write names the entries it only fills; an ordinary edit retires exactly the
+    // entries it changed, leaving migrated ones fill-only.
+    if (event.fillFields) {
+      fillFields.set(event.key, new Set(event.fillFields))
+    } else {
+      const fill = fillFields.get(event.key)
+
+      if (fill) {
+        const before = parseRecord(pending.get(event.key) ?? null)
+        const after = parseRecord(value)
+
+        for (const field of [...fill]) {
+          if (before?.[field] !== after?.[field]) {
+            fill.delete(field)
+          }
+        }
+
+        if (fill.size === 0) {
+          fillFields.delete(event.key)
+        }
+      }
+    }
+
     // A user edit is the retry trigger after the disk filled up.
     diskFull = false
     pending.set(event.key, value)
@@ -494,16 +601,36 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       const adopted = adoptOrphanedOutboxes()
 
       for (const [key, value] of adopted.values) {
-        if (!pending.has(key)) {
-          pending.set(key, value)
+        // Two unsent changes for one key: the same merge a reload uses, so the closed tab's
+        // migration stays fill-only and an explicit edit on either side still wins.
+        const incoming: PendingChange = {
+          base: adopted.bases.get(key) ?? null,
+          fillFields: adopted.fillFields.get(key) ?? [],
+          value
+        }
 
-          if (adopted.bases.has(key)) {
-            pendingBase.set(key, adopted.bases.get(key) ?? null)
-          }
+        const merged = pending.has(key)
+          ? mergePending(
+              {
+                base: pendingBase.get(key) ?? null,
+                fillFields: [...(fillFields.get(key) ?? [])],
+                value: pending.get(key) ?? null
+              },
+              incoming
+            )
+          : { base: incoming.base, fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
 
-          if (storeSynced) {
-            rebasePending(key, known.get(key) ?? null)
-          }
+        pending.set(key, merged.value)
+        pendingBase.set(key, merged.base)
+
+        if (merged.fillFields.length > 0) {
+          fillFields.set(key, new Set(merged.fillFields))
+        } else {
+          fillFields.delete(key)
+        }
+
+        if (storeSynced) {
+          rebasePending(key, known.get(key) ?? null)
         }
       }
 
@@ -587,6 +714,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
         storeSynced = true
         stale = snapshot === initial
         apply(snapshot, { live: true })
+        options.onSynced?.()
         schedule(FLUSH_DELAY_MS)
       })
       .catch(error => {
@@ -614,7 +742,11 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       })
   }
 
-  connect(bridge.snapshot)
+  // A first-contact hook (boot's plugin migration) must follow a store answer this window has
+  // APPLIED, never the host's preload snapshot: that snapshot can predate a write a peer made
+  // while the app loaded, and publishing against it would undo that write. With a hook to run,
+  // `connect` reads the store itself and applies it before calling back.
+  connect(options.onSynced ? null : bridge.snapshot)
 
   const stopChanges = bridge.onChanged?.(snapshot => apply(snapshot, { live: true })) ?? (() => undefined)
 

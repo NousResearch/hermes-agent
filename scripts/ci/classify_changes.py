@@ -51,15 +51,18 @@ Lanes:
 * ``rust``        — ``cargo test`` for the Tauri bootstrap installer. ``.rs``
   lives under ``apps/``, so without this lane a Rust change matched ``frontend``
   and only the TypeScript matrix ran.
-* ``catalog``     — the plugin-catalog tests (catalog-tests.yml). A diff made
-  only of catalog entry data (``plugin-catalog/*.yaml``, ``contributors/emails/``)
+* ``catalog``     — the plugin and agent catalog tests (catalog-tests.yml). A diff made
+  only of catalog entry data (``plugin-catalog/*.yaml``, ``agent-catalog/*.yaml``, ``contributors/emails/``)
   runs this lane INSTEAD of the Python suite: those files are data that a known
   set of tests reads, so a one-entry PR need not run 23k tests on three OSes.
-  ``plugin-catalog/README.md`` is not entry data (a docs page mirrors it), and
+  Each catalog's ``README.md`` is not entry data (a docs page mirrors it), and
   any other file in the diff brings the full Python suite back.
 * ``plugin_catalog`` — the admission checks for catalog entries
   (plugin-catalog-ci.yml). Any file under ``plugin-catalog/`` starts them; an
   email map alone does not.
+* ``agent_catalog`` — the same for agents (agent-catalog-ci.yml). Any file under
+  ``agent-catalog/`` starts them, bundled packages included, and so does any file under
+  ``plugin-catalog/``: a listed agent may need the plugin that changed.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
@@ -247,14 +250,16 @@ _PY_RELEVANT_CONTRACT_FILES = {
     "apps/desktop/src/lib/tool-render-class.ts",
     # tests/docs_site/test_catalog_rules_mirror.py (docs page mirrors the canonical rules)
     "plugin-catalog/README.md",
+    "agent-catalog/README.md",
     # tests/hermes_cli/test_plugin_docs_public_imports.py (its examples import only the plugin API)
     "plugins/AGENTS.md",
 }
 
 _PLUGIN_CATALOG = "plugin-catalog/"
-# Catalog entry data: read by the catalog tests and the Plugin Catalog CI
-# admission gate, executed by nothing. Same set that gate allows in an entry PR.
-_CATALOG_DATA = (_PLUGIN_CATALOG, "contributors/emails/")
+_AGENT_CATALOG = "agent-catalog/"
+# Catalog entry data: read by the catalog tests and the Plugin and Agent Catalog CI
+# admission gates, executed by nothing. Same set that gate allows in an entry PR.
+_CATALOG_DATA = (_PLUGIN_CATALOG, _AGENT_CATALOG, "contributors/emails/")
 
 # Supply-chain scan: files that can execute code at install/import time.
 _SCAN_EXTS = (".py", ".pth")
@@ -424,6 +429,7 @@ _UPDATE_PIPELINE = (
     "hermes_cli/dashboard_procs.py",
     "hermes_cli/desktop_update",  # desktop_update_verify
     "hermes_cli/desktop_parked_update.py",  # a rebuilt app that waits for the running one to quit
+    "hermes_cli/macos_app_swap/",  # replaces the installed macOS app
     "hermes_cli/gateway.py",  # fleet restart / verify
     "hermes_cli/gateway_systemd_unit_text.py",  # the unit text gateway.py generates
     "hermes_cli/gateway_windows",  # Windows pause / resume
@@ -695,6 +701,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/update_",
         "hermes_cli/main_desktop",  # the entry point and the main_desktop_* siblings it imports
         "hermes_cli/desktop_parked_update.py",
+        "hermes_cli/macos_app_swap/",
         *_DESKTOP_BUILD_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,
         # Pipeline modules the Desktop build entry points import directly.
@@ -765,6 +772,9 @@ def _py_irrelevant(p: str) -> bool:
 
 
 def _is_catalog_data(p: str) -> bool:
+    # A bundled package can ship scripts; those are code, not entry data.
+    if p.startswith("agent-catalog/bundled/") and p.endswith((*_SCAN_EXTS, ".sh")):
+        return False
     return p.startswith(_CATALOG_DATA) and p not in _PY_RELEVANT_CONTRACT_FILES
 
 
@@ -856,6 +866,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
         "plugin_catalog": any(f.startswith(_PLUGIN_CATALOG) for f in files),
+        "agent_catalog": any(f.startswith((_AGENT_CATALOG, _PLUGIN_CATALOG)) for f in files),
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
     }
     consumers = [c for f in files for c in _SHARED_FIXTURE_CONSUMERS.get(f, ())]
@@ -880,6 +891,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["remote_backends"] = True
         ret["catalog"] = True
         ret["plugin_catalog"] = True
+        ret["agent_catalog"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))
     return ret
 

@@ -72,7 +72,7 @@ def _credential_pool_notice(provider: str) -> tuple:
         if not pool.has_credentials() or pool.has_available():
             return False, []
         next_at = pool.next_available_at()
-        entries = pool.entries()
+        entries = pool.candidates()
     except Exception:
         return False, []
     lines = []

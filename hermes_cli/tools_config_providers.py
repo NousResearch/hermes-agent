@@ -527,10 +527,16 @@ def _unset_stt_row(config: dict) -> str:
     return "nous" if get_nous_subscription_features(config).features["stt"].managed_by_nous else "local"
 
 
+def _stt_row_value(config: dict) -> str:
+    from hermes_cli.config_version_stamp import shown_config
+
+    return cfg_get(shown_config(dict(config)), "stt", "provider") or _unset_stt_row(config)
+
+
 # Non-managed active checks, evaluated in order; the first marker the row carries decides (see ``_has_marker``).
 _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("tts_provider", lambda p, c: cfg_get(c, "tts", "provider") == p["tts_provider"]),
-    ("stt_provider", lambda p, c: (cfg_get(c, "stt", "provider") or _unset_stt_row(c)) == p["stt_provider"]),
+    ("stt_provider", lambda p, c: _stt_row_value(c) == p["stt_provider"]),
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),
@@ -846,7 +852,16 @@ def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> d
         raise KeyError(f"Unknown provider {provider_name!r} for toolset {ts_key!r}")
 
     _write_provider_selection(provider, config)
+    _record_stt_pick(provider, config)
     return provider
+
+
+def _record_stt_pick(provider: dict, config: dict) -> None:
+    """A pick of the Nous row on a config v69 has not reached is the user's: note it, or that step unsets it."""
+    from hermes_cli.config_version_stamp import record_nous_stt_choice
+
+    if provider.get("managed_nous_feature") == "stt":
+        record_nous_stt_choice(config)
 
 
 def _write_provider_selection(provider: dict, config: dict) -> None:
@@ -1046,6 +1061,7 @@ def _configure_provider(provider: dict, config: dict, *, force_fresh: bool = Tru
     _print_provider_selection(provider, managed_feature, reconfigure=reconfigure)
     # Shared with the GUI provider-select endpoint (apply_provider_selection): one source of truth for config writes.
     _write_provider_config(provider, config, managed_feature=managed_feature)
+    _record_stt_pick(provider, config)
 
     if provider.get("post_setup") == "local_stt":  # the model picked here decides which engine to install
         from hermes_cli.tools_config_post_setup import _post_setup_local_stt

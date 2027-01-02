@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -94,6 +95,7 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
     durable delete when no gateway holds the store — and False when a live gateway did not accept
     it. Never fatal to the delete, which has already happened by this point.
     """
+    purged = _settle_app_events(canon, None)
     if live_mux:
         from hermes_constants import get_default_hermes_root
         root = get_default_hermes_root()
@@ -104,7 +106,7 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
             reason = f"{type(exc).__name__}: {exc}"
         else:
             if isinstance(answer, dict) and answer.get("ok") is True:
-                return True
+                return purged
             reason = _control_answer_failure(answer)
             if answer is None and _gateway_accepts_profile_identity_verb(root):
                 reason += (" — the gateway is running but does not implement "
@@ -127,7 +129,6 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
     # holds identity that outlives the delete.
     if not named_profile_is_deleted(profile_home):
         scopes.append(profile_scope(home=profile_home))
-    purged = True
     for scope in scopes:
         if not store_exists(scope):
             continue
@@ -364,6 +365,7 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
     checkpoint_migrated = _migrate_checkpoint_identity(old_canon, new_canon)
     checkpoint_migrated = _migrate_kanban_board_owners(old_canon, new_canon) and checkpoint_migrated
     checkpoint_migrated = _migrate_group_seats(old_canon, new_canon) and checkpoint_migrated
+    checkpoint_migrated = _settle_app_events(old_canon, new_canon) and checkpoint_migrated
 
     if live_mux:
         from hermes_constants import get_default_hermes_root
@@ -410,6 +412,26 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
                 with contextlib.suppress(Exception):
                     store.close()
     return migrated
+
+
+def _settle_app_events(canon: str, new_canon: str | None) -> bool:
+    """Events that wait for the profile, and the chats its triggers name, go along to *new_canon*, or go with
+    the profile when there is none. The gateway reads them from the file each time, so this is safe beside it."""
+    from tools.connectors.event_inbox import EventInbox, inbox_path
+    path = inbox_path()
+    if not path.exists():
+        return True
+    try:
+        with contextlib.closing(EventInbox(path)) as inbox:
+            if new_canon is None:
+                inbox.delete_profile(canon)
+            else:
+                inbox.rename_profile(canon, new_canon)
+    except (sqlite3.Error, OSError) as exc:
+        verb = f"purge-identity {canon}" if new_canon is None else f"migrate-identity {canon} {new_canon}"
+        print(f"⚠ Its waiting app events were not updated ({exc}). Retry with:\n    hermes profile {verb}", file=sys.stderr)
+        return False
+    return True
 
 
 def _record_profile_rename(new_dir: Path, old_canon: str) -> None:

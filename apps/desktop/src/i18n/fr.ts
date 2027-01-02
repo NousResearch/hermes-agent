@@ -4086,6 +4086,7 @@ export const frOverrides = {
     results: 'Résultats',
     pinned: 'Épinglées',
     resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
+    resizeGroupChats: 'Redimensionner les discussions de groupe (double-clic pour réinitialiser)',
     hidePinnedDetails: 'Masquer le profil et le gateway',
     showPinnedDetails: 'Afficher le profil et le gateway',
     sessions: 'Sessions',
@@ -6308,6 +6309,8 @@ export const frOverrides = {
     attachImages: 'Joindre des images',
     clipboard: 'Presse-papiers',
     noClipboardImage: 'Aucune image trouvée dans le presse-papiers',
+    clipboardFileElsewhere:
+      'Le fichier copié n’est pas enregistré sur cet ordinateur (il vient peut-être du Bureau à distance) et ne peut donc pas être collé ici. Collez-le d’abord dans un dossier de cet ordinateur, puis joignez-le depuis ce dossier.',
     clipboardPasteFailed: 'Échec du collage depuis le presse-papiers',
     dropFiles: 'Déposer des fichiers',
     dropFilesMore: (count: number) => `et ${count} de plus`,

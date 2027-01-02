@@ -20,6 +20,7 @@ from agent.credential_pool import (
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
+from agent.credential_pool.entries import _signed_out_on_request
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
@@ -795,6 +796,9 @@ def auth_refresh_command(args) -> None:
     refreshed = pool.try_refresh_matching(credential_id=matched.id)
     if refreshed is None:
         after = next((e for e in pool.entries() if e.id == matched.id), None)
+        if after is not None and _signed_out_on_request(after):
+            raise SystemExit(f"{provider} credential #{index} ({matched.label}) was signed out on request. "
+                             f"Put it back in rotation with `hermes auth reset {provider} {index}`.")
         label = PROVIDER_REGISTRY[provider].name if provider in PROVIDER_REGISTRY else provider
         state = ("it was removed from the pool" if after is None
                  else "the saved session is no longer valid")
@@ -1048,7 +1052,7 @@ def _interactive_add() -> None:
 def _interactive_remove() -> None:
     provider = _pick_provider("Provider to remove credential from", prefer_stored_pool=True)
     pool = load_pool(provider)
-    if not pool.has_credentials():
+    if not pool.entries():
         print(f"No credentials for {provider}.")
         return
     for i, e in enumerate(pool.entries(), 1):

@@ -582,6 +582,7 @@ async def select_toolset_provider(
     login, so an unentitled selection would write config and never activate.
     """
     from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities, _write_web_tier
+    from hermes_cli.config_version_stamp import shown_config
     from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
@@ -603,7 +604,7 @@ async def select_toolset_provider(
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
-                before = copy.deepcopy(config)
+                before = shown_config(copy.deepcopy(config))
                 preserve_keys = None
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
@@ -642,7 +643,9 @@ async def select_toolset_provider(
                 # shows these keys from the backend's answer, never from its own draft.
                 response: dict[str, Any] = {
                     "ok": True, "name": name, "provider": body.provider,
-                    "written": config_changes(before, config)}
+                    "written": {
+                        key: value for key, value in config_changes(before, shown_config(copy.deepcopy(config))).items()
+                        if not key.startswith("_")}}
                 if body.capability is not None:
                     response["capability"] = body.capability
 

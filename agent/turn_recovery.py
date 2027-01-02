@@ -96,7 +96,7 @@ def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool
 
     See issues #11314 and #13636.
     """
-    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
+    return pool is not None and pool.has_available(model=model) and len(pool.candidates()) > 1
 
 
 def _image_error_max_dimension(error: Exception) -> Optional[int]:

@@ -152,9 +152,7 @@ const REFUSABLE_COMMAND_TOOLS: ReadonlySet<string> = new Set(['execute_code', 't
 function refusedCommandResult(result: unknown): Record<string, unknown> {
   const whole = parseMaybeObject(result)
 
-  return typeof result === 'string' && !Object.keys(whole).length
-    ? parseMaybeObject(result.split('\n', 1)[0])
-    : whole
+  return typeof result === 'string' && !Object.keys(whole).length ? parseMaybeObject(result.split('\n', 1)[0]) : whole
 }
 
 /** A command an approval gate or command guard refused, so it never ran: a
@@ -198,6 +196,17 @@ export function toolCallFailed(part: { isError?: boolean; result?: unknown; tool
     result.ok !== true &&
     Boolean(part.isError || result.success === false || result.ok === false || extractToolErrorMessage(part.result))
   )
+}
+
+/**
+ * A failure or refusal the user still has to see. Gateway `tool.complete` carries
+ * failures inside `result` (including non-zero `exit_code`) rather than setting
+ * top-level `isError`, and a refused/blocked call never ran but still needs attention.
+ */
+export function failedCallNeedsUser(part: { isError?: boolean; result?: unknown; toolName?: string }): boolean {
+  const exitCode = parseMaybeObject(part.result).exit_code
+
+  return toolCallFailed(part) || toolCallBlocked(part) || (typeof exitCode === 'number' && exitCode !== 0)
 }
 
 export function unwrapToolPayload(value: unknown): unknown {

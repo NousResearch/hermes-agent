@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import threading
 
+import pytest
 from websockets.sync.server import serve
 
+from agent import transcription_registry
+from hermes_cli import plugins
 from speech.transcription import streaming as ts
+from speech.transcription.settings import BUILTIN_STT_PROVIDERS
 from speech.voice import mode as voice_mode
 
 
@@ -103,3 +107,91 @@ def test_recording_uses_the_live_transcript_and_falls_back_to_the_file(tmp_path,
     voice_mode._park_live_session(failed_wav, _Session({"success": False, "transcript": "", "error": "socket"}))
     assert voice_mode.transcribe_recording(failed_wav)["transcript"] == "from file"
     assert uploads == [failed_wav]
+
+
+_STREAMING_PLUGIN = """
+from agent.transcription_provider import TranscriptionProvider, TranscriptionStreamSession
+
+
+class Session(TranscriptionStreamSession):
+    heard = 0
+
+    def push_audio(self, chunk):
+        self.heard += len(chunk)
+
+    def finalize(self):
+        return {"success": True, "transcript": f"{self.heard} bytes", "provider": "live-stt"}
+
+
+class Provider(TranscriptionProvider):
+    name = "live-stt"
+    streaming_capable = True
+
+    def transcribe(self, file_path, **kwargs):
+        return {"success": True, "transcript": "file", "provider": self.name}
+
+    def open_stream_session(self, *, language=None, prompt=None):
+        return Session()
+
+
+def register(ctx):
+    ctx.register_transcription_provider(Provider())
+    with open(__file__ + ".loads", "a") as log:
+        log.write("x")
+"""
+
+
+@pytest.fixture
+def cold_process(tmp_path, monkeypatch):
+    """A home with one enabled streaming STT plugin, as a process that has loaded no plugins yet sees it.
+    Yields ``(chill, loads)``: go back to that state, and how often the plugin has been loaded."""
+    plugin = tmp_path / "plugins" / "live-stt"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: live-stt\nversion: 0.1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(_STREAMING_PLUGIN, encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("plugins:\n  enabled: [live-stt]\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    def chill():
+        transcription_registry._reset_for_tests()
+        manager = plugins.PluginManager(scope_key=plugins._plugin_home_key(), owner_home=tmp_path)
+        monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+
+    def loads():
+        log = plugin / "__init__.py.loads"
+        return len(log.read_text(encoding="utf-8")) if log.exists() else 0
+
+    chill()
+    yield chill, loads
+    transcription_registry._reset_for_tests()
+
+
+def test_a_cold_process_finds_a_streaming_plugin(cold_process):
+    """The check and the session opening each load plugins: neither relies on the other having run."""
+    chill, _loads = cold_process
+    config = {"provider": "live-stt", "streaming": True}
+    assert ts.streaming_available(config) is True
+
+    chill()
+    session = ts.open_streaming_session(stt_config=config)
+    assert session is not None
+    session.push_audio(b"\0\0" * 160)
+    assert session.finalize(timeout=5)["transcript"] == "320 bytes"
+
+
+def test_live_checks_load_plugins_at_most_once_and_never_for_a_builtin(cold_process, monkeypatch):
+    """Clients poll these checks: a missing provider must not reload everybody's plugins each time."""
+    _chill, loads = cold_process
+    monkeypatch.setattr("speech.transcription.transcriber._get_provider", lambda cfg: cfg["provider"])
+
+    def check(provider):
+        config = {"provider": provider, "streaming": True}
+        assert ts.streaming_available(config) is False
+        assert ts.open_streaming_session(stt_config=config) is None
+
+    for provider in sorted((BUILTIN_STT_PROVIDERS - set(ts.STREAMING_PROVIDERS)) | {"none"}):
+        check(provider)
+    assert loads() == 0
+    for _ in range(3):
+        check("not-installed")
+    assert loads() == 1

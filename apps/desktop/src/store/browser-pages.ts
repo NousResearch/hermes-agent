@@ -2,10 +2,15 @@ import { atom } from 'nanostores'
 
 import { originalPageUrl } from '@/lib/preview-origin'
 
+import type { PreviewTarget } from './preview'
+
 export interface BrowserPage {
   title: string
   url: string
 }
+
+/** The page a new Browser tab opens on. */
+export const blankPage = (): PreviewTarget => ({ kind: 'url', label: 'Browser', source: 'about:blank', url: 'about:blank' })
 
 /**
  * What each Browser tab is SHOWING right now, as opposed to the target it was

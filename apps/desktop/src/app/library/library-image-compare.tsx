@@ -1,7 +1,8 @@
 import { type UIEvent, useMemo, useRef, useState } from 'react'
 
+import type { IndexedChat } from '@/store/library-items'
+
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem } from './library-actions'
 import { formatItemTime, useItemImageSrc } from './library-collections'

@@ -10,7 +10,7 @@ import { clearEditorialNotices, setEditorialNotices } from '@/store/editorial-no
 import { $firstTimeSplash } from '@/store/first-time-splash'
 import { $globalNavCollapsed } from '@/store/global-nav'
 import { $guidanceLedger } from '@/store/guidance-ledger'
-import { $itemIndex } from '@/store/item-index'
+import { $libraryItems } from '@/store/library-items'
 import { $newVersionReady } from '@/store/new-version'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
 import { $renameSplash } from '@/store/rename-splash'
@@ -79,7 +79,7 @@ beforeEach(() => {
   clearEditorialNotices()
   $renameSplash.set(null)
   $firstTimeSplash.set(null)
-  $itemIndex.set({})
+  $libraryItems.set({})
   $newVersionReady.set(false)
   $cronJobs.set([])
   $sessions.set([])
@@ -167,11 +167,7 @@ describe('the rename splash in the shell', () => {
     expect(surface?.getAttribute('data-splash')).toBe('rename')
   })
 
-  it('never shows a Library count while the index is still reading its chats, only once it knows', () => {
-    // The list was checked a moment ago (so no new check starts), but the chats' items are still being
-    // read: the count so far is not the count.
-    const snapshot = { checkedAt: Date.now(), chats: {}, removed: {} }
-    $itemIndex.set({ local: { snapshot, refreshing: true, error: null, failures: [] } })
+  it('shows no Library count until the gateway has listed what Hermes made, then that count', () => {
     renderShell()
     act(() => {
       $sessions.set([chat])
@@ -185,13 +181,26 @@ describe('the rename splash in the shell', () => {
       `${renamed}: ${line}`
     )
 
-    act(() => $itemIndex.set({ local: { snapshot, refreshing: false, error: null, failures: [] } }))
+    act(() =>
+      $libraryItems.set({
+        local: {
+          chats: {},
+          checkedAt: Date.now(),
+          error: null,
+          items: [],
+          outdated: false,
+          refreshing: false,
+          unread: [],
+          waiting: null
+        }
+      })
+    )
     expect(screen.getByRole('button', { name: /Artifacts, now Library/ }).getAttribute('aria-label')).toBe(
       `${renamed} (0): ${line}`
     )
   })
 
-  it('shows the kept Library count without reading chat transcripts to refresh it', () => {
+  it('shows the kept Library count without asking the gateway for the list', () => {
     renderShell()
     act(() => {
       $sessions.set([chat])
@@ -199,7 +208,7 @@ describe('the rename splash in the shell', () => {
     })
 
     expect(splash()).not.toBeNull()
-    expect(Object.values($itemIndex.get()).some(owner => owner.refreshing)).toBe(false)
+    expect(Object.values($libraryItems.get()).some(owner => owner.refreshing)).toBe(false)
   })
 
   it('says every row’s line at rest, and lights a row’s place only once it is hovered or focused', () => {

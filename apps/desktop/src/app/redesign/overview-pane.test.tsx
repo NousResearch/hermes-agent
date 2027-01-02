@@ -33,7 +33,7 @@ import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests
 import { $fleetRoster } from '@/store/fleet-roster'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $overviewContributions } from '@/store/overview-contributions'
 import { closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalAgentAvatars } from '@/store/portal-agent-avatar'
@@ -47,6 +47,7 @@ import {
 import {
   $connection,
   $gatewayState,
+  $messages,
   setActiveSessionId,
   setSelectedStoredSessionId,
   setSessions
@@ -61,12 +62,19 @@ import { OverviewPane } from './overview-pane'
 
 const api = vi.hoisted(() => ({
   getCronJobs: vi.fn(),
-  getSessionMessages: vi.fn(),
   pauseCronJob: vi.fn(),
   resumeCronJob: vi.fn()
 }))
 
 vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<typeof HermesApi>()), ...api }))
+
+const getLibraryItems = vi.hoisted(() => vi.fn())
+
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
+
+/** The replies the window holds for the chat on screen: where its web links are read from. */
+const said = (text: string) =>
+  $messages.set([{ id: 'reply', parts: [{ text, type: 'text' }], role: 'assistant', timestamp: 10 } as never])
 
 const frame = 'data:image/jpeg;base64,AA=='
 
@@ -134,7 +142,7 @@ beforeEach(() => {
   screenPlugin.open.mockReset()
   closeRoutineSheet()
   vi.spyOn(host, 'profileRoutes').mockResolvedValue([])
-  api.getSessionMessages.mockResolvedValue({ messages: [], session_id: 'active' })
+  getLibraryItems.mockResolvedValue({ items: [] })
   api.getCronJobs.mockResolvedValue([])
   api.pauseCronJob.mockResolvedValue({})
   api.resumeCronJob.mockResolvedValue({})
@@ -168,7 +176,8 @@ afterEach(() => {
   unregisterToolPanelPane('plugin-workspace:hermes-bots:screen:ops')
   $shellChoice.set(null)
   resetLastScreengrabs()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
+  $messages.set([])
   vi.restoreAllMocks()
   vi.clearAllMocks()
 })
@@ -180,7 +189,7 @@ describe('OverviewPane', () => {
 
     const { container } = renderPane()
 
-    await waitFor(() => expect(api.getSessionMessages).toHaveBeenCalledWith('quiet', 'default', expect.anything()))
+    await waitFor(() => expect(getLibraryItems).toHaveBeenCalled())
 
     expect(screen.queryByText('Needs you')).toBeNull()
     expect(screen.getByText('No routines yet')).toBeTruthy()
@@ -283,15 +292,7 @@ describe('OverviewPane', () => {
   it('filters multi-kind items inline inside Overview without opening a separate Items tab', async () => {
     setSessions([row('multi', 'Research notes')])
     setSelectedStoredSessionId('multi')
-    api.getSessionMessages.mockResolvedValue({
-      messages: [
-        {
-          content: 'Check https://nousresearch.com/docs for details.',
-          role: 'assistant'
-        }
-      ],
-      session_id: 'multi'
-    })
+    said('Check https://nousresearch.com/docs for details.')
     upsertArtifact('multi', { kind: 'code', language: 'ts', title: 'Helper.ts' }, 'export const x = 1')
 
     const { container } = renderPane()
@@ -362,7 +363,7 @@ describe('OverviewPane', () => {
 
     const { container } = renderPane()
 
-    await waitFor(() => expect(api.getSessionMessages).toHaveBeenCalledWith('no-screen', 'default', expect.anything()))
+    await waitFor(() => expect(getLibraryItems).toHaveBeenCalled())
 
     expect(container.querySelector('[data-section="screen"]')).toBeNull()
     expect(screenPlugin.frames).not.toHaveBeenCalled()
@@ -545,7 +546,7 @@ describe('OverviewPane', () => {
 
     renderPane()
 
-    await waitFor(() => expect(api.getSessionMessages).toHaveBeenCalledWith('quiet', 'ops', expect.anything()))
+    await waitFor(() => expect(getLibraryItems).toHaveBeenCalled())
     await screen.findByText('No routines yet')
 
     const actions = screen.getAllByRole('button', { name: 'New routine' })
@@ -956,10 +957,7 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
   it('keeps OverviewPane mounted and preserves its item filter when TreeSplit collapses, while pausing spinners', async () => {
     setSessions([row('multi-split', 'Research notes')])
     setSelectedStoredSessionId('multi-split')
-    api.getSessionMessages.mockResolvedValue({
-      messages: [{ content: 'Check https://nousresearch.com/docs for details.', role: 'assistant' }],
-      session_id: 'multi-split'
-    })
+    said('Check https://nousresearch.com/docs for details.')
     upsertArtifact('multi-split', { kind: 'code', language: 'ts', title: 'Helper.ts' }, 'export const x = 1')
 
     const origAnimate = window.HTMLElement.prototype.animate

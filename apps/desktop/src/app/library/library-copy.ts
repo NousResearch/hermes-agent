@@ -9,9 +9,6 @@ import type { ArtifactFilter } from '../artifacts/artifact-utils'
  *  overlay's `simplifiedAgents.library`. */
 export interface LibraryCopy {
   browse: {
-    grouped: string
-    list: string
-    grid: string
     oldest: string
     anyDate: string
     day: string
@@ -27,7 +24,7 @@ export interface LibraryCopy {
   refresh: string
   refreshing: string
   viewAll: string
-  columns: { name: string; location: string; path: string; url: string; chat: string; actions: string }
+  columns: { name: string; location: string; path: string; chat: string; actions: string }
   range: (start: number, end: number, total: number, tab: ArtifactFilter) => string
   pages: string
   page: (page: number) => string
@@ -38,9 +35,7 @@ export interface LibraryCopy {
   nextImage: string
   meta: { chat: string; created: string; path: string }
   copyPath: string
-  copyUrl: string
   openFile: string
-  openLink: string
   itemActions: (name: string) => string
   download: string
   openChat: string
@@ -60,6 +55,14 @@ export interface LibraryCopy {
   retry: string
   loading: string
   imageUnavailable: string
+  /** The control that shows items listed since the page was opened. */
+  newItems: (count: number) => string
+  /** A gateway from before the list. */
+  outdated: string
+  /** A file that is not on the gateway's disk. */
+  notOnDisk: string
+  unreadProfiles: (names: string) => string
+  video: string
   /** Attach to draft: a file row's action and what it says. */
   attach: {
     action: string
@@ -75,9 +78,6 @@ export interface LibraryCopy {
 
 const en: LibraryCopy = {
   browse: {
-    grouped: 'Grouped',
-    list: 'List',
-    grid: 'Grid',
     oldest: 'Oldest',
     anyDate: 'Any date',
     day: 'Past 24 hours',
@@ -88,14 +88,20 @@ const en: LibraryCopy = {
     chats: 'All chats'
   },
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Updated ${time}` : ''}`,
-  tabs: { all: 'All', image: 'Images', file: 'Files', link: 'Links' },
-  search: { all: 'Search library', image: 'Search images', file: 'Search files', link: 'Search links' },
+  tabs: { all: 'All', artifact: 'Artifacts', media: 'Images and videos', document: 'Documents', other: 'Other' },
+  search: {
+    all: 'Search library',
+    artifact: 'Search artifacts',
+    media: 'Search images and videos',
+    document: 'Search documents',
+    other: 'Search other files'
+  },
   refresh: 'Refresh',
   refreshing: 'Refreshing',
   viewAll: 'View all',
-  columns: { name: 'Name', location: 'Location', path: 'Path', url: 'URL', chat: 'Chat', actions: 'Actions' },
+  columns: { name: 'Name', location: 'Location', path: 'Path', chat: 'Chat', actions: 'Actions' },
   range: (start, end, total, tab) =>
-    `${start}–${end} of ${total} ${{ all: 'items', image: 'images', file: 'files', link: 'links' }[tab]}`,
+    `${start}–${end} of ${total} ${{ all: 'items', artifact: 'artifacts', media: 'images and videos', document: 'documents', other: 'files' }[tab]}`,
   pages: 'Pages',
   page: page => `Page ${page}`,
   previousPage: 'Previous page',
@@ -105,9 +111,7 @@ const en: LibraryCopy = {
   nextImage: 'Next image',
   meta: { chat: 'Chat', created: 'Created', path: 'Path' },
   copyPath: 'Copy path',
-  copyUrl: 'Copy URL',
   openFile: 'Open file',
-  openLink: 'Open link',
   itemActions: name => `Actions for ${name}`,
   download: 'Download',
   openChat: 'Open chat',
@@ -119,7 +123,7 @@ const en: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · From “${chat}” · ${when}`,
   thumbnails: 'Images',
   emptyTitle: 'Nothing here yet',
-  emptyDescription: 'Images, files and links from your recent chats show up here.',
+  emptyDescription: 'What Hermes makes in your chats shows up here: images, videos, documents and other files.',
   noMatchesTitle: 'No matches',
   noMatchesDescription: query => `Nothing here matches “${query}”.`,
   errorTitle: 'The library could not load',
@@ -127,6 +131,11 @@ const en: LibraryCopy = {
   retry: 'Try again',
   loading: 'Loading the library',
   imageUnavailable: 'Image unavailable',
+  newItems: count => `${count} new`,
+  outdated: 'Update Hermes on this machine to list what it made here.',
+  notOnDisk: 'Not on this machine',
+  unreadProfiles: names => `Could not read the chats of ${names}.`,
+  video: 'Video',
   attach: {
     action: 'Attach to draft',
     attached: name => `${name} is attached to your draft. Nothing is sent until you send it.`,
@@ -143,9 +152,6 @@ const en: LibraryCopy = {
 
 const fr: LibraryCopy = {
   browse: {
-    grouped: 'Par type',
-    list: 'Liste',
-    grid: 'Grille',
     oldest: 'Plus anciens',
     anyDate: 'Toutes les dates',
     day: 'Dernières 24 h',
@@ -156,19 +162,20 @@ const fr: LibraryCopy = {
     chats: 'Toutes les discussions'
   },
   summary: (items, time) => `${items} ${items === 1 ? 'élément' : 'éléments'}${time ? ` · Mis à jour à ${time}` : ''}`,
-  tabs: { all: 'Tout', image: 'Images', file: 'Fichiers', link: 'Liens' },
+  tabs: { all: 'Tout', artifact: 'Artefacts', media: 'Images et vidéos', document: 'Documents', other: 'Autres' },
   search: {
     all: 'Rechercher dans la bibliothèque',
-    image: 'Rechercher des images',
-    file: 'Rechercher des fichiers',
-    link: 'Rechercher des liens'
+    artifact: 'Rechercher des artefacts',
+    media: 'Rechercher des images et vidéos',
+    document: 'Rechercher des documents',
+    other: 'Rechercher d’autres fichiers'
   },
   refresh: 'Actualiser',
   refreshing: 'Actualisation',
   viewAll: 'Tout voir',
-  columns: { name: 'Nom', location: 'Emplacement', path: 'Chemin', url: 'URL', chat: 'Discussion', actions: 'Actions' },
+  columns: { name: 'Nom', location: 'Emplacement', path: 'Chemin', chat: 'Discussion', actions: 'Actions' },
   range: (start, end, total, tab) =>
-    `${start}–${end} sur ${total} ${{ all: 'éléments', image: 'images', file: 'fichiers', link: 'liens' }[tab]}`,
+    `${start}–${end} sur ${total} ${{ all: 'éléments', artifact: 'artefacts', media: 'images et vidéos', document: 'documents', other: 'fichiers' }[tab]}`,
   pages: 'Pages',
   page: page => `Page ${page}`,
   previousPage: 'Page précédente',
@@ -178,9 +185,7 @@ const fr: LibraryCopy = {
   nextImage: 'Image suivante',
   meta: { chat: 'Discussion', created: 'Créé', path: 'Chemin' },
   copyPath: 'Copier le chemin',
-  copyUrl: 'Copier l’URL',
   openFile: 'Ouvrir le fichier',
-  openLink: 'Ouvrir le lien',
   itemActions: name => `Actions pour ${name}`,
   download: 'Télécharger',
   openChat: 'Ouvrir la discussion',
@@ -192,7 +197,8 @@ const fr: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · De « ${chat} » · ${when}`,
   thumbnails: 'Images',
   emptyTitle: 'Rien pour l’instant',
-  emptyDescription: 'Les images, fichiers et liens de vos discussions récentes apparaissent ici.',
+  emptyDescription:
+    'Ce que Hermes crée dans vos discussions apparaît ici : images, vidéos, documents et autres fichiers.',
   noMatchesTitle: 'Aucun résultat',
   noMatchesDescription: query => `Rien ne correspond à « ${query} ».`,
   errorTitle: 'Impossible de charger la bibliothèque',
@@ -200,6 +206,11 @@ const fr: LibraryCopy = {
   retry: 'Réessayer',
   loading: 'Chargement de la bibliothèque',
   imageUnavailable: 'Image indisponible',
+  newItems: count => `${count} ${count === 1 ? 'nouveau' : 'nouveaux'}`,
+  outdated: 'Mettez Hermes à jour sur cette machine pour lister ici ce qu’il a créé.',
+  notOnDisk: 'Absent de cette machine',
+  unreadProfiles: names => `Impossible de lire les discussions de ${names}.`,
+  video: 'Vidéo',
   attach: {
     action: 'Joindre au brouillon',
     attached: name => `${name} est joint à votre brouillon. Rien n'est envoyé avant que vous l'envoyiez.`,
@@ -216,9 +227,6 @@ const fr: LibraryCopy = {
 
 const de: LibraryCopy = {
   browse: {
-    grouped: 'Gruppiert',
-    list: 'Liste',
-    grid: 'Raster',
     oldest: 'Älteste',
     anyDate: 'Alle Zeiträume',
     day: 'Letzte 24 Stunden',
@@ -229,19 +237,20 @@ const de: LibraryCopy = {
     chats: 'Alle Chats'
   },
   summary: (items, time) => `${items} ${items === 1 ? 'Eintrag' : 'Einträge'}${time ? ` · Aktualisiert ${time}` : ''}`,
-  tabs: { all: 'Alle', image: 'Bilder', file: 'Dateien', link: 'Links' },
+  tabs: { all: 'Alle', artifact: 'Artefakte', media: 'Bilder und Videos', document: 'Dokumente', other: 'Sonstiges' },
   search: {
     all: 'Bibliothek durchsuchen',
-    image: 'Bilder durchsuchen',
-    file: 'Dateien durchsuchen',
-    link: 'Links durchsuchen'
+    artifact: 'Artefakte durchsuchen',
+    media: 'Bilder und Videos durchsuchen',
+    document: 'Dokumente durchsuchen',
+    other: 'Sonstige Dateien durchsuchen'
   },
   refresh: 'Aktualisieren',
   refreshing: 'Wird aktualisiert',
   viewAll: 'Alle anzeigen',
-  columns: { name: 'Name', location: 'Ort', path: 'Pfad', url: 'URL', chat: 'Chat', actions: 'Aktionen' },
+  columns: { name: 'Name', location: 'Ort', path: 'Pfad', chat: 'Chat', actions: 'Aktionen' },
   range: (start, end, total, tab) =>
-    `${start}–${end} von ${total} ${{ all: 'Einträgen', image: 'Bildern', file: 'Dateien', link: 'Links' }[tab]}`,
+    `${start}–${end} von ${total} ${{ all: 'Einträgen', artifact: 'Artefakten', media: 'Bildern und Videos', document: 'Dokumenten', other: 'Dateien' }[tab]}`,
   pages: 'Seiten',
   page: page => `Seite ${page}`,
   previousPage: 'Vorherige Seite',
@@ -251,9 +260,7 @@ const de: LibraryCopy = {
   nextImage: 'Nächstes Bild',
   meta: { chat: 'Chat', created: 'Erstellt', path: 'Pfad' },
   copyPath: 'Pfad kopieren',
-  copyUrl: 'URL kopieren',
   openFile: 'Datei öffnen',
-  openLink: 'Link öffnen',
   itemActions: name => `Aktionen für ${name}`,
   download: 'Herunterladen',
   openChat: 'Chat öffnen',
@@ -265,7 +272,8 @@ const de: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · Aus „${chat}“ · ${when}`,
   thumbnails: 'Bilder',
   emptyTitle: 'Noch nichts hier',
-  emptyDescription: 'Bilder, Dateien und Links aus deinen letzten Chats erscheinen hier.',
+  emptyDescription:
+    'Was Hermes in deinen Chats erstellt, erscheint hier: Bilder, Videos, Dokumente und andere Dateien.',
   noMatchesTitle: 'Keine Treffer',
   noMatchesDescription: query => `Nichts passt zu „${query}“.`,
   errorTitle: 'Die Bibliothek konnte nicht geladen werden',
@@ -273,6 +281,11 @@ const de: LibraryCopy = {
   retry: 'Erneut versuchen',
   loading: 'Bibliothek wird geladen',
   imageUnavailable: 'Bild nicht verfügbar',
+  newItems: count => `${count} neu`,
+  outdated: 'Aktualisiere Hermes auf diesem Rechner, um hier aufzulisten, was es erstellt hat.',
+  notOnDisk: 'Nicht auf diesem Rechner',
+  unreadProfiles: names => `Die Chats von ${names} konnten nicht gelesen werden.`,
+  video: 'Video',
   attach: {
     action: 'An Entwurf anhängen',
     attached: name => `${name} ist an Ihren Entwurf angehängt. Nichts wird gesendet, bevor Sie es senden.`,
@@ -289,9 +302,6 @@ const de: LibraryCopy = {
 
 const es: LibraryCopy = {
   browse: {
-    grouped: 'Por tipo',
-    list: 'Lista',
-    grid: 'Cuadrícula',
     oldest: 'Más antiguos',
     anyDate: 'Cualquier fecha',
     day: 'Últimas 24 horas',
@@ -302,19 +312,20 @@ const es: LibraryCopy = {
     chats: 'Todos los chats'
   },
   summary: (items, time) => `${items} ${items === 1 ? 'elemento' : 'elementos'}${time ? ` · Actualizado ${time}` : ''}`,
-  tabs: { all: 'Todo', image: 'Imágenes', file: 'Archivos', link: 'Enlaces' },
+  tabs: { all: 'Todo', artifact: 'Artefactos', media: 'Imágenes y vídeos', document: 'Documentos', other: 'Otros' },
   search: {
     all: 'Buscar en la biblioteca',
-    image: 'Buscar imágenes',
-    file: 'Buscar archivos',
-    link: 'Buscar enlaces'
+    artifact: 'Buscar artefactos',
+    media: 'Buscar imágenes y vídeos',
+    document: 'Buscar documentos',
+    other: 'Buscar otros archivos'
   },
   refresh: 'Actualizar',
   refreshing: 'Actualizando',
   viewAll: 'Ver todo',
-  columns: { name: 'Nombre', location: 'Ubicación', path: 'Ruta', url: 'URL', chat: 'Chat', actions: 'Acciones' },
+  columns: { name: 'Nombre', location: 'Ubicación', path: 'Ruta', chat: 'Chat', actions: 'Acciones' },
   range: (start, end, total, tab) =>
-    `${start}–${end} de ${total} ${{ all: 'elementos', image: 'imágenes', file: 'archivos', link: 'enlaces' }[tab]}`,
+    `${start}–${end} de ${total} ${{ all: 'elementos', artifact: 'artefactos', media: 'imágenes y vídeos', document: 'documentos', other: 'archivos' }[tab]}`,
   pages: 'Páginas',
   page: page => `Página ${page}`,
   previousPage: 'Página anterior',
@@ -324,9 +335,7 @@ const es: LibraryCopy = {
   nextImage: 'Imagen siguiente',
   meta: { chat: 'Chat', created: 'Creado', path: 'Ruta' },
   copyPath: 'Copiar ruta',
-  copyUrl: 'Copiar URL',
   openFile: 'Abrir archivo',
-  openLink: 'Abrir enlace',
   itemActions: name => `Acciones para ${name}`,
   download: 'Descargar',
   openChat: 'Abrir chat',
@@ -338,7 +347,7 @@ const es: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · De «${chat}» · ${when}`,
   thumbnails: 'Imágenes',
   emptyTitle: 'Todavía no hay nada',
-  emptyDescription: 'Las imágenes, archivos y enlaces de tus chats recientes aparecen aquí.',
+  emptyDescription: 'Lo que Hermes crea en tus chats aparece aquí: imágenes, vídeos, documentos y otros archivos.',
   noMatchesTitle: 'Sin resultados',
   noMatchesDescription: query => `Nada coincide con «${query}».`,
   errorTitle: 'No se pudo cargar la biblioteca',
@@ -346,6 +355,11 @@ const es: LibraryCopy = {
   retry: 'Reintentar',
   loading: 'Cargando la biblioteca',
   imageUnavailable: 'Imagen no disponible',
+  newItems: count => `${count} ${count === 1 ? 'nuevo' : 'nuevos'}`,
+  outdated: 'Actualiza Hermes en esta máquina para ver aquí lo que ha creado.',
+  notOnDisk: 'No está en esta máquina',
+  unreadProfiles: names => `No se pudieron leer los chats de ${names}.`,
+  video: 'Vídeo',
   attach: {
     action: 'Adjuntar al borrador',
     attached: name => `${name} está adjunto a tu borrador. No se envía nada hasta que lo envíes.`,
@@ -362,9 +376,6 @@ const es: LibraryCopy = {
 
 const ja: LibraryCopy = {
   browse: {
-    grouped: '種類別',
-    list: 'リスト',
-    grid: 'グリッド',
     oldest: '古い順',
     anyDate: 'すべての期間',
     day: '過去24時間',
@@ -375,12 +386,18 @@ const ja: LibraryCopy = {
     chats: 'すべてのチャット'
   },
   summary: (items, time) => `${items} 件${time ? ` · ${time} に更新` : ''}`,
-  tabs: { all: 'すべて', image: '画像', file: 'ファイル', link: 'リンク' },
-  search: { all: 'ライブラリを検索', image: '画像を検索', file: 'ファイルを検索', link: 'リンクを検索' },
+  tabs: { all: 'すべて', artifact: 'アーティファクト', media: '画像と動画', document: 'ドキュメント', other: 'その他' },
+  search: {
+    all: 'ライブラリを検索',
+    artifact: 'アーティファクトを検索',
+    media: '画像と動画を検索',
+    document: 'ドキュメントを検索',
+    other: 'その他のファイルを検索'
+  },
   refresh: '更新',
   refreshing: '更新中',
   viewAll: 'すべて表示',
-  columns: { name: '名前', location: '場所', path: 'パス', url: 'URL', chat: 'チャット', actions: '操作' },
+  columns: { name: '名前', location: '場所', path: 'パス', chat: 'チャット', actions: '操作' },
   range: (start, end, total) => `${total} 件中 ${start}–${end} 件`,
   pages: 'ページ',
   page: page => `${page} ページ`,
@@ -391,9 +408,7 @@ const ja: LibraryCopy = {
   nextImage: '次の画像',
   meta: { chat: 'チャット', created: '作成日時', path: 'パス' },
   copyPath: 'パスをコピー',
-  copyUrl: 'URL をコピー',
   openFile: 'ファイルを開く',
-  openLink: 'リンクを開く',
   itemActions: name => `${name} の操作`,
   download: 'ダウンロード',
   openChat: 'チャットを開く',
@@ -405,7 +420,7 @@ const ja: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · 「${chat}」から · ${when}`,
   thumbnails: '画像',
   emptyTitle: 'まだ何もありません',
-  emptyDescription: '最近のチャットの画像、ファイル、リンクがここに表示されます。',
+  emptyDescription: 'Hermes がチャットで作成した画像、動画、ドキュメント、その他のファイルがここに表示されます。',
   noMatchesTitle: '一致なし',
   noMatchesDescription: query => `「${query}」に一致するものはありません。`,
   errorTitle: 'ライブラリを読み込めませんでした',
@@ -413,6 +428,11 @@ const ja: LibraryCopy = {
   retry: '再試行',
   loading: 'ライブラリを読み込み中',
   imageUnavailable: '画像を表示できません',
+  newItems: count => `新着 ${count} 件`,
+  outdated: 'このマシンの Hermes を更新すると、作成したものがここに表示されます。',
+  notOnDisk: 'このマシンにありません',
+  unreadProfiles: names => `${names} のチャットを読み込めませんでした。`,
+  video: '動画',
   attach: {
     action: '下書きに添付',
     attached: name => `${name} を下書きに添付しました。送信するまで何も送られません。`,
@@ -429,9 +449,6 @@ const ja: LibraryCopy = {
 
 const zh: LibraryCopy = {
   browse: {
-    grouped: '按类型',
-    list: '列表',
-    grid: '网格',
     oldest: '最早',
     anyDate: '不限日期',
     day: '过去 24 小时',
@@ -442,12 +459,18 @@ const zh: LibraryCopy = {
     chats: '所有对话'
   },
   summary: (items, time) => `${items} 项${time ? ` · 更新于 ${time}` : ''}`,
-  tabs: { all: '全部', image: '图片', file: '文件', link: '链接' },
-  search: { all: '搜索资料库', image: '搜索图片', file: '搜索文件', link: '搜索链接' },
+  tabs: { all: '全部', artifact: '工件', media: '图片和视频', document: '文档', other: '其他' },
+  search: {
+    all: '搜索资料库',
+    artifact: '搜索工件',
+    media: '搜索图片和视频',
+    document: '搜索文档',
+    other: '搜索其他文件'
+  },
   refresh: '刷新',
   refreshing: '正在刷新',
   viewAll: '查看全部',
-  columns: { name: '名称', location: '位置', path: '路径', url: 'URL', chat: '对话', actions: '操作' },
+  columns: { name: '名称', location: '位置', path: '路径', chat: '对话', actions: '操作' },
   range: (start, end, total) => `第 ${start}–${end} 项，共 ${total} 项`,
   pages: '页码',
   page: page => `第 ${page} 页`,
@@ -458,9 +481,7 @@ const zh: LibraryCopy = {
   nextImage: '下一张',
   meta: { chat: '对话', created: '创建时间', path: '路径' },
   copyPath: '复制路径',
-  copyUrl: '复制 URL',
   openFile: '打开文件',
-  openLink: '打开链接',
   itemActions: name => `${name} 的操作`,
   download: '下载',
   openChat: '打开对话',
@@ -472,7 +493,7 @@ const zh: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · 来自“${chat}” · ${when}`,
   thumbnails: '图片',
   emptyTitle: '这里还没有内容',
-  emptyDescription: '最近对话中的图片、文件和链接会显示在这里。',
+  emptyDescription: 'Hermes 在对话中创建的图片、视频、文档和其他文件会显示在这里。',
   noMatchesTitle: '没有匹配项',
   noMatchesDescription: query => `没有与“${query}”匹配的内容。`,
   errorTitle: '无法加载资料库',
@@ -480,6 +501,11 @@ const zh: LibraryCopy = {
   retry: '重试',
   loading: '正在加载资料库',
   imageUnavailable: '图片不可用',
+  newItems: count => `${count} 项新内容`,
+  outdated: '请更新这台机器上的 Hermes，以便在此列出它创建的内容。',
+  notOnDisk: '不在这台机器上',
+  unreadProfiles: names => `无法读取 ${names} 的对话。`,
+  video: '视频',
   attach: {
     action: '附加到草稿',
     attached: name => `${name} 已附加到草稿。在你发送之前不会发送任何内容。`,
@@ -494,9 +520,6 @@ const zh: LibraryCopy = {
 
 const zhHant: LibraryCopy = {
   browse: {
-    grouped: '依類型',
-    list: '清單',
-    grid: '格狀',
     oldest: '最早',
     anyDate: '不限日期',
     day: '過去 24 小時',
@@ -507,12 +530,18 @@ const zhHant: LibraryCopy = {
     chats: '所有對話'
   },
   summary: (items, time) => `${items} 項${time ? ` · 更新於 ${time}` : ''}`,
-  tabs: { all: '全部', image: '圖片', file: '檔案', link: '連結' },
-  search: { all: '搜尋資料庫', image: '搜尋圖片', file: '搜尋檔案', link: '搜尋連結' },
+  tabs: { all: '全部', artifact: '成品', media: '圖片和影片', document: '文件', other: '其他' },
+  search: {
+    all: '搜尋資料庫',
+    artifact: '搜尋成品',
+    media: '搜尋圖片和影片',
+    document: '搜尋文件',
+    other: '搜尋其他檔案'
+  },
   refresh: '重新整理',
   refreshing: '正在重新整理',
   viewAll: '查看全部',
-  columns: { name: '名稱', location: '位置', path: '路徑', url: 'URL', chat: '對話', actions: '操作' },
+  columns: { name: '名稱', location: '位置', path: '路徑', chat: '對話', actions: '操作' },
   range: (start, end, total) => `第 ${start}–${end} 項，共 ${total} 項`,
   pages: '頁碼',
   page: page => `第 ${page} 頁`,
@@ -523,9 +552,7 @@ const zhHant: LibraryCopy = {
   nextImage: '下一張',
   meta: { chat: '對話', created: '建立時間', path: '路徑' },
   copyPath: '複製路徑',
-  copyUrl: '複製 URL',
   openFile: '開啟檔案',
-  openLink: '開啟連結',
   itemActions: name => `${name} 的操作`,
   download: '下載',
   openChat: '開啟對話',
@@ -537,7 +564,7 @@ const zhHant: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · 來自「${chat}」 · ${when}`,
   thumbnails: '圖片',
   emptyTitle: '這裡還沒有內容',
-  emptyDescription: '最近對話中的圖片、檔案和連結會顯示在這裡。',
+  emptyDescription: 'Hermes 在對話中建立的圖片、影片、文件和其他檔案會顯示在這裡。',
   noMatchesTitle: '沒有相符項目',
   noMatchesDescription: query => `沒有與「${query}」相符的內容。`,
   errorTitle: '無法載入資料庫',
@@ -545,6 +572,11 @@ const zhHant: LibraryCopy = {
   retry: '重試',
   loading: '正在載入資料庫',
   imageUnavailable: '圖片無法使用',
+  newItems: count => `${count} 項新內容`,
+  outdated: '請更新這台機器上的 Hermes，以便在此列出它建立的內容。',
+  notOnDisk: '不在這台機器上',
+  unreadProfiles: names => `無法讀取 ${names} 的對話。`,
+  video: '影片',
   attach: {
     action: '附加到草稿',
     attached: name => `${name} 已附加到草稿。在你傳送之前不會傳送任何內容。`,
@@ -559,9 +591,6 @@ const zhHant: LibraryCopy = {
 
 const ru: LibraryCopy = {
   browse: {
-    grouped: 'По типу',
-    list: 'Список',
-    grid: 'Сетка',
     oldest: 'Сначала старые',
     anyDate: 'Любая дата',
     day: 'За 24 часа',
@@ -572,17 +601,18 @@ const ru: LibraryCopy = {
     chats: 'Все чаты'
   },
   summary: (items, time) => `Элементов: ${items}${time ? ` · Обновлено в ${time}` : ''}`,
-  tabs: { all: 'Все', image: 'Изображения', file: 'Файлы', link: 'Ссылки' },
+  tabs: { all: 'Все', artifact: 'Артефакты', media: 'Изображения и видео', document: 'Документы', other: 'Другое' },
   search: {
     all: 'Поиск в библиотеке',
-    image: 'Поиск изображений',
-    file: 'Поиск файлов',
-    link: 'Поиск ссылок'
+    artifact: 'Поиск артефактов',
+    media: 'Поиск изображений и видео',
+    document: 'Поиск документов',
+    other: 'Поиск других файлов'
   },
   refresh: 'Обновить',
   refreshing: 'Обновление',
   viewAll: 'Показать все',
-  columns: { name: 'Название', location: 'Расположение', path: 'Путь', url: 'URL', chat: 'Чат', actions: 'Действия' },
+  columns: { name: 'Название', location: 'Расположение', path: 'Путь', chat: 'Чат', actions: 'Действия' },
   range: (start, end, total) => `${start}–${end} из ${total}`,
   pages: 'Страницы',
   page: page => `Страница ${page}`,
@@ -593,9 +623,7 @@ const ru: LibraryCopy = {
   nextImage: 'Следующее изображение',
   meta: { chat: 'Чат', created: 'Создано', path: 'Путь' },
   copyPath: 'Копировать путь',
-  copyUrl: 'Копировать URL',
   openFile: 'Открыть файл',
-  openLink: 'Открыть ссылку',
   itemActions: name => `Действия: ${name}`,
   download: 'Скачать',
   openChat: 'Открыть чат',
@@ -607,7 +635,8 @@ const ru: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · Из «${chat}» · ${when}`,
   thumbnails: 'Изображения',
   emptyTitle: 'Здесь пока пусто',
-  emptyDescription: 'Здесь появятся изображения, файлы и ссылки из ваших недавних чатов.',
+  emptyDescription:
+    'Здесь появляется то, что Hermes создаёт в ваших чатах: изображения, видео, документы и другие файлы.',
   noMatchesTitle: 'Ничего не найдено',
   noMatchesDescription: query => `Нет совпадений с «${query}».`,
   errorTitle: 'Не удалось загрузить библиотеку',
@@ -615,6 +644,11 @@ const ru: LibraryCopy = {
   retry: 'Повторить',
   loading: 'Загрузка библиотеки',
   imageUnavailable: 'Изображение недоступно',
+  newItems: count => `Новых: ${count}`,
+  outdated: 'Обновите Hermes на этом компьютере, чтобы здесь появилось созданное им.',
+  notOnDisk: 'Нет на этом компьютере',
+  unreadProfiles: names => `Не удалось прочитать чаты: ${names}.`,
+  video: 'Видео',
   attach: {
     action: 'Прикрепить к черновику',
     attached: name => `${name} прикреплён к черновику. Ничего не отправится, пока вы не отправите сообщение.`,
@@ -631,9 +665,6 @@ const ru: LibraryCopy = {
 
 const ar: LibraryCopy = {
   browse: {
-    grouped: 'حسب النوع',
-    list: 'قائمة',
-    grid: 'شبكة',
     oldest: 'الأقدم',
     anyDate: 'كل التواريخ',
     day: 'آخر 24 ساعة',
@@ -644,12 +675,18 @@ const ar: LibraryCopy = {
     chats: 'كل المحادثات'
   },
   summary: (items, time) => `العناصر: ${items}${time ? ` · آخر تحديث ${time}` : ''}`,
-  tabs: { all: 'الكل', image: 'الصور', file: 'الملفات', link: 'الروابط' },
-  search: { all: 'البحث في المكتبة', image: 'البحث في الصور', file: 'البحث في الملفات', link: 'البحث في الروابط' },
+  tabs: { all: 'الكل', artifact: 'المنشورات', media: 'الصور والفيديو', document: 'المستندات', other: 'أخرى' },
+  search: {
+    all: 'البحث في المكتبة',
+    artifact: 'البحث في المنشورات',
+    media: 'البحث في الصور والفيديو',
+    document: 'البحث في المستندات',
+    other: 'البحث في الملفات الأخرى'
+  },
   refresh: 'تحديث',
   refreshing: 'جارٍ التحديث',
   viewAll: 'عرض الكل',
-  columns: { name: 'الاسم', location: 'الموقع', path: 'المسار', url: 'الرابط', chat: 'المحادثة', actions: 'الإجراءات' },
+  columns: { name: 'الاسم', location: 'الموقع', path: 'المسار', chat: 'المحادثة', actions: 'الإجراءات' },
   range: (start, end, total) => `${start}–${end} من ${total}`,
   pages: 'الصفحات',
   page: page => `الصفحة ${page}`,
@@ -660,9 +697,7 @@ const ar: LibraryCopy = {
   nextImage: 'الصورة التالية',
   meta: { chat: 'المحادثة', created: 'تاريخ الإنشاء', path: 'المسار' },
   copyPath: 'نسخ المسار',
-  copyUrl: 'نسخ الرابط',
   openFile: 'فتح الملف',
-  openLink: 'فتح الرابط',
   itemActions: name => `إجراءات ${name}`,
   download: 'تنزيل',
   openChat: 'فتح المحادثة',
@@ -674,7 +709,7 @@ const ar: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · من «${chat}» · ${when}`,
   thumbnails: 'الصور',
   emptyTitle: 'لا شيء هنا بعد',
-  emptyDescription: 'تظهر هنا الصور والملفات والروابط من محادثاتك الأخيرة.',
+  emptyDescription: 'يظهر هنا ما ينشئه Hermes في محادثاتك: الصور والفيديو والمستندات والملفات الأخرى.',
   noMatchesTitle: 'لا توجد نتائج',
   noMatchesDescription: query => `لا شيء يطابق «${query}».`,
   errorTitle: 'تعذّر تحميل المكتبة',
@@ -682,6 +717,11 @@ const ar: LibraryCopy = {
   retry: 'إعادة المحاولة',
   loading: 'جارٍ تحميل المكتبة',
   imageUnavailable: 'الصورة غير متاحة',
+  newItems: count => `${count} جديد`,
+  outdated: 'حدّث Hermes على هذا الجهاز لعرض ما أنشأه هنا.',
+  notOnDisk: 'غير موجود على هذا الجهاز',
+  unreadProfiles: names => `تعذّرت قراءة محادثات ${names}.`,
+  video: 'فيديو',
   attach: {
     action: 'إرفاق بالمسودة',
     attached: name => `تم إرفاق ${name} بمسودتك. لن يُرسل شيء حتى ترسلها.`,

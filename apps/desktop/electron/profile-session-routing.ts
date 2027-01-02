@@ -1653,7 +1653,7 @@ export async function fetchAllProfilesSessionsPerProfile(
 }
 
 /** Cross-profile reads the gateway builds by scanning every profile: the all-profiles project
- *  tree, the PR scan and the cron job list. The renderer asks for the first two only for the
+ *  tree, the PR scan, the Library's list and the cron job list. The renderer asks for the first two only for the
  *  all-profiles view, so a `profile` already on their path is the route's own scope, not a
  *  selector; the cron list is cross-profile only when it names `all` or no profile. The
  *  per-profile reads carry their own scope and are made with `profileScoped`. */
@@ -1676,7 +1676,12 @@ export function isAllProfilesAggregateRequest(method: string | undefined, path: 
   return (
     (verb === 'GET' && pathname === '/api/profiles/projects/tree') ||
     (verb === 'POST' && pathname === '/api/profiles/sessions/pull-requests') ||
-    (verb === 'GET' && pathname === '/api/cron/jobs' && (url.searchParams.get('profile') || 'all').trim().toLowerCase() === 'all')
+    (verb === 'GET' &&
+      pathname === '/api/profiles/library-items' &&
+      (url.searchParams.get('profile') || 'all').trim() === 'all') ||
+    (verb === 'GET' &&
+      pathname === '/api/cron/jobs' &&
+      (url.searchParams.get('profile') || 'all').trim().toLowerCase() === 'all')
   )
 }
 
@@ -1793,6 +1798,19 @@ function mergeProfilePullRequests(reads: ProfileRead[]) {
   }
 }
 
+// The gateway's own cross-profile list (`_library_items_payload`): every profile's items, newest first, and a
+// profile that could not be read named beside them.
+function mergeProfileLibraryItems(reads: ProfileRead[]) {
+  const items = reads.flatMap(read => ('error' in read || !Array.isArray(read.data?.items) ? [] : read.data.items))
+
+  return {
+    items: items.sort((left: { timestamp: number }, right: { timestamp: number }) => right.timestamp - left.timestamp),
+    errors: reads.flatMap(read =>
+      'error' in read ? [{ profile: read.profile, error: read.error }] : (read.data?.errors ?? [])
+    )
+  }
+}
+
 // The gateway's own cross-profile list (`_list_cron_jobs_sync`): a job copied into a second
 // profile is listed once, the default profile's copy winning, and a job without an id is never
 // folded. With `include_errors`, as in the gateway's own list, a profile that cannot be read is named
@@ -1872,6 +1890,10 @@ export async function fetchAllProfilesAggregatePerProfile(
 
   if (pathname === '/api/cron/jobs') {
     return mergeProfileCronJobs(reads, url.searchParams.get('include_errors') === 'true')
+  }
+
+  if (pathname === '/api/profiles/library-items') {
+    return mergeProfileLibraryItems(reads)
   }
 
   return mergeProfilePullRequests(reads)

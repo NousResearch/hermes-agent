@@ -4,46 +4,35 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { takeSessionDraft } from '@/store/composer'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection, $selectedStoredSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 
-const listAllProfileSessions = vi.hoisted(() => vi.fn())
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', async () => ({
-  ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions,
-  getSessionMessages
-}))
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
 
 const FILES: Record<string, string> = { '/a/notes.md': 'from a', '/b/notes.md': 'from b' }
 const saved: Blob[] = []
 const api = vi.fn()
 
-const session = (id: string, profile = 'default') => ({
-  connection_id: 'local',
-  id,
-  last_active: 10,
-  message_count: 1,
-  profile,
-  title: id
+/** What two chats made: a file of the same name each, and one that is gone from the disk. */
+const made = (profileOfB = 'default') => ({
+  items: [
+    libraryRow('/a/notes.md', { session_id: 'chat-a', session_title: 'chat-a', timestamp: 2000 }),
+    libraryRow('/b/notes.md', { profile: profileOfB, session_id: 'chat-b', session_title: 'chat-b', timestamp: 2000 }),
+    libraryRow('/b/gone.csv', { profile: profileOfB, session_id: 'chat-b', session_title: 'chat-b' })
+  ]
 })
 
 beforeEach(() => {
   $shellChoice.set(true)
   $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
-  listAllProfileSessions.mockResolvedValue({ sessions: [session('chat-a'), session('chat-b')] })
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    messages: [
-      { content: `MEDIA:/${id.slice(-1)}/notes.md`, role: 'assistant', timestamp: 2000 },
-      ...(id === 'chat-b' ? [{ content: 'MEDIA:/b/gone.csv', role: 'assistant', timestamp: 1000 }] : [])
-    ],
-    session_id: id
-  }))
+  getLibraryItems.mockResolvedValue(made())
   api.mockImplementation(async ({ path }: { path: string }) => {
     const file = new URL(path, 'http://gateway').searchParams.get('path') ?? ''
 
@@ -74,12 +63,12 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
 })
 
 async function selectAll(count: number) {
   render(
-    <MemoryRouter initialEntries={['/?tab=file']}>
+    <MemoryRouter initialEntries={['/?tab=document']}>
       <LibraryPage />
     </MemoryRouter>
   )
@@ -87,7 +76,6 @@ async function selectAll(count: number) {
   const boxes = screen.getAllByRole('checkbox')
   fireEvent.click(boxes[0]!)
   fireEvent.click(boxes.at(-1)!, { shiftKey: true })
-  // The Library's history foot is a status too; this text names the selection's own.
   expect(screen.getByText(`${count} selected`)).toBeTruthy()
 }
 
@@ -125,8 +113,26 @@ it('attaches all selected files or none, and keeps the selection when one cannot
   await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected items' })).toBeNull())
 })
 
+it('checks the copy of the profile it is shown for, when a copied chat names the same file in another profile', async () => {
+  getLibraryItems.mockResolvedValue({
+    items: ['default', 'work'].map(profile =>
+      libraryRow('/a/notes.md', { profile, session_id: 'chat-a', session_title: 'chat-a', timestamp: 2000 })
+    )
+  })
+  render(
+    <MemoryRouter initialEntries={['/?tab=document']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+  await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(2))
+  fireEvent.click(screen.getAllByRole('checkbox')[0]!)
+
+  expect(screen.getByText('1 selected')).toBeTruthy()
+  expect(screen.getAllByRole('checkbox').map(box => box.getAttribute('data-state'))).toEqual(['checked', 'unchecked'])
+})
+
 it('refuses files of two profiles before reading either', async () => {
-  listAllProfileSessions.mockResolvedValue({ sessions: [session('chat-a'), session('chat-b', 'work')] })
+  getLibraryItems.mockResolvedValue(made('work'))
   await selectAll(3)
   api.mockClear()
   fireEvent.click(screen.getByRole('button', { name: 'Ask in new chat' }))

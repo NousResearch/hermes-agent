@@ -1,16 +1,16 @@
-// What the Library keeps about a chat (links, titles, message previews) goes when the user deletes
+// What the Library keeps about a chat (files, titles, message previews) goes when the user deletes
 // that chat, and only then: archiving, a failed delete and simple ageing out keep it.
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { libraryRow } from '@/app/library/library-items.test-util'
 import { SessionsSettings } from '@/app/settings/sessions-settings'
 import type { ClientSessionState } from '@/app/types'
 import { deleteSession, type SessionInfo, setSessionArchived } from '@/hermes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { $libraryItems, _resetLibraryItemsForTests, libraryItemsOf } from '@/store/library-items'
 import {
   $libraryKeep,
   _resetLibraryKeepForTests,
@@ -52,21 +52,22 @@ vi.mock('@/store/sidebar-archive', async importOriginal => ({
   listEveryArchivedSession: archived
 }))
 
-const URL = 'https://example.org/private-report'
+const FILE = '/home/me/private-report.pdf'
 const PREVIEW = 'Test private message preview'
 const VIEWS: LibraryView[] = ['favorites', 'recent', 'hidden', 'collection:c']
 const keepText = (owner: string) => window.localStorage.getItem(`hermes:library-keep:v1:${owner}`) ?? ''
+const LISTED = 'hermes.desktop.libraryItems.v1'
 
-const link = (sessionId = 'visit', profile = 'default'): ArtifactRecord => ({
-  href: URL,
-  id: `${sessionId}:${URL}`,
-  kind: 'link',
-  label: URL,
+const kept = (sessionId = 'visit', profile = 'default'): ArtifactRecord => ({
+  href: FILE,
+  id: `${sessionId}:${FILE}`,
+  kind: 'document',
+  label: FILE,
   profile,
   sessionId,
   sessionTitle: sessionId === 'visit' ? PREVIEW : 'Other chat',
   timestamp: 1000,
-  value: URL
+  value: FILE
 })
 
 const row = (extra: Partial<SessionInfo> = {}) =>
@@ -144,15 +145,15 @@ afterEach(() => {
   $removedSessionIds.set(new Set())
   $sessionMutationsInFlight.set(new Set())
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
   _resetLibraryKeepForTests()
 })
 
 it.each([true, false])('a deleted chat leaves every Saved view and storage (redesign=%s)', async redesign => {
   $shellChoice.set(redesign)
-  keepEverywhere('local', link())
+  keepEverywhere('local', kept())
   // Lists of a connection this window has not opened since it started, and an earlier id of the chat.
-  keepEverywhere('studio', link('visit-before-compression'), 'local')
+  keepEverywhere('studio', kept('visit-before-compression'), 'local')
   _resetLibraryKeepForTests()
 
   const chat = actions()
@@ -176,7 +177,7 @@ it.each([
   $shellChoice.set(true)
   arrange()
   setSessions([row()])
-  keepEverywhere('local', link())
+  keepEverywhere('local', kept())
   const before = keepText('local')
 
   const chat = actions()
@@ -189,8 +190,8 @@ it.each([
 
 it('keeps the same chat id of another profile or machine', async () => {
   $shellChoice.set(true)
-  keepEverywhere('local', link('visit', 'research'))
-  keepEverywhere('studio', link())
+  keepEverywhere('local', kept('visit', 'research'))
+  keepEverywhere('studio', kept())
 
   const chat = actions()
   await act(() => chat.removeSession('visit', row()))
@@ -201,22 +202,23 @@ it('keeps the same chat id of another profile or machine', async () => {
 
 it('an item another chat also names stays listed, from that chat', async () => {
   $shellChoice.set(true)
-  const other: IndexedChat = {
-    connectionId: 'local',
-    items: [link('other')],
-    key: chatKey('local', 'default', 'other'),
-    lastActive: 1000,
-    marker: '1:1',
-    profile: 'default',
-    sessionId: 'other',
-    title: 'Other chat',
-    updatedAt: 1000
-  }
+  // The list kept from the Library's last visit names the file in both chats, and one file of the
+  // chat about to go.
   window.localStorage.setItem(
-    'hermes:item-index:v1:local',
-    encodeSnapshot({ chats: { [other.key]: other }, checkedAt: 1000, removed: {} })
+    LISTED,
+    JSON.stringify({
+      checkedAt: 1000,
+      owner: 'local',
+      rows: [
+        libraryRow(FILE, { session_id: 'other', session_title: 'Other chat' }),
+        libraryRow(FILE, { session_id: 'visit', session_title: PREVIEW }),
+        libraryRow('/home/me/visit-notes.md', { session_id: 'visit', session_title: PREVIEW })
+      ]
+    })
   )
-  keepEverywhere('local', link())
+  keepEverywhere('local', kept())
+  // The Library has been open in this window: it holds that list.
+  $libraryItems.set({ local: libraryItemsOf('local') })
 
   const chat = actions()
   await act(() => chat.removeSession('visit', row()))
@@ -224,6 +226,9 @@ it('an item another chat also names stays listed, from that chat', async () => {
   expect(listedAfterReload('local')).toEqual([1, 1, 1, 1])
   expect(keepText('local')).not.toContain(PREVIEW)
   expect(Object.values($libraryKeep.get().local.records)[0].item.sessionId).toBe('other')
+  // The deleted chat's files leave the Library's list at once, here and in what is kept for the next visit.
+  expect(libraryItemsOf('local').items.map(item => [item.sessionId, item.label])).toEqual([['other', 'private-report.pdf']])
+  expect(window.localStorage.getItem(LISTED)).not.toContain('visit')
 })
 
 it('cleans a deleted chat from the gateway it deletes on, not the local primary', () => {
@@ -231,8 +236,8 @@ it('cleans a deleted chat from the gateway it deletes on, not the local primary'
   // connection still deletes on the remote one, so its lists must be the ones cleaned.
   $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
   setConnection({ connectionId: 'studio' } as never)
-  keepEverywhere('studio', link())
-  keepEverywhere('local', link())
+  keepEverywhere('studio', kept())
+  keepEverywhere('local', kept())
 
   const forget = captureLibraryRecords('default', row({ connection_id: undefined }))
   act(() => forget(['visit']))
@@ -243,7 +248,7 @@ it('cleans a deleted chat from the gateway it deletes on, not the local primary'
 
 it('Undo of a deleted collection does not bring back a chat deleted meanwhile', async () => {
   $shellChoice.set(true)
-  keepEverywhere('local', link())
+  keepEverywhere('local', kept())
   const before = $libraryKeep.get().local ?? EMPTY_LIBRARY_KEEP
   updateLibraryKeep('local', removeCollection('c'))
 
@@ -258,7 +263,7 @@ it('Undo of a deleted collection does not bring back a chat deleted meanwhile', 
 it('deleting an archived chat in Settings takes its records too', async () => {
   $shellChoice.set(false)
   archived.mockResolvedValue([row({ archived: true, title: 'Visit' })])
-  keepEverywhere('local', link())
+  keepEverywhere('local', kept())
   render(
     <MemoryRouter>
       <SessionsSettings />

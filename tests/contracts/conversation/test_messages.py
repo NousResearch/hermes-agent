@@ -334,6 +334,32 @@ def test_find_pr_url_hits_loose_scan(backend, scope_a):
     assert store_a.messages.find_pr_url_hits([]) == ()
 
 
+# ── replies, for what a chat produced ────────────────────────────────────────
+
+
+def test_read_reply_rows_reads_displayed_assistant_rows_without_their_tool_results(backend, scope_a):
+    """CONTRACT: the assistant rows of the named sessions, active or compacted, never rewound and never a compaction summary, in insertion order, each as it was delivered: the lines the gateway added for files the reply left out follow its text; structured content reads as no text; tool calls come back as stored; empty and duplicate ids collapse."""
+    store_a = backend.open(scope_a)
+    call = {"id": "call-1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    ids = (Script().session(SESSION).session(OTHER)
+           .msg(SESSION, "user", "ask", 0)
+           .msg(SESSION, "assistant", "reply with a call", 1, tool_calls=(call,))
+           .msg(SESSION, "tool", "result", 2, tool_call_id="call-1", tool_name="f")
+           .msg(OTHER, "assistant", "another chat", 3, display_metadata={"auto_media_suffix": "\nMEDIA:/out/voice.ogg"})
+           .msg(SESSION, "assistant", [{"type": "text", "text": "structured"}], 4)
+           .msg(SESSION, "assistant", "what earlier turns said", 5, compressed_summary=True)
+           .msg(SESSION, "user", "again", 6)
+           .msg(SESSION, "assistant", "rewound reply", 7)
+           .rewind(SESSION, 6)).apply(backend, scope_a)
+    rows = store_a.messages.read_reply_rows([SESSION, SessionId(""), OTHER, SESSION])
+    assert [(r.id, r.session_id, r.content, r.tool_calls, r.timestamp) for r in rows] == [
+        (ids[1], SESSION, "reply with a call", (call,), ts(1)),
+        (ids[3], OTHER, "another chat\nMEDIA:/out/voice.ogg", (), ts(3)),
+        (ids[4], SESSION, "", (), ts(4)),
+    ]
+    assert store_a.messages.read_reply_rows([]) == ()
+
+
 # ── gateway guards ───────────────────────────────────────────────────────────
 
 

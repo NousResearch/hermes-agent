@@ -9,15 +9,14 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Tip } from '@/components/ui/tooltip'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { fmtDateTime } from '@/lib/time'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { ItemSourceButton } from './item-source-button'
 import { itemTypeTag } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { useLibraryPreviewCopy } from './library-preview-copy'
-import { ItemHistoryButton } from './library-versions'
 import { ShowItemInFolder } from './show-item-in-folder'
 
 /** Previews open beside the list instead of over it, in windows wide enough for both. */
@@ -148,7 +147,6 @@ export function PreviewMeta({ chat, item, onDownload, onOpenChat, onOpenExternal
         <CopyButton appearance="icon" buttonSize="icon" label={copy.copyPath} text={item.value} title={copy.copyPath} />
         <ShowItemInFolder chat={chat} className="size-8" item={item} />
         <ItemSourceButton className="size-8" item={item} />
-        <ItemHistoryButton chat={chat} item={item} size="icon" />
         <Tip label={copy.download}>
           <Button aria-label={copy.download} onClick={() => onDownload(item)} size="icon" variant="ghost">
             <PixelIcon name="download" />

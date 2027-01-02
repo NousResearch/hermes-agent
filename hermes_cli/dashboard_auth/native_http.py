@@ -92,7 +92,7 @@ async def _check_profile_scope(request, profile_id):
         collection = profile_collection_route(path, request.method)
         aggregate_selector = {
             'sessions': 'profile', 'sessions/sidebar': 'recents_profile',
-            'projects/tree': 'profile', 'sessions/pull-requests': 'profile',
+            'projects/tree': 'profile', 'sessions/pull-requests': 'profile', 'library-items': 'profile',
         }.get(collection)
         if aggregate_selector:
             values = request.query_params.getlist(aggregate_selector)
@@ -130,7 +130,7 @@ async def _check_profile_scope(request, profile_id):
 PROFILE_COLLECTION_ROUTES = {
     'active': frozenset({'GET', 'POST'}), 'catalog': frozenset({'GET', 'POST'}),
     'catalog/setup': frozenset({'GET', 'POST'}), 'catalog/update': frozenset({'POST'}),
-    'import': frozenset({'POST'}),
+    'import': frozenset({'POST'}), 'library-items': frozenset({'GET'}),
     'projects/tree': frozenset({'GET'}), 'sessions': frozenset({'GET'}),
     'sessions/locate': frozenset({'POST'}),  # Webapp only: no profile grant covers it, so not in the mirror
     'sessions/pull-requests': frozenset({'POST'}), 'sessions/sidebar': frozenset({'GET'}),

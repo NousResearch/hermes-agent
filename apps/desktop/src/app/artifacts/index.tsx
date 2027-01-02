@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -18,41 +18,28 @@ import {
 } from '@/components/ui/pagination'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
-import { getSessionMessages, listAllProfileSessions } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
-import { resolveBrandIcon } from '@/lib/brand-icon'
-import {
-  ExternalLink,
-  ExternalLinkIcon,
-  hostPathLabel,
-  shortHostLabel,
-  urlSlugTitleLabel,
-  useLinkTitle
-} from '@/lib/external-link'
-import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
-import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
+import { FileImage, FileText, FolderOpen } from '@/lib/icons'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { LibraryPage } from '../library/library-page'
+import { useLibraryItems } from '../library/use-library-items'
 import { openSessionFromPicker } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
-import {
-  ARTIFACT_FILTERS,
-  type ArtifactFilter,
-  artifactImageSrc,
-  type ArtifactRecord,
-  loadArtifactsForSessions,
-  openArtifactRecord,
-  paginationItems
-} from './artifact-utils'
+import { artifactImageSrc, type ArtifactRecord, openArtifactRecord, paginationItems } from './artifact-utils'
+
+/** Classic's tabs: everything, the images, and every other file. */
+const CLASSIC_FILTERS = ['all', 'image', 'file'] as const
+type ClassicFilter = (typeof CLASSIC_FILTERS)[number]
+const inFilter = (artifact: ArtifactRecord, filter: ClassicFilter) =>
+  filter === 'all' || (artifact.kind === 'image') === (filter === 'image')
 
 function formatArtifactTime(timestamp: number): string {
   return fmtDayTime.format(new Date(timestamp))
@@ -77,13 +64,12 @@ type CellCtx = {
 interface ArtifactColumn {
   Cell: React.ComponentType<{ artifact: ArtifactRecord; ctx: CellCtx }>
   bodyClassName: string
-  header: (filter: ArtifactFilter, a: Translations['artifacts']) => string
+  header: (filter: ClassicFilter, a: Translations['artifacts']) => string
   id: 'location' | 'primary' | 'session'
-  width: (filter: ArtifactFilter) => string
+  width: (filter: ClassicFilter) => string
 }
 
-const itemsLabel = (f: ArtifactFilter, a: Translations['artifacts']) =>
-  f === 'link' ? a.itemsLink : f === 'file' ? a.itemsFile : a.itemsGeneric
+const itemsLabel = (f: ClassicFilter, a: Translations['artifacts']) => (f === 'file' ? a.itemsFile : a.itemsGeneric)
 
 interface ArtifactsViewProps extends React.ComponentProps<'section'> {
   setStatusbarItemGroup?: SetStatusbarItemGroup
@@ -98,89 +84,20 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const { t } = useI18n()
   const a = t.artifacts
   const navigate = useNavigate()
-  const [artifacts, setArtifacts] = useState<ArtifactRecord[] | null>(null)
+  // The gateway's list of what Hermes made, as the redesigned Library reads it.
+  const library = useLibraryItems()
+  const artifacts = library.checkedAt === null && !library.error && !library.outdated ? null : library.items
+  const refreshing = library.refreshing
+  const refreshArtifacts = library.refresh
   const [query, setQuery] = useState('')
 
-  const [kindFilter, setKindFilter] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
+  const [kindFilter, setKindFilter] = useRouteEnumParam('tab', CLASSIC_FILTERS, 'all')
 
   const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set())
   const [imagePage, setImagePage] = useState(1)
   const [filePage, setFilePage] = useState(1)
 
-  // 'progressive' publishes each finished session; 'replace' keeps the last
-  // complete index visible until its replacement is ready.
-  const [refreshing, setRefreshing] = useState<false | 'progressive' | 'replace'>(false)
-  const refreshInFlightRef = useRef(false)
-  const indexedRef = useRef(false)
-
-  const refreshArtifacts = useCallback(async () => {
-    if (refreshInFlightRef.current) {
-      return
-    }
-
-    refreshInFlightRef.current = true
-    const progressive = !indexedRef.current
-    setRefreshing(progressive ? 'progressive' : 'replace')
-    setImagePage(1)
-    setFilePage(1)
-
-    try {
-      const sessions = (
-        await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', {
-          excludeSources: libraryExcludedSessionSourceIds(),
-          includeInternal: true
-        })
-      ).sessions
-
-      const publish = (records: ArtifactRecord[]) =>
-        setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))
-      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(
-        sessions,
-        (session, page) =>
-          getSessionMessages(session.id, session.profile, { ...page, includeCompacted: true, order: 'oldest' }),
-        { onProgress: progressive ? publish : undefined }
-      )
-
-      if (failures.length > 0) {
-        const safeLimitFailures = failures.filter(({ error }) =>
-          String(error instanceof Error ? error.message : error).includes('safe-load limit')
-        ).length
-
-        const otherFailures = failures.length - safeLimitFailures
-
-        const detail = [
-          safeLimitFailures ? `${safeLimitFailures} exceeded the safe transcript load limit.` : '',
-          otherFailures ? `${otherFailures} could not be read.` : ''
-        ]
-          .filter(Boolean)
-          .join(' ')
-
-        notify({
-          id: 'artifacts-partial-load',
-          kind: 'warning',
-          title: a.failedLoad,
-          message: `Skipped ${failures.length} of ${sessions.length} recent sessions while indexing artifacts.`,
-          detail,
-          durationMs: 10_000
-        })
-      }
-
-      publish(nextArtifacts)
-      indexedRef.current = true
-    } catch (err) {
-      notifyError(err, a.failedLoad)
-      setArtifacts([])
-    } finally {
-      refreshInFlightRef.current = false
-      setRefreshing(false)
-    }
-  }, [a])
-
-  useRefreshHotkey(refreshArtifacts)
-
-  useEffect(() => {
-    void refreshArtifacts()
-  }, [refreshArtifacts])
+  useRefreshHotkey(() => void refreshArtifacts())
 
   useEffect(() => {
     setImagePage(1)
@@ -195,7 +112,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     const q = normalize(query)
 
     return artifacts.filter(artifact => {
-      if (kindFilter !== 'all' && artifact.kind !== kindFilter) {
+      if (!inFilter(artifact, kindFilter)) {
         return false
       }
 
@@ -263,8 +180,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     return {
       all: all.length,
       image: all.filter(artifact => artifact.kind === 'image').length,
-      file: all.filter(artifact => artifact.kind === 'file').length,
-      link: all.filter(artifact => artifact.kind === 'link').length
+      file: all.filter(artifact => artifact.kind !== 'image').length
     }
   }, [artifacts])
 
@@ -305,7 +221,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
           <Button
             aria-label={refreshing ? a.refreshing : a.refresh}
             className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing !== false}
+            disabled={refreshing}
             onClick={() => void refreshArtifacts()}
             size="icon-titlebar"
             variant="ghost"
@@ -318,11 +234,10 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
       tabs={[
         { id: 'all', label: a.tabAll, meta: artifacts ? counts.all : null },
         { id: 'image', label: a.tabImages, meta: artifacts ? counts.image : null },
-        { id: 'file', label: a.tabFiles, meta: artifacts ? counts.file : null },
-        { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null }
+        { id: 'file', label: a.tabFiles, meta: artifacts ? counts.file : null }
       ]}
     >
-      {!artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
+      {!artifacts ? (
         <PageLoader label={a.indexing} />
       ) : visibleArtifacts.length === 0 ? (
         <div className="grid h-full place-items-center px-6 text-center">
@@ -447,7 +362,7 @@ interface ArtifactImageCardProps {
 function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: ArtifactImageCardProps) {
   const { t } = useI18n()
   const a = t.artifacts
-  const kindLabel = artifact.kind === 'image' ? a.kindImage : artifact.kind === 'file' ? a.kindFile : a.kindLink
+  const kindLabel = artifact.kind === 'image' ? a.kindImage : a.kindFile
   const [src, setSrc] = useState('')
 
   useEffect(() => {
@@ -523,37 +438,21 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
   )
 }
 
-// Single click target for any row cell. External URLs render as <ExternalLink>;
-// local actions render as <button>. Padding lives here, NOT on the <td>, so
-// the entire cell area is hoverable and clickable in both branches.
+/** A row cell's one action. Padding lives here, not on the <td>, so the whole cell is hoverable and clickable. */
 function ArtifactCellAction({
   children,
-  href,
   onClick,
   title
 }: {
   children: React.ReactNode
-  href?: string
-  onClick?: () => void
+  onClick: () => void
   title?: string
 }) {
-  if (href) {
-    return (
-      <ExternalLink
-        className="flex h-full w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) font-normal text-(--ui-text-secondary) no-underline underline-offset-4 decoration-current/20 transition-colors hover:text-foreground hover:underline"
-        href={href}
-        showExternalIcon={false}
-        title={title}
-      >
-        {children}
-      </ExternalLink>
-    )
-  }
-
   return (
     <RowButton
       className="flex h-full w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) font-normal text-(--ui-text-secondary) no-underline underline-offset-4 decoration-current/20 transition-colors hover:text-foreground hover:underline"
       onClick={onClick}
+      title={title}
     >
       {children}
     </RowButton>
@@ -561,63 +460,34 @@ function ArtifactCellAction({
 }
 
 const PrimaryCell = memo(function PrimaryCell({ artifact, ctx }: { artifact: ArtifactRecord; ctx: CellCtx }) {
-  const isLink = artifact.kind === 'link'
-  const brand = isLink ? resolveBrandIcon(shortHostLabel(artifact.href)) : null
-  const Icon = brand ?? (isLink ? Link2 : FileText)
-  const fetchedTitle = useLinkTitle(isLink ? artifact.href : null)
-  const label = isLink ? fetchedTitle || urlSlugTitleLabel(artifact.href) : artifact.label
-
   return (
-    <ArtifactCellAction
-      href={isLink ? artifact.href : undefined}
-      onClick={isLink ? undefined : () => void ctx.onOpen(artifact)}
-      title={label}
-    >
+    <ArtifactCellAction onClick={() => void ctx.onOpen(artifact)} title={artifact.label}>
       <span className="mt-0.5 grid size-6 shrink-0 place-items-center self-start rounded-md bg-(--ui-bg-tertiary) text-(--ui-text-tertiary)">
-        <Icon className="size-3.5" />
+        <FileText className="size-3.5" />
       </span>
-      <span className={cn('min-w-0 flex-1', isLink ? 'wrap-anywhere' : 'truncate')}>
-        {label}
-        {isLink && <ExternalLinkIcon />}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{artifact.label}</span>
     </ArtifactCellAction>
   )
 })
 
 const LocationCell = memo(function LocationCell({ artifact }: { artifact: ArtifactRecord; ctx: CellCtx }) {
   const { t } = useI18n()
-  const isLink = artifact.kind === 'link'
-  const value = isLink ? hostPathLabel(artifact.value) : artifact.value
-  const copyLabel = isLink ? t.artifacts.copyUrl : t.artifacts.copyPath
-  const valueClass =
-    'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
 
   return (
     <div className="group/location flex min-w-0 items-center gap-1.5">
       <Tip label={artifact.value}>
-        {isLink ? (
-          <ExternalLink
-            className={cn(
-              valueClass,
-              'font-normal no-underline underline-offset-4 decoration-current/20 hover:text-foreground hover:underline'
-            )}
-            href={artifact.href}
-            showExternalIcon={false}
-          >
-            {value}
-          </ExternalLink>
-        ) : (
-          <div className={cn(valueClass, 'font-mono')}>{value}</div>
-        )}
+        <div className="min-w-0 flex-1 truncate font-mono text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+          {artifact.value}
+        </div>
       </Tip>
       <CopyButton
         appearance="icon"
         buttonSize="icon-xs"
         className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/location:opacity-100"
         iconClassName="size-3.5"
-        label={copyLabel}
+        label={t.artifacts.copyPath}
         text={artifact.value}
-        title={copyLabel}
+        title={t.artifacts.copyPath}
       />
     </div>
   )
@@ -640,25 +510,23 @@ const ARTIFACT_COLUMNS: readonly ArtifactColumn[] = [
   {
     Cell: PrimaryCell,
     bodyClassName: 'p-0',
-    header: (filter, a) =>
-      filter === 'link' ? a.colTitleLink : filter === 'file' ? a.colTitleFile : a.colTitleDefault,
+    header: (filter, a) => (filter === 'file' ? a.colTitleFile : a.colTitleDefault),
     id: 'primary',
-    width: filter => (filter === 'link' ? 'w-[50%]' : 'w-[35%]')
+    width: () => 'w-[35%]'
   },
   {
     Cell: LocationCell,
     bodyClassName: 'px-2.5 py-1.5',
-    header: (filter, a) =>
-      filter === 'link' ? a.colLocationLink : filter === 'file' ? a.colLocationFile : a.colLocationDefault,
+    header: (filter, a) => (filter === 'file' ? a.colLocationFile : a.colLocationDefault),
     id: 'location',
-    width: filter => (filter === 'link' ? 'w-[30%]' : 'w-[41%]')
+    width: () => 'w-[41%]'
   },
   {
     Cell: SessionCell,
     bodyClassName: 'p-0',
     header: (_filter, a) => a.colSession,
     id: 'session',
-    width: filter => (filter === 'link' ? 'w-[20%]' : 'w-[24%]')
+    width: () => 'w-[24%]'
   }
 ]
 
@@ -669,7 +537,7 @@ function ArtifactTable({
 }: {
   artifacts: readonly ArtifactRecord[]
   ctx: CellCtx
-  filter: ArtifactFilter
+  filter: ClassicFilter
 }) {
   const { t } = useI18n()
 

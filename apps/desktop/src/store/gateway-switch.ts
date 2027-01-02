@@ -1,6 +1,5 @@
 import { atom } from 'nanostores'
 
-import { resetLibraryItemsCapability } from '@/api/library-items'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetPromptHistoryCache } from '@/app/chat/composer/prompt-history'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
@@ -15,8 +14,8 @@ import { clearClosedErrors } from '@/store/closed-errors'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
-import { resetItemHistory } from '@/store/item-history-reset'
 import { resetSessionsLimit } from '@/store/layout'
+import { resetLibraryItems } from '@/store/library-items-reset'
 import { resetLiveSync } from '@/store/live-sync'
 import { clearNotifications } from '@/store/notifications'
 import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
@@ -230,10 +229,9 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // The next backend is a different runtime — don't carry the old one's
   // "batched sidebar endpoint missing" capability verdict across the switch.
   resetSidebarBatchCapability()
-  resetLibraryItemsCapability()
-  // Older-chat lists were read from the outgoing backend, under owner ids the next one can reuse. The history
-  // store registers its wipe here rather than being imported, so this graph stays free of @/store/session.
-  resetItemHistory()
+  // The Library's lists were read from the outgoing backend, under owner ids the next one can reuse. The list
+  // store registers its wipe here rather than being imported, so this graph stays free of @/store/connections.
+  resetLibraryItems()
   resetPromptHistoryCache()
   // Strand any in-flight /api/profiles fetch from the PREVIOUS backend. The
   // rail's $profiles cache is deliberately NOT wiped (an empty list flickers

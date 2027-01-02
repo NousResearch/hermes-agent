@@ -2,9 +2,9 @@ import { useMemo } from 'react'
 
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { isArtifactFilePath } from '@/lib/media'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { itemOrigin } from './library-actions'
 

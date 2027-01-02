@@ -54,6 +54,28 @@
   max-width: 100%;
 }
 
+/* Five tabs and the page's tools do not always share a line. Before the search is squeezed, the tools
+   take the next row whole, as every page's do in a narrow column (portal-page-header.css). */
+@container page-tab-bar (max-width: 58rem) {
+  .library-stage .portal-page-sticky-row {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+
+  .library-stage .portal-page-sticky-row > .portal-page-sticky-controls {
+    flex: 1 0 100%;
+    justify-content: flex-start;
+    overflow: visible;
+  }
+
+  .library-stage .library-search {
+    width: auto;
+    min-width: 0;
+    flex: 1;
+  }
+}
+
 .library-refresh[data-busy] svg {
   /* token-exempt: a spinner's turn is a loop period, not a transition; the motion scale has no loop */
   animation: library-spin 1s linear infinite;
@@ -155,6 +177,210 @@
   color: var(--portal-text-quaternary);
 }
 
+/* A card's picture of a file: a video's first frame, a document's first lines, else its type. */
+[data-slot='library-thumb'] {
+  position: relative;
+  align-content: center;
+  justify-items: center;
+  gap: 0.5rem;
+  color: var(--portal-text-tertiary);
+}
+
+[data-slot='library-thumb'] video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.library-thumb-badge {
+  position: absolute;
+  inset-block-end: 0.375rem;
+  inset-inline-start: 0.375rem;
+  display: grid;
+  place-items: center;
+  padding: 0.1875rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+  color: var(--portal-text-secondary);
+}
+
+.library-thumb-badge svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.library-thumb-text {
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  /* The top clears the card's select box. */
+  padding: 2rem 0.625rem 0.5rem;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-chip-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: pre-wrap;
+  /* The last lines fade out instead of being cut mid-letter. */
+  mask-image: linear-gradient(to bottom, var(--portal-raw-black) 70%, transparent);
+}
+
+.library-thumb-note {
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-chip-size);
+}
+
+/* The Artifacts tab's own choices sit as far above its cards as the file tabs' do above theirs. */
+.library-section > [data-slot='library-browse'] {
+  margin-block-end: 0.75rem;
+}
+
+/* ── Hosted artifacts: a drawn cover, the picture of the page over it ──
+   The cover is a schematic page in the appearance thumbnails' colours (--portal-thumb-*): three lines
+   whose lengths come from the artifact's id, and the title's first letters across the foot. */
+
+.library-artifact-cover {
+  container-type: inline-size;
+  background: var(--portal-thumb-canvas);
+}
+
+.library-artifact-drawn {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.library-artifact-lines {
+  position: absolute;
+  inset-block-start: 0.75rem;
+  inset-inline: 0.75rem;
+  display: grid;
+  gap: 0.3125rem;
+}
+
+.library-artifact-lines > i {
+  width: 58%;
+  height: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-thumb-bar);
+}
+
+.library-artifact-lines > i:first-child {
+  width: 34%;
+  background: var(--portal-thumb-bar-strong);
+}
+
+.library-artifact-lines > i:last-child {
+  width: 46%;
+}
+
+[data-draw='1'] > .library-artifact-lines > i {
+  width: 72%;
+}
+
+[data-draw='1'] > .library-artifact-lines > i:first-child {
+  width: 48%;
+}
+
+[data-draw='2'] > .library-artifact-lines > i:first-child {
+  width: 22%;
+}
+
+[data-draw='2'] > .library-artifact-lines > i:last-child {
+  width: 66%;
+}
+
+[data-draw='3'] > .library-artifact-lines > i {
+  width: 40%;
+}
+
+[data-draw='3'] > .library-artifact-lines > i:first-child {
+  width: 56%;
+}
+
+.library-artifact-letters {
+  position: absolute;
+  inset-block-end: -0.14em;
+  inset-inline-start: 0.625rem;
+  color: var(--portal-thumb-bar-strong);
+  font-family: var(--portal-font-display);
+  /* token-exempt: the letters scale with the cover, so every card width crops them alike */
+  font-size: 40cqw;
+  font-weight: var(--portal-weight-display);
+  line-height: 0.82;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.library-artifact-cover img {
+  position: absolute;
+  inset: 0;
+  object-position: top;
+}
+
+.library-artifact-access {
+  display: inline;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-inline-end: 0.25rem;
+  vertical-align: -0.125em;
+}
+
+/* An open artifact fills the page. One bar of the app's own sits over the viewer, in the band the
+   window controls take anyway and no taller than a chat's top bar: the way back at its start, the way
+   out at its end, short of the controls. */
+.library-artifact-stage {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.library-artifact-bar {
+  display: flex;
+  min-height: var(--portal-chat-bar-height);
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-inline: 0.75rem max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+  border-block-end: 1px solid var(--portal-stroke-divider);
+}
+
+/* ── Images and videos by day ── */
+
+.library-day {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.library-day-label {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-regular);
+}
+
+.library-day-label::first-letter {
+  text-transform: uppercase;
+}
+
+/* One plain line about the list itself: a machine to update, a profile that could not be read. */
+.library-note {
+  margin-block-end: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+}
+
+.library-new {
+  font-variant-numeric: tabular-nums;
+}
+
 .library-card-meta {
   display: flex;
   min-width: 0;
@@ -164,10 +390,30 @@
 }
 
 .library-card-name,
-.library-card-sub {
+.library-card-who {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Whose it is gives way; how long ago never does. */
+.library-card-sub {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.library-card-who {
+  min-width: 0;
+}
+
+.library-card-sub > time {
+  flex: none;
+}
+
+.library-card-sub > time::before {
+  margin-inline: 0.25rem;
+  content: '·';
 }
 
 .library-card-name {
@@ -525,6 +771,40 @@
   padding-inline: 0.125rem;
   border-radius: var(--portal-radius-control);
   background: var(--portal-surface-elevated);
+}
+
+/* A card's select box and menu stay off its picture until the card is pointed at, holds the keyboard
+   or has its menu open, or something is selected. A favourite keeps its star, and a screen that
+   cannot hover keeps both controls in sight. */
+@media (hover: hover) and (pointer: fine) {
+  .library-card-slot > .library-select,
+  .library-card-frame > .library-keep-item {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+
+  .library-card-frame:not(:hover, :focus-within, :has([data-state='open'])) {
+    & > .library-keep-item:not(:has(.library-keep-star)),
+    .library-page:not([data-selecting]) & .library-select[data-state='unchecked'] {
+      opacity: 0;
+    }
+
+    /* Beside a star the menu button gives up its room too, so the star sits alone on its plate. */
+    & > .library-keep-item:has(.library-keep-star) > button {
+      position: absolute;
+      opacity: 0;
+    }
+
+    & .library-keep-star {
+      margin-inline: 0.25rem;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-card-slot > .library-select,
+  .library-card-frame > .library-keep-item {
+    transition: none;
+  }
 }
 
 .library-card-frame .library-keep-star {

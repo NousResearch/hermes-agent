@@ -596,6 +596,20 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** A connection's pass: main signs the requests of that connection's hosted artifact viewers with it
+       *  (`electron/hosted-artifact-guest.ts`). */
+      signHostedArtifactViewer?: (pass: {
+        apiOrigin: string
+        expiresAt: number
+        owner: string
+        portalOrigin: string
+        token: string
+      }) => void
+      /** Tell main which connection opened a hosted artifact guest this window shows. Said once per guest. */
+      bindHostedArtifactGuest?: (webContentsId: number, owner: string) => void
+      /** Main needs a fresh pass for one guest this window shows: its viewer answers with
+       *  `bindHostedArtifactGuest` and `signHostedArtifactViewer`. */
+      onHostedArtifactPassNeeded?: (callback: (webContentsId: number) => void) => () => void
       /** The machine of the agent this guest's tab belongs to; undefined while that is not known. */
       setPreviewGuestMachine?: (webContentsId: number, machine: string | undefined, tabId: string) => void
       /** Wake only this window's preview guest while an automation script is pending. */

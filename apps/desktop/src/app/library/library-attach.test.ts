@@ -2,9 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { rememberChat, shareChatReturn } from '@/app/chat/sidebar/chat-return'
 import { stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import type { IndexedChat } from '@/store/library-items'
 import { $connection, $selectedStoredSessionId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 
@@ -45,9 +45,9 @@ const sheet: ArtifactRecord = {
 const chat = (profile: string, connectionId = 'local'): IndexedChat =>
   ({
     connectionId,
+    items: [],
     key: 'k',
     lastActive: YESTERDAY,
-    marker: null,
     profile,
     sessionId: 'older-chat',
     title: 'Q4'

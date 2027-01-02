@@ -16,16 +16,15 @@ import type { FileOrigin } from '@/lib/local-file'
 import { composeRemotePreview } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { filePathFromMediaPath, mediaStreamUrl, resolveMediaPlaybackSrc } from '@/lib/media'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { filePathHere, itemOrigin, itemOwner, readItemFile } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 import { parseDelimited } from './library-delimited'
 import type { FilePreviewKind } from './library-file-kind'
 import { useLibraryPreviewCopy } from './library-preview-copy'
-import { useItemRestores } from './library-versions'
 
 const TABLE_ROWS = 500
 
@@ -75,8 +74,6 @@ function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, re
   const [state, setState] = useState<FileRead<T>>({ error: null, value: null })
   const [attempt, setAttempt] = useState(0)
   const origin = useItemOrigin({ chat, item })
-  // A restore rewrites the file: read it again rather than show the version it replaced.
-  const restores = useItemRestores(item, chat)
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
 
@@ -98,7 +95,7 @@ function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, re
     return () => {
       live = false
     }
-  }, [attempt, connectionId, item.sessionId, item.value, origin, profile, reader, restores])
+  }, [attempt, connectionId, item.sessionId, item.value, origin, profile, reader])
 
   return { ...state, retry: () => setAttempt(count => count + 1) }
 }

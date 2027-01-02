@@ -2,9 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { chatKey, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { announceAgentChange } from '@/store/agent-change'
-import { $itemIndex, _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests, chatKey, type IndexedChat } from '@/store/library-items'
 import {
   $libraryKeep,
   _resetLibraryKeepForTests,
@@ -14,11 +13,17 @@ import {
   updateLibraryKeep
 } from '@/store/library-keep'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { $widthClass } from '../redesign/breakpoints'
 
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
+
+const getLibraryItems = vi.hoisted(() => vi.fn())
+
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
 
 // Radix Select scrolls its highlighted option into view; jsdom has no layout.
 Element.prototype.scrollIntoView ??= () => undefined
@@ -28,8 +33,9 @@ const chat = (sessionId: string, files: string[]): IndexedChat => ({
   items: files.map((value, index) => ({
     href: value,
     id: `${sessionId}:${value}`,
-    kind: 'file',
+    kind: libraryRow(value).kind,
     label: value.split('/').pop()!,
+    messageId: 1,
     profile: 'default',
     sessionId,
     sessionTitle: sessionId,
@@ -38,34 +44,36 @@ const chat = (sessionId: string, files: string[]): IndexedChat => ({
   })),
   key: chatKey('local', 'default', sessionId),
   lastActive: 1000,
-  marker: '1:1',
   profile: 'default',
   sessionId,
-  title: sessionId,
-  updatedAt: 1000
+  title: sessionId
 })
 
-/** The page paints from a stored index checked just now, so nothing is fetched. */
+/** The page paints from the list kept from the last visit, and the gateway answers the same list. */
 function storeIndex(...chats: IndexedChat[]) {
-  _resetItemIndexForTests()
-  $itemIndex.set({
-    local: {
-      error: null,
-      failures: [],
-      listed: chats.length,
-      refreshing: false,
-      snapshot: {
-        chats: Object.fromEntries(chats.map(entry => [entry.key, entry])),
-        checkedAt: Date.now(),
-        removed: {}
-      }
-    }
-  })
+  const rows = chats.flatMap(entry =>
+    entry.items.map(item =>
+      libraryRow(item.value, {
+        kind: item.kind,
+        profile: entry.profile,
+        session_id: entry.sessionId,
+        session_title: entry.title,
+        timestamp: item.timestamp
+      })
+    )
+  )
+
+  _resetLibraryItemsForTests()
+  getLibraryItems.mockResolvedValue({ items: rows })
+  window.localStorage.setItem(
+    'hermes.desktop.libraryItems.v1',
+    JSON.stringify({ checkedAt: Date.now(), owner: 'local', rows })
+  )
 }
 
 const mount = () =>
   render(
-    <MemoryRouter initialEntries={['/?tab=file']}>
+    <MemoryRouter initialEntries={['/?tab=document']}>
       <LibraryPage />
     </MemoryRouter>
   )
@@ -81,8 +89,10 @@ afterEach(() => {
   $widthClass.set('wide')
   clearNotifications()
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
   _resetLibraryKeepForTests()
+  $connection.set(null)
+  vi.clearAllMocks()
 })
 
 const file = (name: string) => screen.queryByRole('button', { name })
@@ -101,24 +111,6 @@ async function pickSaved(role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio'
   fireEvent.click(await screen.findByRole(role, { name }))
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
 }
-
-it('reads an empty kind tab as an empty kind, not as items hidden by its list', async () => {
-  render(
-    <MemoryRouter initialEntries={['/?tab=image']}>
-      <LibraryPage />
-    </MemoryRouter>
-  )
-
-  // Files are in the Library, images are not: no image is hidden, there are simply none.
-  expect(await screen.findByText('Nothing here yet')).toBeTruthy()
-  expect(screen.queryByText('Everything is hidden')).toBeNull()
-
-  // The same goes for a Saved list: nothing of this kind in it is not "No favorites yet".
-  await pickSaved('menuitemradio', /^Favorites/)
-
-  expect(screen.getByText('Nothing here yet')).toBeTruthy()
-  expect(screen.queryByText('No favorites yet')).toBeNull()
-})
 
 it('says everything is hidden when the shown kind does have items', async () => {
   for (const item of chat('Moodboard', ['/out/brief.txt', '/out/notes.txt']).items) {
@@ -154,32 +146,11 @@ it('hides an item from the list and its counts, and Undo brings it back', async 
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide from Library' }))
 
   await waitFor(() => expect(file('brief.txt')).toBeNull())
-  await waitFor(() => expect(window.document.activeElement).toBe(screen.getByLabelText('Search files')))
-  expect(screen.getByRole('tab', { name: /Files,\s*1/ })).toBeTruthy()
+  await waitFor(() => expect(window.document.activeElement).toBe(screen.getByLabelText('Search documents')))
+  expect(screen.getByRole('tab', { name: /Documents,\s*1/ })).toBeTruthy()
 
   act(() => $notifications.get()[0].action!.onClick())
   expect(file('brief.txt')).toBeTruthy()
-})
-
-it('lists an opened link under Recently opened', async () => {
-  const guide = chat('Guide', ['https://example.com/guide'])
-  storeIndex({ ...guide, items: guide.items.map(item => ({ ...item, kind: 'link' as const })) })
-  vi.stubGlobal('open', vi.fn())
-  render(
-    <MemoryRouter initialEntries={['/?tab=link']}>
-      <LibraryPage />
-    </MemoryRouter>
-  )
-
-  await pickSaved('menuitemradio', /^Recently opened/)
-  // This empty kind tab reads as the empty kind, not as a list that hid its items.
-  expect(screen.getByText('Nothing here yet')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: /All items/ }))
-
-  fireEvent.click(window.document.querySelector('a.library-row-open')!)
-  await pickSaved('menuitemradio', /^Recently opened/)
-  expect(window.document.querySelector('a.library-row-open')?.getAttribute('href')).toBe('https://example.com/guide')
-  vi.unstubAllGlobals()
 })
 
 it('makes a collection from an item and shows only what is in it', async () => {
@@ -212,7 +183,7 @@ it('makes a collection from an item and shows only what is in it', async () => {
 const oldSaved = {
   href: '/out/old.txt',
   id: 'gone:/out/old.txt',
-  kind: 'file' as const,
+  kind: 'document' as const,
   label: 'old.txt',
   profile: 'default',
   sessionId: 'gone',
@@ -224,7 +195,7 @@ const oldSaved = {
 const briefSaved = {
   href: '/out/brief.txt',
   id: 'Moodboard:/out/brief.txt',
-  kind: 'file' as const,
+  kind: 'document' as const,
   label: 'brief.txt',
   profile: 'default',
   sessionId: 'Moodboard',
@@ -266,6 +237,35 @@ it('keeps an older saved item previewable when its chat left the index', async (
 
   expect(await screen.findByRole('heading', { name: 'old.txt' })).toBeTruthy()
   await waitFor(() => expect(screen.getByRole('heading', { name: 'old.txt' })).toBeTruthy())
+
+  // An earlier Library called every file that is not a picture `file`. Its saved PDF is a document,
+  // under the key it was saved with.
+  cleanup()
+  _resetLibraryKeepForTests()
+
+  const pdf = {
+    ...oldSaved,
+    href: '/out/old.pdf',
+    id: 'gone:/out/old.pdf',
+    kind: 'file',
+    label: 'old.pdf',
+    messageId: 7,
+    value: '/out/old.pdf'
+  }
+  const key = keepKey('local', pdf as unknown as typeof oldSaved)
+
+  window.localStorage.setItem(
+    'hermes:library-keep:v1:local',
+    JSON.stringify({ favorites: { [key]: 5 }, records: { [key]: { connectionId: 'local', item: pdf } } })
+  )
+  mount()
+  await pickSaved('menuitemradio', /^Favorites/)
+
+  expect(file('old.pdf')).toBeTruthy()
+  expect(screen.getByRole('tab', { name: /^Documents/ })).toBeTruthy()
+  expect(screen.queryByRole('tab', { name: /^Other/ })).toBeNull()
+  expect(Object.keys($libraryKeep.get().local.favorites)).toEqual([key])
+  expect($libraryKeep.get().local.records[key]!.item).toMatchObject({ kind: 'document', messageId: 7 })
 })
 
 it('remembers each item stepped through in the preview', async () => {
@@ -276,42 +276,18 @@ it('remembers each item stepped through in the preview', async () => {
   await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(2))
 })
 
-const sharedChat = (connectionId: string, file: string): IndexedChat => ({
-  connectionId,
-  items: [
-    {
-      href: file,
-      id: `shared:${file}`,
-      kind: 'file',
-      label: file.split('/').pop()!,
-      profile: 'design',
-      sessionId: 'shared',
-      sessionTitle: `Shared ${connectionId}`,
-      timestamp: 1000,
-      value: file
-    }
-  ],
-  key: chatKey(connectionId, 'design', 'shared'),
-  lastActive: 1000,
-  marker: '1:1',
-  profile: 'design',
-  sessionId: 'shared',
-  title: `Shared ${connectionId}`,
-  updatedAt: 1000
-})
-
-it('saves an item under the machine whose chat listed it, not a same-id twin', async () => {
-  const mine = sharedChat('studio', '/out/a.txt')
-  const twin = sharedChat('laptop', '/out/b.txt')
-  storeIndex(mine, twin)
+it('saves an item under the machine whose chat listed it', async () => {
+  $connection.set({ connectionId: 'studio', mode: 'remote' } as never)
+  getLibraryItems.mockResolvedValue({ items: [libraryRow('/out/a.txt', { profile: 'design', session_id: 'shared' })] })
   mount()
+  await screen.findByRole('button', { name: 'a.txt' })
 
   await itemMenu('a.txt')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to favorites' }))
 
-  const favorites = $libraryKeep.get().local.favorites
-  expect(keepKey('studio', mine.items[0]!) in favorites).toBe(true)
-  expect(keepKey('laptop', mine.items[0]!) in favorites).toBe(false)
+  const item = { profile: 'design', sessionId: 'shared', value: '/out/a.txt' }
+  const favorites = Object.assign({}, ...Object.values($libraryKeep.get()).map(keep => keep.favorites))
+  expect(Object.keys(favorites)).toEqual([keepKey('studio', item as never)])
 })
 
 it('never brings a hidden item back with an All items source filter', async () => {
@@ -328,44 +304,13 @@ it('never brings a hidden item back with an All items source filter', async () =
   expect(file('brief.txt')).toBeNull()
 })
 
-it('remembers a link opened from a grid card', async () => {
-  const guide = chat('Guide', ['https://example.com/guide'])
-  storeIndex({ ...guide, items: guide.items.map(item => ({ ...item, kind: 'link' as const })) })
-  vi.stubGlobal('open', vi.fn())
+it('offers Organize on cards too', async () => {
+  storeIndex(chat('Moodboard', ['/out/cover.png']))
   render(
-    <MemoryRouter initialEntries={['/?tab=link']}>
+    <MemoryRouter initialEntries={['/?tab=media']}>
       <LibraryPage />
     </MemoryRouter>
   )
-
-  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
-  fireEvent.click(await screen.findByRole('link', { name: /guide/i }))
-
-  await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(1))
-  vi.unstubAllGlobals()
-})
-
-it('remembers a link opened from a compact row menu', async () => {
-  const guide = chat('Guide', ['https://example.com/guide'])
-  storeIndex({ ...guide, items: guide.items.map(item => ({ ...item, kind: 'link' as const })) })
-  $widthClass.set('compact')
-  vi.stubGlobal('open', vi.fn())
-  render(
-    <MemoryRouter initialEntries={['/?tab=link']}>
-      <LibraryPage />
-    </MemoryRouter>
-  )
-
-  fireEvent.keyDown(screen.getByRole('button', { name: /^Actions for/ }), { key: 'Enter' })
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Open link' }))
-
-  await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(1))
-  vi.unstubAllGlobals()
-})
-
-it('offers Organize on grid cards too', async () => {
-  mount()
-  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
 
   expect((await screen.findAllByRole('button', { name: 'Organize' })).length).toBeGreaterThan(0)
 })
@@ -374,16 +319,22 @@ it('names a saved search by the browse filters it holds', async () => {
   updateLibraryKeep('local', keep => ({
     ...keep,
     searches: [
-      { browse: { ...DEFAULT_SAVED_BROWSE, days: '7' }, id: 'days', query: 'guide', tab: 'file', view: 'all' },
-      { browse: { ...DEFAULT_SAVED_BROWSE, profile: 'design' }, id: 'agent', query: 'guide', tab: 'file', view: 'all' }
+      { browse: { ...DEFAULT_SAVED_BROWSE, days: '7' }, id: 'days', query: 'guide', tab: 'document', view: 'all' },
+      {
+        browse: { ...DEFAULT_SAVED_BROWSE, profile: 'design' },
+        id: 'agent',
+        query: 'guide',
+        tab: 'document',
+        view: 'all'
+      }
     ]
   }))
   mount()
 
   await openMenu(screen.getByRole('button', { name: 'Saved' }))
   expect((await screen.findAllByRole('menuitemcheckbox')).map(row => row.textContent)).toEqual([
-    '“guide” · Files · Past 7 days',
-    '“guide” · Files · design'
+    '“guide” · Documents · Past 7 days',
+    '“guide” · Documents · design'
   ])
 })
 
@@ -392,7 +343,7 @@ it('a saved search brings back the browse filters it was saved with', async () =
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
   fireEvent.click(screen.getByRole('combobox', { name: 'Any date' }))
   fireEvent.click(await screen.findByRole('option', { name: 'Past 7 days' }))
-  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'brief' } })
+  fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: 'brief' } })
 
   await pickSaved('menuitem', /^Save this search/)
   expect(within(screen.getByRole('combobox', { name: 'Any date' })).getByText('Past 7 days')).toBeTruthy()
@@ -407,7 +358,7 @@ it('a saved search brings back the browse filters it was saved with', async () =
 
 it('runs a saved search over what the Library holds now', async () => {
   mount()
-  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'brief' } })
+  fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: 'brief' } })
   await pickSaved('menuitem', /^Save this search/)
 
   cleanup()
@@ -419,4 +370,30 @@ it('runs a saved search over what the Library holds now', async () => {
   expect(file('brief.txt')).toBeTruthy()
   expect(file('brief-2.txt')).toBeTruthy()
   expect(Object.values($libraryKeep.get().local.searches)).toHaveLength(1)
+
+  // No document is left, only a picture with the same word. The search is still of documents: it
+  // finds nothing, is still the one ticked, and can be removed.
+  cleanup()
+  storeIndex(chat('Moodboard', ['/out/brief.png']))
+  mount()
+  await pickSaved('menuitemcheckbox', /brief/)
+
+  expect(await screen.findByText('No matches')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /brief\.png/ })).toBeNull()
+  await pickSaved('menuitem', /^Remove this saved search/)
+  expect($libraryKeep.get().local.searches).toEqual([])
+})
+
+it('a search saved on the Files tab of an earlier Library still leaves pictures out', async () => {
+  storeIndex(chat('Moodboard', ['/out/brief.txt', '/out/brief.png', '/out/brief.mp4']))
+  window.localStorage.setItem(
+    'hermes:library-keep:v1:local',
+    JSON.stringify({ searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 'old', query: 'brief', tab: 'file', view: 'all' }] })
+  )
+  mount()
+  await pickSaved('menuitemcheckbox', /brief/)
+
+  // The text file and the video, and not the picture beside them.
+  await waitFor(() => expect(screen.getByRole('button', { name: /brief\.mp4/ })).toBeTruthy())
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['All2', 'Images and videos1', 'Documents1'])
 })

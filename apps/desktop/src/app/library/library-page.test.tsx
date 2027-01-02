@@ -2,27 +2,37 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { _resetItemHistoryForTests } from '@/store/item-history'
-import { _resetItemIndexForTests, persistOwner } from '@/store/item-index'
-import { $removedSessionIds } from '@/store/session-removal'
+import {
+  _resetLibraryItemsForTests,
+  forgetLibraryItems,
+  noteLibraryChanged,
+  refreshLibraryItems
+} from '@/store/library-items'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 
-const listAllProfileSessions = vi.hoisted(() => vi.fn())
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
+const getLibraryItemsFresh = vi.hoisted(() => vi.fn())
 const openSessionFromPicker = vi.hoisted(() => vi.fn())
 const setSessionOwnerHint = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', async () => ({
-  ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions,
-  getSessionMessages
-}))
+vi.mock('@/api/library-items', () => ({ getLibraryItems, getLibraryItemsFresh }))
 vi.mock('../open-session', () => ({ openSessionFromPicker }))
 vi.mock('@/store/session', async () => ({ ...(await vi.importActual('@/store/session')), setSessionOwnerHint }))
 
-const IMAGES = 30
+const IMAGES = 50
+const art = { profile: 'design', session_id: 'art', session_title: 'Moodboard' }
+
+const shots = (count = IMAGES) =>
+  Array.from({ length: count }, (_, index) =>
+    libraryRow(`/out/shot-${String(index).padStart(2, '0')}.png`, { ...art, timestamp: 1000 + index })
+  )
+
+const brief = libraryRow('/out/brief.md', { ...art, timestamp: 2000 })
+const list = (...items: ReturnType<typeof libraryRow>[]) => getLibraryItems.mockResolvedValue({ items })
 
 /** jsdom delivers no intersections: every thumbnail here is in view as soon as it is watched. */
 class InViewObserver {
@@ -38,22 +48,8 @@ class InViewObserver {
 beforeEach(() => {
   $shellChoice.set(true)
   vi.stubGlobal('IntersectionObserver', InViewObserver)
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [
-      { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 4 }
-    ]
-  })
-  getSessionMessages.mockResolvedValue({
-    session_id: 'art',
-    messages: [
-      ...Array.from({ length: IMAGES }, (_, index) => ({
-        role: 'assistant',
-        timestamp: 1000 + index,
-        content: `MEDIA:/out/shot-${String(index).padStart(2, '0')}.png`
-      })),
-      { role: 'assistant', timestamp: 2000, content: 'MEDIA:/out/brief.md and https://example.com/guide' }
-    ]
-  })
+  Element.prototype.scrollIntoView ??= () => undefined
+  list(...shots(), brief)
   vi.stubGlobal('hermesDesktop', {
     readFileText: vi.fn().mockResolvedValue({ path: '/out/brief.md', text: '# Brief\n\nLaunch checklist ready.' }),
     saveGatewayFile: vi.fn().mockResolvedValue({ saved: true }),
@@ -71,9 +67,8 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
-  _resetItemIndexForTests()
-  _resetItemHistoryForTests()
-  $removedSessionIds.set(new Set())
+  _resetLibraryItemsForTests()
+  $connection.set(null)
 })
 
 const mount = (path = '/') =>
@@ -83,47 +78,34 @@ const mount = (path = '/') =>
     </MemoryRouter>
   )
 
+const pick = async (filter: string, option: string) => {
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: filter }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+}
+
 it.each(['file://nas/share/', String.raw`\\nas\share` + '\\'])(
   'reads only the selected share image in preview and full size: %s',
   async root => {
-    listAllProfileSessions.mockResolvedValue({
-      sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 2 }]
-    })
-    getSessionMessages.mockResolvedValue({
-      session_id: 'art',
-      messages: ['chart.png', 'neighbor.png'].map((name, timestamp) => ({
-        role: 'assistant',
-        timestamp: 1000 + timestamp,
-        content: `MEDIA:${root}${name}`
-      }))
-    })
+    list(libraryRow(`${root}chart.png`, art), libraryRow(`${root}neighbor.png`, { ...art, timestamp: 1001 }))
     const src = 'data:image/png;base64,AA=='
     const readFileDataUrl = vi.fn(async () => src)
     vi.stubGlobal('hermesDesktop', { readFileDataUrl })
-    mount('/?tab=image')
+    mount('/?tab=media')
     const chart = await screen.findByRole('button', { name: /chart\.png/ })
     expect(screen.getByRole('button', { name: /neighbor\.png/ })).toBeTruthy()
-    expect(readFileDataUrl).not.toHaveBeenCalled()
     fireEvent.click(chart)
-    await waitFor(() => expect(readFileDataUrl).toHaveBeenCalledTimes(1), { timeout: 1000 })
+    await screen.findByRole('heading', { name: 'chart.png' })
+    readFileDataUrl.mockClear()
     fireEvent.click(await screen.findByRole('button', { name: 'Open full size' }))
     const dialog = await screen.findByRole('dialog', { name: 'chart.png' })
     expect((await within(dialog).findByAltText('chart.png')).getAttribute('src')).toBe(src)
-    expect(readFileDataUrl.mock.calls).toEqual([
-      [String.raw`\\nas\share\chart.png`, undefined],
-      [String.raw`\\nas\share\chart.png`, undefined]
-    ])
+    expect(readFileDataUrl.mock.calls).toEqual([[String.raw`\\nas\share\chart.png`, undefined]])
   }
 )
 
-it("shows a Docker agent's image from a chat on this computer that was never opened", async () => {
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 1 }]
-  })
-  getSessionMessages.mockResolvedValue({
-    session_id: 'art',
-    messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/chart.png' }]
-  })
+it("shows a Docker agent's image at the host path this computer has it under", async () => {
+  list(libraryRow('/workspace/chart.png', art))
   const src = 'data:image/png;base64,AA=='
   const api = vi.fn(async (_request: { path: string; profile?: string }) => ({ mtimeMs: 1, path: '/host/chart.png' }))
   vi.stubGlobal('hermesDesktop', {
@@ -132,7 +114,7 @@ it("shows a Docker agent's image from a chat on this computer that was never ope
     getConnectionFor: async () => ({ mode: 'local' }),
     readFileDataUrl: async (path: string) => (path === '/host/chart.png' ? src : { error: 'ENOENT', ok: false })
   })
-  const { container } = mount('/?tab=image')
+  const { container } = mount('/?tab=media')
 
   await waitFor(() => expect(container.querySelector('[data-slot="library-thumb"] img')?.getAttribute('src')).toBe(src))
   expect(api.mock.calls.map(([request]) => request).find(request => request.path.startsWith('/api/fs/'))).toMatchObject({
@@ -141,46 +123,53 @@ it("shows a Docker agent's image from a chat on this computer that was never ope
   })
 })
 
-it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
-  mount('/?tab=image')
+it('gives each kind that has something a tab with its count, and a kind that has nothing no tab', async () => {
+  mount('/?tab=media')
 
   const tabs = await screen.findByRole('tablist', { name: 'Library' })
-  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /Images,\s*30/ })).toBeTruthy())
-  expect(within(tabs).getByRole('tab', { name: /All,\s*32/ })).toBeTruthy()
-  expect(screen.getByText('1–24 of 30 images')).toBeTruthy()
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /Images and videos,\s*50/ })).toBeTruthy())
+  expect(
+    within(tabs)
+      .getAllByRole('tab')
+      .map(tab => tab.textContent?.replace(/\d+$/, ''))
+  ).toEqual(['All', 'Images and videos', 'Documents'])
+  expect(within(tabs).getByRole('tab', { name: /All,\s*51/ })).toBeTruthy()
+  expect(screen.getByText('1–48 of 50 images and videos')).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: 'Page 2' }))
-  expect(screen.getByText('25–30 of 30 images')).toBeTruthy()
-  expect(screen.getAllByRole('button', { name: /^shot-\d+\.png/ })).toHaveLength(6)
+  expect(screen.getByText('49–50 of 50 images and videos')).toBeTruthy()
+  expect(screen.getAllByRole('button', { name: /^shot-\d+\.png/ })).toHaveLength(2)
 })
 
 it('opens an item’s chat on the machine and profile that own it', async () => {
-  mount('/?tab=file')
+  $connection.set({ connectionId: 'studio', mode: 'remote' } as never)
+  mount('/?tab=document')
 
   fireEvent.click(await screen.findByRole('button', { name: /Moodboard/ }))
 
+  expect(getLibraryItems).toHaveBeenCalledWith('studio')
   expect(setSessionOwnerHint).toHaveBeenCalledWith('art', { connectionId: 'studio', profile: 'design' })
   expect(openSessionFromPicker).toHaveBeenCalledWith('art', expect.any(Function))
 })
 
 it('steps through an image preview with the arrows, enlarges it, and Escape closes one layer at a time', async () => {
-  mount('/?tab=image')
+  mount('/?tab=media')
 
-  fireEvent.click(await screen.findByRole('button', { name: /^shot-29\.png/ }))
-  expect(screen.getByText('1 of 30')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: /^shot-49\.png/ }))
+  expect(screen.getByText('1 of 50')).toBeTruthy()
 
-  fireEvent.keyDown(screen.getByText('1 of 30'), { key: 'ArrowRight' })
-  expect(screen.getByRole('heading', { name: 'shot-28.png' })).toBeTruthy()
+  fireEvent.keyDown(screen.getByText('1 of 50'), { key: 'ArrowRight' })
+  expect(screen.getByRole('heading', { name: 'shot-48.png' })).toBeTruthy()
 
   const enlarge = await screen.findByRole('button', { name: 'Open full size' })
   enlarge.focus()
   fireEvent.click(enlarge)
-  const dialog = await screen.findByRole('dialog', { name: 'shot-28.png' })
+  const dialog = await screen.findByRole('dialog', { name: 'shot-48.png' })
 
   fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }))
   await waitFor(() =>
     expect(window.hermesDesktop.saveGatewayFile).toHaveBeenCalledWith(
-      expect.objectContaining({ connectionId: 'studio', path: '/out/shot-28.png', profile: 'design', sessionId: 'art' })
+      expect.objectContaining({ path: '/out/shot-48.png', profile: 'design', sessionId: 'art' })
     )
   )
 
@@ -189,12 +178,12 @@ it('steps through an image preview with the arrows, enlarges it, and Escape clos
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open full size' })))
 
   fireEvent.keyDown(screen.getByRole('button', { name: 'Open full size' }), { key: 'Escape' })
-  expect(screen.queryByText(/of 30$/)).toBeNull()
-  expect(screen.getByText('1–24 of 30 images')).toBeTruthy()
+  expect(screen.queryByText(/of 50$/)).toBeNull()
+  expect(screen.getByText('1–48 of 50 images and videos')).toBeTruthy()
 })
 
 it('says when the library could not be checked, and Try again checks again', async () => {
-  listAllProfileSessions.mockRejectedValueOnce(new Error('offline'))
+  getLibraryItems.mockRejectedValueOnce(new Error('offline'))
   mount()
 
   const alert = await screen.findByRole('alert')
@@ -203,174 +192,188 @@ it('says when the library could not be checked, and Try again checks again', asy
   await act(async () => fireEvent.click(within(alert).getByRole('button', { name: 'Try again' })))
 
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-  expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
-  expect(await screen.findByRole('button', { name: 'brief.md' })).toBeTruthy()
+  expect(getLibraryItems).toHaveBeenCalledTimes(2)
+  expect(await screen.findByRole('button', { name: /brief\.md/ })).toBeTruthy()
 })
 
-it('heads All with a strip per kind, each counting what its View all opens', async () => {
+it('shelves one row of each kind on All, each counting what its View all opens, and keeps a file that is not on this disk', async () => {
+  list(...shots(3), brief, libraryRow('/workspace/render.pdf', { ...art, missing: true, timestamp: 3000 }))
   mount('/')
 
-  const links = await screen.findByRole('button', { name: 'View all: Links' })
-  expect(screen.getByRole('heading', { name: 'Files 1' })).toBeTruthy()
-  expect(screen.getByRole('heading', { name: 'Links 1' })).toBeTruthy()
+  const documents = await screen.findByRole('button', { name: 'View all: Documents' })
+  expect(screen.getByRole('heading', { name: 'Images and videos 3' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Documents 2' })).toBeTruthy()
+  expect(within(screen.getByRole('button', { name: /render\.pdf/ })).getByText('Not on this machine')).toBeTruthy()
 
-  fireEvent.click(links)
+  fireEvent.click(documents)
 
-  await waitFor(() => expect(window.document.querySelector('a[href="https://example.com/guide"]')).toBeTruthy())
-  expect(screen.queryByRole('button', { name: 'brief.md' })).toBeNull()
+  expect(await screen.findByRole('tab', { name: /Documents,\s*2/, selected: true })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'brief.md' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^shot-/ })).toBeNull()
 })
 
 it('keeps the same matches from All through View all and across tabs', async () => {
   mount()
   const search = await screen.findByPlaceholderText('Search library')
-  await screen.findByRole('button', { name: 'brief.md' })
+  await screen.findByRole('button', { name: /brief\.md/ })
   fireEvent.change(search, { target: { value: 'shot-2' } })
-  await screen.findByRole('heading', { name: 'Images 10' })
+  await screen.findByRole('heading', { name: 'Images and videos 10' })
   expect(screen.getByRole('tab', { name: /All,\s*10/ })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'View all: Images' }))
-  await screen.findByText('1–10 of 10 images')
-  expect(screen.getByRole('tab', { name: /Files,\s*0/ })).toBeTruthy()
-  fireEvent.change(screen.getByPlaceholderText('Search images'), { target: { value: '' } })
-  await screen.findByText('1–24 of 30 images')
+  fireEvent.click(screen.getByRole('button', { name: 'View all: Images and videos' }))
+  await screen.findByText('1–10 of 10 images and videos')
+  expect(screen.getByRole('tab', { name: /Documents,\s*0/ })).toBeTruthy()
+  fireEvent.change(screen.getByPlaceholderText('Search images and videos'), { target: { value: '' } })
+  await screen.findByText('1–48 of 50 images and videos')
 })
 
-it('can browse a single timeline, switch to a grid without losing search', async () => {
-  mount()
-  await screen.findByRole('button', { name: 'brief.md' })
-  fireEvent.click(screen.getByRole('button', { name: 'List' }))
-  const list = await screen.findByRole('table')
-  expect(within(list).getAllByRole('row')).toHaveLength(33)
-  expect(within(list).getAllByRole('button')[0]?.textContent).toBe('brief.md')
-  fireEvent.change(screen.getByPlaceholderText('Search library'), { target: { value: 'shot-2' } })
-  await screen.findByText('1–10 of 10 items')
-  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
-  expect(await screen.findAllByRole('button', { name: /^shot-2/ })).toHaveLength(10)
-})
+it('holds what arrives while the page is being read behind a control, and shows it when asked', async () => {
+  list(...shots(2))
+  mount('/?tab=media')
+  await screen.findByRole('button', { name: /^shot-01\.png/ })
 
-// The same file in two chats, and the same link on two machines whose chats share an id and agent.
-it.each([
-  { label: 'All chats', option: 'First draft', rows: ['brief.md First draft', 'guide First draft'] },
-  { label: 'All agents', option: 'design', rows: ['brief.md First draft', 'guide Laptop copy'] },
-  { label: 'All machines', option: 'studio', rows: ['brief.md Second draft', 'guide Second draft'] }
-])('filters by source before listing repeated items once: $label', async ({ label, option, rows }) => {
-  const chat = (id: string, title: string, profile: string, connection_id: string, last_active: number) => ({
-    id,
-    title,
-    profile,
-    connection_id,
-    last_active,
-    message_count: 1
-  })
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [
-      chat('art', 'Laptop copy', 'design', 'local', 30),
-      chat('next', 'Second draft', 'writer', 'studio', 20),
-      chat('art', 'First draft', 'design', 'studio', 10)
-    ]
-  })
-  getSessionMessages.mockImplementation(async (id: string, scope: { connectionId: string }) => {
-    const local = scope.connectionId === 'local'
-    const content = `${local ? '' : 'MEDIA:/out/brief.md and '}https://example.com/guide`
-    return {
-      session_id: id,
-      messages: [{ role: 'assistant', timestamp: local ? 3000 : id === 'next' ? 2000 : 1000, content }]
-    }
-  })
-  Element.prototype.scrollIntoView ??= () => undefined
-  const listed = () =>
-    screen
-      .queryAllByRole('row')
-      .slice(1)
-      .map(row => {
-        const text = row.textContent ?? ''
-        const title = ['First draft', 'Second draft', 'Laptop copy'].find(name => text.includes(name))
-        return `${text.includes('brief.md') ? 'brief.md' : 'guide'} ${title}`
-      })
-      .sort()
-  mount()
-  await screen.findByRole('button', { name: 'brief.md' })
-  fireEvent.click(screen.getByRole('button', { name: 'List' }))
-  await waitFor(() => expect(listed()).toEqual(['brief.md Second draft', 'guide Laptop copy']))
+  // A turn finished in some chat and the gateway now lists one more image.
+  list(...shots(3))
+  await act(async () => noteLibraryChanged())
 
-  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
-  fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' })
-  fireEvent.click(await screen.findByRole('option', { name: option }))
-  await waitFor(() => expect(listed()).toEqual(rows))
+  const waiting = await screen.findByRole('button', { name: '1 new' })
+  expect(screen.queryByRole('button', { name: /^shot-02\.png/ })).toBeNull()
+  expect(screen.getByRole('tab', { name: /Images and videos,\s*2/ })).toBeTruthy()
 
-  if (option === 'First draft') {
-    fireEvent.click(screen.getAllByRole('button', { name: /First draft/ })[0]!)
-    expect(setSessionOwnerHint).toHaveBeenCalledWith('art', { connectionId: 'studio', profile: 'design' })
+  fireEvent.click(waiting)
+
+  expect(await screen.findByRole('button', { name: /^shot-02\.png/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '1 new' })).toBeNull()
+
+  // Refresh is the reader asking: what it finds shows at once.
+  list(...shots(4))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
+
+  expect(await screen.findByRole('button', { name: /^shot-03\.png/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+
+  // Replies that finish while the list is being read: the read under way began before them, so the
+  // list is asked for once more, however many finished.
+  const reading = (items: ReturnType<typeof libraryRow>[]) => {
+    let answer = () => {}
+
+    getLibraryItems.mockClear()
+    getLibraryItems.mockReturnValueOnce(new Promise(resolve => (answer = () => resolve({ items }))))
+
+    return () => act(async () => answer())
   }
+
+  let answer = reading(shots(4))
+
+  list(...shots(5))
+  act(() => {
+    noteLibraryChanged()
+    noteLibraryChanged()
+    noteLibraryChanged()
+  })
+  await answer()
+
+  expect(await screen.findByRole('button', { name: '1 new' })).toBeTruthy()
+  expect(getLibraryItems).toHaveBeenCalledTimes(2)
+
+  // The reader refreshes while a read they did not ask for is under way: what the list holds after
+  // their keypress shows at once.
+  answer = reading(shots(5))
+  list(...shots(6))
+  act(() => noteLibraryChanged())
+  fireEvent.keyDown(screen.getByRole('tab', { name: /Images and videos/ }), { key: 'r' })
+  await answer()
+
+  expect(await screen.findByRole('button', { name: /^shot-05\.png/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+  expect(getLibraryItems).toHaveBeenCalledTimes(2)
+
+  // The page opens while such a read is under way: nobody was reading, so its answer shows at once.
+  cleanup()
+  answer = reading(shots(7))
+  act(() => noteLibraryChanged())
+  mount('/?tab=media')
+  await answer()
+
+  expect(await screen.findByRole('button', { name: /^shot-06\.png/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+  expect(getLibraryItems).toHaveBeenCalledTimes(1)
+})
+
+it('an answer from before its connection was changed fills nothing, on screen or kept', async () => {
+  list(...shots(2))
+  mount('/?tab=media')
+  await screen.findByRole('button', { name: /^shot-01\.png/ })
+
+  // A slow read of the old machine is under way when Settings points the connection somewhere else.
+  let answer = () => {}
+
+  getLibraryItems.mockReturnValueOnce(new Promise(resolve => (answer = () => resolve({ items: shots(3) }))))
+  act(() => noteLibraryChanged())
+  act(() => forgetLibraryItems('local'))
+  getLibraryItemsFresh.mockResolvedValue({ items: [brief] })
+  await act(async () => answer())
+
+  expect(window.localStorage.getItem('hermes.desktop.libraryItems.v1') ?? '').not.toContain('shot-')
+  expect(screen.queryByRole('button', { name: /^shot-/ })).toBeNull()
+
+  // The next read is of the new machine, and does not share a request with the old one.
+  await act(async () => refreshLibraryItems('refresh'))
+  expect(getLibraryItemsFresh).toHaveBeenCalledTimes(1)
+  expect(window.localStorage.getItem('hermes.desktop.libraryItems.v1')).toContain('brief.md')
 })
 
 it('clears a source filter whose chat went away on refresh instead of hiding every item', async () => {
-  const chat = (id: string, title: string, last_active: number) => ({
-    id,
-    title,
+  const keep = libraryRow('/out/art.png', {
     profile: 'design',
-    connection_id: 'local',
-    last_active,
-    message_count: 1
+    session_id: 'art',
+    session_title: 'Keep',
+    timestamp: 2000
   })
-  listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20), chat('gone', 'Gone', 10)] })
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    session_id: id,
-    messages: [{ role: 'assistant', timestamp: id === 'art' ? 2000 : 1000, content: `MEDIA:/out/${id}.png` }]
-  }))
-  Element.prototype.scrollIntoView ??= () => undefined
+  list(keep, libraryRow('/out/gone.png', { profile: 'design', session_id: 'gone', session_title: 'Gone' }))
   mount()
-  fireEvent.click(await screen.findByRole('button', { name: 'List' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
-  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All chats' }), { key: 'ArrowDown' })
-  fireEvent.click(await screen.findByRole('option', { name: 'Gone' }))
-  await screen.findByRole('button', { name: 'gone.png' })
+  await screen.findByRole('button', { name: /^art\.png/ })
+  await pick('All chats', 'Gone')
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^art\.png/ })).toBeNull())
 
-  listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20)] })
+  list(keep)
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
 
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull())
   expect(screen.getByRole('combobox', { name: 'All chats' }).textContent).toBe('All chats')
-  expect(await screen.findByRole('button', { name: 'art.png' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /^art\.png/ })).toBeTruthy()
 })
 
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
-  mount('/?tab=image')
+  mount('/?tab=media')
 
-  fireEvent.click(await screen.findByRole('button', { name: /^shot-29\.png/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /^shot-49\.png/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'Open full size' }))
-  await screen.findByRole('dialog', { name: 'shot-29.png' })
+  await screen.findByRole('dialog', { name: 'shot-49.png' })
 
-  act(() => $removedSessionIds.set(new Set(['art'])))
+  // The chat was deleted: the gateway's next list no longer names its images.
+  list(brief)
+  await act(async () => refreshLibraryItems('refresh'))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-  $removedSessionIds.set(new Set())
+  list(...shots(), brief)
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
   // The image is back in the list; its preview and full-window view do not reopen by themselves.
-  fireEvent.click(await screen.findByRole('button', { name: /^shot-28\.png/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /^shot-48\.png/ }))
 
-  expect(screen.getByRole('heading', { name: 'shot-28.png' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'shot-48.png' })).toBeTruthy()
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('keeps a filtered source’s own older mention of a repeated image previewable', async () => {
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [
-      { id: 'art', title: 'Newer', profile: 'design', connection_id: 'local', last_active: 20, message_count: 1 },
-      { id: 'old', title: 'Older', profile: 'design', connection_id: 'local', last_active: 10, message_count: 1 }
-    ]
-  })
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    session_id: id,
-    messages: [{ role: 'assistant', timestamp: id === 'art' ? 2000 : 1000, content: 'MEDIA:/out/shared.png' }]
-  }))
-  Element.prototype.scrollIntoView ??= () => undefined
-  mount('/?tab=image')
+  list(
+    libraryRow('/out/shared.png', { profile: 'design', session_id: 'art', session_title: 'Newer', timestamp: 2000 }),
+    libraryRow('/out/shared.png', { profile: 'design', session_id: 'old', session_title: 'Older' })
+  )
+  mount('/?tab=media')
   await screen.findByRole('button', { name: /^shared\.png/ })
 
-  // The index keeps only the newest mention of the shared image; this source lists its own older one.
-  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
-  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All chats' }), { key: 'ArrowDown' })
-  fireEvent.click(await screen.findByRole('option', { name: 'Older' }))
+  // The list keeps only the newest mention of the shared image; this source lists its own older one.
+  await pick('All chats', 'Older')
   fireEvent.click(await screen.findByRole('button', { name: /^shared\.png/ }))
 
   expect(await screen.findByRole('heading', { name: 'shared.png' })).toBeTruthy()
@@ -378,7 +381,7 @@ it('keeps a filtered source’s own older mention of a repeated image previewabl
 })
 
 it('previews markdown files inline in Library with Rendered/Source toggle and Escape back to the list (HADESK-96)', async () => {
-  const { container } = mount('/?tab=file')
+  const { container } = mount('/?tab=document')
   const file = await screen.findByRole('button', { name: 'brief.md' })
   container.querySelector('.library-stage')!.scrollTop = 450
   fireEvent.click(file)
@@ -399,26 +402,8 @@ it('previews markdown files inline in Library with Rendered/Source toggle and Es
   expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'brief.md' }))
 })
 
-it('gives the Links table one set of column tracks, its Added date inside the chat cell (HADESK-274)', async () => {
-  mount('/?tab=link')
-
-  const table = await screen.findByRole('table')
-  const headers = [...table.querySelectorAll('thead th')]
-  const row = table.querySelector('tbody tr')
-  expect(row).toBeTruthy()
-
-  // Header and body cells name the same tracks, so the columns cannot drift apart.
-  const cells = [...row!.querySelectorAll('td')]
-  expect(cells.map(td => td.className)).toEqual(headers.map(th => th.className))
-
-  // "Added" is the second line of the chat cell, under the column's own header.
-  expect(headers[3].textContent).toBe('Chat')
-  expect(cells[3].querySelector('.library-chat-title')?.textContent).toBeTruthy()
-  expect(cells[3].querySelector('.library-chat-date')?.textContent).toBeTruthy()
-})
-
 it('keeps the item details copy path control on the path row, not in the left padding (HADESK-274)', async () => {
-  mount('/?tab=file')
+  mount('/?tab=document')
 
   fireEvent.click(await screen.findByRole('button', { name: 'brief.md' }))
 
@@ -439,73 +424,11 @@ it('keeps the item details copy path control on the path row, not in the left pa
   expect(copy.closest('.library-preview-meta')).toBe(meta)
 })
 
-it('finds an item of an older chat once Search older chats has looked there', async () => {
-  const chat = (id: string, last_active: number) => ({ id, title: id, profile: 'design', last_active, message_count: 2 })
-  const recent = Array.from({ length: 30 }, (_, index) => chat(`recent${index}`, 1000 - index))
-  listAllProfileSessions.mockImplementation(async (...args: unknown[]) => ({
-    sessions: args[6] ? [chat('attic', 1)] : recent,
-    total: 31
-  }))
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    session_id: id,
-    messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/out/${id}.pdf` }]
-  }))
-  mount('/?tab=file')
-
-  fireEvent.change(await screen.findByLabelText('Search files'), { target: { value: 'attic' } })
-  expect(await screen.findByText('No matches')).toBeTruthy()
-  expect(screen.getByText('Showing items from 30 chats')).toBeTruthy()
-
-  fireEvent.click(screen.getByRole('button', { name: 'Search older chats' }))
-
-  expect(await screen.findByRole('button', { name: 'attic.pdf' })).toBeTruthy()
-  expect(await screen.findByText('Showing items from all 31 chats')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Search older chats' })).toBeNull()
-})
-
-it('still offers older chats after a reload that paints a list checked moments ago', async () => {
-  listAllProfileSessions.mockResolvedValue({
-    sessions: Array.from({ length: 30 }, (_, index) => ({
-      id: `recent${index}`,
-      title: `recent${index}`,
-      profile: 'design',
-      last_active: 1000 - index,
-      message_count: 2
-    })),
-    total: 31
-  })
-  mount()
-  await screen.findByText('Showing items from 30 chats')
-
-  persistOwner('local')
-  cleanup()
-  _resetItemIndexForTests()
-  _resetItemHistoryForTests()
-  listAllProfileSessions.mockClear()
-  mount()
-
-  expect(await screen.findByRole('button', { name: 'Search older chats' })).toBeTruthy()
-  // The kept list has no total, so the reload asks for one however fresh the list is.
-  await waitFor(() => expect(listAllProfileSessions).toHaveBeenCalled())
-  expect(await screen.findByText('Showing items from 30 chats')).toBeTruthy()
-})
-
 it('searches inside only the files the source filters keep', async () => {
-  const chat = (id: string, title: string, connection_id: string, last_active: number) => ({
-    id,
-    title,
-    profile: 'design',
-    connection_id,
-    last_active,
-    message_count: 1
-  })
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [chat('art', 'Here', 'local', 20), { ...chat('bx', 'Elsewhere', 'studio', 10), profile: 'other' }]
-  })
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    session_id: id,
-    messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/out/${id}.md` }]
-  }))
+  list(
+    libraryRow('/out/art.md', { profile: 'design', session_id: 'art', session_title: 'Here', timestamp: 2000 }),
+    libraryRow('/out/bx.md', { profile: 'other', session_id: 'bx', session_title: 'Elsewhere' })
+  )
   const readFileText = vi.fn(async (path: string) => ({ path, text: 'Cobalt orchard' }))
   vi.stubGlobal('hermesDesktop', {
     api: vi.fn(async (request: { path: string }) =>
@@ -515,11 +438,10 @@ it('searches inside only the files the source filters keep', async () => {
     ),
     readFileText
   })
-  Element.prototype.scrollIntoView ??= () => undefined
 
-  mount('/?tab=file')
+  mount('/?tab=document')
   await screen.findByRole('button', { name: 'art.md' })
-  fireEvent.change(screen.getByPlaceholderText('Search files'), { target: { value: 'cobalt' } })
+  fireEvent.change(screen.getByPlaceholderText('Search documents'), { target: { value: 'cobalt' } })
 
   // Both files hold the phrase, so both are offered...
   fireEvent.click(await screen.findByRole('button', { name: 'Search inside 2 text files' }))
@@ -527,15 +449,13 @@ it('searches inside only the files the source filters keep', async () => {
   expect(window.document.querySelectorAll('.library-text-hit')).toHaveLength(2)
 
   // ...until a source filter leaves one of them out: the search for the old list ends with it.
-  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
-  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All agents' }), { key: 'ArrowDown' })
-  fireEvent.click(await screen.findByRole('option', { name: 'other' }))
+  await pick('All agents', 'other')
   expect(await screen.findByRole('button', { name: 'Search inside 1 text file' })).toBeTruthy()
   expect(screen.queryByText('Inside files')).toBeNull()
 
   readFileText.mockClear()
   fireEvent.click(screen.getByRole('button', { name: 'Search inside 1 text file' }))
   await screen.findByText('Searched 1 text file.')
-  expect(readFileText).not.toHaveBeenCalled()
+  expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/out/bx.md'])
   expect(window.document.querySelectorAll('.library-text-hit')).toHaveLength(1)
 })

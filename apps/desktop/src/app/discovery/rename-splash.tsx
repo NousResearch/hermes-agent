@@ -13,7 +13,7 @@ import { PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-
 
 import { requestComposerFocus } from '../chat/composer/focus'
 import { useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
-import { useItemIndex } from '../library/use-item-index'
+import { useLibraryItems } from '../library/use-library-items'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
@@ -25,22 +25,21 @@ type Count = null | { value: number; more: boolean }
 
 /** What each renamed place holds, as its own page counts it. Chats are the loaded conversations,
  *  hidden and archived ones aside (more may sit past a profile's page: then "25+"); the Library is
- *  the item index its page shows, known once a check has finished: while one runs, the index marks
- *  the list checked before it has read the chats' items, so the number so far (0 on a first check)
- *  is not the count. Null hides a count rather than guessing one. */
+ *  the list its page shows, known once the gateway has answered once. Null hides a count rather than
+ *  guessing one. */
 function useRenamedCounts(): Record<RenamedDestination, Count> {
   const sessions = useStore($sessions)
   const truncated = useStore($sessionProfilesTruncated)
   const routines = useStore($cronJobs)
   const { agents } = useSimplifiedAgents(sessions)
-  // The kept index's count only: checking it reads chat transcripts, which is Library's own job.
-  const library = useItemIndex({ autoRefresh: false })
+  // The kept list's count only: asking the gateway is the Library's own job.
+  const library = useLibraryItems({ ask: false })
   const chats = sessions.filter(row => !row.hidden && !row.archived).length
 
   return {
     chats: { value: chats, more: Object.values(truncated).some(Boolean) },
     agents: { value: agents.length, more: false },
-    library: library.checkedAt === null || library.refreshing ? null : { value: library.items.length, more: false },
+    library: library.checkedAt === null ? null : { value: library.items.length, more: false },
     routines: { value: routines.length, more: false },
     machines: { value: new Set(agents.map(agent => agent.connectionId)).size, more: false }
   }

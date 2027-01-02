@@ -4936,7 +4936,7 @@ export const esOverrides = {
   onboarding: esOnboarding,
   pageDescriptions: {
     inbox: 'Resultados que te enviaron tus agentes, los más recientes primero.',
-    library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
+    library: 'Imágenes, vídeos, documentos y otros archivos que crearon tus agentes, todo en un solo lugar.',
     agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',
     providers: 'Los servicios de IA en los que se ejecuta este agente. Inicia sesión con una cuenta o añade una clave.',
     toolsKeys: 'Claves que permiten a tus agentes usar herramientas externas, como la búsqueda web o la voz.',

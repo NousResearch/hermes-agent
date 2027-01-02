@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { createContext, type RefObject, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
 import { $activeConnectionId } from '@/store/connections'
-import { ownerKeyOf } from '@/store/item-index'
+import { ownerKeyOf } from '@/store/library-items'
 import {
   $libraryKeep,
   addRecent,
@@ -25,7 +25,7 @@ import { notify } from '@/store/notifications'
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 
 import { useLibraryKeepCopy } from './library-keep-copy'
-import type { ItemIndexView } from './use-item-index'
+import type { LibraryItemsView } from './use-library-items'
 
 const UNDO_MS = 10_000
 
@@ -71,7 +71,7 @@ export const useLibraryKeepContext = () => useContext(LibraryKeepContext)
 
 /** What the user keeps for the active connection, and the index narrowed to the view they picked. */
 export function useLibraryKeep(
-  index: Pick<ItemIndexView, 'chats' | 'items'>,
+  index: Pick<LibraryItemsView, 'chats' | 'items'>,
   fallbackFocus: RefObject<HTMLElement | null>
 ) {
   const owner = ownerKeyOf(useStore($activeConnectionId))

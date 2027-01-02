@@ -4,9 +4,9 @@ import { flushSync } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactFilter } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem } from './library-actions'
@@ -39,7 +39,7 @@ export function LibraryTextResults({ chats, onOpen, search, tab }: LibraryTextRe
     actionRef.current?.focus({ preventScroll: true })
   }
 
-  if (!phrase || (tab !== 'all' && tab !== 'file') || (!available && !scan)) {
+  if (!phrase || tab === 'artifact' || tab === 'media' || (!available && !scan)) {
     return null
   }
 

@@ -4,15 +4,16 @@ import { useLayoutEffect } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { libraryRow } from '@/app/library/library-items.test-util'
 import { $routineSelection } from '@/app/routines/routines-store'
 import type { CronJob } from '@/hermes'
 import { $artifactRegistry, upsertArtifact } from '@/store/artifacts'
 import { $chatItemsOpen } from '@/store/chat-items'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { setInterfaceMode } from '@/store/interface-mode'
-import { _resetItemIndexForTests, ensureChatIndexed } from '@/store/item-index'
+import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $overviewOpen, closeOverviewPane } from '@/store/overview-pane'
-import { setSelectedStoredSessionId, setSessions } from '@/store/session'
+import { $messages, setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
@@ -22,9 +23,13 @@ import { useChatOwner } from '../use-chat-owner'
 import { ChatItemsButton } from './chat-items-button'
 import { ChatItemsPane } from './chat-items-pane'
 
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', async () => ({ ...(await vi.importActual('@/hermes')), getSessionMessages }))
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
+
+/** The replies the window holds for the chat on screen: where its web links are read from. */
+const said = (text: string) =>
+  $messages.set([{ id: 'reply', parts: [{ text, type: 'text' }], role: 'assistant', timestamp: 10 } as never])
 vi.mock('@/app/chat/right-rail/preview-artifact', () => ({
   ArtifactPreview: ({ target }: { target: { label: string } }) => <p>Preview of {target.label}</p>
 }))
@@ -40,16 +45,11 @@ beforeEach(() => {
   $shellChoice.set(true)
   setInterfaceMode('advanced')
   setSessions([row('busy', 'Launch plan'), row('quiet', 'Small talk')])
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    session_id: id,
-    messages:
-      id === 'busy'
-        ? [
-            { role: 'assistant', timestamp: 10, content: 'MEDIA:/out/plan.md and https://example.com/brief' },
-            { role: 'tool', tool_name: 'image_generate', timestamp: 11, content: '{"image_path": "/out/cover.png"}' }
-          ]
-        : [{ role: 'assistant', timestamp: 10, content: 'Hello there.' }]
-  }))
+  getLibraryItems.mockResolvedValue({
+    items: ['/out/cover.png', '/out/plan.md'].map(path =>
+      libraryRow(path, { session_id: 'busy', session_title: 'Launch plan' })
+    )
+  })
   upsertArtifact('busy', { kind: 'html', language: 'html', title: 'Status page' }, PAGE)
 })
 
@@ -65,12 +65,14 @@ afterEach(() => {
   setSessions([])
   setInterfaceMode('advanced')
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
+  $messages.set([])
   vi.clearAllMocks()
 })
 
-it('lists the focused chat’s artifacts, files and links from the shared index, by tab', async () => {
+it('lists the focused chat’s artifacts, its files from the list the Library shares and its web links, by tab', async () => {
   setSelectedStoredSessionId('busy')
+  said('The plan is at https://example.com/brief')
   render(<ChatItemsPane />)
 
   const tabs = await screen.findByRole('tablist', { name: 'Chat items' })
@@ -82,8 +84,8 @@ it('lists the focused chat’s artifacts, files and links from the shared index,
   fireEvent.click(within(tabs).getByRole('tab', { name: /Web/ }))
   expect(screen.queryByRole('button', { name: /plan\.md/ })).toBeNull()
   expect(screen.getByRole('link', { name: /example\.com/ })).toBeTruthy()
-  // The chat was read once, through the index the Library shares.
-  expect(getSessionMessages).toHaveBeenCalledTimes(1)
+  // One list was asked for, and no transcript.
+  expect(getLibraryItems).toHaveBeenCalledTimes(1)
 })
 
 it('opens an artifact inside the pane and goes back to the list', async () => {
@@ -101,11 +103,12 @@ it('says so when the chat has nothing yet', async () => {
   setSelectedStoredSessionId('quiet')
   render(<ChatItemsPane />)
 
-  await waitFor(() => expect(getSessionMessages).toHaveBeenCalledWith('quiet', 'default', expect.anything()))
+  await waitFor(() => expect(getLibraryItems).toHaveBeenCalled())
   expect(screen.getByText('Nothing here yet')).toBeTruthy()
 })
 
 it('lists the routines of the chat’s agent first, and opens one on the Routines page', async () => {
+  said('The plan is at https://example.com/brief')
   const routine = (id: string, name: string, profile: string) =>
     ({ enabled: true, id, name, profile, schedule: { kind: 'interval', minutes: 60 } }) as CronJob
 
@@ -138,7 +141,8 @@ it('offers the items in simple mode only, with the count, and fronts Overview on
   setInterfaceMode('simple')
   render(<SimpleButton sessionId="busy" />)
 
-  const button = await screen.findByRole('button', { name: '4 items' })
+  // The page and the two files; a chat that is not the one on screen has no web links read.
+  const button = await screen.findByRole('button', { name: '3 items' })
   expect($overviewOpen.get()).toBe(false)
 
   await act(async () => fireEvent.click(button))
@@ -159,7 +163,7 @@ it('offers the items in simple mode when the chat has only its agent’s routine
   setInterfaceMode('simple')
   render(<SimpleButton sessionId="quiet" />)
 
-  await waitFor(() => expect(getSessionMessages).toHaveBeenCalledWith('quiet', 'default', expect.anything()))
+  await waitFor(() => expect(getLibraryItems).toHaveBeenCalled())
   expect(screen.getByRole('button', { name: '1 item' })).toBeTruthy()
 })
 
@@ -191,23 +195,17 @@ it('shows another chat from its first frame, never the artifact open in the one 
   expect(await screen.findByRole('tablist', { name: 'Chat items' })).toBeTruthy()
 })
 
-it('reads a chat listed with no profile from the default agent’s index entry, not a namesake’s', async () => {
-  getSessionMessages.mockImplementation(async (id: string, scope: unknown) => ({
-    session_id: id,
-    messages: [
-      { role: 'assistant', timestamp: 10, content: scope === 'ops' ? 'See https://example.com/ops' : 'Hello there.' }
-    ]
-  }))
-  await act(() => ensureChatIndexed({ ...row('twin', 'Ops twin'), profile: 'ops' }))
+it('reads a chat listed with no profile as the default agent’s, not as a namesake’s', async () => {
+  getLibraryItems.mockResolvedValue({ items: [libraryRow('/out/ops.md', { profile: 'ops', session_id: 'twin' })] })
   setSessions([{ ...row('twin', 'Twin'), profile: '' }])
   setSelectedStoredSessionId('twin')
   render(<ChatItemsPane />)
 
-  await waitFor(() => expect(getSessionMessages).toHaveBeenCalledWith('twin', 'default', expect.anything()))
+  await waitFor(() => expect(getLibraryItems).toHaveBeenCalled())
   expect(await screen.findByText('Nothing here yet')).toBeTruthy()
-  expect(screen.queryByRole('link', { name: /example\.com/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /ops\.md/ })).toBeNull()
 
-  // The namesake is in the same index: the chat listed under its own profile reads it.
+  // The namesake is in the same list: the chat listed under its own profile shows its file.
   act(() => setSessions([{ ...row('twin', 'Ops twin'), profile: 'ops' }]))
-  expect(await screen.findByRole('link', { name: /example\.com/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /ops\.md/ })).toBeTruthy()
 })

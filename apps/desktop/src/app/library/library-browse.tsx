@@ -2,22 +2,18 @@ import { useStore } from '@nanostores/react'
 import { useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { ownerItems } from '@/store/item-index'
+import { type IndexedChat, itemsOfChats } from '@/store/library-items'
 import { keepKey, type KeepList } from '@/store/library-keep'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 
-export type LibraryView = 'grouped' | 'list' | 'grid'
 export const initialBrowse = {
-  view: 'grouped' as LibraryView,
   sort: 'newest',
   days: '',
   profile: '',
@@ -30,16 +26,10 @@ export function activeFilters(filters: Browse) {
   return [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
 }
 
-/** The filters a list's contents depend on, as one key: `view` and `sort` only change how the
- *  same items are drawn. A change here means work done for the old filters no longer applies. */
+/** The filters a list's contents depend on, as one key: `sort` only changes the order the same
+ *  items are drawn in. A change here means work done for the old filters no longer applies. */
 export function browseScope(filters: Browse) {
   return [filters.profile, filters.connection, filters.chat, filters.days].join('|')
-}
-
-/** True when a stage lists many items at once, where reading every unseen link's title would be a
- *  burst of requests: those views reuse cached titles only. */
-export function bulkBrowse(filters: Browse) {
-  return filters.view !== 'grouped' || filters.sort !== 'newest' || activeFilters(filters) > 0
 }
 
 /** Drop a source filter whose agent, machine, or chat is gone (or has no items) after a refresh,
@@ -121,11 +111,11 @@ export function browseItems(items: ArtifactRecord[], chats: Record<string, Index
     return items
   }
   const since = filters.days ? Date.now() - Number(filters.days) * 86_400_000 : 0
-  // `items` keeps only the newest mention of a repeated file or link, so a source lists its own.
+  // `items` keeps only the newest mention of a repeated file, so a source lists its own.
   const listed =
-    filters.profile || filters.connection || filters.chat ? ownerItems({ chats: sourceChats(chats, filters) }) : items
+    filters.profile || filters.connection || filters.chat ? itemsOfChats(sourceChats(chats, filters)) : items
   const kept = listed.filter(item => !since || item.timestamp >= since)
-  // The index is already newest first. Never sort the shared snapshot in place.
+  // The list is already newest first. Never sort the shared list in place.
   if (filters.sort === 'oldest') {
     kept.sort((a, b) => a.timestamp - b.timestamp)
   }
@@ -136,7 +126,7 @@ export function browseItems(items: ArtifactRecord[], chats: Record<string, Index
   return kept
 }
 
-function Choice({
+export function Choice({
   label,
   value,
   options,
@@ -206,16 +196,6 @@ export function LibraryBrowse({
   return (
     <div className="flex shrink-0 flex-col gap-2" data-slot="library-browse">
       <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl
-          onChange={(view: LibraryView) => update({ view })}
-          options={[
-            { id: 'grouped', label: b.grouped },
-            { id: 'list', label: b.list },
-            { id: 'grid', label: b.grid }
-          ]}
-          sizing="content"
-          value={filters.view}
-        />
         <Choice
           label={t.catalog.sortBy}
           onChange={sort => update({ sort })}
@@ -232,11 +212,7 @@ export function LibraryBrowse({
           {active ? t.catalog.filtersActive(active) : t.catalog.filters}
         </Button>
         {!!active && (
-          <Button
-            onClick={() => onChange({ ...initialBrowse, view: filters.view, sort: filters.sort })}
-            size="sm"
-            variant="ghost"
-          >
+          <Button onClick={() => onChange({ ...initialBrowse, sort: filters.sort })} size="sm" variant="ghost">
             {t.catalog.clearFilters}
           </Button>
         )}

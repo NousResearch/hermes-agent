@@ -5623,7 +5623,7 @@ export const en: Translations = {
 
   pageDescriptions: {
     inbox: 'Results your agents sent you, newest first.',
-    library: 'Images, files and links your agents made or saved, all in one place.',
+    library: 'Images, videos, documents and other files your agents made, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
     providers: 'The AI services this agent runs on. Sign in with an account or add a key.',
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',

@@ -5,8 +5,8 @@ import '@/store/session-states'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import type { ComposerAttachment } from '@/store/composer'
+import type { IndexedChat } from '@/store/library-items'
 import { $connection, $selectedStoredSessionId, $sessions } from '@/store/session'
 
 import { draftTarget, dropLibraryPicks, type LibraryPick } from './library-attach'

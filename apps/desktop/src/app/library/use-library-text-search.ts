@@ -2,10 +2,10 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { $activeConnectionId } from '@/store/connections'
-import { ownerKeyOf } from '@/store/item-index'
+import { ownerKeyOf } from '@/store/library-items'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { isTextFileItem, scanTextFiles, type TextHit, type TextScanProgress } from './library-text-search'
 

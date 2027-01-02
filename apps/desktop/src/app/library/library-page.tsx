@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { useNavigate } from 'react-router'
 
+import type { HostedArtifact } from '@/api/hosted-artifacts'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { PixelIcon } from '@/components/ui/pixel-icon'
@@ -20,37 +21,48 @@ import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { CachedLinkTitlesOnly } from '@/lib/external-link'
 import { normalize } from '@/lib/text'
-import type { SavedSearch } from '@/store/library-keep'
+import { DAY, fmtDate, startOfLocalDay } from '@/lib/time'
+import { drawsArtifactsInline } from '@/store/hosted-artifact-list'
+import type { IndexedChat } from '@/store/library-items'
+import { sameSearch, type SavedSearch } from '@/store/library-keep'
 
-import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
+import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord, FILTER_OF_KIND } from '../artifacts/artifact-utils'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
+import { HostedArtifactViewer, openArtifactInPortal } from './artifact-viewer'
 import { ItemSourceDialog } from './item-source-dialog'
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
+import {
+  type ArtifactBrowse,
+  artifactBrowseOf,
+  ArtifactCards,
+  ArtifactsTab,
+  browseArtifacts,
+  type HostedArtifactsView,
+  initialArtifactBrowse,
+  matchingArtifacts,
+  useHostedArtifacts
+} from './library-artifacts'
+import { useLibraryArtifactsCopy } from './library-artifacts-copy'
 import { attachLibraryItemToDraft } from './library-attach'
 import {
   activeFilters,
   browseChatsFor,
   browseItems,
   browseScope,
-  bulkBrowse,
   chatsWithoutHidden,
   initialBrowse,
   LibraryBrowse,
-  type LibraryView,
   reconcileBrowse,
   scopedChats
 } from './library-browse'
-import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
+import { ItemCards, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
-import { LibraryHistory } from './library-history'
 import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
 import { CollectionDialog, KeepEmptyState, KeepViewBar, SavedMenu } from './library-keep'
@@ -58,21 +70,20 @@ import { useLibraryPreviewCopy } from './library-preview-copy'
 import { usePreviewBeside } from './library-preview-parts'
 import { LibrarySelectionScope, useLibrarySelection } from './library-selection'
 import { LibraryTextResults, textHitKey } from './library-text-results'
-import { useItemIndex } from './use-item-index'
+import { useLibraryItems } from './use-library-items'
 import { LibraryKeepContext, useLibraryKeep } from './use-library-keep'
 import { useLibraryTextSearch } from './use-library-text-search'
 
-const IMAGE_PAGE = 24
+const CARD_PAGE = 48
 const TABLE_PAGE = 100
-/** The All view's strips (1163:17585): one row of images, a short table. */
-const ALL_IMAGES = 4
-const ALL_ROWS = 6
-/** All's table strips, each the head of its own tab. */
-const TABLE_KINDS = ['file', 'link'] as const
+/** Cards a shelf draws before it knows how many fit in its row. */
+const SHELF_CARDS = 6
+/** The tabs that list files, in the order All shelves them. */
+const FILE_TABS = ['media', 'document', 'other'] as const
+type FileTab = (typeof FILE_TABS)[number]
+const FIRST_PAGES: Record<ArtifactFilter, number> = { all: 1, artifact: 1, document: 1, media: 1, other: 1 }
 /** The tabs that list a passage found inside a file: elsewhere a hit cannot stand in for "no matches". */
-const INSIDE_TABS: Partial<Record<ArtifactFilter, true>> = { all: true, file: true }
-
-// Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
+const INSIDE_TABS: Partial<Record<ArtifactFilter, true>> = { all: true, document: true, other: true }
 
 function matches(item: ArtifactRecord, chat: IndexedChat | undefined, query: string): boolean {
   return (
@@ -87,12 +98,12 @@ function LibrarySkeleton({ label }: { label: string }) {
   return (
     <div aria-busy="true" aria-label={label} className="library-skeleton" role="status">
       <div className="library-grid">
-        {Array.from({ length: ALL_IMAGES }, (_, index) => (
+        {Array.from({ length: 4 }, (_, index) => (
           <Skeleton className="library-skeleton-card" key={index} />
         ))}
       </div>
       <PageCard className="library-table-card">
-        {Array.from({ length: ALL_ROWS }, (_, index) => (
+        {Array.from({ length: 6 }, (_, index) => (
           <div className="library-skeleton-row" key={index}>
             <Skeleton className="h-3 w-1/3" />
             <Skeleton className="ml-auto h-3 w-24" />
@@ -103,113 +114,186 @@ function LibrarySkeleton({ label }: { label: string }) {
   )
 }
 
-function SectionHead({ count, label, onViewAll }: { count: number; label: string; onViewAll: () => void }) {
+/** How many cards fit in one row of the grid this wraps, as the grid itself resolved its columns. */
+function useRowOfCards(): [(node: HTMLDivElement | null) => void, number] {
+  const [node, setNode] = useState<HTMLDivElement | null>(null)
+  const [columns, setColumns] = useState(SHELF_CARDS)
+
+  useLayoutEffect(() => {
+    const grid = node?.firstElementChild
+
+    if (!grid) {
+      return
+    }
+
+    const measure = () => setColumns(Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(' ').length))
+    const observer = new ResizeObserver(measure)
+
+    measure()
+    observer.observe(grid)
+
+    return () => observer.disconnect()
+  }, [node])
+
+  return [setNode, columns]
+}
+
+interface ShelfProps<T> {
+  items: readonly T[]
+  label: string
+  onViewAll: () => void
+  children: (row: readonly T[]) => ReactNode
+}
+
+/** One kind on All: its name and count, one row of its newest, and the way to the rest. */
+function Shelf<T>({ children, items, label, onViewAll }: ShelfProps<T>) {
   const copy = useLibraryCopy()
+  const [row, columns] = useRowOfCards()
 
   return (
-    <PageSectionHeader
-      action={
-        <Button aria-label={`${copy.viewAll}: ${label}`} onClick={onViewAll} size="sm" variant="secondary">
-          {copy.viewAll}
-          <PixelIcon name="chevron-right" />
-        </Button>
-      }
-      title={
-        <>
-          {label} <span className="library-section-count">{count}</span>
-        </>
-      }
-    />
+    <PageSection className="library-section">
+      <PageSectionHeader
+        action={
+          <Button aria-label={`${copy.viewAll}: ${label}`} onClick={onViewAll} size="sm" variant="secondary">
+            {copy.viewAll}
+            <PixelIcon name="chevron-right" />
+          </Button>
+        }
+        title={
+          <>
+            {label} <span className="library-section-count">{items.length}</span>
+          </>
+        }
+      />
+      <div ref={row}>{children(items.slice(0, columns))}</div>
+    </PageSection>
   )
 }
 
-function pageSize(view: LibraryView, tab: ArtifactFilter) {
-  return view === 'grid' || (view === 'grouped' && tab === 'image') ? IMAGE_PAGE : TABLE_PAGE
+/** Items in the order given, cut where the day changes. */
+function byDay(items: readonly ArtifactRecord[]): Array<{ day: number; items: ArtifactRecord[] }> {
+  const days: Array<{ day: number; items: ArtifactRecord[] }> = []
+
+  for (const item of items) {
+    const day = startOfLocalDay(item.timestamp)
+
+    if (days.at(-1)?.day === day) {
+      days.at(-1)!.items.push(item)
+    } else {
+      days.push({ day, items: [item] })
+    }
+  }
+
+  return days
+}
+
+function dayLabel(day: number, locale: string): string {
+  const ago = Math.round((startOfLocalDay(Date.now()) - day) / DAY)
+
+  return ago === 0 || ago === 1
+    ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(-ago, 'day')
+    : fmtDate.format(new Date(day))
 }
 
 interface LibraryBodyProps {
-  view: LibraryView
-  results: ArtifactRecord[]
   tab: ArtifactFilter
-  images: ArtifactRecord[]
-  rows: ArtifactRecord[]
+  /** What the search and filters leave, per file tab. */
+  found: Record<FileTab, ArtifactRecord[]>
+  artifacts: HostedArtifactsView
+  foundArtifacts: HostedArtifact[]
+  /** Of those, what the Artifacts tab's own choices leave. */
+  tabArtifacts: HostedArtifact[]
+  artifactBrowse: ArtifactBrowse
+  onArtifactBrowse: (next: ArtifactBrowse) => void
+  /** Days apply to a list in time order; one sorted by name is a single run. */
+  grouped: boolean
   chats: Record<string, IndexedChat>
   page: number
   onPage: (page: number) => void
   onTab: (tab: ArtifactFilter) => void
-  onOpenImage: (item: ArtifactRecord) => void
-  onOpenItem: (item: ArtifactRecord) => void
+  onOpen: (item: ArtifactRecord) => void
+  onOpenArtifact: (item: HostedArtifact) => void
   onOpenChat: (item: ArtifactRecord) => void
   onAttach: (item: ArtifactRecord) => void
 }
 
-/** The stage under the header: All's two strips, the Images grid, or the Files / Links table. */
+/** The stage under the header: All's shelves, the artifacts, the grid of images and videos by day, or a
+ *  table of documents or other files. */
 function LibraryBody({
-  view,
-  results,
+  artifactBrowse,
+  artifacts,
   chats,
-  images,
+  found,
+  foundArtifacts,
+  grouped,
+  onArtifactBrowse,
   onAttach,
+  onOpen,
+  onOpenArtifact,
   onOpenChat,
-  onOpenImage,
-  onOpenItem,
   onPage,
   onTab,
   page,
-  rows,
-  tab
+  tab,
+  tabArtifacts
 }: LibraryBodyProps) {
   const copy = useLibraryCopy()
+  const { locale } = useI18n()
+  const artifactCards = { onOpen: onOpenArtifact, owner: artifacts.owner, portalUrl: artifacts.portalUrl }
 
-  const table = (items: ArtifactRecord[], onOpen = onOpenItem, filter: ArtifactFilter = tab) => (
-    <ItemTable
-      chats={chats}
-      filter={filter}
-      items={items}
-      onAttach={onAttach}
-      onOpen={onOpen}
-      onOpenChat={onOpenChat}
-    />
-  )
-
-  if (view === 'grouped' && tab === 'all') {
+  if (tab === 'all') {
     return (
       <>
-        {images.length > 0 && (
-          <PageSection className="library-section">
-            <SectionHead count={images.length} label={copy.tabs.image} onViewAll={() => onTab('image')} />
-            <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} onOpen={onOpenImage} />
-          </PageSection>
+        {foundArtifacts.length > 0 && (
+          <Shelf
+            items={foundArtifacts}
+            label={copy.tabs.artifact}
+            onViewAll={() => {
+              // The shelf shows every artifact found, so the tab it leads to does too.
+              onArtifactBrowse({ ...artifactBrowse, access: '', scope: 'all' })
+              onTab('artifact')
+            }}
+          >
+            {row => <ArtifactCards items={row} {...artifactCards} />}
+          </Shelf>
         )}
-        {TABLE_KINDS.map(kind => {
-          const kept = rows.filter(item => item.kind === kind)
-
-          return (
-            kept.length > 0 && (
-              <PageSection className="library-section" key={kind}>
-                <SectionHead count={kept.length} label={copy.tabs[kind]} onViewAll={() => onTab(kind)} />
-                {table(kept.slice(0, ALL_ROWS), onOpenItem, kind)}
-              </PageSection>
+        {FILE_TABS.map(
+          kind =>
+            found[kind].length > 0 && (
+              <Shelf items={found[kind]} key={kind} label={copy.tabs[kind]} onViewAll={() => onTab(kind)}>
+                {row => <ItemCards chats={chats} items={row} onOpen={onOpen} />}
+              </Shelf>
             )
-          )
-        })}
+        )}
       </>
     )
   }
 
-  const size = pageSize(view, tab)
-  const shown = results.slice((page - 1) * size, page * size)
-  const open = (item: ArtifactRecord) => (item.kind === 'image' ? onOpenImage(item) : onOpenItem(item))
+  if (tab === 'artifact') {
+    return (
+      <PageSection className="library-section">
+        <ArtifactsTab browse={artifactBrowse} items={tabArtifacts} onBrowse={onArtifactBrowse} {...artifactCards} />
+      </PageSection>
+    )
+  }
+
+  const size = tab === 'media' ? CARD_PAGE : TABLE_PAGE
+  const shown = found[tab].slice((page - 1) * size, page * size)
 
   return (
     <PageSection className="library-section">
-      <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={results.length} />
-      {view === 'grid' ? (
-        <ItemGrid chats={chats} items={shown} onOpen={open} />
-      ) : view === 'grouped' && tab === 'image' ? (
-        <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} />
+      <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={found[tab].length} />
+      {tab !== 'media' ? (
+        <ItemTable chats={chats} items={shown} onAttach={onAttach} onOpen={onOpen} onOpenChat={onOpenChat} />
+      ) : grouped ? (
+        byDay(shown).map(({ day, items }) => (
+          <section className="library-day" key={day}>
+            <h3 className="library-day-label">{dayLabel(day, locale)}</h3>
+            <ItemCards chats={chats} items={items} onOpen={onOpen} />
+          </section>
+        ))
       ) : (
-        table(shown, open)
+        <ItemCards chats={chats} items={shown} onOpen={onOpen} />
       )}
     </PageSection>
   )
@@ -219,7 +303,7 @@ interface LibraryStateProps {
   filtered: boolean
   body: ReactNode
   error: unknown
-  /** The shown kind's items the index holds, hidden ones included. */
+  /** The shown kind's items the list holds, hidden ones included. */
   indexed: number
   /** The shown kind's items the view's list names, hidden ones included. */
   listed: number
@@ -310,28 +394,33 @@ function previewContainer(beside: boolean, label: string) {
     : { className: 'library-stage page-stage', 'data-scrolls': '' }
 }
 
-/** The redesign's Library (Figma 1163:17584): the page panel with the kinds and their counts, the
- *  stage with the current kind, an image's preview on the stage and its full-window view. It paints
- *  from the shared item index (store/item-index.ts), so a revisit shows the last list at once. */
+/** The Library: what Hermes made. Tabs name the kinds that have something, each with its count; All
+ *  shelves one row of each, hosted artifacts first. It paints from the gateway's last list
+ *  (store/library-items.ts) and asks again when it opens; what arrives while it is being read waits
+ *  behind a small control instead of moving rows. */
 export function LibraryPage(props: ComponentProps<'section'>) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
   const previewCopy = useLibraryPreviewCopy()
   const navigate = useNavigate()
-  const index = useItemIndex()
-  const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
+  const index = useLibraryItems()
+  const hosted = useHostedArtifacts()
+  const [routeTab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
   const [searchText, setSearchText] = useState('')
-  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
+  const [pages, setPages] = useState(FIRST_PAGES)
   const [preview, setPreview] = useState<null | string>(null)
+  const [opened, setOpened] = useOpenedArtifact(hosted)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
   const stickyPinned = usePageStickyTitle(scrollNode, sentinelNode)
   const searchRef = useRef<HTMLInputElement>(null)
-  // Where the list was when the preview opened: it returns there when the preview closes.
+  // Where the list was when a preview or an artifact opened: it returns there when that closes.
   const returnTo = useRef<{ id: string; top: number } | null>(null)
   const { chats, context: keep, items, kinds, missing } = useLibraryKeep(index, searchRef)
   const { noteOpened, setView } = keep
   const [browse, setBrowse] = useState(initialBrowse)
+  const [artifactBrowse, setArtifactBrowse] = useState(initialArtifactBrowse)
+  const [held, setHeld] = useState<null | SavedSearch>(null)
   // A source filter must not rebuild the list from the chats' own items: that would drop the saved
   // list's rules. Scope each chat to the view's items, including older saved ones it no longer lists.
   const viewChats = useMemo(() => scopedChats(items, chats), [chats, items])
@@ -342,65 +431,85 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const filters = reconcileBrowse(browseChats, browse)
   const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
   const selection = useLibrarySelection(items, chats)
-  const checkIndex = index.refresh
-
-  // The browse filters decide which files a search may read; its sort is only a display order, so
-  // the newest files are still the ones the 200-file cap keeps.
-  const searchable = useMemo(
-    () => (filters.sort === 'newest' ? ordered : [...ordered].sort((a, b) => b.timestamp - a.timestamp)),
-    [filters.sort, ordered]
-  )
+  // The saved search in front, for as long as nothing it holds was changed.
+  const saved = heldSearch(held, { artifacts: artifactBrowse, browse, query: searchText, tab: routeTab, view: keep.view })
+  // Artifacts are the account's, not a chat's: a saved list or a chat filter holds none.
+  const filesOnly = Boolean(saved?.files)
+  const artifacts = filesOnly ? NO_ARTIFACTS : shownArtifacts(keep.view, filters, hosted.items)
 
   const typed = useDeferredValue(searchText).trim()
   const query = normalize(typed)
-  const inside = useLibraryTextSearch(searchable, chats, typed, browseScope(filters))
+  const loading = listIsLoading(items.length, index)
+
+  // A kind with nothing has no tab. What the address names is kept while the list is still on its way.
+  const tabs = useMemo(
+    () =>
+      ARTIFACT_FILTERS.filter(kind => kind === 'all' || (kind === 'artifact' ? artifacts.length > 0 : kinds[kind] > 0)),
+    [artifacts.length, kinds]
+  )
+  // A saved search keeps its kind when nothing of that kind is left: it finds nothing, and no other kind.
+  const tab = loading || saved || tabs.includes(routeTab) ? routeTab : 'all'
+
+  // The tab in front, the saved list and the browse filters decide which files a search may read:
+  // another tab or list is another search.
+  const searchable = useMemo(() => filesToSearch(ordered, filters.sort, tab), [filters.sort, ordered, tab])
+  const inside = useLibraryTextSearch(searchable, chats, typed, `${tab}|${keep.view}|${browseScope(filters)}`)
 
   const refreshItems = useCallback(() => {
     inside.clear()
     forgetImageReads()
 
-    return checkIndex()
-  }, [checkIndex, inside])
+    return Promise.all([index.refresh(), hosted.refresh()])
+  }, [hosted, index, inside])
 
   useEffect(() => forgetImageReads, [])
   useRefreshHotkey(() => void refreshItems())
 
-  const { images, rows, counts, results } = useMemo(() => {
-    const counts = { all: 0, image: 0, file: 0, link: 0 }
-    const images: ArtifactRecord[] = []
-    const rows: ArtifactRecord[] = []
-    const results: ArtifactRecord[] = []
+  const found = useMemo(() => {
+    const found: Record<FileTab, ArtifactRecord[]> = { document: [], media: [], other: [] }
 
     for (const item of ordered) {
-      if (!matches(item, chatOfItem(chats, item), query)) {
-        continue
-      }
-
-      counts.all++
-      counts[item.kind]++
-      if (tab === 'all' || tab === item.kind) {
-        results.push(item)
-        const list = item.kind === 'image' ? images : rows
-        list.push(item)
+      if (matches(item, chatOfItem(chats, item), query) && !(filesOnly && item.kind === 'image')) {
+        found[FILTER_OF_KIND[item.kind]].push(item)
       }
     }
 
-    return { images, rows, counts, results }
-  }, [chats, ordered, query, tab])
+    return found
+  }, [chats, filesOnly, ordered, query])
 
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize(filters.view, tab)))
+  const foundArtifacts = useMemo(() => matchingArtifacts(artifacts, query), [artifacts, query])
+  const tabArtifacts = useMemo(() => browseArtifacts(foundArtifacts, artifactBrowse), [artifactBrowse, foundArtifacts])
+
+  const counts: Record<ArtifactFilter, number> = {
+    all: foundArtifacts.length + found.media.length + found.document.length + found.other.length,
+    artifact: tabArtifacts.length,
+    document: found.document.length,
+    media: found.media.length,
+    other: found.other.length
+  }
+
+  // What the previews step through: the images of the shown tab, and its other files.
+  const { images, rows } = useMemo(() => {
+    const listed = tab === 'all' ? FILE_TABS.flatMap(kind => found[kind]) : tab === 'artifact' ? [] : found[tab]
+
+    return {
+      images: listed.filter(item => item.kind === 'image'),
+      rows: listed.filter(item => item.kind !== 'image')
+    }
+  }, [found, tab])
+
+  const pageCount = Math.max(1, Math.ceil(counts[tab] / (tab === 'media' ? CARD_PAGE : TABLE_PAGE)))
+  const page = Math.min(pages[tab], pageCount)
 
   const indexed = useMemo(() => {
-    const perKind: Record<ArtifactFilter, number> = { all: index.items.length, image: 0, file: 0, link: 0 }
+    const perKind: Record<ArtifactFilter, number> = { ...FIRST_PAGES, all: index.items.length, artifact: 0 }
 
-    for (const item of index.items) {
-      perKind[item.kind]++
+    for (const kind of FILE_TABS) {
+      perKind[kind] = index.items.filter(item => FILTER_OF_KIND[item.kind] === kind).length
     }
 
     return perKind
   }, [index.items])
-
-  const page = Math.min(pages[tab], pageCount)
 
   // A file found by its text need not match the search by name, so it can be missing from `rows`.
   const foundFiles = useMemo(() => inside.scan?.hits.map(hit => hit.item) ?? [], [inside.scan])
@@ -462,11 +571,27 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
   // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
   // newest mention of a repeated file, while a filtered source lists its own older mention.
-  const stillIndexed = previewStillListed(preview, items, chats, itemKey)
+  const stillListed = previewStillListed(preview, items, chats, itemKey)
 
-  if (!stillIndexed) {
+  if (!stillListed) {
     closePreview()
   }
+
+  // An artifact fills the page here; a host with no guest view opens it in a tab of its own.
+  const openArtifact = useCallback(
+    (item: HostedArtifact) => {
+      if (!drawsArtifactsInline()) {
+        openArtifactInPortal(hosted.portalUrl, item.id)
+
+        return
+      }
+
+      returnTo.current = { id: item.id, top: scrollNode?.scrollTop ?? 0 }
+      setPreview(null)
+      setOpened(item)
+    },
+    [hosted.portalUrl, scrollNode, setOpened]
+  )
 
   const selectTab = useCallback(
     (next: ArtifactFilter) => {
@@ -477,7 +602,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
 
   // Opening a preview replaces the list (unless it sits beside it), so its stage starts at the top;
-  // closing it puts the list back where it was and focuses what opened the preview.
+  // closing it, or an artifact, puts the list back where it was and focuses what opened it.
   useLayoutEffect(() => {
     if (!scrollNode) {
       return
@@ -517,13 +642,15 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [beside, preview, scrollNode])
 
   const openSearch = useCallback(
-    ({ browse: saved, query: text, tab, view }: SavedSearch) => {
+    (search: SavedSearch) => {
       closePreview()
-      setView(view)
-      setBrowse(saved)
-      setTab(tab)
-      setSearchText(text)
-      setPages({ all: 1, image: 1, file: 1, link: 1 })
+      setHeld(search)
+      setView(search.view)
+      setBrowse(search.browse)
+      setArtifactBrowse(artifactBrowseOf(search.artifacts))
+      setTab(search.tab)
+      setSearchText(search.query)
+      setPages(FIRST_PAGES)
     },
     [setTab, closePreview, setView]
   )
@@ -546,7 +673,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
   const openItem = useCallback(
     (item: ArtifactRecord, returnId?: string) => {
-      if (filePreviewKind(item)) {
+      if (item.kind === 'image' || filePreviewKind(item)) {
         openPreview(item, returnId)
 
         return
@@ -561,7 +688,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // An item picked in another's details: list its own kind unfiltered, so its preview has a place.
   const openRelated = useCallback(
     (item: ArtifactRecord) => {
-      const listed = items.find(entry => entry.id === item.id)
+      const listed = items.find(entry => entry.id === item.id && entry.profile === item.profile)
 
       if (!listed || (item.kind !== 'image' && !filePreviewKind(item))) {
         void openFileItem(item, chatOfItem(chats, item))
@@ -571,27 +698,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
       setSearchText('')
       setBrowse(current => ({ ...current, chat: '', connection: '', days: '', profile: '' }))
-      selectTab(tab === 'all' ? tab : item.kind)
+      selectTab(tab === 'all' ? tab : FILTER_OF_KIND[item.kind])
       openPreview(listed)
     },
     [chats, items, openPreview, selectTab, tab]
-  )
-
-  const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
-  const refresh = (
-    <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
-      <Button
-        aria-label={index.refreshing ? copy.refreshing : copy.refresh}
-        className="library-refresh"
-        data-busy={index.refreshing || undefined}
-        disabled={index.refreshing}
-        onClick={() => void refreshItems()}
-        size="icon"
-        variant="secondary"
-      >
-        <PixelIcon name={index.refreshing ? 'loader' : 'refresh'} />
-      </Button>
-    </Tip>
   )
 
   const search = (
@@ -604,7 +714,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         // A preview this list no longer shows must not come back with the next search.
         setPreview(null)
         setSearchText(value)
-        setPages({ all: 1, image: 1, file: 1, link: 1 })
+        setPages(FIRST_PAGES)
       }}
       placeholder={copy.search[tab]}
       value={searchText}
@@ -613,38 +723,29 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
 
   const body = (
-    <CachedLinkTitlesOnly.Provider
-      value={bulkBrowse(filters)}
-    >
-      <LibrarySelectionScope selection={selection}>
-        <LibraryBody
-          chats={chats}
-          images={images}
-          onAttach={attach}
-          onOpenChat={openChat}
-          onOpenImage={openPreview}
-          onOpenItem={openItem}
-          onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-          onTab={selectTab}
-          page={page}
-          results={results}
-          rows={rows}
-          tab={tab}
-          view={filters.view}
-        />
-      </LibrarySelectionScope>
-    </CachedLinkTitlesOnly.Provider>
+    <LibrarySelectionScope selection={selection}>
+      <LibraryBody
+        artifactBrowse={artifactBrowse}
+        artifacts={hosted}
+        chats={chats}
+        found={found}
+        foundArtifacts={foundArtifacts}
+        grouped={filters.sort !== 'name'}
+        onArtifactBrowse={setArtifactBrowse}
+        onAttach={attach}
+        onOpen={openItem}
+        onOpenArtifact={openArtifact}
+        onOpenChat={openChat}
+        onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+        onTab={selectTab}
+        page={page}
+        tab={tab}
+        tabArtifacts={tabArtifacts}
+      />
+    </LibrarySelectionScope>
   )
 
-  const tabItems = useMemo(
-    () =>
-      ARTIFACT_FILTERS.map(kind => ({
-        id: kind,
-        label: copy.tabs[kind],
-        meta: loading ? null : counts[kind]
-      })),
-    [copy.tabs, counts, loading]
-  )
+  const tabItems = tabs.map(kind => ({ id: kind, label: copy.tabs[kind], meta: loading ? null : counts[kind] }))
 
   const previewView = previewed && (
     <ItemPreview
@@ -665,7 +766,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       aria-label={t.simplifiedAgents.library}
       className="library-page"
       data-page-surface=""
-      data-preview-beside={beside ? '' : undefined}
+      data-preview-beside={flag(beside)}
+      data-selecting={flag(selection.ids.size > 0)}
       onKeyDown={event => {
         // Beside the list, Escape closes the preview from the list too.
         if (beside && event.key === 'Escape' && !event.defaultPrevented) {
@@ -674,71 +776,210 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         }
       }}
     >
-      {(!previewView || beside) && (
-        <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
-          <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
-          <PageHeaderSentinel ref={setSentinelNode} />
-          <PageStickyBar
-            showTitle={stickyPinned}
-            tabs={
-              <PageTabs
-                label={t.simplifiedAgents.library}
-                onChange={id => selectTab(id as ArtifactFilter)}
-                tabs={tabItems}
-                value={tab}
+      {opened ? (
+        <OpenedArtifact backLabel={copy.tabs[tab]} hosted={hosted} onBack={() => setOpened(null)} opened={opened} />
+      ) : (
+        (!previewView || beside) && (
+          <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
+            <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
+            <PageHeaderSentinel ref={setSentinelNode} />
+            <PageStickyBar
+              showTitle={stickyPinned}
+              tabs={
+                <PageTabs
+                  label={t.simplifiedAgents.library}
+                  onChange={id => selectTab(id as ArtifactFilter)}
+                  tabs={tabItems}
+                  value={tab}
+                />
+              }
+              title={t.simplifiedAgents.library}
+            >
+              <NewItems hosted={hosted} index={index} />
+              {search}
+              <SavedMenu
+                onSearch={openSearch}
+                search={{ artifacts: artifactBrowse, browse, query: searchText, tab, ...(filesOnly && { files: true }) }}
               />
-            }
-            title={t.simplifiedAgents.library}
-          >
-            {search}
-            <SavedMenu onSearch={openSearch} search={{ browse, query: searchText, tab }} />
-            {refresh}
-          </PageStickyBar>
-          {(items.length > 0 || browse !== initialBrowse) && (
-            <LibraryBrowse
-              chats={browseChats}
-              filters={filters}
-              onChange={next => {
-                setPreview(null)
-                setBrowse(next)
-                setPages({ all: 1, image: 1, file: 1, link: 1 })
-              }}
+              <RefreshButton onRefresh={() => void refreshItems()} refreshing={index.refreshing || hosted.refreshing} />
+            </PageStickyBar>
+            {showsBrowse(tab, items.length, browse) && (
+              <LibraryBrowse
+                chats={browseChats}
+                filters={filters}
+                onChange={next => {
+                  setPreview(null)
+                  setBrowse(next)
+                  setPages(FIRST_PAGES)
+                }}
+              />
+            )}
+            <LibraryNotes hosted={hosted} index={index} />
+            <LibraryTextResults
+              chats={chats}
+              onOpen={hit => openItem(hit.item, textHitKey(hit))}
+              search={inside}
+              tab={tab}
             />
-          )}
-          <LibraryTextResults
-            chats={chats}
-            onOpen={hit => openItem(hit.item, textHitKey(hit))}
-            search={inside}
-            tab={tab}
-          />
-          <KeepViewBar missing={missing} />
-          <LibraryState
-            body={body}
-            error={index.error}
-            filtered={activeFilters(filters) > 0}
-            foundInside={Boolean(INSIDE_TABS[tab] && inside.scan?.hits.length)}
-            indexed={indexed[tab]}
-            listed={kinds[tab]}
-            loading={loading}
-            noMatches={query ? searchText : ''}
-            onRetry={() => void refreshItems()}
-            shown={images.length + rows.length}
-            tab={tab}
-          />
-          <LibraryHistory
-            checkedAt={index.checkedAt}
-            history={index.history}
-            loading={loading}
-            onRetry={refreshItems}
-          />
-        </div>
+            <KeepViewBar missing={missing} />
+            <LibraryState
+              body={body}
+              error={index.error}
+              filtered={activeFilters(filters) > 0}
+              foundInside={Boolean(INSIDE_TABS[tab] && inside.scan?.hits.length)}
+              indexed={filesOfTab(tab, indexed)}
+              listed={filesOfTab(tab, kinds)}
+              loading={loading}
+              noMatches={query ? searchText : ''}
+              onRetry={() => void refreshItems()}
+              shown={counts[tab]}
+              tab={tab}
+            />
+          </div>
+        )
       )}
 
       {/* One element in both places: moving the preview would reload its document and restart its clip. */}
-      {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
+      {!opened && previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
       <ItemSourceDialog chats={chats} onOpen={openRelated} />
       <CollectionDialog />
     </section>
   )
   return <LibraryKeepContext value={keep}>{surface}</LibraryKeepContext>
+}
+
+const NO_ARTIFACTS: HostedArtifact[] = []
+
+/** The saved search that was opened, while the page still says what it holds: its kind, and an earlier
+ *  Library's "files only", outlast a kind that has no tab now. */
+function heldSearch(held: null | SavedSearch, now: Omit<SavedSearch, 'id'>): null | SavedSearch {
+  return held && sameSearch(held, { ...now, files: held.files }) ? held : null
+}
+
+/** The files of one tab, newest first: a search inside files reads the newest up to its cap, whatever
+ *  order the list is shown in. */
+function filesToSearch(ordered: ArtifactRecord[], sort: string, tab: ArtifactFilter): ArtifactRecord[] {
+  const shown = tab === 'all' ? ordered : ordered.filter(item => FILTER_OF_KIND[item.kind] === tab)
+
+  return sort === 'newest' ? shown : [...shown].sort((a, b) => b.timestamp - a.timestamp)
+}
+
+/** The artifact that fills the page. It stays open only while it is still this connection's account's:
+ *  after a sign-out, a lost feature or another connection, nothing of it stays on screen. */
+function useOpenedArtifact(hosted: ReturnType<typeof useHostedArtifacts>) {
+  const [opened, setOpened] = useState<null | { item: HostedArtifact; owner: string }>(null)
+  const still = opened && opened.owner === hosted.owner && hosted.items.some(item => item.id === opened.item.id)
+  const open = useCallback((item: HostedArtifact | null) => setOpened(item && { item, owner: hosted.owner }), [hosted.owner])
+
+  return [still ? opened.item : null, open] as const
+}
+
+type ListedItems = ReturnType<typeof useLibraryItems>
+type ListedArtifacts = ReturnType<typeof useHostedArtifacts>
+
+/** A data attribute that is there or not. */
+const flag = (on: boolean) => (on ? '' : undefined)
+
+/** Nothing listed yet and nothing said about why: the first list is still on its way. */
+const listIsLoading = (listed: number, index: Pick<ListedItems, 'checkedAt' | 'error' | 'outdated'>) =>
+  listed === 0 && index.checkedAt === null && !index.error && !index.outdated
+
+/** Artifacts are the account's, not a chat's: a saved list or a chat filter holds none. */
+const shownArtifacts = (view: string, filters: ReturnType<typeof reconcileBrowse>, artifacts: HostedArtifact[]) =>
+  view === 'all' && activeFilters(filters) === 0 ? artifacts : NO_ARTIFACTS
+
+/** The browse filters belong to files, and stay while one of them is what emptied the list. */
+const showsBrowse = (tab: ArtifactFilter, listed: number, browse: typeof initialBrowse) =>
+  tab !== 'artifact' && (listed > 0 || browse !== initialBrowse)
+
+/** How many files a tab holds; the Artifacts tab holds none. */
+const filesOfTab = (tab: ArtifactFilter, perKind: Record<Exclude<ArtifactFilter, 'artifact'>, number>) =>
+  tab === 'artifact' ? 0 : perKind[tab]
+
+function RefreshButton({ onRefresh, refreshing }: { onRefresh: () => void; refreshing: boolean }) {
+  const copy = useLibraryCopy()
+  const label = refreshing ? copy.refreshing : copy.refresh
+
+  return (
+    <Tip label={label}>
+      <Button
+        aria-label={label}
+        className="library-refresh"
+        data-busy={refreshing || undefined}
+        disabled={refreshing}
+        onClick={onRefresh}
+        size="icon"
+        variant="secondary"
+      >
+        <PixelIcon name={refreshing ? 'loader' : 'refresh'} />
+      </Button>
+    </Tip>
+  )
+}
+
+/** What arrived since the page was read: shown when asked for, so no row moves under the reader. */
+function NewItems({ hosted, index }: { hosted: ListedArtifacts; index: ListedItems }) {
+  const copy = useLibraryCopy()
+  const waiting = (index.waiting?.added ?? 0) + (hosted.waiting?.added ?? 0)
+
+  if (waiting === 0) {
+    return null
+  }
+
+  const show = () => {
+    index.showWaiting()
+    hosted.showWaiting()
+  }
+
+  return (
+    <Button className="library-new" onClick={show} size="sm" variant="secondary">
+      {copy.newItems(waiting)}
+    </Button>
+  )
+}
+
+/** What the lists could not do: an older machine, profiles left unread, a Portal out of reach. */
+function LibraryNotes({ hosted, index }: { hosted: ListedArtifacts; index: ListedItems }) {
+  const copy = useLibraryCopy()
+  const artifactsCopy = useLibraryArtifactsCopy()
+
+  return (
+    <>
+      {index.outdated && <p className="library-note">{copy.outdated}</p>}
+      {index.unread.length > 0 && <p className="library-note">{copy.unreadProfiles(index.unread.join(', '))}</p>}
+      {hosted.offline && hosted.items.length > 0 && <p className="library-note">{artifactsCopy.offline}</p>}
+    </>
+  )
+}
+
+/** An opened artifact fills the page. The viewer names it and holds its menu: this bar is only the way
+ *  back and the way out. */
+function OpenedArtifact({
+  backLabel,
+  hosted,
+  onBack,
+  opened
+}: {
+  backLabel: string
+  hosted: ListedArtifacts
+  onBack: () => void
+  opened: HostedArtifact
+}) {
+  const copy = useLibraryArtifactsCopy()
+
+  return (
+    <div className="library-artifact-stage">
+      <div className="library-artifact-bar">
+        <Button onClick={onBack} size="sm" variant="ghost">
+          <PixelIcon name="chevron-left" />
+          {backLabel}
+        </Button>
+        <Button onClick={() => openArtifactInPortal(hosted.portalUrl, opened.id)} size="sm" variant="ghost">
+          {copy.openInPortal}
+          <PixelIcon name="external-link" />
+        </Button>
+      </div>
+      <HostedArtifactViewer id={opened.id} owner={hosted.owner} portalUrl={hosted.portalUrl} title={opened.title} />
+    </div>
+  )
 }

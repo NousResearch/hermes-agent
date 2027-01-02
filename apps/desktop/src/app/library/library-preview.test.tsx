@@ -3,34 +3,37 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { parseDelimited } from './library-delimited'
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 
-const listAllProfileSessions = vi.hoisted(() => vi.fn())
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', async () => ({
-  ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions,
-  getSessionMessages
-}))
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
 
 const SRC = 'data:image/png;base64,AA=='
+const art = { profile: 'design', session_id: 'art', session_title: 'Moodboard' }
+
+/** The gateway lists these files of one chat, the last one newest. */
+const list = (...paths: string[]) =>
+  getLibraryItems.mockResolvedValue({
+    items: paths.map((path, index) => libraryRow(path, { ...art, timestamp: 1000 + index }))
+  })
 
 // Newest first in the list: the last of these is the top row.
 const FILES: Record<string, Record<string, unknown>> = {
   '/out/report.docx': {},
-  '/out/blob.json': { binary: true, text: '' },
+  '/out/blob.txt': { binary: true, text: '' },
   '/out/page.html': { mimeType: 'text/html', text: '<h1>Launch</h1><script>window.ran = 1</script>' },
-  '/out/run.py': { text: 'print("hello")' },
+  '/out/run.txt': { text: 'print("hello")' },
   '/out/sales.csv': { text: 'Region,Note\nNorth,"up, 4%"\nSouth,flat' }
 }
 
-/** The file reads under test; the item index also syncs each chat's kept list over this bridge. */
+/** The file reads under test. */
 const requests = () =>
   vi
     .mocked(window.hermesDesktop.api)
@@ -39,19 +42,11 @@ const requests = () =>
 
 beforeEach(() => {
   $shellChoice.set(true)
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [
-      { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 1 }
-    ]
-  })
-  getSessionMessages.mockResolvedValue({
-    session_id: 'art',
-    messages: [...Object.keys(FILES), '/out/a.png', '/out/b.png', '/out/c.png'].map((path, index) => ({
-      role: 'assistant',
-      timestamp: 1000 + index,
-      content: `MEDIA:${path}`
-    }))
-  })
+  // The window is connected to the machine whose chats these are.
+  $connection.set({ connectionId: 'studio', mode: 'local' } as never)
+  // A tab press scrolls its own button into view; jsdom has no scrollIntoView.
+  Element.prototype.scrollIntoView ??= () => undefined
+  list(...Object.keys(FILES), '/out/a.png', '/out/b.png', '/out/c.png')
   vi.stubGlobal('hermesDesktop', {
     api: vi.fn(async (request: { path: string }) => {
       const path = new URLSearchParams(request.path.split('?')[1]).get('path') ?? ''
@@ -70,10 +65,10 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
 })
 
-const mount = (tab = 'file') =>
+const mount = (tab = 'document') =>
   render(
     <MemoryRouter initialEntries={[`/?tab=${tab}`]}>
       <LibraryPage />
@@ -108,7 +103,7 @@ it('steps through the files it can show and leaves the others to their apps', as
   mount()
   await open('report.docx')
   expect(screen.queryByRole('heading', { name: 'report.docx' })).toBeNull()
-  expect(window.hermesDesktop.openExternal).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(window.hermesDesktop.openExternal).toHaveBeenCalledTimes(1))
 
   await open('sales.csv')
   expect(screen.getByText('CSV · 1 of 4')).toBeTruthy()
@@ -132,14 +127,14 @@ it('keeps the list beside the preview, swaps items from it, and remembers the ch
 
   const pane = screen.getByRole('complementary', { name: 'Preview' })
   expect(within(pane).getByRole('heading', { name: 'sales.csv' })).toBeTruthy()
-  await open('run.py')
-  expect(within(pane).getByRole('heading', { name: 'run.py' })).toBeTruthy()
+  await open('run.txt')
+  expect(within(pane).getByRole('heading', { name: 'run.txt' })).toBeTruthy()
 
-  fireEvent.keyDown(screen.getByRole('button', { name: 'run.py' }), { key: 'Escape' })
+  fireEvent.keyDown(screen.getByRole('button', { name: 'run.txt' }), { key: 'Escape' })
   expect(screen.queryByRole('complementary')).toBeNull()
   first.unmount()
 
-  mount('image')
+  mount('media')
   await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^c\.png/ })))
   expect(screen.getByRole('complementary', { name: 'Preview' })).toBeTruthy()
 
@@ -155,7 +150,7 @@ it('keeps the list beside the preview, swaps items from it, and remembers the ch
 })
 
 it('compares two images, stepping and swapping the second one, and Escape leaves only the comparison', async () => {
-  mount('image')
+  mount('media')
   fireEvent.click(await screen.findByRole('button', { name: /^c\.png/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
   const title = screen.getByRole('heading', { level: 1 })
@@ -207,62 +202,46 @@ it('keeps one live preview when it moves beside the list and when the window nar
   expect(requests()).toHaveLength(1)
 })
 
-it.each(['local', 'remote'] as const)(
-  'reads what a remote agent made on this computer from this computer (%s window)',
-  async mode => {
-    const calls = ['/out/sales.csv', '/out/tour.mp4'].map((path, index) => ({
-      id: `call-${index}`,
-      function: { arguments: JSON.stringify({ device: 'user', path }), name: 'write_file' }
-    }))
-
-    getSessionMessages.mockResolvedValue({
-      session_id: 'art',
-      messages: [
-        { role: 'assistant', timestamp: 1000, content: '', tool_calls: calls },
-        ...calls.map(call => ({
-          role: 'tool',
-          timestamp: 1001,
-          tool_call_id: call.id,
-          tool_name: 'write_file',
-          content: '{"success":true}'
-        })),
-        { role: 'assistant', timestamp: 1002, content: 'MEDIA:/out/sales.csv\nMEDIA:/out/tour.mp4\nMEDIA:/out/run.py' }
-      ]
-    })
-    $connection.set({ connectionId: mode === 'local' ? 'local' : 'studio', mode } as never)
-    Object.assign(window.hermesDesktop, {
-      normalizePreviewTarget: vi.fn(async (path: string) => ({ kind: 'file', path, previewKind: 'text' })),
-      readFileText: vi.fn(async (path: string) => ({ path, text: 'Region\nHere' }))
-    })
-    const { container } = mount()
-
-    await open('sales.csv')
-    expect(await screen.findByRole('cell', { name: 'Here' })).toBeTruthy()
-    fireEvent.keyDown(screen.getByRole('heading', { name: 'sales.csv' }), { key: 'Escape' })
-    await open('tour.mp4')
-    await waitFor(() =>
-      expect(container.querySelector('video')?.getAttribute('src')).toBe('hermes-media://stream/%2Fout%2Ftour.mp4')
-    )
-    expect(requests()).toEqual([])
-
-    // Its other files are still its own.
-    fireEvent.keyDown(screen.getByRole('heading', { name: 'tour.mp4' }), { key: 'Escape' })
-    await open('run.py')
-    expect(await screen.findByText(/print\("hello"\)/)).toBeTruthy()
-    expect(requests()).toEqual([expect.objectContaining({ connectionId: 'studio', profile: 'design' })])
-  }
-)
-
-it('plays a clip from the sandbox of a chat no list here has', async () => {
-  getSessionMessages.mockResolvedValue({
-    session_id: 'art',
-    messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/tour.mp4' }]
+it('reads what a remote agent made on this computer from this computer', async () => {
+  $connection.set({ connectionId: 'studio', mode: 'remote' } as never)
+  getLibraryItems.mockResolvedValue({
+    items: [
+      libraryRow('/out/sales.csv', { ...art, on_user_device: true }),
+      libraryRow('/out/tour.mp4', { ...art, on_user_device: true }),
+      libraryRow('/out/run.txt', art)
+    ]
+  })
+  Object.assign(window.hermesDesktop, {
+    normalizePreviewTarget: vi.fn(async (path: string) => ({ kind: 'file', path, previewKind: 'text' })),
+    readFileText: vi.fn(async (path: string) => ({ path, text: 'Region\nHere' }))
   })
   const { container } = mount()
 
-  await open('tour.mp4')
+  await open('sales.csv')
+  expect(await screen.findByRole('cell', { name: 'Here' })).toBeTruthy()
+  fireEvent.keyDown(screen.getByRole('heading', { name: 'sales.csv' }), { key: 'Escape' })
+  fireEvent.click(screen.getByRole('tab', { name: /^Images and videos/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /tour\.mp4/ }))
   await waitFor(() =>
-    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+    expect(container.querySelector('.library-preview video')?.getAttribute('src')).toBe(
+      'hermes-media://stream/%2Fout%2Ftour.mp4'
+    )
+  )
+  expect(requests()).toEqual([])
+  // Its other files are still its own.
+  fireEvent.keyDown(screen.getByRole('heading', { name: 'tour.mp4' }), { key: 'Escape' })
+  fireEvent.click(screen.getByRole('tab', { name: /^Documents/ }))
+  await open('run.txt')
+  expect(await screen.findByText(/print\("hello"\)/)).toBeTruthy()
+  expect(requests()).toEqual([expect.objectContaining({ connectionId: 'studio', profile: 'design' })])
+})
+
+it('plays a clip from the sandbox of a chat no list here has', async () => {
+  list('/workspace/tour.mp4')
+  const { container } = mount('media')
+  fireEvent.click(await screen.findByRole('button', { name: /tour\.mp4/ }))
+  await waitFor(() =>
+    expect(container.querySelector('.library-preview video')?.getAttribute('src')).toBe(
       'hermes-media://remote/%2Fworkspace%2Ftour.mp4?connectionId=studio&profile=design&sessionId=art'
     )
   )
@@ -297,53 +276,10 @@ it('steps past a file whose name and text both match once, not twice', async () 
   })
 
   mount()
-  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'sales' } })
+  fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: 'sales' } })
   fireEvent.click(await screen.findByRole('button', { name: /Search inside \d+ text files/ }))
   fireEvent.click(await screen.findByRole('button', { name: /sales are up/ }))
 
   expect(await screen.findByText('CSV · 1 of 1')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Next file' })).toHaveProperty('disabled', true)
-})
-
-it('steps through the same path on two machines as two files', async () => {
-  // A chat copied to another machine shares its id and path: each copy is its own file.
-  const session = (connectionId: string, at: number) => ({
-    id: 'art',
-    title: `Copied to ${connectionId}`,
-    profile: 'design',
-    connection_id: connectionId,
-    last_active: at,
-    message_count: 1
-  })
-  listAllProfileSessions.mockResolvedValue({ sessions: [session('local', 10), session('studio', 20)] })
-  getSessionMessages.mockImplementation(async (id: string, scope: { connectionId?: string }) => ({
-    session_id: id,
-    messages: [
-      { role: 'assistant', timestamp: scope.connectionId === 'studio' ? 1000 : 2000, content: 'MEDIA:/out/notes.md' }
-    ]
-  }))
-  vi.stubGlobal('hermesDesktop', {
-    api: vi.fn(async (request: { connectionId?: string; path: string }) => {
-      const path = new URLSearchParams(request.path.split('?')[1]).get('path') ?? ''
-
-      return request.path.startsWith('/api/fs/read-text')
-        ? { path, text: request.connectionId === 'studio' ? 'from the studio' : 'from this computer' }
-        : SRC
-    }),
-    openExternal: vi.fn(),
-    readFileText: vi.fn(async (path: string) => ({ path, text: 'from this computer' }))
-  })
-
-  mount()
-  const [top] = await screen.findAllByRole('button', { name: 'notes.md' })
-  fireEvent.click(top!)
-  const opened = async () => (await screen.findByText(/from (?:this computer|the studio)/)).textContent
-  const mine = await opened()
-
-  // The other machine's copy is its own step, not the same file again.
-  fireEvent.click(screen.getByRole('button', { name: 'Next file' }))
-  expect(await opened()).not.toBe(mine)
-
-  fireEvent.click(screen.getByRole('button', { name: 'Previous file' }))
-  expect(await opened()).toBe(mine)
 })

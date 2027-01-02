@@ -13,7 +13,6 @@ import { batch } from 'nanostores'
 import { useEffect, useRef, useState } from 'react'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
-import { clearLibraryItemsUnsupported } from '@/api/library-items'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
@@ -87,8 +86,7 @@ import {
   isCurrentGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
-import { forgetItemHistoryOwner } from '@/store/item-history'
-import { forgetItemIndexOwner } from '@/store/item-index'
+import { forgetLibraryItems } from '@/store/library-items'
 import { forgetLibraryKeep } from '@/store/library-keep'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { machineSignedIn } from '@/store/machine-sign-in'
@@ -1513,9 +1511,8 @@ export function useGatewayBoot({
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
       // A materially edited endpoint keeps its id (#95393), so every list read from the old backend is stale,
-      // including reads still in flight: forgetting bumps the owner's generation and none may publish.
-      forgetItemHistoryOwner(payload.connectionId)
-      clearLibraryItemsUnsupported(payload.connectionId)
+      // so what is held and kept for it is dropped.
+      forgetLibraryItems(payload.connectionId)
 
       if (payload.reason === 'updated') {
         primaryEdit.edited(payload.connectionId)
@@ -1525,7 +1522,6 @@ export function useGatewayBoot({
         // owner hints naming it so its sessions are not pinned (fail-closed)
         // to a route that no longer exists.
         forgetSessionOwnerHintsForConnection(payload.connectionId)
-        forgetItemIndexOwner(payload.connectionId)
         clearRecentPagesForConnection(payload.connectionId)
         forgetLibraryKeep(payload.connectionId)
       }

@@ -1,5 +1,6 @@
 import { type FormEvent, useId, useRef, useState } from 'react'
 
+import type { HostedAudience } from '@/api/hosted-artifacts'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -38,7 +39,6 @@ import {
   newKeepId,
   renameCollection,
   sameSearch,
-  type SavedBrowse,
   type SavedSearch,
   setInCollection,
   setListed
@@ -46,6 +46,7 @@ import {
 
 import type { ArtifactFilter, ArtifactRecord } from '../artifacts/artifact-utils'
 
+import { type ArtifactScope, useLibraryArtifactsCopy } from './library-artifacts-copy'
 import { activeFilters } from './library-browse'
 import { useLibraryCopy } from './library-copy'
 import { type LibraryKeepCopy, useLibraryKeepCopy } from './library-keep-copy'
@@ -162,21 +163,31 @@ export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
 // ── The page's Saved menu ──────────────────────────────────────────────────
 
 interface SavedMenuProps {
-  /** What the search field, tab and browse filters say now; query is '' when none is typed. */
-  search: { browse: SavedBrowse; query: string; tab: ArtifactFilter }
+  /** What the search field, tab and filters say now; query is '' when none is typed. */
+  search: Pick<SavedSearch, 'artifacts' | 'browse' | 'files' | 'query' | 'tab'>
   onSearch: (search: SavedSearch) => void
 }
 
 function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: LibraryKeepView }) {
   const copy = useLibraryKeepCopy()
   const { browse, tabs } = useLibraryCopy()
+  const artifactCopy = useLibraryArtifactsCopy()
   const { apply, keep } = view
-  const current = { browse: search.browse, query: search.query.trim(), tab: search.tab, view: view.view }
+  const current = { ...search, query: search.query.trim(), view: view.view }
   const saved = keep.searches.find(entry => sameSearch(entry, current))
 
   if (!current.query && activeFilters(current.browse) === 0 && !keep.searches.length) {
     return null
   }
+
+  // Whose artifacts and how widely shared distinguish two searches of the Artifacts tab.
+  const artifactNames = ({ artifacts, tab }: SavedSearch) =>
+    tab === 'artifact' && artifacts
+      ? [
+          artifacts.scope !== 'all' && artifactCopy.scope[artifacts.scope as ArtifactScope],
+          artifactCopy.access[artifacts.access as HostedAudience]
+        ]
+      : []
 
   // Active source and date filters distinguish two searches with the same words.
   const filterNames = (entry: SavedSearch) =>
@@ -184,7 +195,8 @@ function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: L
       entry.browse.profile,
       entry.browse.connection,
       entry.browse.chat.split('\u0000').pop(),
-      { '1': browse.day, '30': browse.month, '7': browse.week }[entry.browse.days]
+      { '1': browse.day, '30': browse.month, '7': browse.week }[entry.browse.days],
+      ...artifactNames(entry)
     ].filter(Boolean)
 
   const name = (entry: SavedSearch) =>

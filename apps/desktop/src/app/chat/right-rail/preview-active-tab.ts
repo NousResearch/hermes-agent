@@ -94,3 +94,8 @@ export function activePreviewTabFor(owner?: PreviewOwner): null | PreviewTab {
 
   return tab
 }
+
+/** Whether the tab a tool would act on is a hosted artifact: there is no page of it for a tool, in this
+ *  window or any other. */
+export const hostedArtifactInFront = (owner?: PreviewOwner): boolean =>
+  activePreviewTabFor(owner)?.target.kind === 'hosted'

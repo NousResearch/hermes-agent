@@ -1,24 +1,39 @@
 import type { NavigateFunction } from 'react-router'
 
 import { type ArtifactRecord, openArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { translateNow } from '@/i18n'
 import { resolveAgentHostPath } from '@/lib/agent-path'
 import { DesktopFileMissingError, type DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { type FileOrigin, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayFileWithFeedback, isArtifactFilePath } from '@/lib/media'
 import { $activeConnectionId } from '@/store/connections'
+import type { IndexedChat } from '@/store/library-items'
 import { notifyError } from '@/store/notifications'
 import { setSessionOwnerHint } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 
 import { openSessionFromPicker } from '../open-session'
 
+const chatsOfList = new WeakMap<Record<string, IndexedChat>, Map<string, IndexedChat[]>>()
+
 /** The chat an item came from, looked up in the owner's index (for its owner route and title). */
 export function chatOfItem(chats: Record<string, IndexedChat>, item: ArtifactRecord): IndexedChat | undefined {
-  const profile = item.profile || 'default'
+  let byChat = chatsOfList.get(chats)
 
-  const found = Object.values(chats).filter(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+  // One walk over a list's chats, however many of its items ask.
+  if (!byChat) {
+    byChat = new Map()
+
+    for (const chat of Object.values(chats)) {
+      const key = `${chat.profile}\n${chat.sessionId}`
+
+      byChat.set(key, [...(byChat.get(key) ?? []), chat])
+    }
+
+    chatsOfList.set(chats, byChat)
+  }
+
+  const found = byChat.get(`${item.profile || 'default'}\n${item.sessionId}`) ?? []
 
   // Two machines can hold the same chat id and agent: the owner is the one listing this very record.
   return found.length > 1 ? (found.find(chat => chat.items.includes(item)) ?? found[0]) : found[0]

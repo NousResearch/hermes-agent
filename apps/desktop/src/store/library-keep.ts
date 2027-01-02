@@ -17,16 +17,16 @@
 import { atom } from 'nanostores'
 
 import {
-  ARTIFACT_FILTERS,
   type ArtifactFilter,
   artifactIdentity,
-  type ArtifactRecord
+  type ArtifactKind,
+  type ArtifactRecord,
+  FILTER_OF_KIND
 } from '@/app/artifacts/artifact-utils'
-import { chatKey, type IndexedChat, MAX_STORED_VALUE_CHARS } from '@/app/artifacts/item-index-snapshot'
 import { readKey, writeKey } from '@/lib/storage'
+import { chatKey, type IndexedChat, libraryItemsOf } from '@/store/library-items'
 
 import { type AgentChange, onAgentChange } from './agent-change'
-import { peekOwnerIndex } from './item-index'
 import { normalizeProfileKey } from './profile'
 
 const KEY_PREFIX = 'hermes:library-keep:v1:'
@@ -60,7 +60,6 @@ export interface SavedBrowse {
   days: string
   profile: string
   sort: string
-  view: 'grouped' | 'grid' | 'list'
 }
 
 export const DEFAULT_SAVED_BROWSE: SavedBrowse = {
@@ -68,8 +67,14 @@ export const DEFAULT_SAVED_BROWSE: SavedBrowse = {
   connection: '',
   days: '',
   profile: '',
-  sort: 'newest',
-  view: 'grouped'
+  sort: 'newest'
+}
+
+/** Whose artifacts, how widely shared and in what order: the Artifacts tab's own choices. */
+export interface SavedArtifactBrowse {
+  access: string
+  scope: string
+  sort: string
 }
 
 export interface SavedSearch {
@@ -78,6 +83,11 @@ export interface SavedSearch {
   query: string
   tab: ArtifactFilter
   view: LibraryView
+  /** Kept with a search of the Artifacts tab. */
+  artifacts?: SavedArtifactBrowse
+  /** Saved on the Files tab of an earlier Library, which has no tab now: everything but pictures and
+   *  hosted artifacts. */
+  files?: true
 }
 
 export interface LibraryKeep {
@@ -128,10 +138,14 @@ export function keepKey(connectionId: string, item: ArtifactRecord): string {
 
 // ── Reading what is stored ─────────────────────────────────────────────────
 
+/** A value longer than this is not an address worth keeping. */
+const MAX_STORED_VALUE_CHARS = 2048
+
 type Raw = Record<string, unknown>
 
 const isRaw = (value: unknown): value is Raw => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const textOf = (value: unknown) => (typeof value === 'string' ? value : '')
 
 /** A search saved before browse filters existed reads as the default browse. */
 function decodeBrowse(raw: unknown): SavedBrowse {
@@ -139,17 +153,24 @@ function decodeBrowse(raw: unknown): SavedBrowse {
     return DEFAULT_SAVED_BROWSE
   }
 
-  const text = (value: unknown) => (typeof value === 'string' ? value : '')
-  const view = raw.view
-
   return {
-    chat: text(raw.chat),
-    connection: text(raw.connection),
-    days: text(raw.days),
-    profile: text(raw.profile),
-    sort: text(raw.sort) || DEFAULT_SAVED_BROWSE.sort,
-    view: view === 'grouped' || view === 'list' || view === 'grid' ? view : DEFAULT_SAVED_BROWSE.view
+    chat: textOf(raw.chat),
+    connection: textOf(raw.connection),
+    days: textOf(raw.days),
+    profile: textOf(raw.profile),
+    sort: textOf(raw.sort) || DEFAULT_SAVED_BROWSE.sort
   }
+}
+
+/** The tab a saved search opens; one saved by an earlier Library opens the nearest tab it still has. */
+const SAVED_TABS: Record<string, ArtifactFilter> = {
+  all: 'all',
+  artifact: 'artifact',
+  document: 'document',
+  file: 'all',
+  image: 'media',
+  media: 'media',
+  other: 'other'
 }
 
 function decodeList(raw: unknown): KeepList {
@@ -158,12 +179,24 @@ function decodeList(raw: unknown): KeepList {
     : {}
 }
 
+/** The documents and videos among files, as the gateway classes them (hermes_cli/library_items.py). */
+const KIND_OF_ENDING: Record<string, ArtifactKind> = Object.fromEntries([
+  ...'mp4 mov webm mkv avi m4v'.split(' ').map(ending => [ending, 'video']),
+  ...'pdf md markdown txt rtf doc docx odt ppt pptx xls xlsx ods csv tsv html htm epub'
+    .split(' ')
+    .map(ending => [ending, 'document'])
+])
+
+/** An earlier Library called every file that is not a picture `file`: what it saved is classed by its ending. */
+const savedKind = (kind: ArtifactKind, value: unknown): ArtifactKind =>
+  (kind === 'file' && KIND_OF_ENDING[/\.([a-z0-9]+)$/i.exec(textOf(value))?.[1]?.toLowerCase() ?? '']) || kind
+
 function decodeRecord(raw: unknown): KeptRecord | null {
   if (!isRaw(raw) || !isText(raw.connectionId) || !isRaw(raw.item)) {
     return null
   }
 
-  const { href, id, kind, label, onUserDevice, profile, sessionId, sessionTitle, timestamp, value } = raw.item
+  const { href, id, kind, label, messageId, onUserDevice, profile, sessionId, sessionTitle, timestamp, value } = raw.item
   // A value too large to store is kept as a marker: the chat it names is still deleted later.
   const omitted = raw.valueOmitted === true
 
@@ -171,11 +204,8 @@ function decodeRecord(raw: unknown): KeptRecord | null {
     return null
   }
 
-  if (kind === 'all' || !Number.isFinite(timestamp)) {
-    return null
-  }
-
-  if (!ARTIFACT_FILTERS.includes(kind as ArtifactFilter) || typeof label !== 'string') {
+  // A kind this build does not list (a link, kept by an earlier Library) is not read back.
+  if (!Object.hasOwn(FILTER_OF_KIND, kind as string) || !Number.isFinite(timestamp) || typeof label !== 'string') {
     return null
   }
 
@@ -184,13 +214,15 @@ function decodeRecord(raw: unknown): KeptRecord | null {
     item: {
       href: isText(href) ? href : '',
       id,
-      kind,
+      kind: savedKind(kind as ArtifactKind, value),
       label,
       profile: isText(profile) ? profile : 'default',
       sessionId,
       sessionTitle: typeof sessionTitle === 'string' ? sessionTitle : '',
       timestamp,
       value: isText(value) ? value : '',
+      // The row that made it: Details finds the request by it once the chat is no longer listed.
+      ...(Number.isFinite(messageId) ? { messageId } : {}),
       ...(onUserDevice === true ? { onUserDevice: true } : {})
     } as ArtifactRecord,
     ...(omitted ? { valueOmitted: true as const } : {})
@@ -240,13 +272,21 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
     recent: decodeList(raw.recent),
     records: decodeRecords(raw.records),
     searches: decodeArray(raw.searches, entry =>
-      isText(entry.id) && typeof entry.query === 'string' && isText(entry.view) && ARTIFACT_FILTERS.includes(entry.tab as never)
+      isText(entry.id) && typeof entry.query === 'string' && isText(entry.view) && isText(entry.tab) && entry.tab in SAVED_TABS
         ? {
             browse: decodeBrowse(entry.browse),
             id: entry.id,
             query: entry.query,
-            tab: entry.tab as ArtifactFilter,
-            view: entry.view as LibraryView
+            tab: SAVED_TABS[entry.tab],
+            view: entry.view as LibraryView,
+            ...(isRaw(entry.artifacts) && {
+              artifacts: {
+                access: textOf(entry.artifacts.access),
+                scope: textOf(entry.artifacts.scope),
+                sort: textOf(entry.artifacts.sort)
+              }
+            }),
+            ...((entry.tab === 'file' || entry.files === true) && { files: true as const })
           }
         : null
     )
@@ -369,7 +409,7 @@ function dropDeletedChats(owner: string, keep: LibraryKeep): LibraryKeep {
 
   const records = Object.fromEntries(Object.entries(keep.records).filter(([key]) => !doomed.has(key)))
 
-  for (const { connectionId, items } of Object.values(peekOwnerIndex(owner).snapshot.chats)) {
+  for (const { connectionId, items } of Object.values(libraryItemsOf(owner).chats)) {
     for (const item of items) {
       const key = keepKey(connectionId, item)
 
@@ -746,10 +786,16 @@ export function restoreCollection(id: string, before: LibraryKeep) {
 export const collectionNameTaken = (keep: LibraryKeep, name: string, exceptId?: string): boolean =>
   keep.collections.some(entry => entry.id !== exceptId && entry.name.toLowerCase() === name.trim().toLowerCase())
 
+/** The Artifacts tab's choices a search was saved with; they tell nothing apart on another tab. */
+const artifactChoices = ({ artifacts, tab }: Omit<SavedSearch, 'id'>) =>
+  tab === 'artifact' && artifacts ? `${artifacts.access}\n${artifacts.scope}\n${artifacts.sort}` : ''
+
 export const sameSearch = (left: Omit<SavedSearch, 'id'>, right: Omit<SavedSearch, 'id'>): boolean =>
   left.query.trim().toLowerCase() === right.query.trim().toLowerCase() &&
   left.tab === right.tab &&
   left.view === right.view &&
+  Boolean(left.files) === Boolean(right.files) &&
+  artifactChoices(left) === artifactChoices(right) &&
   (Object.keys(DEFAULT_SAVED_BROWSE) as Array<keyof SavedBrowse>).every(
     key => left.browse[key] === right.browse[key]
   )
@@ -761,7 +807,7 @@ export interface KeptItems {
   items: ArtifactRecord[]
   /** How many of the view's listed items each kind names, its hidden ones included: a kind with
    *  none is empty, not filtered out. */
-  kinds: Record<ArtifactFilter, number>
+  kinds: Record<Exclude<ArtifactFilter, 'artifact'>, number>
   /** Listed items that cannot be shown: their bytes were too large to store, and their chat left
    *  the recent window. */
   missing: number
@@ -776,11 +822,9 @@ function recordChat({ connectionId, item }: KeptRecord): IndexedChat {
     items: [],
     key: chatKey(connectionId, profile, item.sessionId),
     lastActive: item.timestamp,
-    marker: null,
     profile,
     sessionId: item.sessionId,
-    title: item.sessionTitle,
-    updatedAt: 0
+    title: item.sessionTitle
   }
 }
 
@@ -807,14 +851,14 @@ export function itemsInView(
 ): KeptItems {
   const list = viewList(keep, view)
   const keyOf = index.keyOf ?? ((item: ArtifactRecord) => index.keys?.get(item.id) ?? '')
-  const kinds: Record<ArtifactFilter, number> = { all: 0, file: 0, image: 0, link: 0 }
+  const kinds: KeptItems['kinds'] = { all: 0, document: 0, media: 0, other: 0 }
 
   if (!list) {
     const shown = index.items.filter(item => !(keyOf(item) in keep.hidden))
 
     for (const item of shown) {
       kinds.all++
-      kinds[item.kind]++
+      kinds[FILTER_OF_KIND[item.kind]]++
     }
 
     return { chats: index.chats, items: shown, kinds, missing: 0 }
@@ -842,7 +886,7 @@ export function itemsInView(
     }
 
     kinds.all++
-    kinds[item.kind]++
+    kinds[FILTER_OF_KIND[item.kind]]++
 
     if (hidden) {
       continue

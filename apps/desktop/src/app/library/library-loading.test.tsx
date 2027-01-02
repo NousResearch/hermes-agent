@@ -2,19 +2,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests, noteLibraryChanged } from '@/store/library-items'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 
-const listAllProfileSessions = vi.hoisted(() => vi.fn())
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', async () => ({
-  ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions,
-  getSessionMessages
-}))
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
 
 const IMAGES = 20
 const SRC = 'data:image/png;base64,AA=='
@@ -36,7 +32,7 @@ class ScrollObserver {
   disconnect() {}
 }
 
-/** The image reads under test; the item index also syncs each chat's kept list over this hook. */
+/** The image reads under test. */
 const readPaths = () =>
   vi
     .mocked(window.hermesDesktop.api)
@@ -47,18 +43,10 @@ const readPaths = () =>
 
 beforeEach(() => {
   $shellChoice.set(true)
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [
-      { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 1 }
-    ]
-  })
-  getSessionMessages.mockResolvedValue({
-    session_id: 'art',
-    messages: Array.from({ length: IMAGES }, (_, index) => ({
-      role: 'assistant',
-      timestamp: 1000 + index,
-      content: `MEDIA:/out/shot-${index}.png`
-    }))
+  getLibraryItems.mockResolvedValue({
+    items: Array.from({ length: IMAGES }, (_, index) =>
+      libraryRow(`/out/shot-${index}.png`, { session_id: 'art', timestamp: 1000 + index })
+    )
   })
   vi.stubGlobal('hermesDesktop', { api: vi.fn().mockResolvedValue(SRC) })
   vi.stubGlobal('IntersectionObserver', ScrollObserver)
@@ -71,12 +59,12 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
 })
 
 const mount = () =>
   render(
-    <MemoryRouter initialEntries={['/?tab=image']}>
+    <MemoryRouter initialEntries={['/?tab=media']}>
       <LibraryPage />
     </MemoryRouter>
   )
@@ -96,6 +84,18 @@ it('reads an image only when its card comes near the visible part of the list', 
 
   expect(readPaths()).toEqual([`/out/shot-${IMAGES - 1}.png`])
   await waitFor(() => expect(newest.querySelector('img')?.getAttribute('src')).toBe(SRC))
+
+  // The same chat writes that file again. Once its new version is shown, its card reads the file again.
+  const listed = (await getLibraryItems()) as { items: ReturnType<typeof libraryRow>[] }
+
+  getLibraryItems.mockResolvedValue({
+    items: listed.items.map(row => (row.value.endsWith(`shot-${IMAGES - 1}.png`) ? { ...row, timestamp: 5000 } : row))
+  })
+  vi.mocked(window.hermesDesktop.api).mockClear()
+  act(() => noteLibraryChanged())
+  fireEvent.click(await screen.findByRole('button', { name: '1 new' }))
+
+  await waitFor(() => expect(readPaths()).toEqual([`/out/shot-${IMAGES - 1}.png`]))
 })
 
 it('keeps a thumbnail it read when a preview closes, and reads it again after Refresh', async () => {

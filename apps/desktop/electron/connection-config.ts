@@ -789,6 +789,9 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'POST /api/curator/run',
   'GET /api/logs',
   'GET /api/portal',
+  // Hosted artifacts: each handler takes `?profile=` and acts as the account that profile is signed in with.
+  'GET /api/hosted-artifacts',
+  'POST /api/hosted-artifacts/pass',
   'GET /api/hermes/update/check',
   'POST /api/local-models/activate',
   'GET /api/dashboard/themes',
@@ -808,7 +811,8 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
 ])
 
 const LOCAL_PRIMARY_SCOPED_PATTERNS: ReadonlyArray<RegExp> = [
-  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/,
+  /^GET \/api\/hosted-artifacts\/[^/]+\/thumbnail$/
 ]
 
 function isLocalPrimaryScopedRoute(method: string, pathname: string): boolean {

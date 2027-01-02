@@ -28,8 +28,9 @@ import {
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
-import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
+import { $browserPages, addressToSave, blankPage, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
+import { hostedArtifactTarget } from './hosted-artifact-list'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { agentPageOr, keepAgentTab, turnAgent } from './preview-agent-tab'
 import { adoptClosedPages, rememberClosedPages } from './preview-closed-page'
@@ -95,7 +96,7 @@ export interface PreviewTarget {
   /** `artifact` targets have nothing behind them on disk or on the network —
    * `url` is an id into the artifact registry, which owns the content. They
    * are what lets the rail preview generated HTML the workspace never saw. */
-  kind: 'artifact' | 'file' | 'url'
+  kind: 'artifact' | 'file' | 'hosted' | 'url'
   label: string
   large?: boolean
   language?: string
@@ -1452,7 +1453,7 @@ function trackedPreviewTabMeta(
  *  that is not focused does not touch the focused drawer's selection — the
  *  tab is fronted when that session's drawer shows. */
 export function openPreview(
-  target: PreviewTarget,
+  asked: PreviewTarget,
   requestedOwner: null | string = $focusedStoredSessionId.get(),
   /** The runtime asking: an ownerless tab is handed to it once its stored id
    *  binds. An agent event passes its own session id; anything else is the
@@ -1470,6 +1471,7 @@ export function openPreview(
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)
+  const target = hostedArtifactTarget(asked, ownerConnectionId, sessionConnectionId(owner)) ?? asked
   const runtimeId = agentRuntimeId === undefined ? $activeSessionId.get() : agentRuntimeId
   const { offscreen, ownOnly } = agentReach(owner, agentRuntimeId)
   const current = $previewTabs.get()
@@ -1562,8 +1564,6 @@ export const $offscreenPreviewOpen = atom<null | { id: string }>(null)
  *  a narrow overlay sheet even when the tab was already selected. */
 export const $previewReveal = atom<null | { id: string; seq: number }>(null)
 
-const blankPage = (): PreviewTarget => ({ kind: 'url', label: 'Browser', source: 'about:blank', url: 'about:blank' })
-
 /** Tombstone the tabs for a confirmed-missing file: keep them open this
  *  session (the pane shows "file no longer exists"), but flag the target so
  *  the next restore drops them instead of re-probing the dead path on every
@@ -1639,15 +1639,16 @@ export function newBrowserTab() {
   selectRightRailTab(id)
 }
 
-/** A link's "Open in in-app browser": a NEW Browser tab, like a browser's
- *  "Open link in new tab". A plain click and every agent open still navigate
- *  the Browser you are looking at (`browserTabFor`) so tool calls never stack
- *  tabs, but picking the menu row is asking for another one: it used to
- *  replace the page already open. The fresh tab is the active Browser, so the
- *  open lands in it. */
+/** A link's "Open in in-app browser": a NEW Browser tab that the open lands in, where a plain click and every agent
+ *  open navigate the Browser in front (`browserTabFor`). A hosted artifact has a tab of its own, so none is made. */
 export function openUrlInNewBrowserTab(url: string, label: string, target?: PreviewTarget) {
-  newBrowserTab()
-  openPreview({ kind: 'url', source: url, ...target, label, url })
+  const asked: PreviewTarget = { kind: 'url', source: url, ...target, label, url }
+
+  if (!hostedArtifactTarget(asked)) {
+    newBrowserTab()
+  }
+
+  openPreview(asked)
 }
 
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the

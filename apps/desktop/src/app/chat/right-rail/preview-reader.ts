@@ -191,9 +191,11 @@ export async function readActivePreview(
       ? 'File preview — read the file itself with read_file.'
       : target.kind === 'artifact'
         ? 'Generated artifact — its content is in the conversation that produced it.'
-        : iframe
-          ? IFRAME_UNREADABLE_NOTE
-          : 'The page has not finished loading — retry in a moment.'
+        : target.kind === 'hosted'
+          ? 'Hosted artifact — shown to the user in a view of its own that page tools cannot read or operate.'
+          : iframe
+            ? IFRAME_UNREADABLE_NOTE
+            : 'The page has not finished loading — retry in a moment.'
 
   return windowText(
     {

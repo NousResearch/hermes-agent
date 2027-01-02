@@ -15,11 +15,10 @@ import {
   preventCloseButtonAutoFocus
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ExternalLink, hostPathLabel } from '@/lib/external-link'
 import { fmtDateTime } from '@/lib/time'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { type ItemSource, loadItemSource } from './item-source'
 import { openItemSource, reuseItemRequest } from './item-source-actions'
@@ -69,21 +68,15 @@ function RelatedItem({ chat, item, onOpen }: RelatedItemProps) {
           <span className="library-tag">{itemTypeTag(item)}</span>
         </span>
       )}
-      <span className="library-source-name">{item.kind === 'link' ? hostPathLabel(item.value) : item.label}</span>
+      <span className="library-source-name">{item.label}</span>
     </>
   )
 
   return (
     <li>
-      {item.kind === 'link' ? (
-        <ExternalLink className="library-source-item" href={item.href} title={item.value}>
-          {body}
-        </ExternalLink>
-      ) : (
-        <button className="library-source-item" onClick={() => onOpen(item)} type="button">
-          {body}
-        </button>
-      )}
+      <button className="library-source-item" onClick={() => onOpen(item)} type="button">
+        {body}
+      </button>
     </li>
   )
 }

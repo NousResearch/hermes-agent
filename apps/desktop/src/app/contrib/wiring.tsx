@@ -33,12 +33,14 @@ import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
+import { refreshAccountFeatures } from '@/store/account-features'
 import { clearAgentPluginRestartsForConnectionSwitch } from '@/store/agent-plugin-restart'
 import { $billingSettingsRequest } from '@/store/billing-block'
 import { $desktopBoot } from '@/store/boot'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { askHostedArtifacts } from '@/store/hosted-artifacts'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
@@ -1001,6 +1003,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     },
     onGatewayReady: g => {
       gatewayRef.current = g
+      // What the account has switched on and the artifacts the gateway kept for it, before a chat opens one.
+      void refreshAccountFeatures().then(() => askHostedArtifacts('start'))
     },
     refreshHermesConfig,
     refreshSessions

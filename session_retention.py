@@ -116,8 +116,8 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
         collect_retired_media(store, store_home)
     finally:
         if removed_ids:
-            from hermes_cli.library_items_cache import remove_entries
-            remove_entries(Path(store_home), removed_ids)
+            from hermes_cli.library_items import forget_chats
+            forget_chats(Path(store_home), removed_ids)
             remove_session_files(sessions_dir, removed_ids)
 
 

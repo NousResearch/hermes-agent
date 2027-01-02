@@ -1,0 +1,26 @@
+/* A hosted artifact drawn in the app (artifact-viewer.tsx): the viewer fills whatever holds it, the
+   Library's page or a tab beside a chat, so these rules load with the viewer and not with the Library. */
+
+.hosted-artifact-view {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.hosted-artifact-host,
+.hosted-artifact-guest {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.hosted-artifact-wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--portal-surface-stage);
+}

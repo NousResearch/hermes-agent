@@ -28,7 +28,7 @@ import { ContribRender } from '@/contrib/react/boundary'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob, type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { openExternalLink } from '@/lib/external-link'
+import { hostPathLabel, openExternalLink } from '@/lib/external-link'
 import { Plus } from '@/lib/icons'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
@@ -521,14 +521,14 @@ function OverviewPaneContent() {
       reveal: <ShowItemInFolder chat={items.chat} item={item} />,
       title: item.label
     })),
-    ...items.links.map(item => ({
+    ...items.links.map(link => ({
       icon: 'globe' as PixelIconName,
-      key: `item:${item.id}`,
+      key: `link:${link.href}`,
       kind: 'links' as const,
-      meta: itemType(item),
-      onOpen: () => openExternalLink(item.href),
+      meta: 'LINK',
+      onOpen: () => openExternalLink(link.href),
       reveal: null,
-      title: item.label
+      title: hostPathLabel(link.href)
     }))
   ]
 
@@ -654,10 +654,6 @@ function OverviewPaneContent() {
 
 /** The row's short kind tag: the file extension where it has one, else its kind. */
 function itemType(item: { kind: string; value: string }): string {
-  if (item.kind === 'link') {
-    return 'LINK'
-  }
-
   const path = item.value.split(/[?#]/)[0] ?? ''
   const extension = /\.([a-z0-9]{1,5})$/i.exec(path)?.[1]
 

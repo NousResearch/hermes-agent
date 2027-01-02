@@ -6,9 +6,9 @@ import {
   isMarkdownDocumentPath
 } from '@/lib/media'
 import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem, filePathHere, itemOrigin, readItemFile } from './library-actions'
 
@@ -54,7 +54,7 @@ export interface TextScanProgress {
 
 /** A file on this list's own disks whose name says it holds text; never a web address. */
 export function isTextFileItem(item: ArtifactRecord): boolean {
-  if (item.kind !== 'file' || !isArtifactFilePath(item.value)) {
+  if (item.kind === 'image' || item.kind === 'video' || !isArtifactFilePath(item.value)) {
     return false
   }
 
@@ -106,7 +106,7 @@ async function readHere(path: string) {
 
 /** The text of the file, read as its preview reads it: on this machine when the copy is here, else
  * through the machine and chat it belongs to, and again at a sandbox file's own path on this disk. */
-async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
+export async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
   const path = filePathFromMediaPath(item.value)
   const here = await filePathHere(path, itemOrigin(item, chat))
   // `itemOwner` drops the `local` id its save bridge has no use for; a read needs it, or a window

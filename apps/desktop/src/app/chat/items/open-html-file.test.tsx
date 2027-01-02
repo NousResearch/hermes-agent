@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { I18nProvider } from '@/i18n'
 import type * as DesktopFs from '@/lib/desktop-fs'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $previewTabs, setPreviewScope } from '@/store/preview'
 import { setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -14,15 +14,15 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { ChatItemsPane } from './chat-items-pane'
 
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
 const remoteFiles = vi.hoisted(() => vi.fn(() => true))
 const readHtml = vi.hoisted(() => vi.fn(async () => `data:text/html;base64,${btoa('<p>hi</p>')}`))
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
-  getCronJobs: vi.fn(async () => []),
-  getSessionMessages
+  getCronJobs: vi.fn(async () => [])
 }))
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
 // The browser-hosted Webapp: files live on the gateway, not on this computer.
 vi.mock('@/lib/desktop-fs', async original => ({
   ...(await original<typeof DesktopFs>()),
@@ -37,9 +37,19 @@ beforeEach(() => {
     { id: 'chat', title: 'Report', profile: 'default', last_active: 50, message_count: 1, started_at: 1 } as SessionInfo
   ])
   setSelectedStoredSessionId('chat')
-  getSessionMessages.mockResolvedValue({
-    session_id: 'chat',
-    messages: [{ role: 'assistant', timestamp: 10, content: 'MEDIA:/srv/report/index.html' }]
+  getLibraryItems.mockResolvedValue({
+    items: [
+      {
+        kind: 'document',
+        last_active: 1,
+        message_id: 1,
+        profile: 'default',
+        session_id: 'chat',
+        session_title: 'Report',
+        timestamp: 1000,
+        value: '/srv/report/index.html'
+      }
+    ]
   })
 })
 
@@ -54,7 +64,7 @@ afterEach(() => {
   setSelectedStoredSessionId(null)
   setSessions([])
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
 })
 
 const panes = [

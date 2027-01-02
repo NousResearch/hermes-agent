@@ -2,6 +2,7 @@ import { JSON_RPC_REQUEST_ABANDONED, type SetupBeat } from '@hermes/shared'
 
 import { ambientOwnerConnectionId, getApiRequestConnection } from '@/api/client'
 import { listenPluginRequestScope, pluginRequestScope } from '@/api/plugins'
+import { hostedArtifactInFront } from '@/app/chat/right-rail/preview-active-tab'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
@@ -497,7 +498,7 @@ const previewRead: Handler = ({ isActiveSession, request, sessionId }) => {
   // asking would only wait out the pop-out timeout before the same answer.
   void (async () => {
     const result =
-      hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
+      hasLivePreviewSurface(owner) || hostedArtifactInFront(owner) || !hostHas('webviewPreview')
         ? await readActivePreview(opts, owner)
         : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
 
@@ -666,7 +667,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       // answer with the pop-out's result. No pop-out answering (null) falls
       // through to the local engine, which keeps the legacy NOTHING_OPEN
       // error for a genuinely closed pane.
-      if (!hasLivePreviewSurface(owner)) {
+      if (!hasLivePreviewSurface(owner) && !hostedArtifactInFront(owner)) {
         const remote = await requestPopoutPreviewAct(action, owner)
 
         if (remote) {

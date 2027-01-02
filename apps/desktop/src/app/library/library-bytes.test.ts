@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import type { IndexedChat } from '@/store/library-items'
 import { $connection } from '@/store/session'
 
 const workspaceCwd = vi.hoisted(() => vi.fn(() => ''))

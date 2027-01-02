@@ -31,8 +31,8 @@ import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
+import { libraryArtifactsCopy } from '@/app/library/library-artifacts-copy'
 import { libraryCopy } from '@/app/library/library-copy'
-import { libraryHistoryCopy } from '@/app/library/library-history-copy'
 import { libraryKeepCopy } from '@/app/library/library-keep-copy'
 import { libraryPreviewCopy } from '@/app/library/library-preview-copy'
 import { librarySelectionCopy } from '@/app/library/library-selection-copy'
@@ -82,8 +82,8 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   discoveryCopy,
   firstTimeCopy,
   hiddenAgentCopy,
+  libraryArtifactsCopy,
   libraryCopy,
-  libraryHistoryCopy,
   libraryKeepCopy,
   libraryPreviewCopy,
   librarySelectionCopy,

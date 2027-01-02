@@ -22,6 +22,8 @@ from urllib.request import urlopen
 
 import pytest
 
+from agent.runtime_scope import bind_profile_scope
+from agent.secret_scope import set_multiplex_active
 from hermes_cli import auth_oauth_pkce_plugin as pkce
 from hermes_cli import plugin_oauth
 from hermes_cli import plugin_provider_requests as ppr
@@ -477,6 +479,40 @@ def test_grant_belongs_to_one_profile(idp, api, monkeypatch, tmp_path):
     with pytest.raises(ppr.ProviderNotSignedIn):
         _plugin(oauth=[_entry(idp)]).call("google", allowed.url)
     assert allowed.seen == []
+
+
+def test_a_refresh_uses_the_owning_profiles_client_on_any_thread_and_in_any_turn(idp, api, monkeypatch, tmp_path):
+    """A multiplexed gateway reaches ``services.oauth`` from a plugin's own thread, and from other profiles' turns."""
+    allowed, _ = api
+    homes = [tmp_path / name for name in ("launch", "second")]
+    for home in homes:
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("VOICE_CLIENT_ID", f"{home.name}-client")
+        monkeypatch.setenv("VOICE_CLIENT_SECRET", f"{home.name}-secret")
+        _signed_in(idp)
+        (home / ".env").write_text(f"VOICE_CLIENT_ID={home.name}-client\nVOICE_CLIENT_SECRET={home.name}-secret\n")
+    for name in ("VOICE_CLIENT_ID", "VOICE_CLIENT_SECRET"):
+        monkeypatch.delenv(name)
+
+    def refreshed_as(home: Path) -> tuple[int, str, str]:
+        with monkeypatch.context() as patch:
+            patch.setenv("HERMES_HOME", str(home))
+            _set_grant(expires_at_ms=0)
+        oauth = plugin_oauth.PluginOAuth(home / "plugins" / "voice", lambda: home)
+        status = oauth.request("google", "GET", allowed.url).status
+        return status, idp.token_requests[-1]["client_id"], idp.token_requests[-1]["client_secret"]
+
+    monkeypatch.setenv("HERMES_HOME", str(homes[0]))  # the gateway was started with this profile
+    set_multiplex_active(True)
+    try:
+        for home, other in (homes, homes[::-1]):
+            expected = (200, f"{home.name}-client", f"{home.name}-secret")
+            with ThreadPoolExecutor(1) as pool:  # carries no profile
+                assert pool.submit(refreshed_as, home).result(30) == expected
+            with bind_profile_scope(other):
+                assert refreshed_as(home) == expected
+    finally:
+        set_multiplex_active(False)
 
 
 def test_client_secret_stays_out_of_config_repr_logs_and_errors(idp, api, caplog, capsys):

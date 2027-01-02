@@ -1,8 +1,11 @@
 """1Password Login items as a vault backend (``op`` CLI).
 
-Unlock: ``op signin --raw`` with the master password on stdin (desktop-app
-integration or account-level auth) mints an ``OP_SESSION_<account>`` token.
-A configured service-account token skips the prompt entirely (headless).
+Unlock: ``op signin --raw`` with the master password on stdin (never argv). Two
+auth modes exist. Account-level auth mints an ``OP_SESSION_<account>`` token.
+With the desktop app's CLI integration, ``op signin --raw`` succeeds with empty
+stdout because the app delegates auth per request; that mode is verified with
+``op vault list`` and later calls run without any session env. A configured
+service-account token skips the prompt entirely (headless).
 List: ``op item list --categories Login --format json`` → title, urls,
 username, vault. Resolve: ``op item get <id> --vault <vault-id> ...`` (service
 accounts reject an item read without a vault query).
@@ -26,6 +29,12 @@ from agent.vault_store import VaultItemMeta, normalize_origin
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 30.0
+_APP_AUTH_TIMEOUT = 90.0  # the user may need a moment to answer the 1Password app's approval prompt
+_APPROVE_IN_APP = "1Password did not answer. Approve Hermes in the 1Password app, then try again."
+
+# `op signin --raw` prints nothing when the desktop app, not the CLI, holds the session. A real
+# OP_SESSION token can never equal this, so the unlock state carries it like a token but _env skips it.
+_DESKTOP_AUTH = "desktop-app-auth"
 
 
 class OnePasswordLoginBackend(LoginBackend):
@@ -66,9 +75,10 @@ class OnePasswordLoginBackend(LoginBackend):
             env["OP_ACCOUNT"] = account
         if self._service_token:
             env["OP_SERVICE_ACCOUNT_TOKEN"] = self._service_token
-        elif session_token:
+        elif session_token and session_token != _DESKTOP_AUTH:
             # op signin --raw prints the bare token; the env var name carries the account shorthand,
-            # which op also accepts as plain OP_SESSION for the default account.
+            # which op also accepts as plain OP_SESSION for the default account. Desktop-delegated
+            # requests carry no session at all: the app vouches for them.
             env[f"OP_SESSION_{account}" if account else "OP_SESSION"] = session_token
         return env
 
@@ -76,17 +86,46 @@ class OnePasswordLoginBackend(LoginBackend):
         return bool(self._service_token) or _unlock.is_unlocked(self.name)
 
     def unlock(self, master_password: str) -> None:
-        """Mint a session token from the master password (consumed on stdin, never argv)."""
+        """Unlock from the master password (consumed on stdin, never argv)."""
         generation = _unlock.begin_unlock(self.name)
         cmd = [str(self._op()), "signin", "--raw"]
         if account := str(self.cfg.get("account") or ""):
             cmd += ["--account", account]
         proc = run_with_stdin_secret(cmd, env=self._env(None), secret=master_password, timeout=_TIMEOUT, label="op")
-        token = (proc.stdout or "").strip()
-        if proc.returncode != 0 or not token:
+        if proc.returncode != 0:
             raise RuntimeError(f"1Password unlock failed: {_scrub(proc.stderr or '')[:200] or 'no session token'}")
+        # An empty reply is not proof: the app may be signed out. It counts only once a real call works.
+        token = (proc.stdout or "").strip()
+        if not token:
+            if failure := self._app_failure():
+                raise RuntimeError(f"1Password unlock failed: {failure}")
+            token = _DESKTOP_AUTH
         if not _unlock.store_session_token(self.name, token, generation):
             raise RuntimeError("1Password was locked while unlocking; try again")
+
+    def _app_failure(self) -> str:
+        """"" when the desktop app vouches for this process, else why not. Asks with the env every later
+        read gets, because the app approves per process. Not ``op whoami``: it wants a session token and
+        reports "not signed in" while the app is serving reads."""
+        proc = run_cli([str(self._op()), "vault", "list", "--format", "json"], env=self._env(None),
+                       timeout=_APP_AUTH_TIMEOUT, label="op", timeout_message=_APPROVE_IN_APP, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            return _scrub(proc.stderr or "")[:200] or f"op exited {proc.returncode}"
+        try:
+            return "" if isinstance(json.loads(proc.stdout or ""), list) else "op returned no vault list"
+        except ValueError:
+            return "op returned no vault list"
+
+    def try_unlock_without_prompt(self) -> bool:
+        """Desktop-app integration: the 1Password app shows its own approval, and an account that signs in
+        with SSO has no master password to type. False when op needs one; raises when the app never answered."""
+        generation = _unlock.begin_unlock(self.name)
+        if failure := self._app_failure():
+            logger.info("1Password did not unlock through its app: %s", failure)
+            return False
+        if not _unlock.store_session_token(self.name, _DESKTOP_AUTH, generation):
+            raise RuntimeError("1Password was locked while unlocking; try again")
+        return True
 
     def _run(self, *args: str) -> str:
         token = None if self._service_token else _unlock.get_session_token(self.name)
@@ -98,8 +137,8 @@ class OnePasswordLoginBackend(LoginBackend):
             err = _scrub(proc.stderr or "")
             # A service account never holds a session, so an auth failure there is not a lock to undo:
             # surface op's own error instead of an unlock prompt that reports "already unlocked".
-            if not self._service_token and any(w in err.lower() for w in ("session", "sign in", "not signed in")):
-                _unlock.lock(self.name)
+            if not self._service_token and any(w in err.lower() for w in ("session", "sign in", "signed in")):
+                _unlock.expire(self.name)
                 raise UnlockRequired(self)
             raise RuntimeError(f"op failed: {err[:200]}")
         return proc.stdout or ""

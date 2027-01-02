@@ -179,6 +179,9 @@ class _LockedManager:
     def is_unlocked(self):
         return False
 
+    def try_unlock_without_prompt(self):
+        return False
+
 
 def _save_login():
     from unittest.mock import patch

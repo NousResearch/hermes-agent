@@ -4850,7 +4850,7 @@
     },
     {
       "name": "vault.unlock",
-      "summary": "Unlock a password manager for this session with its master password.",
+      "summary": "Unlock a password manager for this session: with its master password, or without one through its app.",
       "params": [
         {
           "name": "params",
@@ -56892,6 +56892,7 @@
       },
       "VaultUnlockResult": {
         "additionalProperties": false,
+        "description": "``unlocked`` false with ``error``: the manager's own app was asked and never answered.",
         "properties": {
           "name": {
             "title": "Name",
@@ -56901,6 +56902,18 @@
             "default": true,
             "title": "Unlocked",
             "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
           }
         },
         "required": [

@@ -27,6 +27,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { VAULT_UNLOCK_REQUEST_TIMEOUT_MS } from '@/api/client'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -181,16 +182,16 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
   }, [activeConnectionId, activeProfile, tabId])
 
   const rpc = useCallback(
-    <T,>(owner: SessionOwnerScope, method: string, params: Record<string, unknown> = {}) => {
+    <T,>(owner: SessionOwnerScope, method: string, params: Record<string, unknown> = {}, timeoutMs?: number) => {
       // Fallback dispatcher for a bare/unknown owner — unreachable in practice
       // because resolveTabVaultOwner always yields a concrete owner, but the
       // router requires it. Scoped to the view the owner was derived from.
-      const ambient = <R,>(m: string, p?: Record<string, unknown>) =>
-        requestGatewayForAgent<R>($activeConnectionId.get(), $activeGatewayProfile.get() || 'default', m, p, undefined, undefined, {
+      const ambient = <R,>(m: string, p?: Record<string, unknown>, ms?: number) =>
+        requestGatewayForAgent<R>($activeConnectionId.get(), $activeGatewayProfile.get() || 'default', m, p, ms, undefined, {
           spawnPriority: 'foreground'
         })
 
-      return requestForSessionProfile<T>(owner, ambient, method, params)
+      return requestForSessionProfile<T>(owner, ambient, method, params, timeoutMs)
     },
     []
   )
@@ -268,8 +269,51 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
   // an effect, so the lint ban on ref-mirroring inside useEffect does not apply).
   closeUnlockRef.current = closeUnlock
 
-  const openUnlock = (source: VaultSource) => {
-    unlockOwner.current = resolveTabVaultOwner(tabId)
+  const openUnlock = async (source: VaultSource) => {
+    const owner = resolveTabVaultOwner(tabId)
+    // The tab may move to another owner while the manager app waits on the user: then neither answer is
+    // for the page on screen, and a password dialog would send what is typed to the new owner.
+    const moved = () => vaultOwnerKey(owner) !== vaultOwnerKey(resolveTabVaultOwner(tabId))
+
+    // A manager that authenticates through its own app (1Password desktop-app integration) shows its
+    // own approval prompt: ask the backend to unlock without a password first, and open the
+    // master-password dialog only when the manager actually needs one.
+    if (owner !== undefined) {
+      setBusy(true)
+
+      try {
+        const result = await rpc<{ error?: string; unlocked: boolean }>(
+          owner,
+          'vault.unlock',
+          { name: source.name },
+          VAULT_UNLOCK_REQUEST_TIMEOUT_MS
+        )
+
+        if (moved()) {
+          return
+        }
+
+        if (result.unlocked) {
+          notify({ kind: 'success', message: unlockCopy.unlocked(source.display_name) })
+          setOpen(true)
+          void load()
+        } else {
+          // The manager app owns auth but did not approve; a master password cannot help.
+          notify({ kind: 'error', message: result.error || unlockCopy.unlockTitle(source.display_name) })
+        }
+
+        return
+      } catch {
+        if (moved()) {
+          return
+        }
+        // The manager needs a master password: fall through to the dialog.
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    unlockOwner.current = owner
     setUnlockTarget(source)
     setUnlockError(null)
   }
@@ -299,7 +343,7 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
     setBusy(true)
 
     try {
-      await rpc(owner, 'vault.unlock', { name: target.name, password })
+      await rpc(owner, 'vault.unlock', { name: target.name, password }, VAULT_UNLOCK_REQUEST_TIMEOUT_MS)
 
       // Re-validate AFTER the await: the user may have switched the tab's owner
       // while the unlock RPC was in flight. The unlock itself went to the
@@ -374,7 +418,7 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
           )}
           {locked.length > 0 && <DropdownMenuSeparator />}
           {locked.map(source => (
-            <DropdownMenuItem key={source.name} onSelect={() => openUnlock(source)}>
+            <DropdownMenuItem disabled={busy} key={source.name} onSelect={() => void openUnlock(source)}>
               <Codicon name="lock" size="0.75rem" />
               {copy.vaultUnlock(source.display_name)}
             </DropdownMenuItem>

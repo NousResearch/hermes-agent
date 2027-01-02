@@ -78,6 +78,9 @@ class _LockedManager:
     def is_unlocked(self):
         return False
 
+    def try_unlock_without_prompt(self):
+        return False
+
     def unlock(self, master):
         raise AssertionError("nothing may be unlocked without a master password")
 

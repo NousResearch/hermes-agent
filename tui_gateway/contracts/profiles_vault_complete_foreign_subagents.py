@@ -543,12 +543,15 @@ class VaultUnlockParams(ProfileParams):
 
 
 class VaultUnlockResult(Result):
+    """``unlocked`` false with ``error``: the manager's own app was asked and never answered."""
+
     name: str
     unlocked: bool = True
+    error: str | None = None
 
 
 method("vault.unlock", params=VaultUnlockParams, result=VaultUnlockResult,
-       doc="Unlock a password manager for this session with its master password.")
+       doc="Unlock a password manager for this session: with its master password, or without one through its app.")
 
 
 class VaultPreviewFillParams(ProfileParams):

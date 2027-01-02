@@ -10,7 +10,8 @@ dump of module state, and it reaches only the manager CLI call that uses it
 That stops casual and accidental access, not code running in this process,
 which can always read its memory: the boundary for third-party plugins is
 ``plugins.isolation: host``. The master password itself is consumed by the
-CLI call and dropped; nothing is written to disk or env.
+CLI call and dropped; no secret is written to disk or env. A user's Lock leaves an
+empty marker file beside the vault, so it still holds after a restart.
 
 The surface owns the prompt: ``set_unlock_prompt_callback`` is installed by
 the CLI panel / TUI gateway bridge for the current thread, exactly like the
@@ -22,7 +23,10 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, NamedTuple, Optional
+
+from hermes_dir_acl import make_user_dir
 
 _callback_tls = threading.local()
 
@@ -106,6 +110,8 @@ class _TokenOps(NamedTuple):
     lock_profile: Callable[[str, Optional[str]], None]
     release: Callable[[str], None]
     lock_everything: Callable[[], None]
+    expire: Callable[[_Key], None]
+    held: Callable[[_Key], bool]
 
 
 def _token_store() -> _TokenOps:
@@ -118,6 +124,11 @@ def _token_store() -> _TokenOps:
     guard = threading.Lock()
     tokens: dict[_Key, _Token] = {}
     generations: dict[_Key, int] = {}
+
+    def user_lock(key: _Key) -> Path:
+        """Exists while the user's Lock holds; only an unlock removes it. On disk because the manager's app
+        remembers its approval across a Hermes restart."""
+        return Path(key[0]) / "vault" / f"{key[1]}.locked"
 
     def forget(key: _Key) -> None:
         tokens.pop(key, None)
@@ -137,6 +148,7 @@ def _token_store() -> _TokenOps:
             if generation is not None and generation != generations.get(key, 0):
                 return False
             tokens[key] = _Token(value, owner)
+            user_lock(key).unlink(missing_ok=True)
             return True
 
     def lock_profile(home: str, backend: Optional[str]) -> None:
@@ -148,6 +160,10 @@ def _token_store() -> _TokenOps:
                 keys.add((home, backend))
             for key in keys:
                 forget(key)
+            if backend is not None:  # the user named it; locking all is a session ending
+                marker = user_lock((home, backend))
+                make_user_dir(marker.parent, mode=0o700, parents=True, exist_ok=True)
+                marker.touch(mode=0o600)
 
     def release(session_id: str) -> None:
         with guard:
@@ -159,7 +175,15 @@ def _token_store() -> _TokenOps:
             for key in list(tokens):
                 forget(key)
 
-    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything)
+    def expire(key: _Key) -> None:
+        with guard:
+            forget(key)
+
+    def held(key: _Key) -> bool:
+        with guard:
+            return user_lock(key).exists()
+
+    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything, expire, held)
 
 
 _tokens = _token_store()
@@ -180,8 +204,19 @@ def store_session_token(backend: str, token: str, generation: Optional[int] = No
 
 
 def lock(backend: Optional[str] = None) -> None:
-    """Forget the current profile's session for one backend (or all of them when None)."""
+    """The user locks one backend: forget its session and hold until they unlock, across restarts too.
+    None = a CLI session ended: forget every session of the profile, hold nothing."""
     _tokens.lock_profile(_key("")[0], backend)
+
+
+def expire(backend: str) -> None:
+    """The manager itself rejected the session. Unlike ``lock``, not the user's decision."""
+    _tokens.expire(_key(backend))
+
+
+def locked_by_user(backend: str) -> bool:
+    """The user pressed Lock and has not unlocked since, so the agent must not unlock without asking."""
+    return _tokens.held(_key(backend))
 
 
 def release_session(session_id: str) -> None:

@@ -124,6 +124,13 @@ def _(rid, params: dict) -> dict:
     if backend is None:
         return _err(rid, 5095, f"{name} is not an enabled password manager")
     if not password:
+        # The user clicked Unlock: let the manager's own app approve before the client asks for a password.
+        # ``unlocked: false`` + ``error`` = the app never answered, so a password dialog could not help.
+        try:
+            if backend.is_unlocked() or backend.try_unlock_without_prompt():
+                return _ok(rid, {"name": name, "unlocked": True})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        except Exception as e:  # health: allow BLE001 -- reported to the client that asked
+            return _ok(rid, {"name": name, "unlocked": False, "error": str(e)[:300]})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         return _err(rid, 5095, "master password is required")
     try:
         backend.unlock(password)  # type: ignore[attr-defined]
@@ -138,10 +145,12 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Forget a manager's session token (or every one when ``name`` is omitted)."""
+    from agent.vault_backends.base import external_backend_classes
     from agent.vault_backends.unlock import lock
 
     name = params.get("name")
-    lock(str(name) if name else None)
+    for backend in [str(name)] if name else [cls.name for cls in external_backend_classes()]:
+        lock(backend)
     return _ok(rid, {"locked": True})
 
 
@@ -276,4 +285,5 @@ def register(server) -> None:
     # prepare the real-profile snapshot and launch Chrome (up to ~30 s) the first time the browser
     # login source is listed. Both must run on the RPC pool, never the socket's ordered request
     # reader, or they hold later requests — Stop included — behind that work.
-    server._LONG_HANDLERS = server._LONG_HANDLERS | {"vault.preview.fill", "vault.list"}
+    # ``vault.unlock`` waits up to 90 s for the user to approve in the 1Password app.
+    server._LONG_HANDLERS = server._LONG_HANDLERS | {"vault.preview.fill", "vault.list", "vault.unlock"}

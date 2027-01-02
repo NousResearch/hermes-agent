@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { useSearchParams } from 'react-router'
 
+import { VAULT_UNLOCK_REQUEST_TIMEOUT_MS } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
@@ -229,8 +230,8 @@ function useVaultOwnerRequest() {
   const owner = vaultOwnerKey(connectionId, scopeProfile)
 
   const requestGateway = useCallback(
-    <T,>(method: string, params: Record<string, unknown> = {}) =>
-      requestGatewayForAgent<T>(connectionId, scopeProfile, method, params, undefined, undefined, {
+    <T,>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number) =>
+      requestGatewayForAgent<T>(connectionId, scopeProfile, method, params, timeoutMs, undefined, {
         spawnPriority: 'foreground'
       }),
     [connectionId, scopeProfile]
@@ -348,12 +349,38 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     setUnlockError(null)
   }, [])
 
+  // A manager that authenticates through its own app (1Password desktop-app integration) shows its own
+  // approval prompt: ask the backend to unlock without a password first, and open the master-password
+  // dialog only when the manager actually needs one (the backend then answers with an error).
+  const probeUnlock = useMutation({
+    mutationFn: (source: VaultSource) =>
+      requestGateway<{ error?: string; unlocked: boolean }>(
+        'vault.unlock',
+        { name: source.name },
+        VAULT_UNLOCK_REQUEST_TIMEOUT_MS
+      ),
+    onSuccess: (result, source) => {
+      if (result.unlocked) {
+        triggerHaptic('submit')
+        notify({ kind: 'success', message: v.sources.unlocked(source.display_name) })
+        invalidateVault()
+      } else {
+        // The manager app owns auth but did not approve; a master password cannot help.
+        notify({ kind: 'error', message: result.error || v.sources.unlockTitle(source.display_name) })
+      }
+    },
+    onError: (_err, source) => {
+      setUnlockError(null)
+      setUnlockTarget(source)
+    }
+  })
+
   const unlockSource = useMutation({
     mutationFn: ({ name }: { name: VaultSourceName }) => {
       const password = pendingMasterPassword.current
       pendingMasterPassword.current = ''
 
-      return requestGateway<{ unlocked: boolean }>('vault.unlock', { name, password })
+      return requestGateway<{ unlocked: boolean }>('vault.unlock', { name, password }, VAULT_UNLOCK_REQUEST_TIMEOUT_MS)
     },
     onSuccess: (_result, { name }) => {
       triggerHaptic('submit')
@@ -568,9 +595,10 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       lockPending={lockSource.isPending}
       onLock={() => lockSource.mutate(source.name)}
       onToggle={enabled => setSourceEnabled.mutate({ name: source.name, enabled })}
-      onUnlock={() => setUnlockTarget(source)}
+      onUnlock={() => probeUnlock.mutate(source)}
       source={source}
       togglePending={setSourceEnabled.isPending}
+      unlockPending={probeUnlock.isPending}
     />
   ))
 

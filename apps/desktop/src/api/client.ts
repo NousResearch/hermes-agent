@@ -77,6 +77,10 @@ const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 // ever fires when the turn itself would have been abandoned server-side.
 export const PROMPT_SUBMIT_REQUEST_TIMEOUT_MS = 1_800_000
 
+// `vault.unlock` can wait for the user to approve in the manager's own app: the gateway allows that 90 s,
+// after up to 30 s for a password sign-in. Giving up earlier asks for a password the app is about to replace.
+export const VAULT_UNLOCK_REQUEST_TIMEOUT_MS = 150_000
+
 export { GATEWAY_NOT_CONNECTED_MESSAGE }
 
 // Canonical shared prompts (`gateway/session_pending_controls.py`) travel as

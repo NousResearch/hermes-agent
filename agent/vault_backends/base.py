@@ -38,6 +38,12 @@ class LoginBackend(ABC):
     def is_unlocked(self) -> bool:
         return True
 
+    def try_unlock_without_prompt(self) -> bool:
+        """Unlock via the manager's own auth (e.g. a desktop-app integration) without asking Hermes'
+        master-password prompt. True when the backend is now unlocked; False means prompt as usual.
+        Raises when the manager's app was asked and never answered."""
+        return False
+
     def fill_context(self) -> AbstractContextManager:
         """Optional profile-exclusive context, entered after the origin pre-check: covers the in-context
         metadata re-check, secret resolution and the CDP write."""

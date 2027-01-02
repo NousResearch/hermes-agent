@@ -2741,9 +2741,11 @@ export interface VaultUnlockParams {
   name?: string | null
   password?: string | null
 }
+/** ``unlocked`` false with ``error``: the manager's own app was asked and never answered. */
 export interface VaultUnlockResult {
   name: string
   unlocked?: boolean
+  error?: string | null
 }
 /** ``target`` is the opaque binding the renderer minted for one in-app browser tab. */
 export interface VaultPreviewFillParams {
@@ -7940,7 +7942,7 @@ export interface RpcMethods {
   'vault.source.set': { params: VaultSourceSetParams; result: VaultSourceSetResult }
   /** Status of every login source (local vault + detected password managers). */
   'vault.sources': { params: ProfileParams; result: VaultSourcesResult }
-  /** Unlock a password manager for this session with its master password. */
+  /** Unlock a password manager for this session: with its master password, or without one through its app. */
   'vault.unlock': { params: VaultUnlockParams; result: VaultUnlockResult }
   /** Edit a local vault item in place (fields left out keep their stored values). */
   'vault.update': { params: VaultUpdateParams; result: VaultUpdateResult }

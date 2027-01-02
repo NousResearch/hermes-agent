@@ -10,7 +10,8 @@ import os
 import threading
 import time
 
-from session_rules.activity import session_is_active
+# Aliased: bind_module rebinds plain top-level function imports, and this one is used by body code only.
+from session_rules.activity import session_is_active as _session_is_active
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -412,7 +413,7 @@ def _project_tree_row(entry) -> dict:
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": last_active,
         "last_completed_at": entry.last_completed_at,
         # A row that is not active runs no turn: whatever clock a killed process left behind is not reported.
-        "turn_started_at": s.turn_started_at if session_is_active(s.ended_at, last_active, time.time()) else None,
+        "turn_started_at": s.turn_started_at if _session_is_active(s.ended_at, last_active, time.time()) else None,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,

@@ -7,7 +7,7 @@ import time
 from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tui_gateway.methods_projects import _project_tree_row
+from tui_gateway.server import _project_tree_row  # the bound surface, not the module body
 
 
 def test_a_stale_turn_clock_is_not_reported(tmp_path):

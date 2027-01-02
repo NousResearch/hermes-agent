@@ -55,7 +55,6 @@ import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import {
   $activeSessionId,
   $messages,
-  $unreadFinishedSessionIds,
   activityMs,
   knownSessionOwner,
   listedTurnRunning,
@@ -75,7 +74,7 @@ import {
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
-import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
+import { $runtimeStatus, $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { ownerUnreadId } from '@/store/session-unread'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
@@ -559,11 +558,15 @@ function useRowStatus(row: SessionInfo, ambiguous: boolean, unread: boolean): Se
     return owner && $ownedSessionStatus.get()[ownerUnreadId(row.id, owner.profile, owner.connectionId)]
   })
 
-  // A persisted dot is the row's own state, not this window's answer: 'draft' and 'unread' (the backend's read
-  // watermark for a turn another device ran) cannot qualify a row that is running. Every live state a runtime
-  // published — 'needs-input', 'stalled', 'delegating', 'background', 'working' — is kept as it is.
-  const runtimeSawItEnd = useStoreSelector($unreadFinishedSessionIds, ids => ids.includes(row.id))
-  if (listedTurnRunning(row) && (!status || status === 'draft' || (status === 'unread' && !runtimeSawItEnd))) {
+  // 'unread' is only this window's answer when a local runtime holds the row: the backend's read watermark
+  // marks a turn another device ran unread too. Every other live state ('needs-input', 'stalled', 'delegating',
+  // 'background', 'working') is kept as it is, and 'draft' or no state at all never outvotes a running flag.
+  const localRuntime = useStoreSelector($runtimeStatus, states =>
+    Object.entries(states).some(([id, state]) => id === row.id || state?.storedSessionId === row.id)
+  )
+  const answersTheTurn = status !== undefined && status !== 'idle' && status !== 'draft' &&
+    (status !== 'unread' || localRuntime)
+  if (listedTurnRunning(row) && !answersTheTurn) {
     return 'working'
   }
 

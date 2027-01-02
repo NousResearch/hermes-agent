@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $portalProjectSessions } from '@/store/portal-projects'
 import { $sessions } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
@@ -83,23 +84,26 @@ it('keeps the rank a chat was showing when a remote turn starts on it', () => {
 
 it('takes no idle rank for a chat whose other copy is running', () => {
   const home = { ...makeSessionInfo({ id: 'dup', last_active: 400, started_at: 100 }), _lineage_root_id: 'dup' }
-  act(() => $sessions.set([home, makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })]))
+  const neighbour = makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })
+  act(() => $sessions.set([home, neighbour]))
   render(<Probe />)
 
-  // A second copy of the same chat is running: the chat as a whole is running, so its idle rank is not recorded.
+  // The same chat shows twice: one copy sits idle in the main list, the other runs in a project panel.
+  const runningCopy = { ...home, is_running: true, last_active: 900, turn_started_at: 400 }
   act(() =>
-    $sessions.set([
-      { ...home, is_running: true, last_active: 900, turn_started_at: 400 },
-      makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })
-    ])
+    $portalProjectSessions.set({
+      p: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: [runningCopy.id],
+        sessions: [runningCopy],
+        shelfSessions: [runningCopy]
+      }
+    })
   )
-  act(() =>
-    $sessions.set([
-      { ...home, last_active: 500 },
-      makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })
-    ])
-  )
+  act(() => $sessions.set([{ ...home, last_active: 420 }, neighbour]))
 
-  // Back to idle: the row is its own clock again, so nothing is published for it.
-  expect(published.size).toBe(0)
+  // The chat as a whole is running, so neither copy refreshes its idle rank: the rank it showed stays.
+  expect(published.get($sessions.get()[0])).toBe(400)
 })

@@ -105,7 +105,7 @@ function rankForTurn(
 /** The runtime's own running turns. A parent can be idle while its children or shell jobs still run. */
 function liveTurns(
   signals: Readonly<Record<string, LiveSignal>>,
-  owned: Readonly<Record<string, SessionDotState>>
+  owned: Readonly<Record<string, SessionDotState | null>>
 ) {
   return Object.entries(signals).filter(([id, signal]) => {
     if (signal.running || signal.needsInput) {

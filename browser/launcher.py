@@ -408,6 +408,26 @@ def _launch_log_names_sandbox(user_data_dir: str) -> bool:
         return False
 
 
+def _host_elevation() -> Optional[bool]:
+    """``hermes_dir_acl.process_elevation()`` on Windows (True: elevated, False: not, None: token unavailable);
+    None off Windows, where no launch is elevated."""
+    if sys.platform != "win32":
+        return None
+    from hermes_dir_acl import process_elevation
+    return process_elevation()
+
+
+def _elevated_host_hint(elevated: Optional[bool]) -> str:
+    """The note a Chromium that exited during startup gets on an elevated Windows host: the one reported
+    so far (code 0, no output, no DevToolsActivePort) is a Chromium started from an elevated token (#129744).
+    A note, not a refusal: the probe is only read after the exit, and an elevated launch that succeeds
+    never reaches it."""
+    if elevated is not True:
+        return ""
+    return (" Hermes is running elevated (Administrator): a Chromium started from an elevated Windows token can"
+            " exit with code 0 without ever opening DevTools. Start Hermes from a non-elevated terminal.")
+
+
 def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: float) -> tuple[Optional[tuple[int, str]], Optional[str]]:
     while True:
         found = _read_devtools_file(user_data_dir)
@@ -420,7 +440,8 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
                     if "sandbox" in tail.lower() else "")
             if chromium_sandbox_required():
                 hint = _SANDBOX_REQUIRED_HINT if _launch_log_names_sandbox(user_data_dir) else ""
-            return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
+            return None, (f"Chromium exited with code {rc} during startup.{hint}"
+                          + _elevated_host_hint(_host_elevation()) + (f"\n{tail}" if tail else ""))
         if time.monotonic() >= deadline:
             return None, "Chromium did not expose a DevTools endpoint in time."
         time.sleep(_POLL_INTERVAL_S)

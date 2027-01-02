@@ -30,6 +30,7 @@ from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
+from hermes_cli.private_urls_env import pass_on_start_value
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
 from gateway.status import _pid_exists
@@ -658,7 +659,7 @@ def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = 
     password verifier, which the Tier-1 scrub removes from every other child: either may come only
     from the process env (systemd ``Environment=``) while the rest sits in config.yaml."""
     source = os.environ if base is None else base
-    env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    env = pass_on_start_value(keep_deployment_stamps(_profile_child_env(base, target_home, True), source))
     return keep_launch_login_name(env, target_home, source)
 
 

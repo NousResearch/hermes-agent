@@ -474,6 +474,8 @@ def _profile_action_environment(
     # produced it: drop it so the restarted child re-derives the posture from its own config.yaml.
     from gateway.config_loader import drop_bridged_env
     drop_bridged_env(action_env)
+    from hermes_cli.private_urls_env import pass_on_start_value
+    pass_on_start_value(action_env)
     # The dashboard runs inside the gateway process, so os.environ carries _HERMES_GATEWAY=1;
     # inheriting it trips the child's in-process restart-loop guard (exit 1). Drop it, like
     # the gateway's own restart watcher does (gateway/run.py, #52470).

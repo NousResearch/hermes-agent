@@ -1170,6 +1170,8 @@ When on, web tools, the browser, vision URL fetches, gateway media downloads, cr
 
 The host-substring guard (which blocks lookalike Unicode domain tricks even when the underlying IP is public) stays on regardless of this setting.
 
+The setting is per profile. On a gateway that serves several profiles, each one reads its own `HERMES_ALLOW_PRIVATE_URLS` (its `.env`), then a value the gateway process was started with (systemd, Docker `-e`, the shell), then its own `config.yaml`. A line in the `.env` of the profile the gateway was started from applies to that profile only; the gateway logs one warning for each other profile that would have relied on it, naming the setting to add.
+
 The [managed scope](./managed-scope.md) can pin this key (or the legacy `browser.allow_private_urls`). A pinned value decides this guard in either direction: `HERMES_ALLOW_PRIVATE_URLS` and the agent's own keys are read only when the managed scope pins neither. Cloud and CDP browsers also read `browser.allow_private_urls` as their own switch, so pin that key as well to hold them.
 
 #### What `allow_private_urls` covers, and what it doesn't

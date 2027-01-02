@@ -245,10 +245,12 @@ def exit_if_handed_to_shell(exit_diag) -> None:
         if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):
             exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")
             return
+        from hermes_cli.private_urls_env import pass_on_start_value
         argv = [sys.executable, *sys.orig_argv[1:]]
         try:
             # health: allow PS-P05 -- this same gateway relaunched: its own home and environment
-            pid = spawn_as_child_of(shell.handle, argv, cwd=os.getcwd(), env=dict(os.environ), stdio_log=_stdio_log())
+            pid = spawn_as_child_of(shell.handle, argv, cwd=os.getcwd(), env=pass_on_start_value(dict(os.environ)),
+                                    stdio_log=_stdio_log())
         except OSError as exc:
             exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"runs elevated: relaunch failed: {exc}")
             return

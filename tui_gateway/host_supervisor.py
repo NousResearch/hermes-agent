@@ -22,6 +22,7 @@ from typing import Any
 from hermes_constants import get_hermes_home
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli._subprocess_compat import pid_exists_stdlib
+from hermes_cli.private_urls_env import pass_on_start_value
 from hermes_platform.resolver.git import inspect_git
 from terminal_backends.local import hermes_subprocess_env
 
@@ -370,7 +371,9 @@ class HostSupervisor:
             raise RuntimeError("compute host respawn disabled after crash loop")
         self._hello_event.clear()
         self._hello = {}
-        env = {**hermes_subprocess_env(inherit_credentials=True), **os.environ, **(self.env or {})}
+        # The host runs turns of every profile, so what it inherits here counts for all of them.
+        env = {**pass_on_start_value({**hermes_subprocess_env(inherit_credentials=True), **os.environ}),
+               **(self.env or {})}
         env["HERMES_COMPUTE_HOST_HEARTBEAT_SECS"] = str(self.heartbeat_secs)
         root = str(_repo_root())
         env.setdefault("PYTHONPATH", root)

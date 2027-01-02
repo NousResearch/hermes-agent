@@ -300,7 +300,8 @@ def desktop_app_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """
     child_env = dict(os.environ if env is None else env)
     child_env.pop("ELECTRON_RUN_AS_NODE", None)
-    return child_env
+    from hermes_cli.private_urls_env import pass_on_start_value
+    return pass_on_start_value(child_env)  # the app starts gateways with its own environment
 
 
 def launch_detached(

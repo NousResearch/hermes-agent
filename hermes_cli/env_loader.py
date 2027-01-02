@@ -33,6 +33,7 @@ from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
 from hermes_cli.config_env_refs import process_env_key, refs_read_from
 from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
+from hermes_cli.private_urls_env import record_start_value
 
 logger = logging.getLogger(__name__)
 
@@ -600,6 +601,7 @@ def _capture_launch_environ() -> None:
     with _DOTENV_LOCK:
         if _LAUNCH_ENVIRON is None:
             _LAUNCH_ENVIRON = dict(os.environ)
+        record_start_value()
 
 
 def _reload_published_names(env: dict[str, str]) -> frozenset[str]:

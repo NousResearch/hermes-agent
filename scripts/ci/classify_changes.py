@@ -516,6 +516,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/github_api.py",  # source_check's release lookup
     "hermes_cli/build_info.py",
     "hermes_cli/image_provenance.py",
+    "hermes_cli/private_urls_env.py",  # the environment the updater hands to what it starts again
     "hermes_cli/backup.py",  # pre-update backup
     "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
     "hermes_cli/backup_restore.py",

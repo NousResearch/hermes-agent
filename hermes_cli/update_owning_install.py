@@ -72,6 +72,7 @@ def retarget_to_owning_install(project_root: Path) -> None:
     sys.stdout.flush()
     # PYTHONPATH entries resolve before the editable finder on sys.meta_path, so the
     # owner's hermes_cli wins; in the child, project_root == owner and this is a no-op.
-    env = dict(os.environ, PYTHONPATH=str(owner))
+    from hermes_cli.private_urls_env import pass_on_start_value
+    env = pass_on_start_value(dict(os.environ, PYTHONPATH=str(owner)))
     code = subprocess.call([sys.executable, "-m", "hermes_cli.main", *sys.argv[1:]], cwd=owner, env=env)
     raise SystemExit(code)

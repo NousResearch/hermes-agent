@@ -21,10 +21,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
-from hermes_constants import get_hermes_home_override
+from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ def _global_allow_private_urls() -> bool:
     process-global cache — a multiplex gateway serves several profiles in one process; the first
     profile's opt-out must not disable blocking for later ones."""
     global _allow_private_resolved, _cached_allow_private
-    if get_hermes_home_override() is not None:
+    if get_hermes_home_override() is not None or _served_home() is not None:
         return _resolve_allow_private_urls()
     if not _allow_private_resolved:
         _allow_private_resolved, _cached_allow_private = True, _resolve_allow_private_urls()
@@ -165,7 +166,8 @@ def _resolve_allow_private_urls() -> bool:
     pinned = _managed_allow_private_urls()
     if pinned is not None:
         return pinned  # an administrator's pin outranks the environment variable and the profile's keys
-    env_val = os.getenv("HERMES_ALLOW_PRIVATE_URLS", "").strip().lower()
+    served = _served_home()
+    env_val = _allow_private_urls_env(served).strip().lower()
     if env_val in {"true", "1", "yes"}:
         return True
     if env_val in {"false", "0", "no"}:
@@ -173,16 +175,83 @@ def _resolve_allow_private_urls() -> bool:
     try:
         # The profile's own keys, not the managed scope laid over them: it pinned neither spelling
         # (decided above), and a null there, which pins nothing, would erase the profile's value.
-        # health: allow HX018 -- the SSRF guard reads the profile's own allow_private_urls keys
-        from hermes_cli.config import read_raw_config
-        cfg = read_raw_config()
+        cfg = _own_config(served)
         for section in ("security", "browser"):  # preferred, then legacy
             block = cfg.get(section, {})
             if isinstance(block, dict) and is_truthy_value(block.get("allow_private_urls"), default=False):
                 return True
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
+    if served is not None:
+        # health: allow HX018 -- the notice names the served profile, which hermes_cli keeps track of
+        # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
+        from hermes_cli.private_urls_env import warn_launch_opt_in_not_shared
+        warn_launch_opt_in_not_shared(served)
     return False
+
+
+def _allow_private_urls_env(served: Optional[str]) -> str:
+    """``HERMES_ALLOW_PRIVATE_URLS`` for the profile this check runs for (*served*, None for the process's
+    own): its own ``.env`` value first (a served profile's is only in its secret scope, never in
+    ``os.environ``), else the process's. For a served profile the process's value is the one the process was
+    started with (systemd, Docker, shell): the launch profile's ``.env`` line is that profile's setting, not
+    a switch for every profile served."""
+    try:
+        # health: allow HX018 -- a served profile's own value of this policy key is only in its secret scope
+        # health: allow PLC0415 -- lazy like the config reads here: agent/ imports this module
+        from agent.secret_scope import build_profile_secret_scope, current_secret_scope, current_secret_scope_home
+        # health: allow HX018 -- only the dotenv loader knows what the process was started with
+        # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
+        from hermes_cli.private_urls_env import start_value
+    except ImportError:
+        return os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")  # early import: no profile scope can be bound yet
+    # The bound mapping counts only for the profile it was built for; unstamped, that is the process's own.
+    stamped = _foreign_home(current_secret_scope_home())
+    built_for_it = (stamped and hermes_home_key(stamped)) == (served and hermes_home_key(served))
+    scope = current_secret_scope() if built_for_it else None
+    if served is None:
+        return (scope or {}).get("HERMES_ALLOW_PRIVATE_URLS") or os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")
+    if scope is None:
+        # No scope of that home bound (an ACP task's overlay home): its own mapping, managed ``.env``
+        # included, as a bound scope would hold it.
+        scope = build_profile_secret_scope(Path(served))
+    return scope.get("HERMES_ALLOW_PRIVATE_URLS") or start_value() or ""
+
+
+def _foreign_home(home: Optional[str]) -> Optional[str]:
+    """*home* when it is not the process's own, else None."""
+    if home is None or hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home()):
+        return None
+    return str(home)
+
+
+def _served_home() -> Optional[str]:
+    """The home of the profile this check runs for when it is not the process's own, else None. The home
+    override names it, as it does for every config read; a bound secret scope does when there is none."""
+    override = get_hermes_home_override()
+    if override is not None:
+        return _foreign_home(override)
+    try:
+        # health: allow HX018 -- the bound secret scope names the profile a check runs for
+        # health: allow PLC0415 -- lazy like the config reads here: agent/ imports this module
+        from agent.secret_scope import current_secret_scope_home
+    except ImportError:
+        return None  # early import: no profile scope can be bound yet
+    return _foreign_home(current_secret_scope_home())
+
+
+def _own_config(served: Optional[str]) -> dict:
+    """The ``config.yaml`` of the profile this check runs for, as written. ``read_raw_config()`` follows the
+    home override; with none set, a *served* home is known from its secret scope alone and read by path."""
+    if served is None or get_hermes_home_override() is not None:
+        # health: allow HX018 -- the SSRF guard reads the profile's own allow_private_urls keys
+        # health: allow PLC0415 -- hermes_cli imports this module
+        from hermes_cli.config import read_raw_config
+        return read_raw_config()
+    # health: allow HX018 -- the same keys, from the home the bound scope names
+    # health: allow PLC0415 -- lazy like the config read above: hermes_cli imports this module
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+    return ConfigStore.for_home(served).read(ConfigLayer.RAW, on_error=OnReadError.EMPTY)
 
 
 def _managed_allow_private_urls() -> Optional[bool]:

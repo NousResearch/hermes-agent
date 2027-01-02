@@ -285,6 +285,10 @@ def _reset_env_loader() -> None:
             obj.clear()
     if hasattr(el, "_LAUNCH_ENVIRON"):
         el._LAUNCH_ENVIRON = None
+    private_urls_env = loaded_module("hermes_cli.private_urls_env")
+    if private_urls_env is not None:
+        private_urls_env._START_VALUE.clear()
+        private_urls_env._WARNED_HOMES.clear()
 
 
 def _reset_auth_store(*, clear_holders: bool = False) -> None:

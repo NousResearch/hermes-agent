@@ -752,7 +752,9 @@ def _replay_env(home: str) -> dict:
     from terminal_backends.local import build_subprocess_env, gateway_child_env
     target = Path(home).resolve()
     if target != get_default_hermes_root().resolve() and target == get_routing_process_hermes_home().resolve():
-        return build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": home})
+        from hermes_cli.private_urls_env import pass_on_start_value
+        return pass_on_start_value(
+            build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": home}))
     return gateway_child_env(home)
 
 

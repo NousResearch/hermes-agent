@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import NoReturn
 from hermes_cli.cli_output import line_input
+from hermes_cli.private_urls_env import pass_on_start_value
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.web_server_boundary import DashboardAuthRefusal
@@ -531,7 +532,8 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
                 # Outlives this update: on Windows a bare start_new_session leaves it on the update's
                 # console and job, so it died with them.
                 proc = _popen_outliving_update(
-                    command, stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT, close_fds=True)
+                    command, env=pass_on_start_value(dict(os.environ)),
+                    stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT, close_fds=True)
             spawned.append((original, command, proc))
         except (OSError, ValueError) as exc:
             failed.append((original, command, str(exc)))
@@ -1226,7 +1228,7 @@ def _route_named_profile_dashboard(
     from terminal_backends.local import build_subprocess_env
     # HERMES_HOME is pinned to the machine root below — the factory must not
     # re-inject a profile home.
-    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
+    env = pass_on_start_value(build_subprocess_env(scrub_secrets=False, inherit_profile_home=False))
     # Pin the child to the machine ROOT, resolved explicitly rather than by
     # dropping HERMES_HOME: in the Docker layout the root is /opt/data, and an
     # unset HERMES_HOME would fall back to $HOME/.hermes = /opt/data/.hermes — an

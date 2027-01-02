@@ -74,6 +74,10 @@ def run_completion(request: dict) -> dict:
                         "from pm.libatomic import install_before_lock; install_before_lock()", str(root)],
                        cwd=root, stdout=None, stderr=subprocess.DEVNULL, check=False)
     env = dict(os.environ, HERMES_HOME=request["home"], PYTHONUNBUFFERED="1")
+    # The child restarts gateways from this environment. env_loader loaded this module before the pull;
+    # without it no .env was loaded here, and the environment is still the one this process started with.
+    if (private_urls_env := sys.modules.get("hermes_cli.private_urls_env")) is not None:
+        private_urls_env.pass_on_start_value(env)
     for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
         env.pop(key, None)
     with tempfile.TemporaryDirectory(prefix="hermes-completion-") as directory:

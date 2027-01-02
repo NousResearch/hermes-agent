@@ -59,6 +59,7 @@ class MCPRuntimeStore:
     tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
     parallel_safe: set[ServerKey] = field(default_factory=set)
+    unmasked_results: set[ServerKey] = field(default_factory=set)  # servers with ``redact_results: false``
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
@@ -397,7 +398,7 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
 
 def _caller_policy_key(name: str) -> ServerKey:
     """Consuming caller's policy-ledger key for *name* (``trust_levels``, ``cost_policies``,
-    ``parallel_safe``). Chosen by connection ownership, never by which ledger happens to hold an
+    ``parallel_safe``, ``unmasked_results``). Chosen by connection ownership, never by which ledger happens to hold an
     entry: a server the bound session tool scope owns (live, lazy or connecting under its own key)
     keeps ``(session_scope, name)``; any other server inherits the serving profile's own policy
     key (#143502, #133722), so a stray session-keyed ledger entry cannot shadow the profile's
@@ -409,6 +410,11 @@ def _caller_policy_key(name: str) -> ServerKey:
         return own
     profile = _profile_scope()
     return own if profile == scope else _server_key(name, profile, current=False)
+
+
+def keeps_raw_results(toolset: str) -> bool:
+    """Whether *toolset* is that of an MCP server the calling profile configured with ``redact_results: false``."""
+    return toolset.startswith("mcp-") and _caller_policy_key(toolset.removeprefix("mcp-")) in _store.unmasked_results
 
 
 # Set only while a session registers its OWN (editor) servers; every other registration inside a
@@ -480,7 +486,7 @@ _KEYED_LEDGERS = (
     "breaker_opened_at", "errors_all_application", "trust_levels",
     "tool_read_only_hints", "cost_policies",
 )
-_KEYED_SETS = ("connecting", "parallel_safe")
+_KEYED_SETS = ("connecting", "parallel_safe", "unmasked_results")
 
 
 def rekey_unscoped_connections(scope: str) -> None:
@@ -578,6 +584,7 @@ _VIEW_POLICY_KEYS = frozenset({
     "spend_limit",
     "cost_currency",
     "supports_parallel_tool_calls",
+    "redact_results",
 })
 
 

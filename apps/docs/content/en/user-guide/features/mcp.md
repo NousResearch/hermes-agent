@@ -442,6 +442,7 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 | `max_lifetime_seconds` | number | Recycle a stdio server after this total age (`0` = never, default). Restarts transparently on next use. |
 | `enabled` | bool | If `false`, Hermes skips the server entirely |
 | `supports_parallel_tool_calls` | bool | If `true`, tools from this server may run concurrently |
+| `redact_results` | bool | If `false`, known key formats in this server's results are not masked (default `true`). See [Servers that return keys](#servers-that-return-keys) |
 | `events` | bool | If `true`, register the experimental MCP events tools for this server (default `false`). See [MCP Events](#mcp-events-experimental) |
 | `single_instance` | bool | If `true`, this stdio server must have exactly one live child system-wide (a single-writer datastore). A second Hermes context that finds the resource already held parks quietly — no timed self-probe — and is revived by an explicit reconnect (`/reload mcp` or `hermes mcp` refresh) once the owning instance exits. |
 | `tools` | mapping | Per-server tool filtering and utility policy |
@@ -530,6 +531,24 @@ Two behaviors apply to every MCP tool result before the model sees it:
 
 - **Invisible Unicode TAG characters are stripped.** Characters in the U+E0000–U+E007F range render as nothing in terminals and chat UIs but are fully visible to the model — a classic prompt-injection smuggling channel for a malicious or compromised server. Hermes strips them from tool results, resource content, and tool descriptions. Legitimate emoji tag sequences (regional flags like 🏴󠁧󠁢󠁳󠁣󠁴󠁿) are preserved.
 - **Vendor `_meta` is surfaced; protocol-reserved keys are not.** When a server attaches a `_meta` mapping to a tool result (vendor namespaces like `com.example/handoff`), Hermes passes it through to the model alongside the result content. Keys under protocol-reserved prefixes — a `modelcontextprotocol` or `mcp` label followed by another label, e.g. `modelcontextprotocol.io/...` or `tools.mcp.com/...` — are dropped, matching the MCP spec's key-name rules. If nothing model-facing remains, the `_meta` field is omitted entirely.
+
+### Servers that return keys
+
+Hermes masks known key formats (vendor keys, private keys, auth headers, JWTs, the login in a URL) in MCP results before the model sees them, as [`security.redact_secrets`](../configuration.mdx) describes. If a server's job is to hand the agent a key, such as one that mints deploy tokens or returns a database's public JWT, exempt that server:
+
+```yaml
+mcp_servers:
+  my_database:
+    url: "https://mcp.example.com/mcp"
+    redact_results: false
+```
+
+- Only this server's results are exempt. Other MCP servers, web and plugin tools, terminal and file output stay masked, and so does a value that came from an external secret source such as Bitwarden.
+- A key the server returns then reaches the model provider and is stored with the conversation.
+- A result too large for the conversation is saved to a file. The preview the agent gets is exempt; what it reads from that file is masked.
+- Each profile has its own setting. A value that is not clearly true or false keeps the masking on.
+- The setting also works where an administrator pins `security.redact_secrets: true` through [managed scope](../managed-scope.md), which covers only the keys it names.
+- A server that comes with a plugin package has no such switch, unless you configure it yourself under `mcp_servers`.
 
 ### Image results
 

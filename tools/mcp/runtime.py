@@ -820,6 +820,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     specs = {name: ServerSpec.from_config(name, cfg) for name, cfg in servers.items() if isinstance(cfg, dict)}
     wanted = {name for name, spec in specs.items() if spec.view_policy.enabled}
     scope = _models._mcp_registry_scope()
+    _discovery.apply_result_masking(servers, scope)
     with _store.lock:
         owned = [key for key, owner in _store.scope_keys.items() if owner == scope]
         live_by_name = {_key_name(key): (key, _store.servers[key]) for key in owned if key in _store.servers}

@@ -1207,6 +1207,13 @@ def _record_cost_policy(server_name: str, config: dict, key) -> None:
         _store.cost_policies[key] = policy
 
 
+def _record_result_masking(config: dict, key) -> None:
+    """``redact_results: false`` for *key*; anything that is no boolean keeps the masking on. Caller holds
+    ``_store.lock``."""
+    masked = _parse_boolish((config or {}).get("redact_results"))
+    (_store.unmasked_results.discard if masked else _store.unmasked_results.add)(key)
+
+
 def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any], key=None) -> None:
     """Capture per-server trust and per-tool readOnlyHint at discovery — the security boundary: the call-time gate
     classifies from data we control, never re-read server-supplied state. *key* is the connection (default: the
@@ -1217,6 +1224,7 @@ def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any]
             key = _server_key(server_name)
         _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
         _record_cost_policy(server_name, config, key)
+        _record_result_masking(config, key)
         _store.tool_read_only_hints[key] = {
             t.name: _annotation_read_only_hint(t) for t in tools if getattr(t, "name", None)
         }
@@ -1240,6 +1248,7 @@ def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
         key = _server_key(server_name, scope, current=False)
         _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
         _record_cost_policy(server_name, config, key)
+        _record_result_masking(config, key)
 
 
 def _track_mcp_tool_server(tool_name: str, server_name: str) -> None:
@@ -1319,6 +1328,7 @@ def _remove_server_scope(key, scope: Optional[str]) -> None:
                 _store.adopted_identities.pop(key, None)
         _store.trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _store.cost_policies.pop(_server_key(server_name, scope, current=False), None)
+        _store.unmasked_results.discard(_server_key(server_name, scope, current=False))
         srv = _store.servers.get(key)
         adopter_tools = getattr(srv, "_adopter_tool_names", None)
         if isinstance(adopter_tools, dict) and scope is not None:

@@ -802,6 +802,7 @@ gateway:
     dismissed: "Laat vaar. Die klets is nie ingelig nie."
     already_answered: "Reeds beantwoord: {answer}"
     in_chat: "Jy het sedertdien in hierdie klets geskryf, so die vraag is gesluit. Antwoord daar as dit nog saak maak."
+    see_chat: "Hierdie versoek het besonderhede wat nie hier pas nie. Laat dit in sy klets toe; hier kan jy dit net weier."
     gone: "Dit wag nie meer nie: dit is beantwoord, het verval of die klets is weg."
     invalid: "Kies een van: {choices}"
     failed: "Kon nie antwoord nie: {reason}"

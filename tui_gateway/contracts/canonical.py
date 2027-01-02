@@ -593,8 +593,8 @@ class ClarifyActivityResult(Result):
 
 
 canonical_method("clarify.activity", params=ClarifyActivityParams, result=ClarifyActivityResult,
-                 doc="Someone is filling in this question's card: its wait starts its timeout again. Same "
-                     "viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.")
+                 doc="Someone is filling in this question's card: its wait starts its timeout again. Anyone "
+                     "who may answer it, with its chat open or from the Inbox. An older gateway has no such method; clients ignore the refusal.")
 
 
 # ── cron / kanban / a2a producers ─────────────────────────────────────────────────────────────
@@ -670,7 +670,9 @@ class InboxItem(Result):
 class WaitingItem(Result):
     """One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat``
     (idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing``
-    (the chat went on with other work). ``held``: how many messages or cards wait behind it."""
+    (the chat went on with other work). ``held``: how many messages or cards wait behind it. ``see_chat``: an
+    approval with details only its card in the chat shows, so this row offers ``deny`` alone. ``request_id``: a
+    question its turn still waits for; ``clarify.activity`` takes it while the answer is being written."""
 
     id: str
     kind: Literal["approval", "question", "lost_turn", "card"]
@@ -683,6 +685,8 @@ class WaitingItem(Result):
     multi_select: bool
     blocks: Literal["turn", "chat", "queue", "task", "nothing"]
     held: int
+    see_chat: bool = False
+    request_id: str | None = None
 
 
 class InboxListResult(Result):
@@ -727,9 +731,10 @@ class InboxAnswerParams(ProfileParams):
 
 class InboxAnswerResult(Result):
     """``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so
-    it is answered there; ``invalid`` carries the choices there are."""
+    it is answered there; ``see_chat``: its details are only in the chat, so it is allowed there; ``invalid``
+    and ``see_chat`` carry the choices there are."""
 
-    status: Literal["answered", "dismissed", "already_answered", "in_chat", "gone", "invalid"]
+    status: Literal["answered", "dismissed", "already_answered", "in_chat", "see_chat", "gone", "invalid"]
     answer: str | None = None
     choices: list[str] | None = None
 

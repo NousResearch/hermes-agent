@@ -809,6 +809,7 @@ gateway:
     dismissed: "Dropped. The chat was not told."
     already_answered: "Already answered: {answer}"
     in_chat: "You have written in this chat since, so the question is closed. Answer there if it still matters."
+    see_chat: "This request has details that do not fit here. Allow it in its chat; here you can only deny it."
     gone: "This is no longer waiting: it was answered, it expired or its chat is gone."
     invalid: "Pick one of: {choices}"
     failed: "Could not answer: {reason}"

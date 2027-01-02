@@ -41,12 +41,17 @@ async def clarify_lock(connection, ref, params):
 async def clarify_activity(connection, ref, params):
     """``clarify.activity {session_id, request_id}``: a card someone is filling in (a pick, a keystroke)
     starts its question's timeout again, so it is not skipped under their hands. Covers a batch
-    (``srq-`` id) and a single question (its prompt id), from the viewers who may answer it."""
+    (``srq-`` id) and a single question (its prompt id), from whoever may answer it: its chat's viewers, and the Inbox, which has the chat
+    closed (``inbox.answer`` asks for the same right)."""
     from gateway.session_prompt_restore import renew_clarify
-    from gateway.session_server_requests import may_settle, renew
+    from gateway.session_server_requests import renew
     authority, request_id = connection.authority, params['request_id']
     live = authority.sessions.get(ref.session_id)
-    if live is None or not may_settle(authority, connection.actor, ref.session_id, live.event_stream):
+    if live is None:
+        return {'status': 'expired'}
+    try:
+        authority.authorize(connection.actor, ref, 'session:respond')
+    except AuthorityRefusal:
         return {'status': 'expired'}
     renewed = renew(request_id, live.event_stream) or await renew_clarify(authority, ref.session_id, request_id)
     return {'status': 'ok' if renewed else 'expired'}

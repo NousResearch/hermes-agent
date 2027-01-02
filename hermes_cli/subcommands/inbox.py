@@ -23,7 +23,16 @@ def build_inbox_parser(subparsers) -> None:
 
 
 async def _call(method, **params):
-    from hermes_cli.gateway_client import connect_gateway
+    import os
+
+    from hermes_cli.gateway_client import GatewayClientError, connect_gateway
+    if os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip():
+        # A gateway named by URL gets no ticket bound to this profile, so the request names it.
+        from hermes_cli.gateway_runtime import gateway_profile_home
+        from hermes_constants import get_hermes_home, profile_name_for_home
+        params["profile"] = profile_name_for_home(gateway_profile_home(get_hermes_home()))
+        if not params["profile"]:
+            raise GatewayClientError("This Hermes home is no profile, so the gateway cannot tell whose inbox to open")
     async with connect_gateway() as client:
         return await client.rpc(method, **params)
 

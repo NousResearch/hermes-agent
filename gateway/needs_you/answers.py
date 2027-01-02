@@ -10,7 +10,7 @@ import json
 import re
 
 from gateway.needs_you import questions
-from gateway.needs_you.listing import APPROVAL, LOST_TURN, items
+from gateway.needs_you.listing import APPROVAL, LOST_TURN, closed_item, current_block, items
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
@@ -18,13 +18,14 @@ from tools.clarify_tool import strip_recommended
 
 # Result statuses. ``already``: an earlier answer stands and is returned; ``gone``: it stopped waiting.
 # ``in_chat``: the person wrote in its chat since, so that is where an answer belongs.
-ANSWERED, DISMISSED, ALREADY, GONE, INVALID, IN_CHAT = (
-    'answered', 'dismissed', 'already_answered', 'gone', 'invalid', 'in_chat')
+# ``see_chat``: an approval whose details only its card shows, so it is allowed there.
+ANSWERED, DISMISSED, ALREADY, GONE, INVALID, IN_CHAT, SEE_CHAT = (
+    'answered', 'dismissed', 'already_answered', 'gone', 'invalid', 'in_chat', 'see_chat')
 _turns: dict = {}
 
 
-def shown(reply: list[str]) -> str:
-    return ' · '.join(reply)
+class NotYours(Exception):
+    """The caller may not answer this item; the text says so."""
 
 
 def _on_card(item, reply):
@@ -33,12 +34,21 @@ def _on_card(item, reply):
 
 
 async def _kept(authority, actor, item, reply):
-    record = item.target['record']
-    await authority.submit(actor, Submission(
-        request_id=record['request_id'], ref=SessionRef(authority.profile_id, item.session_id),
-        payload={'text': questions.reply_words(record['question'], reply)}, intent='queue'))
-    await asyncio.to_thread(questions.close, authority_persistence(authority), record, questions.ANSWERED,
-                            shown(reply))
+    record, store = item.target['record'], authority_persistence(authority)
+
+    def still_waits():
+        # In the admission's own ordered write, so a message admitted before it has closed the question.
+        if not questions.is_waiting(store, record['id']):
+            raise AuthorityRefusal('question_closed')
+    try:
+        await authority.submit(actor, Submission(
+            request_id=record['request_id'], ref=SessionRef(authority.profile_id, item.session_id),
+            payload={'text': questions.reply_words(record['question'], reply)}, intent='queue'), check=still_waits)
+    except AuthorityRefusal:  # also a chat deleted meanwhile, whose questions are gone with it
+        if await asyncio.to_thread(questions.is_waiting, store, record['id']):
+            raise
+        return False
+    await asyncio.to_thread(questions.close, store, record, questions.ANSWERED, questions.shown(reply))
     return True
 
 
@@ -76,17 +86,20 @@ async def _lost(authority, actor, item, _reply):
 async def _card(authority, actor, item, reply):
     """The answer is a comment on the card, which then runs again."""
     from hermes_cli import kanban_db as kb
-    from hermes_cli.kanban_db_connect import connect_closing
+    from hermes_cli.kanban_db_connect import connect_closing, write_txn
     if 'session:control' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
 
     def unblock():
-        with connect_closing(board=item.target['board']) as conn:
+        # One write: the card still asks this question, and nobody runs it before the answer is on it.
+        with connect_closing(board=item.target['board']) as conn, write_txn(conn):
             task = kb.get_task(conn, item.target['task_id'])
-            if task is None or task.status != 'blocked':
+            block = current_block(conn, item.target['task_id'])
+            if (task is None or task.status != 'blocked' or (block.id if block else None) != item.target['block_id']
+                    or not kb.unblock_task(conn, task.id, allow_loop_parked=True)):
                 return False
             kb.add_comment(conn, task.id, 'user', reply[0])
-            return kb.unblock_task(conn, task.id, allow_loop_parked=True)
+            return True
     return await asyncio.to_thread(unblock)
 
 
@@ -139,12 +152,19 @@ def _read(item, typed, picks, text) -> list[str] | None:
     return reply if len(reply) == 1 or (reply and item.multi_select) else None
 
 
-def _ended(store, item_id):
-    """What became of an id the list no longer shows."""
+def _ended(store, item_id, refusal):
+    """What became of an id the list no longer shows. Someone who could not have answered it is not told."""
     record = next((r for r in questions.records(store) if r['id'] == item_id), None)
-    if record is not None and record['state'] == questions.ANSWERED:
+    if record is None:
+        return {'status': GONE}
+    if refusal is not None:
+        try:
+            refusal(closed_item(record), None)
+        except NotYours:
+            return {'status': GONE}
+    if record['state'] == questions.ANSWERED:
         return {'status': ALREADY, 'answer': record['answer']}
-    return {'status': IN_CHAT if record is not None and record['state'] == questions.IN_CHAT else GONE}
+    return {'status': IN_CHAT if record['state'] == questions.IN_CHAT else GONE}
 
 
 async def find(authority, item_id):
@@ -154,25 +174,24 @@ async def find(authority, item_id):
 
 async def answer(authority, actor, item_id, typed=None, *, picks=None, text=None, refusal=None) -> dict:
     """Answer the item *item_id* (:func:`_read`): ``{status, answer?, choices?}``. *refusal*
-    ``(item, answer)`` may raise when this person may not answer it. One answer at a time per item, so of two
+    ``(item, answer)`` raises :class:`NotYours` when this person may not answer it. One answer at a time per item, so of two
     people answering together the second is shown the first answer."""
     from gateway.session_authority import keyed_turn
     store = authority_persistence(authority)
     async with keyed_turn(_turns, (authority.profile_id, item_id)):
         item = await find(authority, item_id)
         if item is None:
-            return await asyncio.to_thread(_ended, store, item_id)
+            return await asyncio.to_thread(_ended, store, item_id, refusal)
         reply = _read(item, typed, picks, text)
         if refusal is not None:
             refusal(item, reply[0] if reply else None)
         if not reply:
-            return {'status': INVALID, 'choices': list(item.choices)}
+            return {'status': SEE_CHAT if item.see_chat else INVALID, 'choices': list(item.choices)}
         if not await _ANSWER[item.source](authority, actor, item, reply):
-            return {'status': GONE}
+            return await asyncio.to_thread(_ended, store, item_id, refusal)
         if item.source in ('prompt', 'batch') and item.kind != APPROVAL:
-            await asyncio.to_thread(questions.note_answered, store, item.id, item.session_id, item.text,
-                                    shown(reply))
-        return {'status': ANSWERED, 'answer': shown(reply)}
+            await asyncio.to_thread(questions.note_answered, store, item, questions.shown(reply))
+        return {'status': ANSWERED, 'answer': questions.shown(reply)}
 
 
 async def dismiss(authority, actor, item_id, *, refusal=None) -> dict:
@@ -183,11 +202,13 @@ async def dismiss(authority, actor, item_id, *, refusal=None) -> dict:
     async with keyed_turn(_turns, (authority.profile_id, item_id)):
         item = await find(authority, item_id)
         if item is None:
-            return await asyncio.to_thread(_ended, store, item_id)
+            return await asyncio.to_thread(_ended, store, item_id, refusal)
         if refusal is not None:
             refusal(item, None)
         if item.source != 'kept':
             return {'status': INVALID, 'choices': list(item.choices)}
         authority.authorize(actor, SessionRef(authority.profile_id, item.session_id), 'session:respond')
-        await asyncio.to_thread(questions.close, store, item.target['record'], questions.DISMISSED)
+        state = await asyncio.to_thread(questions.close, store, item.target['record'], questions.DISMISSED)
+        if state != questions.DISMISSED:
+            return await asyncio.to_thread(_ended, store, item_id, refusal)
         return {'status': DISMISSED}

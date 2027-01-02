@@ -44,7 +44,6 @@ export const zhHantInbox: InboxCopy = {
     choices: {
       once: '允許一次',
       session: '在此聊天中允許',
-      always: '一律允許',
       deny: '拒絕',
       discard: '放手'
     },
@@ -54,6 +53,7 @@ export const zhHantInbox: InboxCopy = {
     dismiss: '放棄問題',
     alreadyAnswered: (answer: string) => `已經回答過：${answer}`,
     inChat: '你之後已在此聊天中傳過訊息，問題已關閉。如果仍有需要，請在該聊天中回答。',
+    seeChat: '此請求包含此處無法完整顯示的詳細資料。請開啟聊天以允許。',
     gone: '此項已不再等待你：已回答、已過期或聊天已不存在。',
     answerFailed: '無法傳送回答'
   }

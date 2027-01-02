@@ -46,7 +46,6 @@ export const enInbox: InboxCopy = {
     choices: {
       once: 'Allow once',
       session: 'Allow for this chat',
-      always: 'Always allow',
       deny: 'Deny',
       discard: 'Let go of it'
     },
@@ -56,6 +55,7 @@ export const enInbox: InboxCopy = {
     dismiss: 'Drop question',
     alreadyAnswered: (answer: string) => `Already answered: ${answer}`,
     inChat: 'You have written in this chat since, so the question is closed. Answer there if it still matters.',
+    seeChat: 'This request has details that do not fit here. Open the chat to allow it.',
     gone: 'This no longer waits for you: it was answered, it expired or its chat is gone.',
     answerFailed: 'Could not send the answer'
   }

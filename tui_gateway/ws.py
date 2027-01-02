@@ -123,8 +123,8 @@ _WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.t
 # (``adopt_before_restore``). ``model.options`` qualifies unless ``refresh`` (re-probes providers and
 # busts their caches); a normal open reads the disk caches, and the pricing/usage prewarm it starts
 # runs in detached threads whichever lane started it. ``setup.status`` reads config, .env and auth.json
-# (``_has_any_provider_configured`` never creates or refreshes a credential) and ``inbox.list`` is two
-# queries. ``setup.runtime_check`` is NOT one: resolving a runtime can refresh and save a token.
+# (``_has_any_provider_configured`` never creates or refreshes a credential) and ``inbox.list`` only
+# reads: the profile's database, its parked prompts and, read-only, its boards. ``setup.runtime_check`` is NOT one: resolving a runtime can refresh and save a token.
 _WS_OWNER_READ_METHODS = frozenset({
     "session.info", "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path",
     "session.active_list", "model.options", "complete.slash", "setup.status", "inbox.list",

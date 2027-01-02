@@ -5831,7 +5831,7 @@ export interface InboxItem {
   running: boolean
   failed?: boolean | null
 }
-/** One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat`` (idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing`` (the chat went on with other work). ``held``: how many messages or cards wait behind it. */
+/** One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat`` (idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing`` (the chat went on with other work). ``held``: how many messages or cards wait behind it. ``see_chat``: an approval with details only its card in the chat shows, so this row offers ``deny`` alone. ``request_id``: a question its turn still waits for; ``clarify.activity`` takes it while the answer is being written. */
 export interface WaitingItem {
   id: string
   kind: 'approval' | 'question' | 'lost_turn' | 'card'
@@ -5844,6 +5844,8 @@ export interface WaitingItem {
   multi_select: boolean
   blocks: 'turn' | 'chat' | 'queue' | 'task' | 'nothing'
   held: number
+  see_chat?: boolean
+  request_id?: string | null
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -5863,9 +5865,9 @@ export interface InboxAnswerParams {
   text?: string | null
   dismiss?: boolean
 }
-/** ``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so it is answered there; ``invalid`` carries the choices there are. */
+/** ``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so it is answered there; ``see_chat``: its details are only in the chat, so it is allowed there; ``invalid`` and ``see_chat`` carry the choices there are. */
 export interface InboxAnswerResult {
-  status: 'answered' | 'dismissed' | 'already_answered' | 'in_chat' | 'gone' | 'invalid'
+  status: 'answered' | 'dismissed' | 'already_answered' | 'in_chat' | 'see_chat' | 'gone' | 'invalid'
   answer?: string | null
   choices?: string[] | null
 }
@@ -8288,7 +8290,7 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
-  /** Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal. */
+  /** Someone is filling in this question's card: its wait starts its timeout again. Anyone who may answer it, with its chat open or from the Inbox. An older gateway has no such method; clients ignore the refusal. */
   'clarify.activity': { params: ClarifyActivityParams; result: ClarifyActivityResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }

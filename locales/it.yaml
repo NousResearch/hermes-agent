@@ -802,6 +802,7 @@ gateway:
     dismissed: "Scartata. La chat non è stata avvisata."
     already_answered: "Già risposto: {answer}"
     in_chat: "Hai già scritto in questa chat da allora, quindi la domanda è chiusa. Rispondi lì se serve ancora."
+    see_chat: "Questa richiesta ha dettagli che qui non ci stanno. Consentila nella sua chat; qui puoi solo rifiutarla."
     gone: "Non è più in attesa: ha avuto risposta, è scaduta o la chat non c'è più."
     invalid: "Scegli tra: {choices}"
     failed: "Impossibile rispondere: {reason}"

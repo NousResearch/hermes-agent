@@ -45,7 +45,6 @@ export const jaInbox: InboxCopy = {
     choices: {
       once: '一度だけ許可',
       session: 'このチャットで許可',
-      always: '常に許可',
       deny: '拒否',
       discard: '手放す'
     },
@@ -55,6 +54,7 @@ export const jaInbox: InboxCopy = {
     dismiss: '質問を取り下げる',
     alreadyAnswered: (answer: string) => `回答済みです: ${answer}`,
     inChat: 'その後このチャットに書き込みがあったため、質問は閉じました。まだ必要なら、そのチャットで回答してください。',
+    seeChat: 'このリクエストには、ここに表示しきれない詳細があります。許可するにはチャットを開いてください。',
     gone: 'もう回答待ちではありません。回答済み、期限切れ、またはチャットがありません。',
     answerFailed: '回答を送信できませんでした'
   }

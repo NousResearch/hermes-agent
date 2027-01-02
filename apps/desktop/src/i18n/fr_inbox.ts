@@ -46,7 +46,6 @@ export const frInbox: InboxCopy = {
     choices: {
       once: 'Autoriser une fois',
       session: 'Autoriser pour cette discussion',
-      always: 'Toujours autoriser',
       deny: 'Refuser',
       discard: 'Abandonner'
     },
@@ -56,6 +55,7 @@ export const frInbox: InboxCopy = {
     dismiss: 'Écarter la question',
     alreadyAnswered: (answer: string) => `Déjà répondu : ${answer}`,
     inChat: 'Vous avez écrit dans cette discussion depuis, la question est donc close. Répondez-y là-bas si elle compte encore.',
+    seeChat: 'Cette demande contient des détails qui ne tiennent pas ici. Ouvrez la discussion pour l’autoriser.',
     gone: 'Ceci ne vous attend plus : répondu, expiré ou discussion supprimée.',
     answerFailed: 'Impossible d’envoyer la réponse'
   }

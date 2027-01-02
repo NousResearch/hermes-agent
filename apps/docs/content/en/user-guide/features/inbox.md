@@ -12,12 +12,15 @@ The Inbox shows everything that needs a decision from you, across all chats of a
 | Row | What it is | How you answer |
 |---|---|---|
 | Question | The agent asked you something | An option, or your own words |
-| Approval | A command or action waits for your permission | The same choices as its card (`once`, `session`, `always`, `deny`) |
+| Approval | A command or action waits for your permission | `once`, `session` or `deny`, as on its card. Saving a permission for good (`always`) stays on the card |
 | Interrupted turn | A gateway restart cut a turn off, and its chat runs nothing more until you let go of it | `discard` (the message is not run again) |
 | Blocked card | A [Kanban](kanban.md) card assigned to this profile stopped for a person | Your words become a comment, and the card runs again |
 
 Each row says which chat asks, since when, and what it holds up. The oldest row that holds something up
 comes first. Rows whose chat went on with other work come last.
+
+An approval with details that do not fit in a row can only be denied from the Inbox: a file change, a command on
+another machine, a list of jobs or a very long command. Open its chat to see everything and allow it there.
 
 ## Open it
 

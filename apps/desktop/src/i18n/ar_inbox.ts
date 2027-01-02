@@ -46,7 +46,6 @@ export const arInbox: InboxCopy = {
     choices: {
       once: 'السماح مرة واحدة',
       session: 'السماح في هذه المحادثة',
-      always: 'السماح دائمًا',
       deny: 'رفض',
       discard: 'تركه'
     },
@@ -56,6 +55,7 @@ export const arInbox: InboxCopy = {
     dismiss: 'إسقاط السؤال',
     alreadyAnswered: (answer: string) => `أُجيب عنه من قبل: ${answer}`,
     inChat: 'لقد كتبتَ في هذه المحادثة بعد ذلك، لذا أُغلق السؤال. أجب هناك إن كان لا يزال مهمًا.',
+    seeChat: 'يحتوي هذا الطلب على تفاصيل لا تتسع هنا. افتح المحادثة للسماح به.',
     gone: 'لم يعد هذا بانتظارك: أُجيب عنه أو انتهت مهلته أو حُذفت محادثته.',
     answerFailed: 'تعذّر إرسال الإجابة'
   }

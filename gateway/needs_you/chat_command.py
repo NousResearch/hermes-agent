@@ -13,17 +13,12 @@ import time
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.needs_you import answers
-from gateway.needs_you.listing import APPROVAL, Item, items
+from gateway.needs_you.listing import APPROVAL, ROW_TEXT_CAP, Item, items
 from persistence.core.errors import AuthorityRefusal
 
 _LIST_CAP = 15
-_TEXT_CAP = 300
 _CAPABILITIES = frozenset({'session:operator', 'session:read', 'session:submit', 'session:respond', 'session:approve',
                            'session:control'})
-
-
-class _NotYours(Exception):
-    pass
 
 
 def _age(since: float) -> str:
@@ -33,16 +28,20 @@ def _age(since: float) -> str:
 
 def _clip(text: str) -> str:
     text = ' '.join(text.split())
-    return text if len(text) <= _TEXT_CAP else text[:_TEXT_CAP - 1] + '…'
+    return text if len(text) <= ROW_TEXT_CAP else text[:ROW_TEXT_CAP - 1] + '…'
 
 
 def item_lines(item: Item) -> list[str]:
     """One item as the CLI and the chats print it."""
     head = t('gateway.inbox.row', id=item.id, kind=t(f'gateway.inbox.kind.{item.kind}'),
              asker=item.asker or t('gateway.inbox.untitled'), age=_age(item.since))
-    lines = [head, '  ' + _clip(item.text)]
-    if item.detail:
-        lines.append('  ' + _clip(item.detail))
+    # What can be allowed from here is shown as it is, line breaks included.
+    whole = item.kind == APPROVAL and not item.see_chat
+    lines = [head]
+    for text in filter(None, (item.text, item.detail)):
+        lines += ['  ' + line for line in (text.splitlines() if whole else [_clip(text)])]
+    if item.see_chat:
+        lines.append('  ' + t('gateway.inbox.see_chat'))
     numbered = item.choices if item.kind != 'question' else [f'{n}. {c}' for n, c in enumerate(item.choices, 1)]
     if numbered:
         lines.append('  ' + t('gateway.inbox.choices', choices=' · '.join(numbered)))
@@ -86,7 +85,7 @@ def _refusal_rule(runner, source, own, everything):
 
     def check(item: Item, value: str | None) -> None:
         if not everything and item.session_id != own:
-            raise _NotYours(t('gateway.inbox.gone'))
+            raise answers.NotYours(t('gateway.inbox.gone'))
         if source.platform == Platform.LOCAL:
             return
         commands = approval_commands(value) if item.kind == APPROVAL else ()
@@ -94,7 +93,7 @@ def _refusal_rule(runner, source, own, everything):
         refused = _authority_refusal(item.authority or {'approvers': []}, source.user_id, policy_for_runner_source(runner, source),
                                      None, commands)
         if refused is not None:
-            raise _NotYours(refusal_text(refused))
+            raise answers.NotYours(refusal_text(refused))
     return check
 
 
@@ -118,7 +117,7 @@ async def reply(runner, event) -> str:
     try:
         result = (await answers.answer(authority, actor, item_id, answer, refusal=check) if verb == 'answer'
                   else await answers.dismiss(authority, actor, item_id, refusal=check))
-    except _NotYours as refused:
+    except answers.NotYours as refused:
         return str(refused)
     except AuthorityRefusal as refused:
         return t('gateway.inbox.failed', reason=refused.reason)

@@ -46,7 +46,6 @@ export const esInbox: InboxCopy = {
     choices: {
       once: 'Permitir una vez',
       session: 'Permitir en este chat',
-      always: 'Permitir siempre',
       deny: 'Denegar',
       discard: 'Soltar'
     },
@@ -56,6 +55,7 @@ export const esInbox: InboxCopy = {
     dismiss: 'Descartar pregunta',
     alreadyAnswered: (answer: string) => `Ya respondida: ${answer}`,
     inChat: 'Ya has escrito en este chat desde entonces y la pregunta está cerrada. Responde allí si aún importa.',
+    seeChat: 'Esta solicitud tiene detalles que no caben aquí. Abre el chat para permitirla.',
     gone: 'Ya no espera tu respuesta: se respondió, caducó o el chat ya no existe.',
     answerFailed: 'No se pudo enviar la respuesta'
   }

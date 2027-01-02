@@ -908,6 +908,7 @@ gateway:
     dismissed: "Écartée. La discussion n'a pas été prévenue."
     already_answered: "Déjà répondu : {answer}"
     in_chat: "Vous avez écrit dans cette discussion depuis, la question est donc close. Répondez-y là-bas si elle compte encore."
+    see_chat: "Cette demande contient des détails qui ne tiennent pas ici. Autorisez-la dans sa discussion ; ici, vous pouvez seulement la refuser."
     gone: "Ceci n'attend plus : répondu, expiré ou discussion supprimée."
     invalid: "Choisissez parmi : {choices}"
     failed: "Réponse impossible : {reason}"

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useCallback, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
@@ -7,8 +7,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { relativeTime } from '@/lib/time'
+import { useAnswerActivity } from '@/lib/use-answer-activity'
 import { cn } from '@/lib/utils'
-import { $inboxWaiting, answerWaiting, type WaitingReply, type WaitingRow } from '@/store/inbox'
+import { $inboxWaiting, answerWaiting, reportAnswering, type WaitingReply, type WaitingRow } from '@/store/inbox'
 import { notify, notifyError } from '@/store/notifications'
 import { requestSessionResume } from '@/store/session'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
@@ -30,8 +31,15 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
   const [picked, setPicked] = useState<readonly number[]>([])
   const [text, setText] = useState('')
   const typed = row.kind === 'question' || row.kind === 'card'
+  // What can be allowed from here is never cut.
+  const whole = row.kind === 'approval' && !row.see_chat
   // Only a kept question can be dropped: its turn is over, or went on without it.
   const droppable = row.kind === 'question' && (row.blocks === 'chat' || row.blocks === 'nothing')
+
+  const answering = useAnswerActivity(
+    row.request_id,
+    useCallback(() => reportAnswering(row), [row])
+  )
 
   const send = (reply: WaitingReply) => {
     setBusy(true)
@@ -43,6 +51,8 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
             notify({ icon: 'inbox', kind: 'info', message: copy.alreadyAnswered(answer ?? '') })
           } else if (status === 'in_chat') {
             notify({ icon: 'inbox', kind: 'info', message: copy.inChat })
+          } else if (status === 'see_chat') {
+            notify({ icon: 'inbox', kind: 'info', message: copy.seeChat })
           } else if (status === 'gone') {
             notify({ icon: 'inbox', kind: 'info', message: copy.gone })
           }
@@ -52,8 +62,10 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
       .finally(() => setBusy(false))
   }
 
-  const toggle = (index: number) =>
+  const toggle = (index: number) => {
+    answering()
     setPicked(picked.includes(index) ? picked.filter(entry => entry !== index) : [...picked, index].sort((a, b) => a - b))
+  }
 
   const choose = (choice: string, index: number) => (row.multi_select ? toggle(index) : void send({ picks: [choice] }))
 
@@ -105,13 +117,19 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
       </div>
       <p
         className={cn(
-          'line-clamp-6 text-[0.8125rem] font-medium wrap-anywhere whitespace-pre-wrap text-foreground',
-          row.kind === 'approval' && 'font-mono text-xs'
+          'text-[0.8125rem] font-medium wrap-anywhere whitespace-pre-wrap text-foreground',
+          row.kind === 'approval' && 'font-mono text-xs',
+          !whole && 'line-clamp-6'
         )}
       >
         {row.text}
       </p>
-      {row.detail && <p className="line-clamp-3 text-xs text-(--ui-text-secondary)">{row.detail}</p>}
+      {row.detail && (
+        <p className={cn('text-xs wrap-anywhere whitespace-pre-wrap text-(--ui-text-secondary)', !whole && 'line-clamp-3')}>
+          {row.detail}
+        </p>
+      )}
+      {row.see_chat && <p className="text-xs text-(--ui-text-secondary)">{copy.seeChat}</p>}
       <p className="text-xs text-(--ui-text-tertiary)">{copy.blocks[row.blocks](row.held)}</p>
       {row.choices.length > 0 && (
         <div className="flex flex-wrap gap-2">
@@ -137,7 +155,10 @@ function WaitingCard({ agentLabel, now, row }: WaitingCardProps) {
             aria-label={copy.answerLabel}
             className="min-w-40 flex-1"
             disabled={busy}
-            onChange={event => setText(event.target.value)}
+            onChange={event => {
+              answering()
+              setText(event.target.value)
+            }}
             placeholder={copy.answerLabel}
             size="sm"
             value={text}

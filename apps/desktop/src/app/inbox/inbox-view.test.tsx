@@ -938,3 +938,27 @@ it('sends picks as picks and typed words as words', async () => {
   ])
   expect((await screen.findAllByText(/You have written in this chat since/)).length).toBeGreaterThan(0)
 })
+
+it('tells the gateway while a live question is being answered, now and then, and not for a kept one', async () => {
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+  const live = { ...WAITING, blocks: 'turn', id: 'live', request_id: 'srq-1' }
+  const kept = { ...WAITING, id: 'kept', request_id: null, text: 'Tell whom?' }
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({ items: [], unread_count: 0, waiting: [live, kept] })
+  await renderInbox(true)
+  const [first, second] = screen.getAllByLabelText('Your answer')
+  fireEvent.change(second, { target: { value: 'Ann' } })
+  fireEvent.change(first, { target: { value: 'the' } })
+  fireEvent.change(first, { target: { value: 'the third' } })
+
+  const reports = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'clarify.activity')
+  expect(reports.map(call => call[3])).toEqual([{ request_id: 'srq-1', session_id: 'chat-1' }])
+})
+
+it('sends an approval whose details it cannot show to its chat', async () => {
+  const edit = { ...WAITING, blocks: 'turn', choices: ['deny'], kind: 'approval', see_chat: true, text: 'Edit AGENTS.md' }
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({ items: [], unread_count: 0, waiting: [edit] })
+  await renderInbox(true)
+  const list = screen.getByRole('region', { name: 'Waiting for you' })
+  expect([...list.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Deny', 'Open chat'])
+  expect(list.textContent).toContain('Open the chat to allow it')
+})

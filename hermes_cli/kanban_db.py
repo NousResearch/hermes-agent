@@ -3519,7 +3519,7 @@ def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: b
     breaker parked (in ``triage``, or moved on by an older version) needs
     ``allow_loop_parked``: pass it for a person."""
     now = int(time.time())
-    with write_txn(conn):
+    with write_txn(conn, allow_nested=True):
         status = _task_status(conn, task_id)
         held = status in ("triage", "blocked", "scheduled") and is_loop_parked(conn, task_id)
         if (held and not allow_loop_parked) or (status not in ("blocked", "scheduled") and not held):

@@ -802,6 +802,7 @@ gateway:
     dismissed: "已放弃。未通知该聊天。"
     already_answered: "已经回答过：{answer}"
     in_chat: "你之后已在此聊天中发过消息，问题已关闭。如果仍有需要，请在该聊天中回答。"
+    see_chat: "此请求包含此处无法完整显示的详情。请在其聊天中允许；在这里只能拒绝。"
     gone: "此项已不再等待：已回答、已过期或聊天已不存在。"
     invalid: "请选择其中一项：{choices}"
     failed: "无法回答：{reason}"

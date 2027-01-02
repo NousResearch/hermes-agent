@@ -14,7 +14,7 @@
  * in a scope (the baseline): a run first seen while still running notifies
  * when it completes; nothing replays on launch, reconnect or profile switch.
  */
-import { GatewayTransportError } from '@hermes/shared'
+import { GatewayTransportError, type InboxAnswerResult, type WaitingItem } from '@hermes/shared'
 import { atom, batch } from 'nanostores'
 
 import { INBOX_ROUTE } from '@/app/routes'
@@ -66,29 +66,6 @@ export interface InboxRow extends InboxItem {
   connectionId: null | string
   profile: string
   key: string
-}
-
-/** One thing the user has to decide (`WaitingItem`, tui_gateway/contracts/canonical.py). */
-interface WaitingItem {
-  id: string
-  kind: 'approval' | 'card' | 'lost_turn' | 'question'
-  session_id: string
-  asker: string
-  /** Unix seconds. */
-  since: number
-  text: string
-  detail: string
-  choices: string[]
-  multi_select: boolean
-  /** What it holds up; `nothing` when its chat went on with other work. */
-  blocks: 'chat' | 'nothing' | 'queue' | 'task' | 'turn'
-  /** How many messages or cards wait behind it. */
-  held: number
-}
-
-interface InboxAnswerResult {
-  status: 'already_answered' | 'answered' | 'dismissed' | 'gone' | 'in_chat' | 'invalid'
-  answer?: null | string
 }
 
 /** Options as listed and the person's own words: two fields, so a typed `1` is never read as option 1.
@@ -717,6 +694,11 @@ export async function markInboxItemRead(item: InboxRow, read = true): Promise<vo
       throw error
     }
   }
+}
+
+/** Someone is writing the answer to a question its turn still waits for: its timeout starts again. */
+export function reportAnswering({ connectionId, profile, request_id, session_id }: WaitingRow): Promise<unknown> {
+  return requestGatewayForAgent(connectionId, profile, 'clarify.activity', { request_id, session_id })
 }
 
 /** Answer one waiting item through its own gateway (`dismiss` drops a kept question), then list again. */

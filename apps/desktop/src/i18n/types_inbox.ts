@@ -59,6 +59,8 @@ export interface InboxWaitingCopy {
   alreadyAnswered: (answer: string) => string
   /** The person wrote in its chat since, which closed the question. */
   inChat: string
+  /** On an approval whose details only its card in the chat shows; the row offers Deny and Open chat. */
+  seeChat: string
   gone: string
   answerFailed: string
 }

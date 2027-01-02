@@ -46,7 +46,6 @@ export const deInbox: InboxCopy = {
     choices: {
       once: 'Einmal erlauben',
       session: 'Für diesen Chat erlauben',
-      always: 'Immer erlauben',
       deny: 'Ablehnen',
       discard: 'Loslassen'
     },
@@ -56,6 +55,7 @@ export const deInbox: InboxCopy = {
     dismiss: 'Frage verwerfen',
     alreadyAnswered: (answer: string) => `Bereits beantwortet: ${answer}`,
     inChat: 'Du hast seitdem in diesem Chat geschrieben, die Frage ist geschlossen. Antworte dort, falls sie noch wichtig ist.',
+    seeChat: 'Diese Anfrage hat Details, die hier nicht hineinpassen. Öffne den Chat, um sie zu erlauben.',
     gone: 'Das wartet nicht mehr auf dich: beantwortet, abgelaufen oder der Chat ist weg.',
     answerFailed: 'Antwort konnte nicht gesendet werden'
   }

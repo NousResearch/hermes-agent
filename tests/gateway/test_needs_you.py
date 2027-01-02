@@ -5,13 +5,14 @@ Real ``SessionAuthority`` over a real state.db; a restart is a new runner and ep
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from approval import gate
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.needs_you import answers, listing, questions
+from gateway.needs_you import answers, chat_command, listing, questions
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from persistence.core.errors import AuthorityRefusal
@@ -216,7 +217,7 @@ async def test_a_listed_approval_keeps_its_choices_its_permission_and_its_end(ow
     [item] = listing.items(authority)
     shown = authority.sessions[ref.session_id].controls.snapshot(ref.session_id, generation)[0]
     assert (item.kind, item.text, item.blocks) == ('approval', 'rm -rf build', 'turn')
-    assert list(item.choices) == shown['choices']
+    assert list(item.choices) == [c for c in shown['choices'] if c != 'always'], 'saving it for good stays on the card'
 
     assert (await answers.answer(authority, ACTOR, item.id, 'yes'))['status'] == 'invalid'
     may_not = prompts.SessionActor('viewer', 'default', frozenset({'session:read', 'session:respond'}), 'v')
@@ -231,6 +232,100 @@ async def test_a_listed_approval_keeps_its_choices_its_permission_and_its_end(ow
     gate._gateway_queues[authority.sessions[ref.session_id].route].remove(expired)  # its wait timed out
     assert listing.items(authority) == []
     assert await answers.answer(authority, ACTOR, item.id, 'once') == {'status': 'gone'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('extra', [
+    {'edit': {'path': 'a.py'}, 'edit_changes': [['a.py', 'x', 'y']]}, {'file_diff': {'path': 'AGENTS.md', 'diff': '-a\n+b'}},
+    {'runs_on': 'device'}, {'command': 'echo ' + 'a' * 300}])
+async def test_an_approval_a_row_cannot_show_in_full_is_only_denied_from_it(owner, extra):
+    _runner, authority, ref = await owner()
+    generation = await prompts._running_turn(authority, ref)
+    live = authority.sessions[ref.session_id]
+    data = {'command': 'Edit a.py', 'description': 'Approve proposed file change', 'request_id': 'r1', **extra}
+    entry = prompts._ApprovalEntry(data)
+    gate._gateway_queues.setdefault(live.route, []).append(entry)
+    live.controls.register(ref.session_id, live.route, generation, entry.data)
+    [item] = listing.items(authority)
+    assert item.choices == ('deny',) and item.row()['see_chat'] is True
+    assert 'Allow it in its chat' in chat_command.render([item])
+
+    told = await answers.answer(authority, ACTOR, item.id, 'once')
+    assert told == {'status': 'see_chat', 'choices': ['deny']} and 'Allow it in its chat' in chat_command.outcome_text(told)
+    assert not entry.event.is_set()
+    assert (await answers.answer(authority, ACTOR, item.id, 'deny'))['status'] == 'answered'
+    assert entry.result == 'deny'
+
+
+@pytest.mark.asyncio
+async def test_a_consent_shows_what_it_asks_and_not_only_its_title(owner):
+    _runner, authority, ref = await owner()
+    generation = await prompts._running_turn(authority, ref)
+    live = authority.sessions[ref.session_id]
+    entry = prompts._ApprovalEntry({'command': 'Send the report to ann@example.com?', 'description': 'mail server',
+                                    'title': 'A server asks', 'request_id': 'r1'})
+    gate._gateway_queues.setdefault(live.route, []).append(entry)
+    live.controls.register(ref.session_id, live.route, generation, entry.data)
+    [item] = listing.items(authority)
+    assert (item.text, item.detail) == ('A server asks', 'Send the report to ann@example.com?\nmail server')
+    assert 'once' in item.choices
+
+
+@pytest.fixture
+def board(monkeypatch, tmp_path):
+    """Blocks a card of the default profile; returns ``block(reason, card=None)``."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect_closing
+    monkeypatch.setenv('HERMES_KANBAN_HOME', str(tmp_path))
+    monkeypatch.setattr('gateway.session_authorities.served_profile_name', lambda home: 'default')
+
+    def block(reason, card=None, slug=None, kind='needs_input'):
+        with connect_closing(board=slug) as conn:
+            card = card or kb.create_task(conn, title='Pick a region', assignee='default')
+            kb.claim_task(conn, card)
+            assert kb.block_task(conn, card, reason=reason, kind=kind)
+        return card
+    return block
+
+
+@pytest.mark.asyncio
+async def test_an_old_answer_does_not_land_on_a_cards_next_question(owner, board, monkeypatch):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect_closing
+    _runner, authority, _ref = await owner()
+    card = board('EU or US?')
+    [first] = listing.items(authority)
+    assert (await answers.answer(authority, ACTOR, first.id, 'EU'))['status'] == 'answered'
+    board('May I use the admin account?', card, kind='capability')
+    [second] = listing.items(authority)
+    assert await answers.answer(authority, ACTOR, first.id, 'EU') == {'status': 'gone'}
+
+    # It was listed before the card moved on: the write itself sees that the question changed.
+    async def stale(_authority, _item_id):
+        return first
+    monkeypatch.setattr(answers, 'find', stale)
+    assert await answers.answer(authority, ACTOR, first.id, 'EU') == {'status': 'gone'}
+    with connect_closing() as conn:
+        assert kb.get_task(conn, card).status == 'blocked'
+        assert [c.body for c in kb.list_comments(conn, card)] == ['EU']
+    assert [item.id for item in listing.items(authority)] == [second.id]
+
+
+@pytest.mark.asyncio
+async def test_listing_writes_nothing_and_one_broken_board_hides_no_other(owner, board, tmp_path):
+    from hermes_cli.kanban_db_boards import create_board
+    _runner, authority, _ref = await owner()
+    assert listing.items(authority) == [] and not (tmp_path / 'kanban.db').exists()
+
+    create_board('zoo')
+    board('Which animal?', slug='zoo')
+    (tmp_path / 'kanban.db').write_bytes(b'not a database' * 100)
+
+    def files():
+        return {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file() and 'kanban' in str(path)}
+    before = files()
+    assert [item.detail for item in listing.items(authority)] == ['Which animal?']
+    assert files() == before
 
 
 @pytest.mark.asyncio
@@ -259,6 +354,131 @@ async def test_lost_turns_and_blocked_cards_are_listed_oldest_first(owner, waits
     with connect_closing() as conn:
         assert kb.get_task(conn, card).status == 'ready'
         assert [c.body for c in kb.list_comments(conn, card)] == ['EU']
+
+
+@pytest.mark.asyncio
+async def test_a_message_admitted_first_keeps_the_inbox_answer_out(owner, waits, monkeypatch):
+    _runner, authority, ref = await owner()
+    _keep(authority, ref, ASKED[:1])
+    [item] = listing.items(authority)
+
+    async def found_just_before(_authority, _item_id):
+        _admit(authority, ref, 'staging')
+        return item
+    with monkeypatch.context() as patch:
+        patch.setattr(answers, 'find', found_just_before)
+        assert await answers.answer(authority, ACTOR, item.id, 'prod') == {'status': 'in_chat'}
+        assert await answers.dismiss(authority, ACTOR, item.id) == {'status': 'in_chat'}
+    assert await answers.answer(authority, ACTOR, item.id, 'prod') == {'status': 'in_chat'}
+    assert _sent(authority, ref) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('live', [False, True], ids=['kept', 'its turn still waited'])
+async def test_a_closed_answer_is_told_only_to_who_could_have_given_it(owner, waits, monkeypatch, live):
+    _runner, authority, ref = await owner()
+    questions.add(authority.persistence, ref.session_id, [{**ASKED[0], 'ask_id': 'q-alice'}], asked_at=1.0,
+                  authority={'requester_id': '222', 'requester_name': 'Alice', 'chat_type': 'group', 'approvers': []})
+    _bot, send = _messaging(authority, ref.session_id)
+    if live:
+        [item] = listing.items(authority)
+        questions.close(authority.persistence, item.target['record'], questions.DISMISSED)
+        questions.note_answered(authority.persistence, replace(item, id='q-live'), 'prod')
+    else:
+        assert 'prod' in await send('/inbox answer q-alice prod', '222', 'group')
+    name = 'q-live' if live else 'q-alice'
+    for verb in (f'answer {name} x', f'dismiss {name}'):
+        for outsider in (('333', 'group'), ('333', 'dm')):
+            told = await send(f'/inbox {verb}', *outsider)
+            assert told == chat_command.outcome_text({'status': 'gone'}), (verb, outsider)
+        for insider in ('222', '111'):
+            assert 'Already answered: prod' in await send(f'/inbox {verb}', insider, 'group')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('outcome', 'notice'), [('timed_out', 'waiting'), ('cancelled', 'expired')])
+async def test_only_a_question_that_was_kept_says_it_is_still_open(owner, waits, outcome, notice):
+    from agent.i18n import t
+    from gateway.run_turn_runner import TurnRunner
+    shown = []
+
+    class Cards:
+        async def retire_clarify_card(self, _clarify_id, text):
+            shown.append(text)
+    _runner, authority, ref = await owner()
+    turn = object.__new__(TurnRunner)
+    turn._approval_owner = (authority, ref.session_id, 1)
+    turn._ctx = SimpleNamespace(_status_adapter=Cards())
+    retired = []
+    turn._schedule = lambda coro, _label: retired.append(coro)
+    questions.keep_unanswered(turn, ASKED[:1], lambda _asked: {**TIMED_OUT, 'outcome': outcome},
+                              retire=turn._retire_clarify_card)
+    await retired[0]
+    assert shown == [t(f'gateway.clarify.{notice}')]
+
+
+@pytest.mark.asyncio
+async def test_the_setting_is_read_from_the_config_of_the_profile_that_asks(owner, tmp_path):
+    from gateway.run import _profile_runtime_scope
+    _runner, authority, ref = await owner()
+    work, home = tmp_path / 'profiles' / 'work', tmp_path / 'profiles' / 'home'
+    for path, text in ((work, 'agent:\n  clarify_waits: true\n'), (home, 'agent:\n  clarify_timeout: 30\n')):
+        path.mkdir(parents=True)
+        (path / 'config.yaml').write_text(text, encoding='utf-8')
+    with _profile_runtime_scope(home, hydrate_secrets=False):
+        assert _keep(authority, ref, ASKED[:1])['outcome'] == 'timed_out'
+    assert listing.items(authority) == []
+    with _profile_runtime_scope(work, hydrate_secrets=False):
+        assert _keep(authority, ref, ASKED[:1])['outcome'] == 'waiting'
+    assert _texts(authority) == ['Deploy where?']
+
+
+@pytest.mark.asyncio
+async def test_writing_an_answer_in_the_inbox_renews_the_wait_with_the_chat_closed(owner):
+    from approval import clarify_gateway
+    from gateway.session_clarify_lock import clarify_activity
+    _runner, authority, ref = await owner()
+    generation = await prompts._running_turn(authority, ref)
+    live = authority.sessions[ref.session_id]
+    entry = clarify_gateway.register('ask-1', live.route, 'Deploy where?', ['staging', 'prod'])
+    worker = asyncio.create_task(asyncio.to_thread(clarify_gateway.wait_for_response, 'ask-1', 60))
+    while entry.wait_window is None:
+        await asyncio.sleep(0.01)
+    live.controls.register_clarify(ref.session_id, generation, entry, timeout_s=60)
+    try:
+        [item] = listing.items(authority)
+        before = entry.wait_window[1]
+        assert ACTOR not in live.subscribers.values()
+        connection = SimpleNamespace(authority=authority, actor=ACTOR)
+        assert await clarify_activity(connection, ref, {'request_id': item.request_id}) == {'status': 'ok'}
+        assert entry.wait_window[1] > before
+        connection.actor = prompts.SessionActor('reader', 'default', frozenset({'session:read'}), 'r')
+        assert await clarify_activity(connection, ref, {'request_id': item.request_id}) == {'status': 'expired'}
+    finally:
+        clarify_gateway.resolve_gateway_clarify('ask-1', 'prod')
+        await worker
+
+
+def test_the_command_names_its_profile_to_a_gateway_reached_by_url(monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+
+    from hermes_cli import gateway_client
+    from hermes_cli.subcommands.inbox import _call
+    asked = []
+
+    @asynccontextmanager
+    async def connect():
+        async def rpc(method, **params):
+            asked.append((method, params.get('profile')))
+        yield SimpleNamespace(rpc=rpc)
+    monkeypatch.setattr(gateway_client, 'connect_gateway', connect)
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / '.hermes' / 'profiles' / 'work'))
+    (tmp_path / '.hermes' / 'profiles' / 'work').mkdir(parents=True)
+    asyncio.run(_call('inbox.list'))
+    monkeypatch.setenv('HERMES_TUI_GATEWAY_URL', 'ws://127.0.0.1:1/api/ws')
+    for params in ({}, {'id': 'a', 'answer': '1'}, {'id': 'a', 'dismiss': True}):
+        asyncio.run(_call('inbox.answer' if params else 'inbox.list', **params))
+    assert asked == [('inbox.list', None), ('inbox.list', 'work'), ('inbox.answer', 'work'), ('inbox.answer', 'work')]
 
 
 def _messaging(authority, own=None):

@@ -65,6 +65,19 @@ def reply_words(question, answer: list[str]) -> str:
     return f'(Reply to your question: {question})\n{body}'
 
 
+def shown(reply: list[str]) -> str:
+    """An answer as the list shows it back."""
+    return ' · '.join(reply)
+
+
+def _sent_answer(record, row) -> str:
+    """The answer to *record* that the admission *row* carries, as :func:`shown` words it."""
+    body = str((row.payload or {}).get('text') or '').removeprefix(reply_words(record['question'], ['']))
+    lines = body.split('\n')
+    several = record['multi_select'] and len(lines) > 1 and all(line.startswith('- ') for line in lines)
+    return shown([line.removeprefix('- ') for line in lines]) if several else body
+
+
 def _persons_text(row) -> str:
     """What a person wrote in the chat with *row*; '' for an automation, a command, a file without words, or
     an answer to some question."""
@@ -91,8 +104,7 @@ def _replay(store, held, session_id) -> int:
         could = [r for r in waiting_here if r['state'] == WAITING and r['after_seq'] < row.seq]
         own = next((r for r in could if r['request_id'] == row.request_id), None)
         if own is not None:  # admitted, and the gateway died before the record said so
-            sent = str((row.payload or {}).get('text') or '')
-            own.update(state=ANSWERED, answer=sent.removeprefix(reply_words(own['question'], [''])))
+            own.update(state=ANSWERED, answer=_sent_answer(own, row))
         elif len(could) == 1 and session_id not in _asking and _persons_text(row):
             could[0]['state'] = IN_CHAT
     return rows[-1].seq if rows else 0
@@ -147,42 +159,56 @@ def add(store, session_id, questions, *, asked_at, authority=None) -> None:
          'authority': authority, 'state': WAITING, 'answer': None} for q in questions))
 
 
-def close(store, record, state, answer=None) -> None:
+def is_waiting(store, item_id) -> bool:
+    return any(r['id'] == item_id for r in waiting(store))
+
+
+def close(store, record, state, answer=None) -> str:
+    """Close *record* if it still waits; returns the state it is in now. What closed it first stands."""
+    now = [GONE]
+
     def change(held, _newest):
         for entry in held:
             if entry['id'] == record['id']:
-                entry.update(state=state, answer=answer)
+                if entry['state'] == WAITING:
+                    entry.update(state=state, answer=answer)
+                now[0] = entry['state']
     _update(store, record['session_id'], change)
+    return now[0]
 
 
-def note_answered(store, item_id, session_id, question, answer) -> None:
+def note_answered(store, item, answer) -> None:
     """A question its turn still waited for was answered from the list: kept so a second answer is shown
-    this one."""
-    _update(store, session_id, lambda held, _newest: held.append({
-        'id': item_id, 'session_id': session_id, 'question': question, 'state': ANSWERED, 'answer': answer}))
+    this one, to whoever could have given it."""
+    _update(store, item.session_id, lambda held, _newest: held.append({
+        'id': item.id, 'session_id': item.session_id, 'question': item.text, 'authority': item.authority,
+        'state': ANSWERED, 'answer': answer}))
 
 
-def keep_unanswered(turn, questions, ask) -> dict:
+def keep_unanswered(turn, questions, ask, *, retire=lambda ask_id, waiting: None) -> dict:
     """The reply of the clarify callback *ask*, with the questions nobody answered kept waiting when the
-    profile asks for it. Runs on the agent thread. A headless run (``chat -q``) has nobody to come back to
-    it, so its questions end as before."""
+    profile asks for it. ``retire(ask_id, waiting)`` ends the card of the question that got no answer, once it
+    is known whether it still waits. Runs on the agent thread. A headless run (``chat -q``) has nobody to
+    come back to it, so its questions end as before."""
     from gateway.session_finite import finite_turn_required
     owner, asked_at = turn._approval_owner, time.time()
-    asked = [{**q, 'ask_id': uuid.uuid4().hex[:10]} for q in questions]
     if owner is None or finite_turn_required() is True:
-        return ask(asked)
+        return ask(questions)
+    asked = [{**q, 'ask_id': uuid.uuid4().hex[:10]} for q in questions]
     authority, session_id, _generation = owner
     store = authority_persistence(authority)
     _settle(store, session_id)
     _asking[session_id] = {q['qid']: q['ask_id'] for q in asked}
     try:
         reply = ask(asked)
-        if not enabled():
-            return reply
         unanswered = [q for q in asked if q['qid'] not in (reply.get('answers') or {})]
-        return _keep(store, session_id, unanswered, asked_at, reply)
+        if enabled():
+            reply = _keep(store, session_id, unanswered, asked_at, reply)
     finally:
         _asking.pop(session_id, None)
+    if unanswered:
+        retire(unanswered[0]['ask_id'], reply.get('outcome') == WAITING)
+    return reply
 
 
 def _settle(store, session_id) -> None:

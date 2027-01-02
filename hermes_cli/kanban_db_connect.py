@@ -734,6 +734,16 @@ def _refuse_dead_board_resurrection(path: Path, board: Optional[str]) -> None:
         raise ValueError(f"kanban board {slug!r} does not exist; create it with `hermes kanban boards create {slug}`")
 
 
+def open_readonly(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
+    """An existing board as it is on disk: no schema is created, migrated or repaired. A read-only connection
+    still puts ``-wal``/``-shm`` files beside a WAL board nobody has open; ``immutable`` does not, for a short
+    read of such a board."""
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else ""), uri=True)
+    conn.row_factory = sqlite3.Row
+    conn.text_factory = _kb._lossy_text
+    return conn
+
+
 def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> sqlite3.Connection:
     """Open (and initialize if needed) the kanban DB. WAL is (re)enabled on
     every connection so a re-created file stays robust; the first connection
@@ -746,9 +756,7 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
     if kanban_path_is_fenced(path):
         # Reads must not enter schema/backfill write transactions. Never create a
         # missing board or migrate on a descendant's behalf; the owner initializes it.
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        conn.text_factory = _kb._lossy_text
+        conn = open_readonly(path)
         if not _schema_is_present(conn):
             conn.close()
             raise PermissionError("Kanban descendants require an initialized board; ask its owner to initialize it")
@@ -1295,7 +1303,7 @@ def write_txn(conn: sqlite3.Connection, *, allow_nested: bool = False):
 
     Nesting is an explicit opt-in (``allow_nested=True`` → savepoint; otherwise
     a loud ``RuntimeError``). Only composition primitives (``create_task``,
-    ``add_comment``) opt in — helpers with post-commit side effects
+    ``add_comment``, ``unblock_task``) opt in — helpers with post-commit side effects
     (``complete_task`` & co.) must never run under an open outer transaction,
     since those side effects would fire while the outer txn can still roll back.
     """

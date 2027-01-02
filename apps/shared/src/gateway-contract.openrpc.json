@@ -25762,7 +25762,7 @@
       },
       "InboxAnswerResult": {
         "additionalProperties": false,
-        "description": "``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so\nit is answered there; ``invalid`` carries the choices there are.",
+        "description": "``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so\nit is answered there; ``see_chat``: its details are only in the chat, so it is allowed there; ``invalid``\nand ``see_chat`` carry the choices there are.",
         "properties": {
           "status": {
             "enum": [
@@ -25770,6 +25770,7 @@
               "dismissed",
               "already_answered",
               "in_chat",
+              "see_chat",
               "gone",
               "invalid"
             ],
@@ -57836,7 +57837,7 @@
       },
       "WaitingItem": {
         "additionalProperties": false,
-        "description": "One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat``\n(idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing``\n(the chat went on with other work). ``held``: how many messages or cards wait behind it.",
+        "description": "One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat``\n(idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing``\n(the chat went on with other work). ``held``: how many messages or cards wait behind it. ``see_chat``: an\napproval with details only its card in the chat shows, so this row offers ``deny`` alone. ``request_id``: a\nquestion its turn still waits for; ``clarify.activity`` takes it while the answer is being written.",
         "properties": {
           "id": {
             "title": "Id",
@@ -57897,6 +57898,23 @@
           "held": {
             "title": "Held",
             "type": "integer"
+          },
+          "see_chat": {
+            "default": false,
+            "title": "See Chat",
+            "type": "boolean"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Request Id"
           }
         },
         "required": [
@@ -59116,7 +59134,7 @@
     },
     {
       "name": "clarify.activity",
-      "summary": "Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.",
+      "summary": "Someone is filling in this question's card: its wait starts its timeout again. Anyone who may answer it, with its chat open or from the Inbox. An older gateway has no such method; clients ignore the refusal.",
       "params": [
         {
           "name": "params",

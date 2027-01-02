@@ -5,6 +5,7 @@ import threading
 from contextlib import suppress
 from typing import Any
 
+from agent.turn_lineage import outlive_attempt
 from gateway.systemd_scope import _is_supervised_gateway_process, _stop_systemd_unit
 from hermes_cli.process_identity import own_process_groups, release_process_groups, spawn_owned
 
@@ -43,6 +44,8 @@ class ProcessOwnershipMixin:
             proc = spawn_owned(argv, purpose="terminal-background", **popen_kwargs)
             session._owned_pgid = proc.pid
             return proc
+        if persist_on_release:
+            outlive_attempt(popen_kwargs["env"])
         # A forwarder: spawn_local passes stdin=DEVNULL in popen_kwargs.  noqa: subprocess-stdin
         return subprocess.Popen(argv, start_new_session=True, **popen_kwargs)  # detached-spawn: ok — see _owns_job
 

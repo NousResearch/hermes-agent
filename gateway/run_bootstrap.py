@@ -1008,8 +1008,10 @@ def _start_gateway_own_process_env() -> None:
     it fences writes to the board an inherited ``HERMES_KANBAN_DB`` still names, so the cron scripts of a
     gateway a delegate runs directly do still read as a turn's.
     """
+    from agent.turn_lineage import outlive_attempt
     from gateway.systemd_scope import drop_inherited_oom_preference
     drop_inherited_oom_preference()
+    outlive_attempt(os.environ)  # what this gateway starts is not the card's whose command started it
     os.environ["HERMES_EXEC_ASK"] = "1"
     for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
         os.environ.pop(key, None)

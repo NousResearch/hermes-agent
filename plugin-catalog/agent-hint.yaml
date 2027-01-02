@@ -1,14 +1,16 @@
 name: agent-hint
-repo: https://github.com/dachaimahogany/hermes-agent-hint
-sha: f9ee87b69a3a5c44e0b2adeca75bbf54a1d7657e
-description: "Give the inference engine behind each request a standard, machine-readable view of the agent session that produced it. Injects an X-Agent-Hint header (base64url JSON: session identity and call index, lifecycle state, soft priority, a cache-pinning hint, optional measured statistics) on main LLM requests, and can emit session lifecycle events out of band as local ndjson or as POSTs to a URL you configure. Request bodies are never modified, and nothing is added or sent until the plugin is enabled. Lets a scheduler pin a session to the instance already holding its KV cache, or rank a user-blocked session above background work, without teaching the engine anything about the client. Disclosure — when enabled, every main LLM request carries an X-Agent-Hint header (base64url JSON with the session id, call index, lifecycle state, priority, cache-retention hints and measured latency/token/request-interval statistics, plus tool names and timings when next_action_map is set) to whatever provider is configured, not only hint-aware engines; with status_sink: http the same session events and usage/latency statistics are POSTed to the status_url you set, and ndjson writes them under $HERMES_HOME."
+repo: https://gitcode.com/Ascend/MindSDK-AgentHints
+sha: e65b32d04d3c86a8a166a41c7a4456d7fa02b192
+subdir: hermes-agent-hints
+description: "When enabled, adds the body-only agent_hint field to main LLM requests (session identity, two-level priority and cache intent) sent to the configured provider, and can send separate Manage requests for pause/resume/stop/compact lifecycle actions to a configured URL or local ndjson sink; it never sends an X-Agent-Hint header."
 maintainer: dachaimahogany
 tier: community
 category: general
-docs_url: https://github.com/dachaimahogany/hermes-agent-hint#readme
-version: "0.7.1"
+docs_url: https://gitcode.com/Ascend/MindSDK-AgentHints/tree/master/hermes-agent-hints
+version: "0.12.0"
 requires_hermes: ">=0.21.6"
 platforms: []
+readme: false
 capabilities:
   provides_tools: []
   provides_hooks:
@@ -22,6 +24,7 @@ capabilities:
     - subagent_start
     - subagent_stop
     - post_api_request
+    - post_compaction
   provides_middleware:
     - llm_request
   requires_env: []

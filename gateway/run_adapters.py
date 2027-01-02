@@ -36,6 +36,7 @@ from gateway.run_adapters_recovery import (
     discount_suspended_wait,
 )
 from gateway.run_first_login import after_first_login, holds_handoff
+from gateway.run_pairing import GatewayPairingMixin
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
 from hermes_cli.env_loader import resolve_home_dotenv
@@ -68,7 +69,7 @@ class _UnresolvedProfileHome:
 UNRESOLVED_PROFILE_HOME = _UnresolvedProfileHome()
 
 
-class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
+class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin, GatewayPairingMixin):
     """Adapter lifecycle: connect/teardown, fatal recovery, reconnect watcher, multiplex profiles."""
 
     @staticmethod
@@ -1473,6 +1474,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     def _wire_adapter_handlers(
         self, adapter: BasePlatformAdapter, *, message_handler=None, fatal_error_handler=None,
         busy_session_handler=None, authorization_check=None, platform_event_handler=None,
+        pairing_requester=None,
         busy_text_mode: Optional[str] = None, busy_text_timing: Optional[tuple[float, float]] = None,
         human_delay: Optional[tuple[int, int]] | object = _UNSET,
     ) -> None:
@@ -1493,6 +1495,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             authorization_check or self._make_adapter_auth_check(adapter.platform)
         )
         adapter.set_platform_event_handler(platform_event_handler or self._primary_platform_event_handler())
+        adapter.set_pairing_requester(pairing_requester or self._make_pairing_requester())
         if adapter.platform is Platform.RELAY:
             from gateway.relay.obligation_replay import wire_relay_obligation_replay
             wire_relay_obligation_replay(self, adapter)
@@ -1526,6 +1529,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             busy_session_handler=self._make_profile_busy_session_handler(profile_name),
             authorization_check=self._make_adapter_auth_check(platform, profile_name=profile_name),
             platform_event_handler=self._make_profile_platform_event_handler(profile_name),
+            pairing_requester=self._make_pairing_requester(profile_name),
             busy_text_mode=(
                 text_modes.get(profile_name, self._busy_text_mode)
                 if isinstance(text_modes, dict)

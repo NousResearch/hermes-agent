@@ -1601,7 +1601,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
     )
     _POST_RECONNECT_WATCHERS = (
         "_handoff_watcher", "_async_delegation_watcher", "_loop_wakeup_watcher", "_profile_reconcile_watcher",
-        "_delegation_auto_resume_watcher")
+        "_delegation_auto_resume_watcher", "_pairing_watcher")
 
     _status_reporter: Optional[StatusReporter] = None
     _app_triggers_wanted = False  # an agent of this gateway has a trigger on a connected app, or may have

@@ -1,5 +1,6 @@
 """A reply to one item of a Telegram album reaches the agent with the whole album (#181503)."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -39,3 +40,26 @@ async def test_reply_to_one_album_item_attaches_the_album_in_order_and_nothing_e
     assert await _attached(adapter, _photo(21, "bot")) == ["1-20.jpg", "1-21.jpg"]
     assert await _attached(adapter, _photo(30, None)) == ["1-30.jpg"]
     assert await _attached(adapter, _photo(40, "before-restart")) == ["1-40.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_album_items_are_downloaded_one_at_a_time():
+    """With a small connection pool, downloads started together time out waiting, the replied-to photo's too."""
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    for message_id in range(10, 14):
+        remember_album_item(adapter, _photo(message_id, "a"))
+    busy = False
+
+    async def download(msg, _what):
+        nonlocal busy
+        if busy:
+            return "failed", None
+        busy = True
+        await asyncio.sleep(0)
+        busy = False
+        return "ok", CachedMedia(f"{msg.message_id}.jpg", "image/jpeg", "image", "photo")
+
+    adapter._download_observed_media = download
+    event = MessageEvent(text="describe these", message_type=MessageType.TEXT)
+    await adapter._cache_replied_media(SimpleNamespace(reply_to_message=_photo(13, "a")), event)
+    assert event.media_urls == ["10.jpg", "11.jpg", "12.jpg", "13.jpg"]

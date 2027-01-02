@@ -118,9 +118,10 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     # only this, so another reply's attachment note never joins the clarify answer.
     if event.typed_text is None:
         event.typed_text = (event.text or "").strip()
-    album = album_of(adapter, reply_msg)
-    fetched = await asyncio.gather(*(adapter._download_observed_media(item, "replied-to media") for item in album))
-    for item, (status, cached) in zip(album, fetched):
+    # One at a time: each download holds the whole file in memory and one of the bot's pooled connections, and
+    # an item that waits too long for a connection is lost, the replied-to one included.
+    for item in album_of(adapter, reply_msg):
+        status, cached = await adapter._download_observed_media(item, "replied-to media")
         _attach_replied_item(adapter, item, event, status, cached)
 
 

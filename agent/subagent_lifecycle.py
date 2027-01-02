@@ -21,6 +21,7 @@ from concurrent.futures import Future, TimeoutError
 from typing import Any, Callable, Mapping, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_constants import VALID_REASONING_EFFORTS
 
 PUBLIC_CONTRACT_VERSION = 1
 _MAX_GOAL_CHARS = 16_000
@@ -28,6 +29,7 @@ _MAX_CONTEXT_CHARS = 32_000
 _MAX_METADATA_BYTES = 8_192
 _MAX_RESULT_CHARS = 32_000
 _TERMINAL_RETENTION_SECONDS = 3_600
+_VALID_CHILD_EFFORTS = ("none", *VALID_REASONING_EFFORTS)  # "none" turns the child's thinking off
 
 
 class SubagentLifecycleError(ValueError):
@@ -60,6 +62,7 @@ class SubagentLaunchRequest:
     correlation_id: Optional[str] = None
     metadata: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+    reasoning_effort: Optional[str] = None  # last: plugins may pass the fields above by position
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,6 +77,7 @@ class SubagentHandle:
     role: str
     depth: int
     capability: str
+    reasoning_effort: Optional[str] = None  # what the child started with; None = the route's own default
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -211,6 +215,7 @@ _HANDLE_FIELD_CHECKS: tuple[tuple[str, Callable[[Any], bool]], ...] = (
     ("created_at", lambda v: not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)),
     ("provider", _opt_str),
     ("model", _opt_str),
+    ("reasoning_effort", lambda v: v is None or v in _VALID_CHILD_EFFORTS),
     ("role", lambda v: isinstance(v, str)),
     ("depth", lambda v: type(v) is int),
     ("capability", lambda v: isinstance(v, str)),
@@ -226,12 +231,22 @@ _REQUEST_REJECTIONS: tuple[tuple[Callable[[Any], bool], str], ...] = (
     (lambda r: r.role not in {"leaf", "orchestrator"}, "role must be 'leaf' or 'orchestrator'."),
     (lambda r: r.provider is not None and (not isinstance(r.provider, str) or not r.provider.strip() or len(r.provider) > 64),
      "provider must be a non-empty string of at most 64 characters."),
+    (lambda r: r.reasoning_effort is not None and r.reasoning_effort not in _VALID_CHILD_EFFORTS,
+     "reasoning_effort must be one of: " + ", ".join(_VALID_CHILD_EFFORTS) + "."),
     (lambda r: r.timeout_seconds is not None, "Per-launch timeout is not supported; configure delegation timeout explicitly."),
     (lambda r: r.working_directory is not None,
      "working_directory is not supported because Hermes delegates use isolated task environments."),
     (lambda r: bool(r.blocked_tools),
      "Per-tool blocking is not supported; use allowed_toolsets. Hermes always blocks unsafe child tools."),
 )
+
+
+def _started_effort(child: Any) -> Optional[str]:
+    config = getattr(child, "reasoning_config", None)
+    if not isinstance(config, Mapping):
+        return None
+    effort = config.get("effort") if config.get("enabled", True) else "none"
+    return effort if effort in _VALID_CHILD_EFFORTS else None
 
 
 def _handle_is_well_formed(handle: Any) -> bool:
@@ -305,6 +320,7 @@ class SubagentLifecycleService:
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
             model=creds["model"], max_iterations=_get_max_iterations(),
             task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
+            override_reasoning_effort=request.reasoning_effort,
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
         if not subagent_id:
@@ -314,6 +330,7 @@ class SubagentLifecycleService:
             PUBLIC_CONTRACT_VERSION, subagent_id, parent_session_id, request.correlation_id, created,
             getattr(child, "provider", None), getattr(child, "model", None), getattr(child, "_delegate_role", request.role),
             int(getattr(child, "_delegate_depth", 1) or 1), self._capability(subagent_id, parent_session_id, created),
+            _started_effort(child),
         )
         record = _Record(handle, SubagentState.PENDING, created, agent=child)
         with _REGISTRY.lock:

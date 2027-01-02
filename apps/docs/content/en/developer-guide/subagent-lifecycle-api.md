@@ -16,7 +16,7 @@ CLI, gateway, non-interactive, and kanban-worker sessions. Launching outside an
 active agent turn fails closed with `No active Hermes parent session`.
 The facade also works when a plugin runs under `plugins.isolation: host`.
 
-Requests accept `goal`, `context`, `role`, `model`, `provider`, `allowed_toolsets`,
+Requests accept `goal`, `context`, `role`, `model`, `provider`, `reasoning_effort`, `allowed_toolsets`,
 `blocked_tools`, `working_directory`, `parent_session_id`, `correlation_id`,
 `metadata`, and `timeout_seconds`, subject to the restrictions below.
 
@@ -38,6 +38,10 @@ def launch_review(ctx):
         return handle.to_dict()
     return service.result(handle)
 ```
+
+`reasoning_effort` sets the child's thinking level (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
+`ultra` or `persistent`) and beats `delegation.reasoning_effort` and the parent's level. The handle's
+`reasoning_effort` reports the level the child started with.
 
 `SubagentHandle` is serializable and carries a versioned, opaque capability.
 Requests and handles may also arrive as mappings, including plugin-host wire records.

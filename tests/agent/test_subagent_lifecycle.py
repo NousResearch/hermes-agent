@@ -92,6 +92,25 @@ def test_cancel_is_cooperative_and_forged_handle_is_unknown(lifecycle):
     assert other_service.status(handle).state is SubagentState.UNKNOWN
 
 
+def test_a_launch_sets_and_reports_the_childs_reasoning_effort(lifecycle, monkeypatch):
+    from agent.subagents.config import _child_reasoning
+
+    def build(**kwargs):
+        child = FakeChild("sa-effort")
+        child.reasoning_config = _child_reasoning(
+            SimpleNamespace(reasoning_config={"enabled": True, "effort": "low"}), {"reasoning_effort": "medium"},
+            kwargs["override_reasoning_effort"])
+        return child
+
+    monkeypatch.setattr("agent.subagents.spawn._build_child_agent", build)
+    handle = lifecycle.launch(SubagentLaunchRequest(goal="x", reasoning_effort="none"))
+    assert handle.reasoning_effort == "none"
+    assert lifecycle.status(handle).state is not SubagentState.UNKNOWN  # the new field passes handle validation
+    assert SubagentLaunchRequest("x", None, "leaf", None, None, ("file",)).allowed_toolsets == ("file",)
+    with pytest.raises(SubagentLifecycleError, match="reasoning_effort"):
+        lifecycle.launch(SubagentLaunchRequest(goal="x", reasoning_effort="extreme"))
+
+
 def test_cancel_uses_explicit_hard_interrupt(lifecycle):
     handle = lifecycle.launch(SubagentLaunchRequest(goal="x"))
     record = lifecycle._record(handle)

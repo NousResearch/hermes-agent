@@ -141,6 +141,31 @@ async def test_attachment_upload_failures_reach_the_user_and_the_next_turn(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True], ids=["non-streaming", "post-stream"])
+@pytest.mark.parametrize(("name", "why"), [("gone.pdf", "not found on this host"), ("chart.png", "Upload rejected")],
+                         ids=["rejected-before-upload", "image-batch"])
+async def test_a_missing_file_or_refused_picture_reaches_the_user_and_the_next_turn(tmp_path, monkeypatch, streamed, name, why):
+    runner = GatewayRunner.__new__(GatewayRunner)
+    adapter = _FailingUploadAdapter(runner, already_warned=False)
+    adapter.send_multiple_images = AsyncMock(return_value=SendResult(success=False, error="Upload rejected"))
+    event, metadata = _event(), {"thread_id": "171.000000"}
+    path = _allowed_media_path(tmp_path, monkeypatch, name)
+    if name == "gone.pdf":
+        path.unlink()
+    reply = f"Here it is.\nMEDIA:{path}"
+    if streamed:
+        await runner._deliver_media_from_response(reply, event, adapter, thread_metadata=metadata)
+    else:
+        extracted = await adapter._extract_response_content(reply, event, "k", is_ephemeral_response=False)
+        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=True, record_delivery=lambda _: None)
+
+    [(_, notice, sent_to)] = adapter.warnings
+    assert name not in notice and sent_to == metadata
+    [note] = runner._consume_pending_turn_sidecar_notes(adapter._event_session_key(event))
+    assert name in note and why in note and str(tmp_path) not in note
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["deferred_upload", "delivery_uncertain"])
 async def test_unconfirmed_upload_does_not_ask_the_model_to_retry(tmp_path, monkeypatch, status):
     runner = GatewayRunner.__new__(GatewayRunner)

@@ -11,6 +11,7 @@ from typing import Optional
 from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
+from gateway.platforms.base_media_notes import media_send_lost
 from gateway.platforms.event import MessageEvent
 from gateway.relay.egress import declined_send
 from gateway.run_inbound_media import rehome_inbound_media
@@ -207,10 +208,10 @@ class GatewayBackgroundMixin:
 
             preview = quoted_prompt[:60] + ("..." if len(quoted_prompt) > 60 else "")
             header = t("gateway.background.complete_header", preview=preview)
-            images, media_files, text_content = [], [], ""
+            images, media_files, text_content, rejected = [], [], "", []
             if response:
                 media_files, response = adapter.extract_media(response)
-                media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+                media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=rejected)
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
@@ -236,7 +237,7 @@ class GatewayBackgroundMixin:
                 _ext = os.path.splitext(media_path)[1].lower()
                 with suppress(Exception):
                     if _should_send_media_as_audio(source.platform, _ext, _is_voice):
-                        await adapter.send_voice(
+                        sent = await adapter.send_voice(
                             chat_id=source.chat_id, audio_path=media_path, metadata=_thread_metadata,
                             is_voice=_is_voice,
                         )
@@ -246,7 +247,12 @@ class GatewayBackgroundMixin:
                             else (adapter.send_image_file, "image_path") if _ext in _IMAGE_EXTS
                             else (adapter.send_document, "file_path")
                         )
-                        await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
+                        sent = await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
+                    if media_send_lost(sent):
+                        await adapter._notify_media_delivery_failure(
+                            source.chat_id, media_path, is_voice=_is_voice, metadata=_thread_metadata)
+            if rejected:
+                await adapter._notify_media_delivery_failure(source.chat_id, "", metadata=_thread_metadata)
 
         except Exception:
             logger.exception("Background task %s failed", task_id)

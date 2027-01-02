@@ -762,7 +762,7 @@ class GatewayAgentCacheMixin:
         """Stage per-turn must-deliver notes for the next agent run (one-shot)."""
         if not session_key or not notes:
             return
-        self._session_state(session_key).conversation.sidecar_notes.extend(notes)
+        self._session_state(session_key).conversation.sidecar_notes.extend(notes)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _consume_pending_turn_sidecar_notes(self, session_key: str) -> list[str]:
         state = self._peek_session_state(session_key) if session_key else None

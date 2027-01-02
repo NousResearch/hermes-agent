@@ -10,7 +10,6 @@ replace the slice with one summary row.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -228,9 +227,32 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
     def mentioned(name: str) -> bool:
         # A mention is the whole skill name, not a substring of a longer
         # word: "digital" does not mention "git", "pdfs" does not
-        # mention "pdf", and "git-workflow" does not mention "git".
-        pattern = re.compile(rf"(?<![a-z0-9_-]){re.escape(name)}(?![a-z0-9_-])")
-        return any(pattern.search(t) for t in tail_user_texts)
+        # mention "pdf", "git-workflow" does not mention "git", and
+        # "gitár" does not mention "git" — but CJK/kana flanks are
+        # boundaries, so "请使用git继续" does mention "git".
+        def flank(ch: str) -> bool:
+            if ch in "_-":
+                return True
+            if not ch.isalnum():
+                return False
+            return not (
+                "\u3040" <= ch <= "\u30ff"
+                or "\u3400" <= ch <= "\u4dbf"
+                or "\u4e00" <= ch <= "\u9fff"
+                or "\uf900" <= ch <= "\ufaff"
+                or "\U00020000" <= ch <= "\U0002fa1f"
+            )
+
+        for t in tail_user_texts:
+            start = t.find(name)
+            while start != -1:
+                end = start + len(name)
+                if (start == 0 or not flank(t[start - 1])) and (
+                    end == len(t) or not flank(t[end])
+                ):
+                    return True
+                start = t.find(name, start + 1)
+        return False
 
     expected = {name for idx, name in sites if idx >= threshold or mentioned(name)}
     assert protected == expected
@@ -260,6 +282,9 @@ def test_tail_mention_must_be_the_whole_skill_name() -> None:
         ("git-workflow", "use git-workflow again", True),
         ("my_skill", "run my_skill2 please", False),
         ("git", "/git please", True),
+        ("git", "gitár notes", False),
+        ("git", "请使用git继续", True),
+        ("git", "gitを使って", True),
     ]
     for name, text, keep in cases:
         rows = build([Event("load", name), *chat, Event("chat_user", text=text)]).messages

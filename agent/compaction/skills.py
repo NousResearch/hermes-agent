@@ -258,18 +258,46 @@ def _build_anchor_index(turns: list[Message], *, searchable: bool = True) -> str
 _SKILL_PRUNE_RECENT_WINDOW = 10
 
 
+def _is_name_flank(ch: str) -> bool:
+    """Whether ``ch`` next to a skill name makes it part of a longer word.
+
+    Letters (including accented ones, so "gitár" does not mention
+    "git"), digits, ``_`` and ``-`` flank; punctuation and space do
+    not. CJK ideographs and kana do not flank either: those scripts
+    are written without spaces, so "请使用git继续" still names "git".
+    """
+    if ch in "_-":
+        return True
+    if not ch.isalnum():
+        return False
+    return not (
+        "\u3040" <= ch <= "\u30ff"  # hiragana + katakana
+        or "\u3400" <= ch <= "\u4dbf"  # CJK extension A
+        or "\u4e00" <= ch <= "\u9fff"  # CJK unified ideographs
+        or "\uf900" <= ch <= "\ufaff"  # CJK compatibility ideographs
+        or "\U00020000" <= ch <= "\U0002fa1f"  # CJK extensions B+
+    )
+
+
 def _skill_mentioned(skill: str, tail_user_texts: list[str]) -> bool:
     """Whether a tail user message names ``skill`` (already lower-cased) as a whole.
 
-    The name must not be flanked by a skill-name character (letter,
-    digit, ``_`` or ``-``), so "digital" does not mention "git",
-    "pdfs" does not mention "pdf", and "git-workflow" mentions
-    neither "git" nor "workflow" — while "use GIT again", "PDF,
-    please" and "/git" still count. Non-name characters (including
-    scripts written without spaces) are boundaries.
+    The name must not be flanked by a name character (see
+    ``_is_name_flank``), so "digital" does not mention "git", "pdfs"
+    does not mention "pdf", and "git-workflow" mentions neither "git"
+    nor "workflow" — while "use GIT again", "PDF, please", "/git"
+    and "请使用git继续" still count.
     """
-    pattern = re.compile(rf"(?<![a-z0-9_-]){re.escape(skill)}(?![a-z0-9_-])")
-    return any(pattern.search(text) for text in tail_user_texts)
+    for text in tail_user_texts:
+        start = text.find(skill)
+        while start != -1:
+            end = start + len(skill)
+            before_ok = start == 0 or not _is_name_flank(text[start - 1])
+            after_ok = end == len(text) or not _is_name_flank(text[end])
+            if before_ok and after_ok:
+                return True
+            start = text.find(skill, start + 1)
+    return False
 
 
 def _collect_protected_skill_names(messages: list[Message], prune_boundary: int) -> set[str]:

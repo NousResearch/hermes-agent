@@ -139,7 +139,7 @@ def ensure_project_root_on_path() -> None:
 
 
 def is_global_fast_version_argv(argv: list[str]) -> bool:
-    return argv in (["--version"], ["-V"])
+    return argv in (["--version"], ["-V"], ["version"])
 
 
 def is_desktop_ssh_backend_argv(argv: list[str]) -> bool:
@@ -318,8 +318,7 @@ def print_fast_version_info(*, check_updates: bool = True) -> None:
 def try_fast_version(argv: list[str] | None = None) -> bool:
     """Handle ``hermes --version`` before the heavy import wall.
 
-    Only ``--version``/``-V`` (the ``version`` subcommand was removed —
-    ``--version`` now carries the full output incl. update status), and
+    Only a bare ``--version``/``-V`` or its ``version`` command alias, and
     never when container mode may need to route the command into the
     container.
     """

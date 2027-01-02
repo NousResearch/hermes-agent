@@ -449,6 +449,12 @@ def _reg_vault(sp, _p, _h: CliHandlers) -> None:
     build_vault_parser(sp)
 
 
+def _reg_version(sp, _p, _h: CliHandlers) -> None:
+    # Sets the ``--version`` flag, so both spellings run the same code. Third-party installers
+    # (Harbor) run this one and fail the whole install when it does not exit 0.
+    sp.add_parser("version", help="Show version and exit (same as --version)").set_defaults(version=True)
+
+
 def _reg_update(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.subcommands.update import build_update_parser
 
@@ -572,6 +578,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("usage",), _reg_usage),
     SubcommandEntry(("monitoring",), _reg_monitoring),
     SubcommandEntry(("vault",), _reg_vault),
+    SubcommandEntry(("version",), _reg_version),
     SubcommandEntry(("update",), _reg_update),
     SubcommandEntry(("uninstall",), _reg_uninstall),
     SubcommandEntry(("acp",), _reg_acp),

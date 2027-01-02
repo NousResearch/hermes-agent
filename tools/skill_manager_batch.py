@@ -6,6 +6,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
+from tools.skills_sync import _rmtree_writable
 
 import json
 import logging
@@ -235,6 +236,18 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     return snapshots, None
 
 
+def _discard_tree(path: Path) -> None:
+    """Remove a snapshot/holder tree whose copied entries may be read-only.
+
+    copytree preserves source modes (0555/0444 on Nix/read-only skills), so plain
+    ``rmtree(ignore_errors=True)`` silently leaves the tree behind. The skills_sync
+    helper chmods entries writable on permission errors and retries; scope it to
+    the tree's parent, which the caller created via mkdtemp. See #177824.
+    """
+    with suppress(OSError):
+        _rmtree_writable(path, allowed_root=path.parent)
+
+
 def _external_skill_md_bytes(skill_dir):
     """(real target, bytes) when SKILL.md is a symlink to a file OUTSIDE the skill, else None.
     Only SKILL.md (patch/edit) is written through such a link; supporting-file writes reject
@@ -304,7 +317,7 @@ def _restore_existing(directory, claim, snap, external):
     finally:
         # Never discard the previous directory when even the recovery rename failed.
         if published or not aside.exists():
-            shutil.rmtree(holder, ignore_errors=True)
+            _discard_tree(holder)
 
 
 def _provider_claim(directory):
@@ -428,7 +441,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                           for i, op in enumerate(operations) if op.get("action") == "create"}
         snapshots, snap_err = _snapshot_skills(names, snap_root, find, create_targets)
         if snap_err is not None:
-            shutil.rmtree(snap_root, ignore_errors=True)
+            _discard_tree(snap_root)
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
@@ -480,7 +493,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # Keep the snapshots so the operator can still recover by hand.
                 logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)
             else:
-                shutil.rmtree(snap_root, ignore_errors=True)
+                _discard_tree(snap_root)
     # utf-8-sig + errors="replace": SKILL.md files are user-authored and sometimes carry a Notepad BOM or
     # stray non-UTF-8 bytes. Pinning UTF-8 with replacement keeps skill_view deterministic across platforms
     # — falling back to the machine locale (cp1252/GBK) would make the same skill render differently per

@@ -39,18 +39,17 @@ from tools.skills_guard import (
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v21"
+PLUGIN_SCANNER_VERSION = "plugin-guard-v22"
 
 # Never scanned: VCS internals, caches, vendored envs.
 EXCLUDED_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox"}
 
-# Test trees ARE scanned (``plugins_loader`` sets ``submodule_search_locations`` to the
-# plugin root, so ``from .tests import evil`` runs whatever lives there), but findings under
-# them step down one severity (``plugins_install_scan_context.is_test_tree``): fixtures deliberately
-# hold hostile strings to prove the plugin rejects them, and an un-overridable ``dangerous``
-# made such plugins uninstallable and taught authors to obfuscate their own tests (#89610).
+# Test trees are scanned because plugins can import and run their test code.
+# Executable findings cap at ``high`` (caution). Inert fixtures, including quoted
+# test strings, cap at ``medium`` so hostile examples used to test a plugin's
+# defenses don't block installation (#89610).
 
 # Code files, where "reads an env secret" / "HTTP call with a key" is normal (requires_env).
 CODE_FILE_EXTENSIONS = {".py", ".js", ".ts", ".sh", ".bash", ".rb", ".pl", ".php"}

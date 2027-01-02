@@ -20,7 +20,9 @@ from tools.skills_guard import _COMPILED_THREAT_PATTERNS, INVISIBLE_CHARS, Findi
 
 # pattern id -> compiled regex, to locate a finding's token on its full source line.
 _PATTERN_BY_ID = {pid: rx for rx, pid, *_ in _COMPILED_THREAT_PATTERNS}
-_INVISIBLE_CHAR_RE = re.compile("[" + "".join(re.escape(c) for c in sorted(INVISIBLE_CHARS)) + "]")
+_INVISIBLE_CHAR_RE = re.compile(
+    "[" + "".join(re.escape(c) for c in sorted(INVISIBLE_CHARS)) + "]"
+)
 
 # One severity step down; ``medium``/``low`` are already informational (verdict-neutral).
 STEP_DOWN = {"critical": "high", "high": "medium"}

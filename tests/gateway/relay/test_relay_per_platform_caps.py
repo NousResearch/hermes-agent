@@ -135,6 +135,32 @@ async def test_transport_descriptor_map_resets_on_redial(monkeypatch):
     assert t._descriptor is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {"type": "descriptor", "descriptor": []},
+        {"type": "descriptor"},
+        {"type": "descriptor", "descriptor": {}},
+        {"type": "descriptor", "descriptor": {"platform": ""}},
+    ],
+)
+async def test_malformed_descriptor_frame_is_rejected_not_a_finished_handshake(frame):
+    """A descriptor frame whose payload is not an object, or names no platform,
+    is not a usable handshake: it must not resolve handshake() with the blank
+    fallback (which pinned platform="" and skipped the re-dial that recovers a
+    transiently broken connector). The frame handler aborts the dial, ending
+    this connection's read loop so the reconnect supervisor re-dials and the
+    next descriptor wins (the merged upstream #180964 recovery path)."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    with pytest.raises(ConnectionError, match="names no platform"):
+        await t._handle_frame(json.dumps(frame))
+    assert not t._descriptor_ready.done()
+    assert t._descriptor is None
+    assert t._descriptors_by_platform == {}
+
+
 # ───────────────────── adapter per-chat capability surface ─────────────────────
 
 

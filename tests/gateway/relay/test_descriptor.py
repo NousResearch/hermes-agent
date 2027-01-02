@@ -160,3 +160,20 @@ def test_from_json_drops_unknown_future_keys():
     """Additive schema evolution: a newer connector's extra keys are ignored."""
     frame = '{"contract_version": 1, "platform": "slack", "future_knob": {"x": 1}}'
     assert CapabilityDescriptor.from_json(frame).platform == "slack"
+
+
+# ─────────────── malformed handshake payloads (issue #180174, carried from PR #180266) ───────────────
+
+
+def test_from_json_non_str_inputs_degrade_to_the_placeholder():
+    """Non-str inputs (a caller passing the raw decoded value) degrade to the
+    all-defaults descriptor instead of raising TypeError from json.loads."""
+    for payload in (None, 7, ["x"], {"platform": "slack"}):
+        assert CapabilityDescriptor.from_json(payload) == _placeholder(), payload
+
+
+def test_from_json_zero_length_string_and_bool_length_fall_back_to_default():
+    """``max_message_length`` given as a non-positive string or a bool maps to 4096."""
+    assert CapabilityDescriptor.from_json('{"platform": "slack", "max_message_length": "0"}').max_message_length == 4096
+    d = CapabilityDescriptor.from_json('{"platform": "slack", "max_message_length": true}')
+    assert d.max_message_length == 4096

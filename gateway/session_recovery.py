@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger("gateway.session")
 
 
+def _started_after_flush(started_at: float, not_after: float) -> bool:
+    # Flush timestamps are whole seconds. A session created within that second is a valid origin.
+    return math.floor(float(started_at)) > int(not_after)
+
+
 def _origin_json(source) -> Optional[str]:
     """``source.to_dict()`` as JSON, or None when absent/unserializable. A guessed shared flag is
     left out: a route rebuilt from the row would take it for a fact."""
@@ -279,16 +284,14 @@ class SessionRecoveryMixin(SessionStoreHost):
     ) -> Optional[tuple[str, Any]]:
         """Resolve a gateway session key to ``(session_id, store)`` for shutdown-flush recovery.
 
-        The routing map (``peek_session_id``) is authoritative: it names the session the message
-        was actually routed to at shutdown. When ``sessions.json`` was pruned, fall back to the
-        durable row under the exact key (the peer finder keeps the reset fence: rows ended only by
-        recoverable reasons match; explicit boundaries do not). A row started after the flush
-        (``started_at > not_after``) cannot be the origin and is never adopted. Never mints a
-        session; None means the caller must preserve the flush file. ``store`` is the storage handle on
-        the store owning the key, so the append lands in the right profile partition. When that store cannot be
-        resolved (``_persistence_for_key`` fails closed for a profile without a reachable home) the answer
-        is None even if the routing map knows the id: appending to the ambient root store would
-        split one session identity across two physical stores (#66887/#102157).
+        The routing map is authoritative, but may have changed since shutdown. For a timestamped
+        flush, return ``(session_id, None)`` if the mapped session cannot be shown to have existed
+        by the flush second. This keeps the file without trying a different key. A plain ``None``
+        lets the caller try the source-derived key.
+
+        If the mapping was pruned, try the exact-key durable row (the peer finder excludes explicit
+        resets) with the same whole-second cutoff. Never mint a session or substitute the ambient
+        root store for an unreachable profile store (#66887/#102157).
         """
         if not session_key:
             return None
@@ -297,6 +300,11 @@ class SessionRecoveryMixin(SessionStoreHost):
             return None
         session_id = self.peek_session_id(session_key)
         if session_id:
+            if not_after is not None:
+                mapped = store.sessions.get(session_id)
+                # Persistence reports an unreadable start time as zero.
+                if mapped is None or not mapped.started_at or _started_after_flush(mapped.started_at, not_after):
+                    return session_id, None
             return session_id, store
         parts = str(session_key).split(":")
         platform = parts[2] if len(parts) >= 3 and parts[0] == "agent" else None
@@ -310,9 +318,7 @@ class SessionRecoveryMixin(SessionStoreHost):
         if not isinstance(row, dict) or not row.get("id"):
             return None
         started_at = row.get("started_at")
-        # ``ts`` is ``int(time.time())`` while ``started_at`` is a REAL, so compare whole seconds:
-        # a row minted in the same second as the flush is still a valid origin.
-        if not_after is not None and started_at is not None and math.floor(float(started_at)) > int(not_after):
+        if not_after is not None and started_at is not None and _started_after_flush(started_at, not_after):
             return None
         return str(row["id"]), store
 

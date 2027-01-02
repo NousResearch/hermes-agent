@@ -27,6 +27,7 @@ from pathlib import Path
 from hermes_cli.local_runtime.binaries import runtimes_root
 from hermes_cli.local_runtime.endpoint import child_query
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
+from hermes_cli.local_runtime.router_log import RouterLog
 from hermes_cli.process_identity import release_process_group_once_empty, stop_owned_group_survivors
 
 logger = logging.getLogger(__name__)
@@ -171,6 +172,8 @@ class LlamaServerSupervisor:
         self.extra_args = list(extra_args or [])
         self.log_path = log_path or (self.models_dir.parent / "logs" / "llama-server.log")
         self.preset_path = preset_path
+        self.router_log = RouterLog(self.log_path)
+        self._recycle_lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self._job = None
         self.primary_model: str | None = None
@@ -255,6 +258,8 @@ class LlamaServerSupervisor:
         self._log_handle = open(self.log_path, "a", encoding="utf-8", errors="replace")
         self._log_handle.write(f"\n# spawn: {_mask_argv_secrets(cmd)}\n")
         self._log_handle.flush()
+        # An older router's children are not this one's: attribute from here on.
+        self.router_log.restart(self._log_handle.tell())
         # list-args, never a shell: spaced paths (user homes) must survive. owned: the router
         # tree dies with this process on every OS, however this process dies (#126631).
         self.proc, self._job = spawn_server(cmd, owned=True, stdout=self._log_handle, stderr=subprocess.STDOUT,
@@ -464,6 +469,61 @@ class LlamaServerSupervisor:
             except Exception:
                 return
             time.sleep(0.3)
+
+    def recycle_model(self, model_id: str, failed_generation: int, *, timeout_s: int = 600) -> int:
+        """Replace the child instance ``failed_generation`` and return the model's newer generation.
+        A child whose backend is in error state cannot recover in place: only a fresh process gets a
+        fresh backend. Sessions sharing the router share one replacement: whoever arrives after the
+        instance moved on rides the newer one. Raises when the old child is not observed gone or
+        no replacement comes up, so a caller never retries against the child it condemned."""
+        with self._recycle_lock:
+            current = self.router_log.generation(model_id)
+            if current != failed_generation:
+                return current
+            self._retire_child(model_id, failed_generation)
+            self._idle_since.pop(model_id, None)
+            self._idle_totals.pop(model_id, None)
+            replacement = self._await_replacement(model_id, failed_generation, timeout_s)
+            logger.warning("recycled %s worker (generation %d): backend was in error state", model_id, replacement)
+            return replacement
+
+    def _retire_child(self, model_id: str, generation: int, *, timeout_s: int = 30) -> None:
+        """Unload and wait for proof the child is gone. ``/models/unload`` returns before the child
+        exits, and ``unload_model`` gives up quietly, so neither is that proof."""
+        try:
+            self._request("/models/unload", {"model": model_id}, timeout_s=120)
+        except urllib.error.HTTPError as exc:
+            logger.info("unload of %s refused (HTTP %s); checking whether it is already gone", model_id, exc.code)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            with suppress(OSError, ValueError):
+                if (self.models().get(model_id) not in (*_RESIDENT, "loading", "unloading")
+                        or self.router_log.generation(model_id) > generation):
+                    return
+            time.sleep(0.2)
+        raise RuntimeError(f"the old worker for {model_id} was still resident after {timeout_s}s")
+
+    def _await_replacement(self, model_id: str, generation: int, timeout_s: int) -> int:
+        """Load (also asynchronous in the router) and wait for a newer child to report loaded."""
+        try:
+            self.load_model(model_id, timeout_s=timeout_s)
+        except urllib.error.HTTPError as exc:
+            # Another request's autoload can win the race; the wait below decides.
+            logger.info("load of %s refused (HTTP %s); waiting for the running load", model_id, exc.code)
+        deadline = time.monotonic() + timeout_s
+        idle_polls = 0
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            with suppress(OSError, ValueError):
+                status = self.models().get(model_id)
+                current = self.router_log.generation(model_id)
+                if status in _RESIDENT and current > generation:
+                    return current
+                # A child that exits during load drops back to "unloaded" and stays there.
+                idle_polls = idle_polls + 1 if status == "unloaded" else 0
+                if idle_polls >= 25:
+                    break
+            time.sleep(0.2)
+        raise RuntimeError(f"the replacement worker for {model_id} did not load")
 
     def sweep_idle(self, now: float | None = None) -> list[str]:
         """Unload models idle past IDLE_UNLOAD_S; returns their ids. Idle = no busy slots and no

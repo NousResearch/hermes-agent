@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.errors import (InvalidProviderResponseError, ManagedWorkerPoisonedError, MoAPresetNotFoundError, RedirectRefusedError, gemini_prompt_block_marker)
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
@@ -71,6 +72,7 @@ class FailoverReason(enum.Enum):
     multimodal_tool_content_unsupported = "multimodal_tool_content_unsupported"  # Provider rejected list-type content in tool messages (e.g. Xiaomi MiMo) — downgrade to text and retry
     reasoning_mandatory = "reasoning_mandatory"  # Route rejects reasoning: {enabled: false} — send the disable no more on this route and retry
     reasoning_configuration = "reasoning_configuration"  # Workspace refused the effort; requires a configuration change
+    local_backend_poisoned = "local_backend_poisoned"  # Managed llama-server child's GPU backend is in error state and a replacement child failed too — fail fast, no retry can help (#132778)
 
     # Provider-specific
     thinking_signature = "thinking_signature"  # Anthropic thinking block sig invalid
@@ -1033,7 +1035,7 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
 def _is_gemini_prompt_block(error: Exception) -> bool:
     """The native Gemini adapter's ``promptFeedback.blockReason`` error, matched on its structured code
     (a 200 with no candidates, so no status or body to classify; the message text is not trusted)."""
-    return _from_cause_chain(error, _gemini_prompt_block_marker, False)
+    return _from_cause_chain(error, gemini_prompt_block_marker, False)
 
 
 def _has_content_policy_code(c: _Ctx) -> bool:
@@ -1045,14 +1047,11 @@ def _has_content_policy_code(c: _Ctx) -> bool:
         isinstance(t, str) and t.strip().lower() in _CONTENT_POLICY_CODES for t in typed)
 
 
-def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
-    is_block = type(exc).__name__ == "GeminiAPIError" and getattr(exc, "code", None) == "gemini_prompt_blocked"
-    return True if is_block else None
-
-
 def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     """Highest-priority provider-specific shapes that a status code would misroute."""
     msg, status = c.msg, c.status_code
+    if isinstance(c.error, ManagedWorkerPoisonedError):  # #132778: ahead of the status of the 500 it wraps
+        return _v(_R.local_backend_poisoned, **_ABORT_FALLBACK)
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
@@ -1122,7 +1121,6 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     # back would silently replace the MoA route with a single model (#55933).
     if c.provider_slug == "moa" and any(s in str(c.error) for s in _MOA_ADAPTER_SHAPE_BUGS):
         return _v(_R.format_error, retryable=False)
-    from agent.errors import InvalidProviderResponseError, MoAPresetNotFoundError, RedirectRefusedError
     typed = ((MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
              (InvalidProviderResponseError, _v(_R.incomplete_response, **_ABORT_FALLBACK)),
              (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)))  # every resend meets the same redirect

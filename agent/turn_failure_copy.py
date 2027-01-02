@@ -354,6 +354,12 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "your key is probably fine. Set a custom User-Agent via the provider's extra_headers, check "
         "the proxy/WAF rules, or switch providers with /model."
     ),
+    FailoverReason.local_backend_poisoned.value: (
+        "The local llama-server worker for '{model}' hit a GPU compute error its backend cannot "
+        "recover from (usually an out-of-memory). Hermes tried replacing the worker once and it "
+        "still could not answer, so it stopped retrying. Free up GPU memory (close other "
+        "models or apps, or pick a smaller context) and try again, or switch models with /model."
+    ),
     FailoverReason.region_blocked.value: (
         "{label} doesn't serve requests from the region this one came from, so '{model}' can't "
         "be reached from here; your key is fine. Switch to a provider that serves your region "
@@ -800,6 +806,7 @@ _NONRETRYABLE_LABELS = {
     FailoverReason.region_blocked: "The provider does not serve requests from your region",
     FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
     FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
+    FailoverReason.local_backend_poisoned: "The local model's GPU backend is in an unrecoverable error state",
     # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
     FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
     # Only reached once retiring older images could not help: the newest message alone is over the ceiling.

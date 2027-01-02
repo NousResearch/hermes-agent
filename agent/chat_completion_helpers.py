@@ -28,11 +28,11 @@ from typing import Any, Callable, Dict, Optional
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
-    FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
-    _extract_status_code, is_cert_verify_failure, server_forbids_retry)
+    FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE,
+    PROVIDER_STREAM_NON_JSON_ERROR_CODE, _extract_status_code, is_cert_verify_failure, server_forbids_retry)
 from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.chat_completion_local import _streams_llamacpp, stale_giveup
+from agent.chat_completion_local import (PoisonedWorkerRecovery, _rejects_stream_options, _streams_llamacpp, call_with_worker_recovery, recover_streaming_worker, stale_giveup)
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
@@ -1277,11 +1277,11 @@ def interruptible_api_call(agent, api_kwargs: dict):
     # Nested-pool contexts (cron, delegated children) wedge on a worker thread
     # (#62151): run inline. See should_use_direct_api_call.
     if should_use_direct_api_call(agent):
-        return direct_api_call(agent, api_kwargs)
+        return call_with_worker_recovery(agent, api_kwargs, lambda: direct_api_call(agent, api_kwargs))
     _check_stale_giveup(agent)  # cross-turn stale breaker (#58962), non-streaming sibling
     from agent.chat_completion_nonstream import _NonStreamRequest
 
-    return _NonStreamRequest(agent, api_kwargs).run()
+    return call_with_worker_recovery(agent, api_kwargs, lambda: _NonStreamRequest(agent, api_kwargs).run())
 
 
 def _consume_ephemeral_reasoning_off(agent) -> bool:
@@ -2282,18 +2282,6 @@ _SSE_CONN_PHRASES = ("connection lost", "connection reset", "connection closed",
     "upstream connect error")
 
 
-def _rejects_stream_options(exc: BaseException) -> bool:
-    """A 400/422 whose body names ``stream_options`` as an unknown/extra field: strict
-    OpenAI-compatible endpoints (Azure AI Foundry MaaS, Pydantic ``extra_forbidden``) reject
-    the usage extension outright (#9705). Distinct from "stream not supported", which turns
-    streaming off on this route (``_disable_streaming`` is a route verdict)."""
-    if getattr(exc, "status_code", None) not in (400, 422):
-        return False
-    body = f"{getattr(exc, 'body', '') or ''} {exc}".lower()
-    return "stream_options" in body and any(
-        k in body for k in ("extra", "not supported", "unrecognized", "unexpected", "unknown"))
-
-
 def _wait_stream_retry_backoff(agent, delay: float, cancelled=None) -> None:
     """Sleep ``delay`` seconds in 0.1s steps, returning early as soon as the agent
     is interrupted or ``cancelled()`` reports the request cancelled (so /stop or a
@@ -2576,6 +2564,8 @@ class _StreamingCall(StreamingWaitMonitor):
     State shared between the request worker and the poll-loop monitor (heartbeat,
     stale kill, interrupt abort) lives on the instance, mutated from both threads."""
 
+    _worker_recovery = None  # class default: not every caller runs __init__
+
     def __init__(self, agent, api_kwargs: dict, on_first_delta):
         self.agent = agent
         self.api_kwargs = api_kwargs
@@ -2614,6 +2604,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self._stream_attempt = -1
         self._compat_retries = 0
         self._handoff = self._probe_error = self._last_retry_error = None  # caller-side reopen: next stream attempt, or the unmask probe
+        self._worker_recovery = PoisonedWorkerRecovery.start(agent, api_kwargs)
 
     # ── shared small helpers ────────────────────────────────────────────
 
@@ -3470,7 +3461,7 @@ class _StreamingCall(StreamingWaitMonitor):
         if not self.deltas_were_sent["yes"] and not getattr(self.agent, "_stream_options_unsupported", False) and _rejects_stream_options(e):
             # Nothing streamed yet: drop the usage extension on this route and re-open.
             self.agent._stream_options_unsupported = True
-            self._compat_retries = 1
+            self._compat_retries += 1
             logger.info("Endpoint rejected stream_options (HTTP %s); retrying without it on this route.",
                         getattr(e, "status_code", None))
             self._cancel_current_stream_attempt("stream_options_rejected_retry")
@@ -3517,6 +3508,9 @@ class _StreamingCall(StreamingWaitMonitor):
                 from agent.stream_diag import buffer_connect_exhausted_notice
                 buffer_connect_exhausted_notice(self.agent, e, attempts=max_retries + 1, base_url=self.agent.base_url)
         else:
+            recycled = recover_streaming_worker(self, e)
+            if recycled is not None:
+                return recycled
             self._maybe_disable_streaming(e)
             logger.exception("Streaming failed before delivery: %s", e)
             if self._unmask_server_error_with_nonstreaming(e):
@@ -3604,6 +3598,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 self._stream_attempt += 1
                 _stream_attempt = self._stream_attempt
                 stream_attempt_id = self._start_stream_attempt()
+                if self._worker_recovery is not None:
+                    self._worker_recovery.note_dispatch()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
                 self._check_retry_dispatch_allowed()
                 try:

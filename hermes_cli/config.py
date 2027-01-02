@@ -1414,17 +1414,17 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
 
 
 def _explicit_config_paths(config: dict[str, Any]) -> set[tuple[str, ...]]:
-    """Leaf paths explicitly in a RAW config (never a value normalisation injected, nor a scalar where
-    the defaults hold settings, ``agent: fast``, that it replaced). Feeds ``_strip_default_values``."""
+    """Raw leaves, excluding sections whose merged defaults would be pinned (e.g. ``agent: fast``)."""
     paths: set[tuple[str, ...]] = set()
 
     def _walk(value: Any, path: tuple[str, ...]) -> None:
         if isinstance(value, dict):
+            if path and not value and cfg_get(DEFAULT_CONFIG, *path) == {}:
+                paths.add(path)
             for key, child in value.items():
                 _walk(child, path + (key,))
         elif path and not isinstance(cfg_get(DEFAULT_CONFIG, *path), dict):
             paths.add(path)
-
     _walk(config, ())
     return paths
 

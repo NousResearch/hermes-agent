@@ -2,6 +2,7 @@ import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
 const HTML_EXTENSIONS = new Set(['.htm', '.html'])
 const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'])
+export const MIDI_EXTENSIONS = new Set(['.mid', '.midi'])
 const PDF_EXTENSIONS = new Set(['.pdf'])
 
 export const LANGUAGE_BY_EXT: Record<string, string> = {
@@ -54,6 +55,10 @@ export function fileExtension(value: string): string {
   const idx = base.lastIndexOf('.')
 
   return idx > 0 ? base.slice(idx).toLowerCase() : ''
+}
+
+export function isMidiFile(path: string): boolean {
+  return MIDI_EXTENSIONS.has(fileExtension(path))
 }
 
 export function classifyLocalPreviewFile(path: string): {

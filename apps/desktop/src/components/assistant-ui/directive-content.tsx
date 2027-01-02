@@ -8,11 +8,13 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { MediaPlaybackAttachment, OpenMediaFailedNote, useOpenMediaFile } from '@/components/chat/media-attachment'
+import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { extractEmbeddedImages } from '@/lib/embedded-images'
 import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
 import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
+import { isMidiFile } from '@/lib/preview-file-target'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
 import { referenceFileName, unwrapReferenceValue } from './reference-kinds'
@@ -46,7 +48,7 @@ type MentionSegment = Extract<Unstable_DirectiveSegment, { kind: 'mention' }>
  *  recording is the thing itself, whichever ref kind carried it: the composer
  *  sends a picked image as `@image:`, but a file-picker image, a video or an
  *  audio clip arrives as `@file:`, and a chip naming it was a dead end. */
-function mentionDisplay({ id, type }: { id: string; type: string }): 'chip' | 'image' | 'playback' {
+function mentionDisplay({ id, type }: { id: string; type: string }, inline = false): 'chip' | 'image' | 'playback' {
   if (type === 'image') {
     return 'image'
   }
@@ -58,7 +60,7 @@ function mentionDisplay({ id, type }: { id: string; type: string }): 'chip' | 'i
 
   const kind = mediaKind(id)
 
-  return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' ? 'playback' : 'chip'
+  return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' || (!inline && isMidiFile(id)) ? 'playback' : 'chip'
 }
 
 /** Whether an attachment ref renders as a picture or player rather than a chip. A file-only turn
@@ -87,16 +89,18 @@ function useSessionFilePath(path: string): string {
  *  as a photo or player rather than a chip. The two are separable because a
  *  user bubble's media must render OUTSIDE its edit button (a thumbnail inside
  *  it would open the editor instead of the photo). */
-export function splitDirectiveContent(text: string): { media: ReactNode; segments: Unstable_DirectiveSegment[] } {
+export function splitDirectiveContent(text: string, inline = false): { media: ReactNode; segments: Unstable_DirectiveSegment[] } {
   const { cleanedText, images } = safeEmbeddedImages(text)
-  const segments = safeDirectiveSegments(cleanedText)
+  const segments: Unstable_DirectiveSegment[] = []
+  const mediaSegments: MentionSegment[] = []
 
-  // Media refs render as a block-level row (like embedded base64 images
-  // below), not inline mid-text — otherwise a large thumbnail or player gets
-  // wedged between words and breaks the text's line flow.
-  const mediaSegments = segments.filter(
-    (segment): segment is MentionSegment => segment.kind === 'mention' && mentionDisplay(segment) !== 'chip'
-  )
+  for (const segment of safeDirectiveSegments(cleanedText)) {
+    if (segment.kind === 'mention' && mentionDisplay(segment, inline) !== 'chip') {
+      mediaSegments.push(segment)
+    } else {
+      segments.push(segment)
+    }
+  }
 
   const media =
     mediaSegments.length > 0 || images.length > 0 ? (
@@ -142,7 +146,7 @@ export function DirectiveBody({ children, segments }: { children?: ReactNode; se
       {segments.map((segment, index) =>
         segment.kind === 'text' ? (
           <Fragment key={`t-${index}`}>{segment.text}</Fragment>
-        ) : mentionDisplay(segment) !== 'chip' ? null : segment.type === 'session' ? (
+        ) : segment.type === 'session' ? (
           <SessionRefChip key={`m-${index}-${segment.id}`} label={segment.label} value={segment.id} />
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
@@ -162,7 +166,11 @@ export function DirectiveBody({ children, segments }: { children?: ReactNode; se
   )
 }
 
-const DirectivePlayback: FC<{ id: string }> = ({ id }) => <MediaPlaybackAttachment path={useSessionFilePath(id)} />
+const DirectivePlayback: FC<{ id: string }> = ({ id }) => {
+  const path = useSessionFilePath(id)
+
+  return isMidiFile(path) ? <PreviewAttachment target={path} /> : <MediaPlaybackAttachment path={path} />
+}
 
 /** A sent file reference: clicking it opens the file (the system handler
  *  locally, a download from a remote gateway), like a MEDIA file link. */

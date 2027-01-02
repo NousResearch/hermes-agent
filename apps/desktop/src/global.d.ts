@@ -404,7 +404,7 @@ declare global {
           title: string
         } | null
       } | null>
-      readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
+      readFileDataUrl: (filePath: string, mode?: 'automatic' | { maxBytes: number }) => Promise<string | HermesReadFileErrorResult>
       /** Remote non-image attach: higher dedicated cap than preview/Settings default. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
       /** Upload an image or clip on this machine to the gateway's chat staging route. Main reads and

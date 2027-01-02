@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { MidiPlayback } from '@/components/chat/midi-playback'
 import { useRevealLabel } from '@/components/chat/show-in-folder'
 import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useI18n } from '@/i18n'
@@ -10,8 +11,9 @@ import { resolveAgentHostPath } from '@/lib/agent-path'
 import { openExternalLink } from '@/lib/external-link'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { fileBelongsHere, type FileOrigin, findLocalFile, isUserDeviceFile, settledOrigin } from '@/lib/local-file'
-import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
+import { localPreviewTarget, normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { deferNetworkPreview, downloadGatewayMediaFile, isFileMediaPath, isRelativeFileLinkTarget } from '@/lib/media'
+import { isMidiFile } from '@/lib/preview-file-target'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
@@ -83,6 +85,15 @@ async function classifyLocalTarget(rawTarget: string, from: FileOrigin, sessionI
  *  this computer: that one opens in its own app. */
 const reachedPath = (target: LocalTargetState) =>
   target?.type === 'file' && target.reached ? target.path : null
+
+function midiPlaybackPath(path: string, cwd: string): string | null {
+  if (!isMidiFile(path)) {
+    return null
+  }
+
+  const resolved = isRelativeFileLinkTarget(path) ? localPreviewTarget(path, cwd)?.path : path
+  return resolved && isFileMediaPath(resolved) && !deferNetworkPreview(resolved) ? resolved : null
+}
 
 export function PreviewAttachment({ target }: { target: string }) {
   const { t } = useI18n()
@@ -300,8 +311,11 @@ export function PreviewAttachment({ target }: { target: string }) {
     )
   }
 
+  const path = localTarget?.type === 'file' ? localTarget.path : target
+  const midiPath = reached || localTarget?.type === 'missing' ? null : midiPlaybackPath(path, cwd)
+
   return (
-    <div className="flex w-full max-w-160 items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-card/55 px-2.5 py-1.5 text-sm">
+    <div className={`flex w-full max-w-160 items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-card/55 px-2.5 py-1.5 text-sm${midiPath ? ' flex-wrap' : ''}`}>
       <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted/55 text-muted-foreground/85">
         <MonitorPlay className="size-3.5" />
       </span>
@@ -356,6 +370,7 @@ export function PreviewAttachment({ target }: { target: string }) {
                 : t.preview.openPreview}
         </button>
       )}
+      {midiPath && <MidiPlayback path={midiPath} />}
     </div>
   )
 }

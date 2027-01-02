@@ -38,6 +38,7 @@ import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
 import { frVersionHistory } from './fr_version_history'
 import { introFr } from './intro-fr'
+import { midiCopy } from './midi'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -73,6 +74,7 @@ export const frOverrides = {
     assignee: 'Responsable',
     labels: 'Étiquettes'
   },
+  midi: midiCopy['fr'],
   simplifiedAgents: simplifiedAgentsCopy['fr'],
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',

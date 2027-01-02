@@ -34,6 +34,7 @@ vi.mock('@/store/preview', async importOriginal => ({
   openPreview
 }))
 
+const revealLabel = /^(Show in Finder|Show in Explorer|Open containing folder)$/
 const previousDesktop = window.hermesDesktop
 
 function fileTarget(path: string, previewKind = 'text') {
@@ -97,15 +98,23 @@ describe('PreviewAttachment local target classification (#101683)', () => {
 
     render(<PreviewAttachment target="/work/report.md" />)
 
-    await screen.findByRole('button', { name: 'Open containing folder' })
-    expect(await buttons()).toEqual(['Open containing folder', 'Open preview'])
+    await screen.findByRole('button', { name: revealLabel })
+    expect(await buttons()).toEqual([expect.stringMatching(revealLabel), 'Open preview'])
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+      fireEvent.click(screen.getByRole('button', { name: revealLabel }))
     })
 
     expect(revealPath).toHaveBeenCalledWith('/work/report.md')
     expect(openDir).not.toHaveBeenCalled()
+  })
+
+  it('keeps both file actions for a delivered MIDI score and never plays network shares inline', async () => {
+    const view = render(<PreviewAttachment target="/work/score.midi" />)
+    expect(screen.getByRole('button', { name: 'Play MIDI' })).toBeTruthy()
+    expect(await buttons()).toEqual(['Download', 'Open preview', ''])
+    view.rerender(<PreviewAttachment target="//nas/share/score.mid" />)
+    expect(await buttons()).toEqual(['Download', 'Open preview'])
   })
 
   it('keeps Download and the preview action for a remote-backend file', async () => {
@@ -141,9 +150,9 @@ describe('PreviewAttachment local target classification (#101683)', () => {
       </SessionViewProvider>
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open containing folder' }))
+    fireEvent.click(await screen.findByRole('button', { name: revealLabel }))
     // Its gateway has no such file: neither Download nor the gateway-backed preview is offered.
-    expect(await buttons()).toEqual(['Open containing folder', 'Open'])
+    expect(await buttons()).toEqual([expect.stringMatching(revealLabel), 'Open'])
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open' })))
 
     expect(revealPath).toHaveBeenCalledWith('/home/me/report.md')

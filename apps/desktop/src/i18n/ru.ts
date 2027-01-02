@@ -2,6 +2,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { midiCopy } from './midi'
 import { portalComposerCopy } from './portal-composer-copy'
 import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
@@ -61,6 +62,7 @@ export const ruOverrides = {
     assignee: 'Исполнитель',
     labels: 'Метки'
   },
+  midi: midiCopy['ru'],
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',

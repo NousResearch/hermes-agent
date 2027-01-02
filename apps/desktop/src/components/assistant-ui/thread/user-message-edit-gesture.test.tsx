@@ -25,8 +25,8 @@ afterEach(() => {
 
 stubThreadViewportSize()
 
-function Harness({ onEdit }: { onEdit?: (message: AppendMessage) => Promise<void> }) {
-  const repository = ExportedMessageRepository.fromArray([userMessage(), assistantMessage()])
+function Harness({ onEdit, text }: { text?: string; onEdit?: (message: AppendMessage) => Promise<void> }) {
+  const repository = ExportedMessageRepository.fromArray([userMessage('user-1', text), assistantMessage()])
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
     messageRepository: repository,
@@ -160,6 +160,16 @@ describe('tap on a sent message (#176642)', () => {
 // it. Capture process-level uncaught exceptions for the duration of the gesture
 // instead — an unguarded throw registers here and fails the test.
 describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
+  it('keeps an inline MIDI mention clickable without opening the message editor', async () => {
+    const openExternal = vi.fn(async () => undefined)
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    render(<Harness onEdit={vi.fn()} text="Listen to @file:/work/song.mid please" />)
+    fireEvent.click(await screen.findByTitle('/work/song.mid'))
+    await waitFor(() => expect(openExternal).toHaveBeenCalled())
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Play MIDI' })).toBeNull()
+  })
+
   it('keeps touch prose outside the edit button, which opens the editor', async () => {
     $touchPointer.set(true)
     render(<Harness onEdit={vi.fn(async () => {})} />)

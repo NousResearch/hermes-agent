@@ -172,7 +172,7 @@ export function renderUserMessageText({
                 )
               }
 
-              const { media: row, segments } = splitDirectiveContent(node.text)
+              const { media: row, segments } = splitDirectiveContent(node.text, true)
 
               if (row) {
                 media.push(<Fragment key={`media-${segmentIndex}-${nodeIndex}`}>{row}</Fragment>)

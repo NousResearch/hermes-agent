@@ -16,6 +16,7 @@ import {
   categoryPreviewLimit,
   CONNECTION_TAXONOMY,
   CONNECTION_TAXONOMY_APPS,
+  type ConnectionCategoryId,
   type ConnectionTaxonomyApp,
   isConnectedCard,
   SIMPLE_CATEGORY_ORDER,
@@ -99,6 +100,24 @@ describe('connection taxonomy', () => {
     expect([...ADVANCED_CATEGORY_ORDER].sort()).toEqual(categories)
   })
 
+  it('leads both orders with Google and reads Business after Work and Social after Design', () => {
+    for (const order of [SIMPLE_CATEGORY_ORDER, ADVANCED_CATEGORY_ORDER]) {
+      const after = (category: ConnectionCategoryId) => order[order.findIndex(id => id === category) + 1]
+
+      expect(order[0]).toBe('google')
+      expect(after('work-productivity')).toBe('business')
+      expect(after('design-content')).toBe('social')
+    }
+  })
+
+  it('maps every app once, so an earlier category never shadows a later entry', () => {
+    for (const entry of CONNECTION_TAXONOMY_APPS) {
+      for (const value of [entry.slug, entry.name, ...entry.aliases]) {
+        expect(taxonomyAppForCard(card(value))).toBe(entry)
+      }
+    }
+  })
+
   it('matches normalized slugs, aliases and display names', () => {
     expect(taxonomyAppForCard(card('stripe_mcp', { name: 'Stripe' }))).toMatchObject({
       category: 'money',
@@ -178,7 +197,9 @@ describe('main page grouping', () => {
       'suggested',
       'model-providers',
       'work-productivity',
+      'business',
       'design-content',
+      'social',
       'money',
       'customers-growth',
       'data-analytics',
@@ -197,6 +218,18 @@ describe('main page grouping', () => {
       'higgsfield',
       'slack'
     ])
+  })
+
+  it('files Gmail and Google Calendar under Google, never Business, in both modes', () => {
+    const cards = [card('outlook'), card('googlecalendar', { name: 'Google Calendar' }), card('gmail')]
+
+    for (const mode of ['simple', 'advanced'] as const) {
+      const sections = groupCardsForMainPage(cards, mode, EMPTY_CONNECTIONS_FILTER)
+
+      expect(sections.map(entry => entry.id)).toEqual(['google', 'business'])
+      expect(section(sections, 'google')?.cards.map(entry => entry.slug)).toEqual(['gmail', 'googlecalendar'])
+      expect(section(sections, 'business')?.cards.map(entry => entry.slug)).toEqual(['outlook'])
+    }
   })
 
   it('caps previews, omits already-shown cards and keeps the full total count', () => {

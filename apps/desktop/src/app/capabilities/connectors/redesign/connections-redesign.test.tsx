@@ -337,6 +337,22 @@ describe('ConnectionsView directory', () => {
     expect(order.indexOf('Work & productivity')).toBeLessThan(order.indexOf('Design & content'))
   })
 
+  it('lists Gmail and Google Calendar under Google and Outlook under Business', () => {
+    renderDirectory({
+      cards: [
+        hostedCard('Outlook', 'outlook'),
+        hostedCard('Gmail', 'gmail'),
+        hostedCard('Google Calendar', 'googlecalendar')
+      ]
+    })
+
+    const appNames = (title: string) =>
+      Array.from(sectionFor(title).querySelectorAll('.conn-app-name')).map(node => node.textContent)
+
+    expect(appNames('Google')).toEqual(['Gmail', 'Google Calendar'])
+    expect(appNames('Business')).toEqual(['Outlook'])
+  })
+
   it('offers Manage, Connect and Add on the rows they belong to', () => {
     renderDirectory()
 

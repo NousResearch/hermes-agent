@@ -12,6 +12,8 @@ export type ConnectionCategoryId =
   | 'google'
   | 'model-providers'
   | 'work-productivity'
+  | 'business'
+  | 'social'
   | 'design-content'
   | 'money'
   | 'customers-growth'
@@ -28,6 +30,11 @@ export type ConnectionInterfaceMode = 'simple' | 'advanced'
 export type ConnectionSubgroupId =
   | 'google-workspace'
   | 'ai-subscriptions'
+  | 'accounting-payroll'
+  | 'email-calendar'
+  | 'crm-contracts'
+  | 'social-networks'
+  | 'video-streaming'
   | 'docs-files'
   | 'communication'
   | 'projects-tasks'
@@ -57,7 +64,9 @@ export const SIMPLE_CATEGORY_ORDER = [
   'google',
   'model-providers',
   'work-productivity',
+  'business',
   'design-content',
+  'social',
   'money',
   'customers-growth',
   'data-analytics',
@@ -72,7 +81,9 @@ export const ADVANCED_CATEGORY_ORDER = [
   'model-providers',
   'engineering',
   'work-productivity',
+  'business',
   'design-content',
+  'social',
   'money',
   'customers-growth',
   'data-analytics',
@@ -84,12 +95,14 @@ export const ADVANCED_CATEGORY_ORDER = [
 const CATEGORY_PREVIEW_LIMITS = {
   google: 6,
   'model-providers': 4,
+  business: 6,
   'customers-growth': 4,
   'data-analytics': 4,
   'design-content': 4,
   engineering: 6,
   money: 4,
   reference: 4,
+  social: 4,
   'travel-fitness': 4,
   'work-productivity': 6
 } as const satisfies Record<ConnectionCategoryId, number>
@@ -226,6 +239,37 @@ const CATEGORY_SPECS: readonly CategorySpec[] = [
     ]
   },
   {
+    id: 'business',
+    previewLimit: 6,
+    subgroups: [
+      {
+        id: 'accounting-payroll',
+        apps: [
+          app('QuickBooks', 'quickbooks', { aliases: ['quickbooks-online', 'qbo', 'intuit-quickbooks'] }),
+          app('Xero', 'xero'),
+          app('Gusto', 'gusto'),
+          app('FreshBooks', 'freshbooks'),
+          app('Zoho Books', 'zoho_books', { aliases: ['zohobooks'] }),
+          app('Wave', 'wave_accounting', { aliases: ['wave', 'waveapps'] })
+        ]
+      },
+      {
+        id: 'email-calendar',
+        apps: [app('Outlook', 'outlook', { aliases: ['microsoft-outlook', 'outlook-mail'] })]
+      },
+      {
+        id: 'crm-contracts',
+        apps: [
+          app('HubSpot', 'hubspot'),
+          app('Salesforce', 'salesforce'),
+          app('Pipedrive', 'pipedrive'),
+          app('Zoho CRM', 'zoho', { aliases: ['zoho-crm', 'zohocrm'] }),
+          app('DocuSign', 'docusign')
+        ]
+      }
+    ]
+  },
+  {
     id: 'design-content',
     previewLimit: 4,
     subgroups: [
@@ -252,6 +296,31 @@ const CATEGORY_SPECS: readonly CategorySpec[] = [
           app('Cloudinary', 'cloudinary'),
           app('Webflow', 'webflow'),
           app('WordPress.com', 'wordpress-com', { aliases: ['wordpress', 'wordpresscom'] })
+        ]
+      }
+    ]
+  },
+  {
+    id: 'social',
+    previewLimit: 4,
+    subgroups: [
+      {
+        id: 'social-networks',
+        apps: [
+          app('Instagram', 'instagram'),
+          app('Facebook Pages', 'facebook', { aliases: ['facebook-pages', 'meta-facebook'] }),
+          app('Threads', 'threads'),
+          app('X', 'twitter', { aliases: ['x-twitter', 'twitter-x'] }),
+          app('LinkedIn', 'linkedin'),
+          app('Reddit', 'reddit')
+        ]
+      },
+      {
+        id: 'video-streaming',
+        apps: [
+          app('YouTube', 'youtube'),
+          app('Twitch', 'twitch'),
+          app('TikTok', 'tiktok')
         ]
       }
     ]
@@ -601,3 +670,41 @@ export function cardIdentity(card: ConnectorCardModel): string {
 }
 
 
+
+
+/**
+ * Words in an unmapped app's name or description that place it in a category. Used by the
+ * classic Connectors page so a server outside the taxonomy (a catalog or custom MCP server)
+ * is filed somewhere useful instead of "Other". The first matching rule wins.
+ */
+const CATEGORY_HINTS: ReadonlyArray<readonly [ConnectionCategoryId, RegExp]> = [
+  ['social', /\b(social|instagram|facebook|tiktok|youtube|twitch|linkedin|reddit|tweets?|followers|influencer)\b/],
+  ['business', /\b(accounting|bookkeeping|invoices?|payroll|crm|contracts?|e-?signatures?|inbox|email|calendar)\b/],
+  ['money', /\b(payments?|billing|bank(ing)?|crypto|stocks?|trading|finance|expenses?|commerce|checkout|wallet)\b/],
+  ['customers-growth', /\b(marketing|seo|sales|leads?|outreach|support|tickets?|helpdesk|customers?|recruit(ing)?|hiring|ads)\b/],
+  ['data-analytics', /\b(analytics|metrics|dashboards?|warehouse|bigquery|snowflake|sql|charts?|experiments?|events)\b/],
+  ['engineering', /\b(code|github|gitlab|deploy(ments?)?|ci|database|postgres|kubernetes|docker|cloud|api|logs?|monitoring|incidents?|errors?|devops)\b/],
+  ['design-content', /\b(design|images?|video|photos?|figma|canva|whiteboards?|presentations?|slides|audio|music|3d)\b/],
+  ['travel-fitness', /\b(travel|flights?|hotels?|trips?|maps?|hikes?|trails?|fitness|workouts?|running|weather)\b/],
+  ['work-productivity', /\b(notes?|docs?|documents?|tasks?|projects?|meetings?|chat|messages?|wiki|files?|spreadsheets?|forms?)\b/],
+  ['reference', /\b(search|knowledge|reference|dictionary|encyclopedia|news|research|papers?|books?)\b/]
+]
+
+/** The category the classic page files a card under: the taxonomy first, then name and description words. */
+export function browseCategoryOfCard(card: ConnectorCardModel): ConnectionCategoryKey {
+  const known = taxonomyAppForCard(card)
+
+  if (known) {
+    return known.category
+  }
+
+  const text = `${card.name} ${card.slug.replace(/[_-]+/g, ' ')} ${card.description ?? ''}`.toLowerCase()
+
+  for (const [category, pattern] of CATEGORY_HINTS) {
+    if (pattern.test(text)) {
+      return category
+    }
+  }
+
+  return 'other'
+}

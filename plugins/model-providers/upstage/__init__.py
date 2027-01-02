@@ -1,4 +1,4 @@
-"""Upstage Solar provider profile: top-level ``reasoning_effort`` (low|medium|high).
+"""Upstage Solar provider profile: top-level ``reasoning_effort`` (low|medium|high|xhigh|max).
 
 Solar's server default is ``minimal`` (reasoning off) — wrong for agentic work —
 so an unset reasoning_config defaults reasoning ON at ``medium``, matching the
@@ -31,9 +31,8 @@ class UpstageProfile(ProviderProfile):
             return {}, {"reasoning_effort": "medium"}  # unset -> reasoning ON for agents
         if reasoning_config.get("enabled") is False:
             return {}, {}  # explicitly disabled -> Solar's own default (minimal = off)
-        # Map Hermes' effort vocabulary onto Solar's accepted set via the shared clamp
-        # (agent.reasoning_effort). minimal → omit (Solar's minimal means off); unknown-but-enabled bespoke
-        # levels collapse to high rather than silently downgrading (#62650 precedent).
+        # Solar defaults to minimal. Omit it and clamp other named efforts to the
+        # supported levels, including xhigh and max.
         effort = (reasoning_config.get("effort") or "").strip().lower()
         if not effort:
             return {}, {"reasoning_effort": "medium"}
@@ -41,8 +40,7 @@ class UpstageProfile(ProviderProfile):
             return {}, {}
         mapped = clamp_effort(effort, SOLAR_EFFORTS)
         if mapped not in SOLAR_EFFORTS:
-            # Bespoke level outside the ladder runs at full strength rather than quietly
-            # falling to the default; ladder levels that still don't map are omitted.
+            # Keep the legacy high fallback for unknown names (#62650).
             mapped = "high" if effort not in EFFORT_LADDER else None
         return {}, {"reasoning_effort": mapped} if mapped else {}
 
@@ -51,8 +49,9 @@ upstage = UpstageProfile(
     name="upstage", aliases=("solar",), display_name="Upstage Solar", description="Upstage (Solar API)",
     signup_url="https://console.upstage.ai/api-keys", env_vars=("UPSTAGE_API_KEY", "UPSTAGE_BASE_URL"),
     base_url="https://api.upstage.ai/v1", auth_type="api_key",
-    # No default_aux_model: auxiliary tasks use the main model. [0] is the setup default.
-    fallback_models=("solar-pro3",),
+    # Auxiliary tasks use the main model. Setup uses models.dev results when
+    # available. Solar Pro 4 replaces Solar Pro 3 in the fallback catalog.
+    fallback_models=("solar-pro4",),
 )
 
 register_provider(upstage)

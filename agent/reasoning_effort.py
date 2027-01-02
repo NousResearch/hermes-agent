@@ -75,10 +75,12 @@ KIMI_K3_OVERRIDES: dict[str, str] = {"medium": "high", "xhigh": "max"}
 OX_ALPHA_EFFORTS: tuple[str, ...] = ("low", "high", "max")
 OX_ALPHA_OVERRIDES: dict[str, str] = {"xhigh": "max"}
 
-#: Tencent TokenHub / Nebius Token Factory / Upstage Solar: plain three-level knobs.
+#: Tencent TokenHub / Nebius Token Factory: plain three-level knobs.
 TOKENHUB_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
 NEBIUS_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
-SOLAR_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+#: Upstage Solar (solar-pro4, verified 2026-10-17). The plugin omits reasoning_effort
+#: for enabled=False or minimal. A literal "none" without the disable flag clamps to low (#64747).
+SOLAR_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 #: GLM-5.2 native knob: exactly ``high`` (its minimum thinking level) and ``max``; GLM-5.3
 #: widens it to a graded scale (live-verified, monotonic). ``xhigh`` requests the top tier.

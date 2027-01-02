@@ -613,6 +613,102 @@ def _refuse_unreadable(budget: _LifecycleScanBudget, path: Path, reason: str) ->
 
 # --- shell tokenization -----------------------------------------------------------------------
 
+def _parenthesis_continues_word(text: str, index: int, escaped_at: int) -> bool:
+    """Whether the ``(`` at *index*, which directly follows a word character, belongs to that word:
+    ``$(...)``, ``<(...)``, ``a=(...)`` and extended glob patterns such as ``@(a|b)`` do. Any other one
+    opens a subshell (``then(``, ``time -p(``, a lone ``!(``) or a function definition (``name()``),
+    as does one after an escaped character (last one: *escaped_at*)."""
+    if text[index - 1] not in "$<>=?*+@!" or escaped_at == index - 1:
+        return False
+    return text[index - 1] != "!" or not (index == 1 or text[index - 2] in " \t\n`" or text[index - 2] in _CONTROL_CHARS)
+
+
+def _mask_shell_comments(text: str) -> str:
+    """Blank shell comments while preserving quoted and word-internal hashes.
+
+    The quote dialect is ``shlex``'s POSIX one (single and double quotes, not
+    ANSI-C ``$'...'`` or locale ``$\"...\"`` strings), and callers mask one
+    tokenized line at a time, never a whole command: a quote this model
+    misreads (``$'it\\'s'``, an apostrophe in a heredoc body) must not make a
+    quoted ``#`` on a LATER line look like a comment.
+
+    This is deliberately a conservative comment model rather than exact shell
+    emulation.  In particular, redirects are not treated as word boundaries,
+    so text after a redirect-adjacent ``#`` remains visible to the guard.  A ``)``
+    that closes a ``(`` opened inside a word (``$(...)``, ``<(...)``, ``a=(...)``, a ``=~`` pattern)
+    does not end that word, so a ``#`` right after it is literal too; the two must
+    pair up within *text*. The ``)`` of a function definition (``name()``) ends the word.
+    An opening backtick starts a word, and the closing one ends a comment inside the pair.
+    An unquoted newline becomes ``;``: ``shlex`` reads it as a blank, but the next line is
+    a new command.
+    """
+    masked = list(text)
+    in_single = False
+    in_double = False
+    escaped = False
+    escaped_at = -1
+    comment = False
+    word_start = True
+    in_backticks = False
+    in_pattern = False  # the word after "=~"
+    opened_mid_word: list[bool] = []  # one entry per open "("
+
+    for index, char in enumerate(text):
+        if comment and not (char == "\n" or (char == "`" and in_backticks and text[index - 1] != "\\")):
+            masked[index] = " "
+            continue
+        comment = False
+        if in_single:
+            if char == "'":
+                in_single = False
+            continue
+        if escaped:
+            escaped = False
+            escaped_at = index
+            word_start = False
+            continue
+        if char == "\\":
+            escaped = True
+            word_start = False
+            continue
+        if in_double:
+            if char == '"':
+                in_double = False
+            continue
+        if char == "'":
+            in_single = True
+            word_start = False
+            continue
+        if char == '"':
+            in_double = True
+            word_start = False
+            continue
+        if char == "#" and word_start:
+            masked[index] = " "
+            comment = True
+            continue
+        if char == "(":
+            opened_mid_word.append(
+                in_pattern or (not word_start and _parenthesis_continues_word(text, index, escaped_at)))
+        if char in " \t":
+            in_pattern = text.endswith("=~", 0, index) or (in_pattern and text[index - 1] in " \t")
+        elif char in ";&\n":
+            in_pattern = False
+        if char == "\n":
+            masked[index] = ";"
+        if char == "`":
+            in_backticks = not in_backticks
+            word_start = in_backticks
+        elif char == ")" and opened_mid_word:
+            word_start = not opened_mid_word.pop()
+        elif char in " \t\n" or char in _CONTROL_CHARS:  # the shell's blanks; str.isspace() is wider
+            word_start = True
+        else:
+            word_start = False
+
+    return "".join(masked)
+
+
 def _split_logical_lines(text: str) -> list[str]:
     """Split on newlines outside quotes (a quoted newline is data, not a separator); honors
     escapes."""
@@ -639,10 +735,37 @@ def _split_logical_lines(text: str) -> list[str]:
 
 
 def _shlex_tokens(line: str, punctuation_chars: str = ";&|()") -> list[str]:
-    """POSIX-tokenize one shell line, honoring quotes and `#` comments; raises ValueError."""
+    """POSIX-tokenize one shell line, honoring quotes and `#` comments; raises ValueError.
+
+    Comments are masked here rather than by ``shlex``, which ends the line at ANY ``#``: a
+    word-internal one (``notes#1.txt``) would drop every command after it from the scan. Such
+    a ``#`` is an ordinary word character, so a line tokenizes exactly as it would with the ``#``
+    left out: text after it that holds a quote this POSIX model cannot balance (``$'it\\'s'``)
+    makes the line raise, as it does without the ``#``."""
+    return _split_words(_mask_shell_comments(line), punctuation_chars, commenters="")
+
+
+def _shlex_tokens_or_prefix(line: str, punctuation_chars: str = ";&|()") -> list[str]:
+    """``_shlex_tokens``, but text that does not tokenize is read again with every unquoted ``#``
+    ending its physical line: a misread quote after ``${#x}`` must not hide the commands in front of
+    it. Only for callers that look for commands or targets; one that rewrites the line would lose
+    what follows the ``#``."""
+    try:
+        return _shlex_tokens(line, punctuation_chars)
+    except ValueError:
+        return _tokens_before_hash(line, punctuation_chars)
+
+
+def _tokens_before_hash(line: str, punctuation_chars: str = ";&|()") -> list[str]:
+    if "#" not in line:  # nothing to cut: it would fail again after a second full read
+        raise ValueError("no comment character to stop at")
+    return _split_words(line, punctuation_chars, commenters="#")
+
+
+def _split_words(line: str, punctuation_chars: str, *, commenters: str) -> list[str]:
     lexer = shlex.shlex(line, posix=True, punctuation_chars=punctuation_chars)
     lexer.whitespace_split = True
-    lexer.commenters = "#"
+    lexer.commenters = commenters
     return list(lexer)
 
 
@@ -665,14 +788,15 @@ def _split_segments(tokens: list[str], *, keep_controls: bool = False) -> Iterat
 
 def _iter_command_segments(command: str) -> Iterator[list[str]]:
     """Yield shell-tokenized command segments per logical line; a line shlex rejects (unbalanced
-    quotes) falls back to per-physical-line tokenization."""
+    quotes) falls back to what precedes a ``#`` in it and to per-physical-line tokenization."""
     for line in _split_logical_lines(command.replace("\\\n", "")):
         try:
             tokens = _shlex_tokens(line)
         except ValueError:
-            for physical_line in line.splitlines():
+            for read, part in ((_tokens_before_hash, line),
+                               *((_shlex_tokens_or_prefix, physical) for physical in line.splitlines())):
                 try:
-                    yield from _split_segments(_shlex_tokens(physical_line))
+                    yield from _split_segments(read(part))
                 except ValueError:
                     continue
             continue
@@ -747,7 +871,7 @@ def contains_launchctl_submit_command(command: str) -> bool:
     return False
 
 
-def _mask_data_sink_arguments(text: str) -> str:
+def _mask_data_sink_arguments(text: str, *, escape_literals: bool = True) -> str:
     """Replace data-sink executables' arguments with a neutral placeholder.
 
     The regex cannot tell an EXECUTED lifecycle command from the same characters as *data* (a grep
@@ -755,6 +879,11 @@ def _mask_data_sink_arguments(text: str) -> str:
     and a match that survives is a real command. Strictly fail-closed: masking is skipped when the
     line pipes into a shell/interpreter, any argument carries an execution marker, or the line
     cannot be tokenized. Masking can only ALLOW what the plain regex would block, never block more.
+
+    The tokens joined again are literal text. With *escape_literals* a ``#``, quote or backslash left
+    in one is escaped, so it cannot act again when the joined line is tokenized; without it, quotes
+    nested in an argument (``eval "hermes 'gateway' stop"``) are resolved once more, which
+    approximates what a command that runs the argument does.
     """
     lines_out: list[str] = []
     changed = False
@@ -783,17 +912,24 @@ def _mask_data_sink_arguments(text: str) -> str:
                     rebuilt.extend("arg" for _ in arguments)
                     continue
             rebuilt.extend(segment)
-        lines_out.append(" ".join(rebuilt))
+        joined = " ".join(rebuilt)
+        lines_out.append(re.sub(r"""([\\"'#])""", r"\\\1", joined) if escape_literals else joined)
     return "\n".join(lines_out) if changed else text
 
 
 def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
     """Lifecycle scan exempting matches inside data arguments: cheap regex first (no-match pays
-    nothing), then re-scan with data-sink arguments masked; only a surviving match blocks."""
+    nothing), then re-scan with data-sink arguments masked; only a surviving match blocks. Each way
+    of joining the tokens hides commands the other shows (a stray quote, a nested one), so a match in
+    either counts."""
     if not contains_gateway_lifecycle_command(text):
         return False
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    return contains_gateway_lifecycle_command(_mask_data_sink_arguments(normalized))
+    escaped = _mask_data_sink_arguments(normalized)
+    if contains_gateway_lifecycle_command(escaped):
+        return True
+    unescaped = _mask_data_sink_arguments(normalized, escape_literals=False)
+    return unescaped != escaped and contains_gateway_lifecycle_command(unescaped)
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment
@@ -1288,7 +1424,7 @@ def _heredoc_write_targets(unit: str) -> Iterator[str]:
     ``cat <<'EOF' | tee -a P``). Redirect operators tokenize apart from words, so attached
     spellings (``cat >P<<'EOF'``, ``cat <<'EOF'>P``) yield P too."""
     try:
-        tokens = _shlex_tokens(unit, ";&|()<>")
+        tokens = _shlex_tokens_or_prefix(unit, ";&|()<>")
     except ValueError:
         return
     for segment in _split_segments(tokens):

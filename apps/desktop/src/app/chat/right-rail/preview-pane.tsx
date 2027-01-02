@@ -1264,7 +1264,13 @@ export function PreviewPane({
     }
 
     const onNavigate = (event: Event) => {
-      const detail = event as Event & { url?: string }
+      const detail = event as Event & { isMainFrame?: boolean; url?: string }
+
+      // did-navigate-in-page also fires for iframes. Only the top-level page
+      // should update the Browser address and history.
+      if (detail.isMainFrame === false) {
+        return
+      }
 
       // Downloads and cancelled loads can keep the old document alive.
       // End its annotation session only when a new document actually commits.

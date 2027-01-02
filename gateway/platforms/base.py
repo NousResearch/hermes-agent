@@ -1716,7 +1716,6 @@ def _lazy_attr(obj: Any, name: str, factory: Callable[[], Any]) -> Any:
 _strip_media_directives = _strip_media_tag_directives
 
 
-
 class BasePlatformAdapter(SessionActivityMixin, _SessionModelSettingsMixin, GroupAccessGrants, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 

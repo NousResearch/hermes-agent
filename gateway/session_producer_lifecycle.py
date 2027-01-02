@@ -21,6 +21,7 @@ admission's own adapter task already brackets it):
 import asyncio
 from contextlib import asynccontextmanager
 
+from gateway.platforms.base_activity import supports_automation_typing
 from gateway.platforms.event import ProcessingOutcome
 from gateway.session_results import settled_outcome
 
@@ -73,7 +74,7 @@ class _Bracket:
         task, self.typing = self.typing, None
         if interrupted:
             self.stop.set()
-        # Cancelling the foreground refresh is not an interruption: Discord may
+        # Cancelling the foreground refresh is not an interruption: an adapter may
         # still have completion-producing workers owned by this session. A later
         # failed delivery must also retire that owner, after the refresh is gone.
         if task is not None or interrupted:
@@ -96,12 +97,11 @@ async def _open(authority, row, event):
     # Recovery validates the persisted route, but cannot retain admission-time markers.
     if recovering and 'automation' not in row['payload'].get('native_text_v1', {}):
         return None
-    from gateway.config import Platform
     from gateway.platforms.base import BasePlatformAdapter
     from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     from gateway.run_turn_followup_ack import _followup_processing_hooks_apply
     adapter = authority.runner._adapter_for_source(event.source)
-    if recovering and (adapter is None or adapter.platform != Platform.DISCORD):
+    if recovering and not supports_automation_typing(adapter):
         return None
     typing = adapter is not None and type(adapter).send_typing is not BasePlatformAdapter.send_typing
     hooks = _followup_processing_hooks_apply(adapter, event)

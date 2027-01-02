@@ -1,7 +1,15 @@
 """Session activity shared by platform adapters, independent of transport."""
 
 
+def supports_automation_typing(adapter: object) -> bool:
+    """Only an explicit opt-in permits typing without inbound processing hooks."""
+    return getattr(adapter, "supports_automation_typing", False) is True
+
+
 class SessionActivityMixin:
+    # Some adapters need inbound processing hooks to retire their typing cards.
+    supports_automation_typing: bool = False
+
     def has_background_work(self, session_key: str) -> bool:
         """Whether this canonical session key owns live completion-producing work.
 

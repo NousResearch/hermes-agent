@@ -24,8 +24,11 @@ def _followup_processing_hooks_apply(adapter, event: MessageEvent | None) -> boo
     both halves must belong to us: a complete-only adapter (Google Chat reaps its typing card there,
     webhook ends its per-delivery session) would otherwise be handed a completion for a turn whose reply
     is delivered only after the drain chain unwinds back into ``_process_message_background``."""
-    # Restored automation carries its producer identity in message_id, not a platform message.
-    if adapter is None or event is None or event.internal:
+    if adapter is None or event is None:
+        return False
+    # Internal marks execution trust, not message provenance. Restored automation
+    # carries its session owner and a producer identity in place of a platform ID.
+    if event.internal and (event.turn_origin() is not None or "gateway_session_id" in event.metadata):
         return False
     if not (getattr(event, "message_id", None) or getattr(event, "raw_message", None)):
         return False

@@ -350,13 +350,21 @@ uses in-memory registry state without polling a remote process or reading config
 An empty key returns `False`. It does not include the foreground turn and does not
 start, stop or take ownership of work.
 
-The native Discord adapter uses this method to keep typing after foreground
-cleanup while a conversation's workers run. One channel can have several session
-owners, including different profiles. Stopping one owner must not stop siblings.
-The adapter's `interrupt_session_activity` and `cancel_background_tasks` overrides
-retire their typing owners on `/stop`, `/new`, disconnect and shutdown. Other
-platforms retain their existing foreground-only behavior unless they opt into
-this query. Plugins must not import the process or delegation registries directly.
+The native Discord adapter uses this method to keep typing while a conversation's
+workers run after the foreground turn ends. It also sets `supports_automation_typing = True`
+so completion notices can start a typing refresh, including when the gateway
+recovers a queued notice after a restart. This flag defaults to `False`. Only opt
+in if your adapter can clear the indicator without inbound processing hooks.
+Overriding `send_typing` alone does not opt in.
+
+One channel can have several session owners, including different profiles.
+Stopping one owner must not stop siblings. On an idle `/stop`, the gateway calls
+`invalidate_session_typing(session_key, chat_id)` if the adapter provides it.
+Return `True` if you retired an owner. Do this synchronously so the gateway can
+terminate the session's processes before waiting for `stop_typing`. Check for
+new owners before stopping a shared indicator. Discord drains typing on both
+disconnect and shutdown, but only shutdown cancels message processing.
+Plugins must not import the process or delegation registries directly.
 
 ## Public helpers for platform plugins
 

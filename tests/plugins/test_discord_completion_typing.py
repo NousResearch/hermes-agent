@@ -57,36 +57,6 @@ async def _completion_owner(tmp_path, monkeypatch):
 
 
 @asynccontextmanager
-async def _recovered_owner(adapter, authority, ref):
-    """Reopen the committed database with a fresh runner, adapter, authority and runtime epoch."""
-    from gateway.config import GatewayConfig, Platform
-    from gateway.run import GatewayRunner
-    from gateway.session_authority import initialize_session_authority
-    from persistence_assembly import open_persistence
-    from plugins.platforms.discord.adapter import DiscordAdapter
-
-    await adapter.cancel_background_tasks()
-    runner = GatewayRunner(GatewayConfig())
-    recovered_adapter = DiscordAdapter(adapter.config)
-    recovered_adapter._client = adapter._client
-    runner.adapters = {Platform.DISCORD: recovered_adapter}
-    db = open_persistence(authority.persistence.scope)
-    recovered = await initialize_session_authority(
-        runner, profile_id=authority.profile_id, instance_id="recovered-owner", persistence=db)
-    runner._wire_adapter_handlers(recovered_adapter)
-    source = recovered_adapter.build_source(chat_id="42", chat_type="dm", user_id="42")
-    try:
-        assert recovered.epoch != authority.epoch and recovered.persistence is not authority.persistence
-        assert await recovered.recover_native_sessions([(ref.session_id, source, recovered_adapter)]) == {
-            ref.session_id: "ready"}
-        yield runner, recovered_adapter, recovered, source
-    finally:
-        await recovered_adapter.cancel_background_tasks()
-        db.close()
-        runner.close_all_session_db_handles()
-
-
-@asynccontextmanager
 async def _workers(monkeypatch, ref, key):
     """Real spawn/continue dispatch and persisted child history; only the model is scripted."""
     import json
@@ -151,6 +121,8 @@ async def test_completion_keeps_native_typing_until_worker_finishes(tmp_path, mo
     from gateway.platforms.base import SendResult
     from gateway.session_ingress import deliver_settled, execute_admission
 
+    from plugins.platforms.discord.adapter import DiscordAdapter
+    from tests.gateway.test_automation_processing_lifecycle import _recovered_owner
     from tests.gateway.test_completion_admission import pending
 
     async with (_completion_owner(tmp_path, monkeypatch) as (runner, adapter, authority, source, ref, posts),
@@ -164,8 +136,10 @@ async def test_completion_keeps_native_typing_until_worker_finishes(tmp_path, mo
             committed = admission_row(authority.persistence.admissions.list(session_id=ref.session_id)[-1])
             assert committed["status"] == "queued" and "automation" in committed["payload"]["native_text_v1"]
             if restart:
+                fresh = DiscordAdapter(adapter.config)
+                fresh._client = adapter._client
                 runner, adapter, authority, source = await recovery.enter_async_context(
-                    _recovered_owner(adapter, authority, ref))
+                    _recovered_owner(adapter, authority, ref, fresh))
             admissions = authority.persistence.admissions
             row = admission_row(admissions.claim(epoch=authority.epoch, session_id=ref.session_id))
             assert row["admission_id"] == committed["admission_id"] and row["payload"] == committed["payload"]

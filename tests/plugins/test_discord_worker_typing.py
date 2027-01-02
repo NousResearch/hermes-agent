@@ -100,7 +100,7 @@ async def test_real_http_global_backoff_does_not_strand_other_sends(monkeypatch,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["successor", "bounded_shutdown", "fatal_disconnect"])
+@pytest.mark.parametrize("ending", ["successor", "bounded_shutdown", "fatal_disconnect", "idle_stop"])
 async def test_real_http_backoff_hands_off_typing_ownership(monkeypatch, typing_clock, ending):
     import discord.http
     from gateway.platforms.event import MessageEvent
@@ -177,6 +177,32 @@ async def test_real_http_backoff_hands_off_typing_ownership(monkeypatch, typing_
         else:
             await asyncio.gather(*list(adapter._background_tasks))
         old_typing = adapter._typing_tasks["100"]
+        if ending == "idle_stop":
+            from gateway.config import GatewayConfig, Platform
+            from gateway.run import GatewayRunner
+
+            runner = GatewayRunner(config=GatewayConfig())
+            runner.adapters = {Platform.DISCORD: adapter}
+            await runner.async_session_store.get_or_create_session(event.source)
+            killed = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+
+            def kill(pid, **kwargs):
+                loop.call_soon_threadsafe(killed.put_nowait, pid)
+                return {"status": "killed"}
+
+            monkeypatch.setattr(registry, "kill_process", kill)
+            command = MessageEvent(text="/stop", source=event.source)
+            stopping = asyncio.create_task(runner._handle_stop_command(command))
+            assert await asyncio.wait_for(killed.get(), 3) == old.id
+            assert not http._global_over.is_set()
+            assert not adapter._typing_active("100")
+            assert not old_typing.done()
+            release.set()
+            await asyncio.wait_for(stopping, 5)
+            assert old_typing.done() and http._global_over.is_set()
+            assert not adapter._typing_tasks and not adapter._typing_owners
+            return
         if ending != "successor":
             from gateway.config import Platform
             from gateway.run_adapters import GatewayAdapterLifecycleMixin
@@ -522,7 +548,7 @@ async def test_overlapping_turns_keep_profile_and_thread_owners(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["interrupt", "shutdown"])
+@pytest.mark.parametrize("ending", ["interrupt", "shutdown", "disconnect"])
 async def test_active_turn_teardown_cannot_revive_native_typing(ending):
     from gateway.platforms.event import MessageEvent
 
@@ -537,10 +563,13 @@ async def test_active_turn_teardown_cannot_revive_native_typing(ending):
         finally:
             cancelled.set()
 
-    adapter._client = SimpleNamespace(http=SimpleNamespace(request=request))
+    adapter._client = SimpleNamespace(http=SimpleNamespace(request=request), close=AsyncMock())
     event = MessageEvent(text="work", source=adapter.build_source(chat_id="100", user_id="1"))
+    completed = asyncio.Event()
+
     async def handler(event):
         await release.wait()
+        completed.set()
 
     adapter.set_message_handler(handler)
     try:
@@ -550,6 +579,20 @@ async def test_active_turn_teardown_cannot_revive_native_typing(ending):
         if ending == "interrupt":
             await adapter.interrupt_session_activity(adapter._event_session_key(event), "100")
             release.set()
+        elif ending == "disconnect":
+            key = adapter._event_session_key(event)
+            processing = adapter._session_tasks[key]
+            pending = MessageEvent(text="follow up", source=event.source)
+            adapter._pending_messages[key] = pending
+            await adapter.disconnect()
+            assert not processing.done() and not processing.cancelling()
+            assert adapter._session_tasks[key] is processing
+            assert not adapter._active_sessions[key].is_set()
+            assert adapter.get_pending_message(key) is pending
+            assert cancelled.is_set() and not adapter._typing_tasks
+            release.set()
+            await asyncio.wait_for(processing, 5)
+            assert completed.is_set()
         else:
             await adapter.cancel_background_tasks()
         await asyncio.gather(*tasks, return_exceptions=True)

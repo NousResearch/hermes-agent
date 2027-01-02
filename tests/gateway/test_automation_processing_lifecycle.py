@@ -2,12 +2,102 @@
 
 import asyncio
 import json
+from contextlib import AsyncExitStack, asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 
 from gateway.session_ingress import deliver_settled, execute_admission
 from gateway.session_authority import admission_row
 from tests.waiting import async_wait_until
+
+
+@asynccontextmanager
+async def _recovered_owner(adapter, authority, ref, recovered_adapter):
+    """Reopen the committed database with a fresh runner, adapter, authority and runtime epoch."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from persistence_assembly import open_persistence
+
+    await adapter.cancel_background_tasks()
+    runner = GatewayRunner(GatewayConfig())
+    runner.adapters = {recovered_adapter.platform: recovered_adapter}
+    db = open_persistence(authority.persistence.scope)
+    recovered = await initialize_session_authority(
+        runner, profile_id=authority.profile_id, instance_id="recovered-owner", persistence=db)
+    runner._wire_adapter_handlers(recovered_adapter)
+    source = recovered_adapter.build_source(chat_id="42", chat_type="dm", user_id="42")
+    try:
+        assert recovered.epoch != authority.epoch and recovered.persistence is not authority.persistence
+        assert await recovered.recover_native_sessions([(ref.session_id, source, recovered_adapter)]) == {
+            ref.session_id: "ready"}
+        yield runner, recovered_adapter, recovered, source
+    finally:
+        await recovered_adapter.cancel_background_tasks()
+        db.close()
+        runner.close_all_session_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "recovered"])
+@pytest.mark.parametrize("platform, opt_in", [("telegram", True), ("discord", False)])
+async def test_automation_typing_requires_adapter_opt_in(monkeypatch, restart, platform, opt_in):
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import SessionAuthority, initialize_session_authority
+    from tests.gateway.test_automation_compression_media import _admit_human
+    from tests.gateway.test_completion_admission import pending
+    from tests.gateway.test_session_background_activity import Adapter
+
+    class TypingAdapter(Adapter):
+        supports_automation_typing = True
+
+    # Both implement send_typing. Only the non-Discord adapter opts in.
+    adapter_type = TypingAdapter if opt_in else Adapter
+    monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
+    monkeypatch.setenv(f"{platform.upper()}_ALLOWED_USERS", "42")
+    runner = GatewayRunner(GatewayConfig())
+    adapter = adapter_type(PlatformConfig(enabled=True, typing_indicator=True), Platform(platform))
+    runner.adapters = {adapter.platform: adapter}
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="typing")
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id="42", chat_type="dm", user_id="42")
+    async with AsyncExitStack() as stack:
+        stack.callback(authority.persistence.close)
+        stack.push_async_callback(adapter.cancel_background_tasks)
+        receipt = await _admit_human(runner, authority, MessageEvent(text="human", source=source, message_id="human"))
+        ref = receipt.ref
+        admissions = authority.persistence.admissions
+        human = admissions.claim(epoch=authority.epoch, session_id=ref.session_id)
+        admissions.settle(epoch=authority.epoch, admission_id=human.admission_id,
+                          generation=human.generation, outcome="completed")
+        completion = dict(pending(adapter._source_session_key(source), "typing"), parent_session_id=ref.session_id)
+        assert await runner._deliver_async_delegation_group([completion]) is True
+        if restart:
+            runner, adapter, authority, source = await stack.enter_async_context(
+                _recovered_owner(adapter, authority, ref, adapter_type(adapter.config, adapter.platform)))
+        admissions = authority.persistence.admissions
+        row = admission_row(admissions.claim(epoch=authority.epoch, session_id=ref.session_id))
+        # The recovery fallback must not mask a missing registration at live admission.
+        assert (row["admission_id"] in getattr(authority, "producer_turns", {})) is (opt_in and not restart)
+        send_typing = AsyncMock()
+        monkeypatch.setattr(adapter, "send_typing", send_typing)
+
+        async def handler(event):
+            assert event.internal
+            assert (row["admission_id"] in authority.producer_turns) is opt_in
+            if opt_in:
+                await async_wait_until(lambda: send_typing.await_count, timeout=5, what="automation typing")
+
+        monkeypatch.setattr(runner, "_handle_message", handler)
+        await execute_admission(authority, ref, row)
+        admissions.settle(epoch=authority.epoch, admission_id=row["admission_id"],
+                          generation=row["generation"], outcome="completed")
+        await deliver_settled(authority, row["admission_id"])
+        assert bool(send_typing.await_count) is opt_in
+        assert not authority.producer_turns
 
 
 @pytest.mark.asyncio
@@ -54,7 +144,6 @@ async def test_restored_automation_never_reacts_to_its_producer_identity(tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["failed", "cancelled", "no_reply", "reply"])
 async def test_google_chat_automation_does_not_create_inbound_typing_cards(tmp_path, monkeypatch, ending):
-    from unittest.mock import AsyncMock
     from gateway.config import GatewayConfig, PlatformConfig
     from gateway.platforms.base import SendResult
     from gateway.platforms.event import MessageEvent

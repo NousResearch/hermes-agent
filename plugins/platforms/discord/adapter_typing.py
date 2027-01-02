@@ -22,6 +22,7 @@ class DiscordTypingMixin(_TypingBase):
         @staticmethod
         def _extract_discord_retry_after(exc: BaseException) -> float | None: ...
 
+    supports_automation_typing = True
     _TYPING_REQUEST_TIMEOUT = 4.0
 
     async def _request_typing(self, http, route):
@@ -83,27 +84,37 @@ class DiscordTypingMixin(_TypingBase):
                 owners.pop(key, None)
         return active
 
+    def invalidate_session_typing(self, session_key: str, chat_id: str) -> bool:
+        """Retire this owner without waiting for a shared HTTP gate or touching successors."""
+        owner = self._typing_owners.get(chat_id, {}).pop(session_key, None)
+        if owner is None:
+            return False
+        refresh, interrupted = owner
+        interrupted.set()
+        refresh.cancel()
+        return True
+
     async def interrupt_session_activity(self, session_key: str, chat_id: str, metadata=None) -> None:
-        owner = self._typing_owners.get(chat_id, {}).get(session_key)
-        if owner is not None:
-            refresh, interrupted = owner
-            interrupted.set()
-            refresh.cancel()
+        self.invalidate_session_typing(session_key, chat_id)
         await super().interrupt_session_activity(session_key, chat_id, metadata)
 
     async def cancel_background_tasks(self) -> None:
-        # Stop owners before base cleanup: its finally blocks call stop_typing,
-        # which must no longer preserve detached workers during shutdown.
-        for owners in self._typing_owners.values():
-            for refresh, interrupted in owners.values():
-                interrupted.set()
-                refresh.cancel()
         try:
             await super().cancel_background_tasks()
         finally:
-            self._typing_owners.clear()
-            for chat_id in list(self._typing_tasks):
-                await self.stop_typing(chat_id)
+            await self._teardown_typing()
+
+    async def _teardown_typing(self) -> None:
+        # A reconnect is not a turn interruption. The event belongs to message
+        # processing too, so cancel only the refresh and its HTTP transport.
+        refreshes = [task for owners in self._typing_owners.values() for task, _ in owners.values()]
+        self._typing_owners.clear()
+        for task in refreshes:
+            task.cancel()
+        for chat_id in list(self._typing_tasks):
+            await self.stop_typing(chat_id)
+        if refreshes:
+            await asyncio.gather(*refreshes, return_exceptions=True)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Start a persistent typing loop (POST typing every 5s; indicator lasts ~10s).

@@ -1,0 +1,28 @@
+name: hermes-desktop-statusbar
+repo: https://github.com/denohk/hermes-desktop-statusbar
+sha: 008d06c23158c495339bc228cd90871efab35b6c
+title: Hermes Desktop - Status Bar
+description: >-
+  Hermes Desktop plugin (Hermes Agent for Desktop): a CLI-style status bar for the
+  desktop app. One compact chip shows the model that actually answered the last
+  turn, a block bar for context used with the raw token count, reasoning share,
+  live tokens per second and session token totals, followed by three actions: a
+  new chat button, a stop button (session.interrupt on the focused session,
+  disabled when idle) and a sessions button listing recent sessions with their
+  live turn states so you can jump to the one that is working. Data comes from
+  host.state.focusedUsage and the session.stats and session.active_list RPCs; the
+  focused session's own model overrides the composer picker value. Desktop-only
+  (desktop/plugin.js inside the plugin SDK surface); no agent tools, hooks,
+  middleware or env vars. No network calls, no telemetry, no stored content.
+maintainer: denohk
+tier: community
+category: desktop
+version: "1.0.0"
+docs_url: https://github.com/denohk/hermes-desktop-statusbar/blob/008d06c23158c495339bc228cd90871efab35b6c/README.md
+requires_hermes: ">=1.0.7"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

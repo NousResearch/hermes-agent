@@ -136,6 +136,23 @@ def _restored_row(transcript: _Transcript, message: NewMessage) -> Optional[_Sto
     return same_role[-1] if same_role else None
 
 
+def _restored_inactive_row(transcript: _Transcript, message: NewMessage) -> Optional[_StoredRow]:
+    """The inactive row a restored batch row replays when its uid has no active row: the newest non-compacted inactive row matching its payload is adopted; a matching compaction archive is returned without revival. ``None`` inserts fresh."""
+    if not message.restored_from_store or message.repair_target is not None or message.db_row_snapshot is not None or not message.message_uid:
+        return None
+    if any(row.visibility is RowVisibility.ACTIVE and row.message.message_uid == message.message_uid
+           for row in transcript.rows):
+        return None
+    matched = [row for row in transcript.rows
+               if row.visibility in (RowVisibility.REWOUND, RowVisibility.COMPACTION_ARCHIVED)
+               and row.message.message_uid == message.message_uid
+               and _same_as_stored(message, row.message)]
+    if not matched:
+        return None
+    rewound = [row for row in matched if row.visibility is RowVisibility.REWOUND]
+    return max(rewound or matched, key=lambda row: row.id)
+
+
 def _prestamped(messages: Sequence[NewMessage]) -> list[NewMessage]:
     """Tool-call uids stamped over the whole batch before it is chunked, so a result pairs with its call across a chunk boundary."""
     index: dict[str, str] = {}
@@ -187,6 +204,14 @@ class MessageWritesMixin(MessageBase):
             target = _repair_target(transcript, message)
             if target is None and (restored := _restored_row(transcript, message)) is not None:
                 # The writer's own durable row handed back: nothing is written.
+                resolved.append(_row_outcome(restored, RowDisposition.REPAIRED))
+                continue
+            if target is None and (restored := _restored_inactive_row(transcript, message)) is not None:
+                if restored.visibility is RowVisibility.REWOUND:
+                    restored.visibility = RowVisibility.ACTIVE
+                    transcript.counter_skew_messages -= 1
+                    transcript.counter_skew_tool_calls -= len(restored.message.tool_calls)
+                    self._bump_transcript_revision(scope, session_id)
                 resolved.append(_row_outcome(restored, RowDisposition.REPAIRED))
                 continue
             if target is None:

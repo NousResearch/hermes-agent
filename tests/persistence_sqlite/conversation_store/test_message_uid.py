@@ -17,6 +17,7 @@ import re
 import pytest
 
 from hermes_cli.session_export import to_legacy_export_dict
+from persistence.conversation.messages import NewMessage, RowDisposition
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.messages import (
@@ -584,3 +585,138 @@ def test_a_chunked_copy_pairs_a_result_with_a_call_in_the_previous_chunk(db):
     append_messages_batch(db, "s", [{"role": "user", "content": "q"}, call, result], chunk_rows=2)
     stored = db._conn.execute("SELECT tool_call_uid FROM messages WHERE role = 'tool'").fetchone()[0]
     assert stored == call["_tool_call_uids"]["call_1"]
+
+
+class TestReplayAgainstAnInactiveRow:
+    """A restored dict whose uid names an INACTIVE durable row is the same message re-persisted, not
+    an edit, and it must not fork a second active copy. When a turn's rows are deactivated while the
+    agent still holds the dicts, a replaying flush re-sends them; an active-only uid dedupe inserts
+    a new active row per replay, each sharing the original's ``message_uid`` and sorting after the
+    newest reply."""
+
+    def test_a_replayed_dict_is_adopted_by_uid_not_forked(self, db):
+        create_session(db, "s", "cli")
+        msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a reply"}]
+        append_messages_batch(db, "s", msgs)
+        uids = [m["message_uid"] for m in msgs]
+        # The turn's durable rows go inactive under the live agent...
+        db._conn.execute("UPDATE messages SET active = 0 WHERE session_id = 's'")
+        db._conn.commit()
+        # ...and the replaying flush re-sends the same dicts (uid carried, restored, no row address).
+        replay = []
+        for m in msgs:
+            r = {k: v for k, v in m.items() if not k.startswith("_")}
+            r["_restored_from_store"] = True
+            replay.append(r)
+        inserted = append_messages_batch(db, "s", replay)
+        assert inserted == 0
+        all_rows = db._conn.execute(
+            "SELECT id, message_uid, active, compacted FROM messages WHERE session_id = 's' ORDER BY id"
+        ).fetchall()
+        assert [r["message_uid"] for r in all_rows] == uids          # one durable row per uid, no fork
+        assert all(r["active"] == 1 for r in all_rows)               # adopted back to the live set
+        assert {r["id"] for r in all_rows} == {1, 2}                 # the original rows, reactivated in place
+
+    def test_a_replay_never_resurrects_a_compacted_archive(self, db):
+        create_session(db, "s2", "cli")
+        msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+        append_messages_batch(db, "s2", msgs)
+        asst_uid = msgs[1]["message_uid"]
+        # A compaction archive: the row is inactive AND compacted — the summary has replaced it.
+        db._conn.execute(
+            "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 's2' AND message_uid = ?",
+            (asst_uid,))
+        db._conn.commit()
+        replay = [{"role": "assistant", "content": "a", "message_uid": asst_uid,
+                   "_restored_from_store": True}]
+        inserted = append_messages_batch(db, "s2", replay)
+        assert inserted == 0                                          # no fork either
+        row = db._conn.execute(
+            "SELECT active, compacted FROM messages WHERE session_id = 's2' AND message_uid = ?",
+            (asst_uid,)).fetchone()
+        assert row["active"] == 0 and row["compacted"] == 1           # the archive stays archived
+
+    def test_only_the_matching_inactive_row_is_adopted(self, db):
+        create_session(db, "s3", "cli")
+        msgs = [{"role": "user", "content": "q"},
+                {"role": "assistant", "content": "MATCHING payload"},
+                {"role": "assistant", "content": "other payload"}]
+        append_messages_batch(db, "s3", msgs)
+        uid = msgs[1]["message_uid"]
+        ids = [r[0] for r in db._conn.execute(
+            "SELECT id FROM messages WHERE session_id = 's3' ORDER BY id").fetchall()]
+        # Two INACTIVE rows share the uid; the OLDER one holds the replayed payload.
+        db._conn.execute("UPDATE messages SET message_uid = ? WHERE session_id = 's3' AND id = ?", (uid, ids[2]))
+        db._conn.execute("UPDATE messages SET active = 0 WHERE session_id = 's3' AND id IN (?, ?)", (ids[1], ids[2]))
+        db._conn.commit()
+        replay = {"role": "assistant", "content": "MATCHING payload", "message_uid": uid,
+                  "_restored_from_store": True}
+        assert append_messages_batch(db, "s3", [replay]) == 0
+        state = {r["id"]: (r["active"], r["content"]) for r in db._conn.execute(
+            "SELECT id, active, content FROM messages WHERE session_id = 's3'").fetchall()}
+        assert state[ids[1]] == (1, "MATCHING payload")                # matching row adopted
+        assert state[ids[2]][0] == 0                                  # sibling not revived
+        assert replay["_row_id"] == ids[1]
+
+    def test_a_compacted_match_does_not_revive_a_different_row(self, db):
+        create_session(db, "s4", "cli")
+        msgs = [{"role": "user", "content": "q"},
+                {"role": "assistant", "content": "MATCHING payload"},
+                {"role": "assistant", "content": "other payload"}]
+        append_messages_batch(db, "s4", msgs)
+        uid = msgs[1]["message_uid"]
+        ids = [r[0] for r in db._conn.execute(
+            "SELECT id FROM messages WHERE session_id = 's4' ORDER BY id").fetchall()]
+        db._conn.execute("UPDATE messages SET message_uid = ? WHERE session_id = 's4' AND id = ?", (uid, ids[2]))
+        db._conn.execute(
+            "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 's4' AND id = ?", (ids[1],))
+        db._conn.execute("UPDATE messages SET active = 0 WHERE session_id = 's4' AND id = ?", (ids[2],))
+        db._conn.commit()
+        replay = {"role": "assistant", "content": "MATCHING payload", "message_uid": uid,
+                  "_restored_from_store": True}
+        assert append_messages_batch(db, "s4", [replay]) == 0
+        state = {r["id"]: (r["active"], r["compacted"]) for r in db._conn.execute(
+            "SELECT id, active, compacted FROM messages WHERE session_id = 's4'").fetchall()}
+        assert state[ids[1]] == (0, 1)                                # archive stays archived
+        assert state[ids[2]][0] == 0                                  # non-matching sibling not revived
+
+    def test_an_active_row_blocks_inactive_adoption(self, db):
+        create_session(db, "s5", "cli")
+        msgs = [{"role": "user", "content": "q"},
+                {"role": "assistant", "content": "MATCHING payload"},
+                {"role": "assistant", "content": "edited payload"}]
+        append_messages_batch(db, "s5", msgs)
+        uid = msgs[1]["message_uid"]
+        ids = [r[0] for r in db._conn.execute(
+            "SELECT id FROM messages WHERE session_id = 's5' ORDER BY id").fetchall()]
+        db._conn.execute("UPDATE messages SET message_uid = ? WHERE session_id = 's5' AND id = ?", (uid, ids[2]))
+        db._conn.execute("UPDATE messages SET active = 0 WHERE session_id = 's5' AND id = ?", (ids[1],))
+        db._conn.commit()
+        replay = {"role": "assistant", "content": "MATCHING payload", "message_uid": uid,
+                  "_restored_from_store": True}
+        assert append_messages_batch(db, "s5", [replay]) == 1         # active uid wins: insert as before
+        state = {r["id"]: (r["active"], r["content"]) for r in db._conn.execute(
+            "SELECT id, active, content FROM messages WHERE session_id = 's5'").fetchall()}
+        assert state[ids[1]][0] == 0                                  # inactive row left alone
+        assert state[ids[2]] == (1, "edited payload")
+
+    def test_a_compacted_archive_match_is_repaired_without_revival(self, store, db):
+        create_session(db, "s6", "cli")
+        msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "archived"}]
+        append_messages_batch(db, "s6", msgs)
+        uid = msgs[1]["message_uid"]
+        db._conn.execute(
+            "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 's6' AND message_uid = ?",
+            (uid,))
+        db._conn.commit()
+        archived = db._conn.execute(
+            "SELECT id, timestamp FROM messages WHERE session_id = 's6' AND message_uid = ?", (uid,)).fetchone()
+        archived_id, archived_ts = archived[0], float(archived[1])
+        replay = NewMessage(role="assistant", content="archived", message_uid=uid,
+                            restored_from_store=True, timestamp=archived_ts)
+        result = store.messages.append_batch("s6", [replay])
+        assert result.inserted == 0
+        assert [(o.id, o.disposition) for o in result.outcomes] == [(archived_id, RowDisposition.REPAIRED)]
+        row = db._conn.execute(
+            "SELECT active, compacted FROM messages WHERE id = ?", (archived_id,)).fetchone()
+        assert row["active"] == 0 and row["compacted"] == 1

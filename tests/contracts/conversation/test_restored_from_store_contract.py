@@ -1,4 +1,4 @@
-"""Contract cases for ``NewMessage.restored_from_store``: a batch row the writer already saw durable is not inserted again while an active row carries its uid and replays exactly like it; without the mark, or edited, it inserts."""
+"""Contract cases for ``NewMessage.restored_from_store``: a batch row the writer already saw durable is not inserted again while an active row carries its uid and replays exactly like it; without the mark, or edited, it inserts. A restored copy whose uid names only an inactive matching row is repaired against that row (reactivated when non-compacted, left archived when compacted)."""
 
 from __future__ import annotations
 
@@ -66,12 +66,14 @@ def test_a_restored_copy_with_a_new_api_content_is_inserted(store):
     assert store.messages.append_batch(SID, copies).inserted == 1
 
 
-def test_a_restored_copy_of_a_rewound_row_is_inserted(store):
+def test_a_restored_copy_of_a_rewound_row_is_repaired(store):
     ids = _seed(store)
     copies = _handed_back(store, restored=True)
     assert store.messages.deactivate_message(SID, ids[1]) is True
     result = store.messages.append_batch(SID, copies)
-    assert [o.disposition for o in result.outcomes] == [RowDisposition.REPAIRED, RowDisposition.APPENDED]
+    assert [o.disposition for o in result.outcomes] == [RowDisposition.REPAIRED, RowDisposition.REPAIRED]
+    assert result.outcomes[1].id == ids[1]
+    assert result.inserted == 0
     assert [m.content for m in store.messages.read_conversation(SID)] == ["first turn", "first reply"]
 
 

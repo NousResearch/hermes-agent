@@ -547,6 +547,44 @@ describe('inbox store', () => {
     }
   })
 
+  it('skips owners without inbox.list on the backstop poll and retries them after reconnect', async () => {
+    vi.useFakeTimers()
+    resetLiveSync()
+    $changeEventsAvailable.set(true)
+    setProfiles('default', 'a', 'b', 'c', 'd')
+    const answers: Record<string, () => unknown> = {
+      a: unsupported,
+      b: offline,
+      c: () => ({ items: [], unread_count: 0 }),
+      d: () => ({ items: [], unread_count: 0 }),
+      default: () => ({ items: [], unread_count: 0 })
+    }
+    requestGatewayForAgent.mockImplementation(async (_, profile) => answers[profile]())
+    const listed = () => requestGatewayForAgent.mock.calls.map(call => call[1])
+    const stop = watchInbox()
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect($inboxAvailable.get()).toBe(true)
+      requestGatewayForAgent.mockClear()
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(listed()).not.toContain('a')
+      expect(listed()).toEqual(expect.arrayContaining(['default', 'b', 'c', 'd']))
+
+      // A reconnect re-probes every visible owner, including the unsupported one.
+      requestGatewayForAgent.mockClear()
+      $gatewayState.set('closed')
+      $gatewayState.set('open')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listed()).toContain('a')
+    } finally {
+      stop()
+      resetLiveSync()
+      vi.useRealTimers()
+    }
+  })
+
   it('notifies only for unread runs that finish after the first list (the baseline)', async () => {
     // Launch: two unread results already waiting, one run still going.
     serveList([item('a'), item('b'), item('c', { running: true })])

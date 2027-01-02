@@ -770,6 +770,20 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
   }
 
+  // A periodic probe should not keep asking a backend that already answered
+  // -32601. Reconnects, profile changes and explicit refreshes still retry it.
+  const backstopIfOpen = () => {
+    if (!open()) {
+      return
+    }
+
+    const supported = currentScope().profiles.filter(profile => !unsupported.has(profile))
+
+    if (supported.length) {
+      void refreshInbox(new Set(supported))
+    }
+  }
+
   const syncPoll = () => {
     if (pollTimer !== null) {
       clearInterval(pollTimer)
@@ -780,7 +794,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     // resolved for another call; reading a sibling's Inbox does not add it. With
     // several agents in view, a sibling's finished run may get no notice at all.
     if (open() && (!$changeEventsAvailable.get() || currentScope().profiles.length > 1)) {
-      pollTimer = setInterval(refreshIfOpen, BACKSTOP_POLL_MS)
+      pollTimer = setInterval(backstopIfOpen, BACKSTOP_POLL_MS)
     }
   }
 

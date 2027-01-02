@@ -114,3 +114,32 @@ async def test_no_reasoning_block_when_hidden(monkeypatch):
 
     assert adapter.sent == []
     assert returned == "the answer is 42"
+
+
+@pytest.mark.parametrize("platform, masked", [(Platform.TELEGRAM, True), (Platform.API_SERVER, False)])
+def test_reasoning_block_is_masked_like_the_reply(monkeypatch, platform, masked):
+    """A chat reply is masked even with security.redact_secrets off (the stored reasoning is not), so the block
+    above it is too. A key that runs over the 15-line cut is masked whole. Programmatic surfaces keep raw text."""
+    import gateway.run as gateway_run
+
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {"display": {"show_reasoning": True}})
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    key = "sk-" + "proj-" + "k1fQ7zP2mX9vLk4nRt8wYb1cDf6aB3dE5gH"
+    body = "k1fQ7zP2mX9vLk4nRt8wYb1cDf6gHj3s"
+    pem = "\n".join(["-----BEGIN PRIVATE KEY-----", *[body] * 20, "-----END PRIVATE KEY-----"])
+    runner = _make_runner(ProgressCaptureAdapter(platform=platform))
+    source = SessionSource(platform=platform, chat_id="42", chat_type="dm")
+    shown = runner._hmwa_prepend_reasoning(
+        {"last_reasoning": f"the config has {key} in it\n{pem}"}, "done", source, False)
+    assert "the config has" in shown and shown.endswith("done")
+    assert (key not in shown) is masked
+    assert (body not in shown) is masked
+
+
+def test_reasoning_that_is_only_an_end_marker_shows_no_block(monkeypatch):
+    import gateway.run as gateway_run
+
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {"display": {"show_reasoning": True}})
+    runner = _make_runner(ProgressCaptureAdapter(platform=Platform.TELEGRAM))
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm")
+    assert runner._hmwa_prepend_reasoning({"last_reasoning": "<|eos|>"}, "done", source, False) == "done"

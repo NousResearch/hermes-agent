@@ -5,11 +5,22 @@ Verifies worktree creation, cleanup, .worktreeinclude handling,
 """
 
 import os
+import shutil
 import subprocess
+from pathlib import Path
+
 import pytest
 
 from hermes_cli import worktree_ops
 from hermes_cli._subprocess_compat import supports_no_lazy_fetch, workspace_git
+
+
+@pytest.fixture(autouse=True)
+def _no_personal_git_config(tmp_path, monkeypatch):
+    """A developer's core.excludesFile may already ignore ``.worktrees/``."""
+    (tmp_path / "gitconfig").touch()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture
@@ -143,6 +154,65 @@ def test_exit_cleanup_preserves_dirty_worktree(git_repo, tmp_path, monkeypatch, 
         assert not worktree.exists()
         assert "cleaned up" in out
         assert (git_repo / "node_modules" / "dep.js").exists()
+
+
+class TestWorktreeIgnoreRule:
+    """``.worktrees/`` is excluded LOCALLY, never by writing the tracked .gitignore (#103302)."""
+
+    def test_ignore_rule_lands_in_info_exclude(self, git_repo):
+        """The real helper ignores ``.worktrees/`` without touching a tracked file.
+
+        Previously it appended to the repo's ``.gitignore``, so every ``hermes -w``
+        session (and every delegated subagent worktree) left the user's checkout
+        dirty. ``$GIT_COMMON_DIR/info/exclude`` is untracked and local-only.
+        """
+        gitignore = git_repo / ".gitignore"
+        if gitignore.exists():
+            gitignore.unlink()
+
+        worktree_ops.ensure_worktrees_excluded(str(git_repo))
+
+        assert not gitignore.exists()
+        assert subprocess.run(
+            ["git", "check-ignore", "-q", ".worktrees/"],
+            cwd=str(git_repo), capture_output=True, check=False,
+        ).returncode == 0
+        assert subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(git_repo), capture_output=True, text=True, check=False,
+        ).stdout.strip() == ""
+
+    def test_second_call_does_not_duplicate_the_rule(self, git_repo):
+        """Idempotent: repeated sessions must not stack identical exclude lines."""
+        worktree_ops.ensure_worktrees_excluded(str(git_repo))
+        worktree_ops.ensure_worktrees_excluded(str(git_repo))
+
+        common = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=str(git_repo), capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        exclude_lines = (Path(common) / "info" / "exclude").read_text(
+            encoding="utf-8"
+        ).splitlines()
+        assert exclude_lines.count(".worktrees/") == 1
+
+    @pytest.mark.skipif(os.name == "nt", reason="shell scripts")
+    def test_a_git_that_does_not_know_path_format_leaves_no_junk_folder(self, git_repo, tmp_path, monkeypatch):
+        """Git before 2.31 prints an option it does not know back as a line of the answer."""
+        real, shim = shutil.which("git"), tmp_path / "oldgit" / "git"
+        shim.parent.mkdir()
+        script = ("#!/bin/sh\nfor a; do case $a in --path-format=*) echo \"$a\"; shift; exec "
+                  f"'{real}' rev-parse --git-common-dir;; esac; done\nexec '{real}' \"$@\"\n")
+        shim.write_text(script, encoding="utf-8")
+        shim.chmod(0o755)
+        monkeypatch.setenv("PATH", str(shim.parent), prepend=os.pathsep)
+        monkeypatch.chdir(tmp_path)
+        before = sorted(os.listdir(tmp_path))
+
+        worktree_ops.ensure_worktrees_excluded(str(git_repo))
+
+        assert sorted(os.listdir(tmp_path)) == before
+        assert ".worktrees/" in (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8-sig").splitlines()
 
 
 class TestWorktreeLockReaping:

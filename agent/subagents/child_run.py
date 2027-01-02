@@ -572,12 +572,12 @@ class ParentWorkspace:
 
 def _create_isolated_worktree(parent: ParentWorkspace, subagent_id: Optional[str]):
     """Opt-in worktree isolation: own git worktree off the parent's HEAD (the
-    child's terminal starts there). Git-only, local-backend-only; failures
-    degrade silently to the shared workspace. Returns the worktree info or None."""
+    child's terminal starts there). Returns its info, or None where isolation is off
+    or does not apply (git-only, local-backend-only); raises when it cannot be made."""
     if not _get_worktree_isolation():
         return None
-    with _quiet("worktree isolation setup failed: %s"):
-        from agent.subagents import worktree as subagent_worktree
+    from agent.subagents import worktree as subagent_worktree
+    with subagent_worktree.refuse_to_share():
         if not subagent_worktree.local_backend_active():
             logger.debug("worktree isolation skipped: non-local terminal backend")
             return None
@@ -1064,6 +1064,7 @@ class _ChildRun:
     heartbeat: Any = None
     child_start: float = field(default_factory=time.monotonic)
     worktree_info: Optional[dict[str, str]] = None
+    shares_folder: bool = False  # isolation is on, but does not apply where this child works
     child_task_id: str = ""
     parent_task_id: Optional[str] = None
     wall_start: float = 0.0
@@ -1093,6 +1094,9 @@ class _ChildRun:
         """Inspect + prune the child worktree, reporting into the entry (no-op without isolation)."""
         info = self.worktree_info
         if info is None:
+            if self.shares_folder:
+                from agent.subagents.worktree import SHARED_FOLDER_NOTE
+                entry_dict["shared_folder"] = SHARED_FOLDER_NOTE
             return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
         from agent.subagents import worktree as subagent_worktree
         from agent.subagents.resumable import keeps_worktree
@@ -1135,13 +1139,14 @@ class _ChildRun:
             self.worktree_info = resumed.get("worktree")
         else:
             self.worktree_info = _create_isolated_worktree(parent, self.subagent_id)
+            self.shares_folder = self.worktree_info is None and _get_worktree_isolation()
         if self.worktree_info is not None and resumed is None:
-            with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):
+            from agent.subagents.worktree import build_worktree_context_note, refuse_to_share
+            with refuse_to_share(), child_profile_scope(self.child):
                 from tools.terminal_tool import record_session_cwd as _rsc
                 _rsc(self.child_task_id, self.worktree_info["path"])
             # The child's context is already built; carry the isolation contract on
             # the goal message instead (same turn, no system-prompt mutation).
-            from agent.subagents.worktree import build_worktree_context_note
             self.goal = self.goal + build_worktree_context_note(self.worktree_info)
         self.wall_start = time.time()
         self.parent_reads_snapshot = list(file_state.known_reads(self.parent_task_id)) if self.parent_task_id else []

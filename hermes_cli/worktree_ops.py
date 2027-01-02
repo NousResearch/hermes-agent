@@ -131,22 +131,27 @@ def _cleanup_failed_worktree_add(repo_root: str, wt_path: Path, branch_name: str
 
     ``worktree add`` is not transactional: killed mid-checkout it leaves the partial dir, a
     LOCKED admin entry naming the *live* pid (immune to the pruner's dead-pid unlock) and
-    sometimes the branch, so any retry of the same name fails.
+    sometimes the branch, so any retry of the same name fails. Never ``worktree prune`` here: it also
+    drops the index of every other worktree whose folder is away (an unmounted drive, a moved folder).
     """
+    def worktree(*args: str) -> None:
+        _git_quiet(["worktree", *args, str(wt_path)], repo_root, timeout=15,
+                   stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+
     try:
         # Unlock first: `worktree remove --force` refuses a locked tree.
-        _git_quiet(["worktree", "unlock", str(wt_path)], repo_root, timeout=15)
-        _git_quiet(["worktree", "remove", "--force", str(wt_path)], repo_root, timeout=15)
+        worktree("unlock")
+        worktree("remove", "--force")
         if wt_path.exists():
+            # A folder without its `.git` file is refused; once it is gone its admin entry can be removed.
             shutil.rmtree(wt_path, ignore_errors=True)
-        # `remove` needs the dir; `prune` drops the admin entry when it is already gone.
-        _git_quiet(["worktree", "prune"], repo_root, timeout=15,
-                   stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+            worktree("remove", "--force")
         # A ref update runs the repository's reference-transaction hooks (core.hooksPath, hook.*).
         git, env = workspace_git(repo_root) or (None, None)
         if env is not None:
-            _git_quiet(["branch", "-D", branch_name], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env,
-                       executable=git)
+            # `branch -D` dies, as the add did, on another worktree's half-written admin entry; `update-ref` does not.
+            for args in (["branch", "-D", branch_name], ["update-ref", "-d", f"refs/heads/{branch_name}"]):
+                _git_quiet(args, repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env, executable=git)
     except Exception as e:
         logger.debug("cleanup after failed worktree add: %s", e)
 
@@ -294,19 +299,50 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
     return "HEAD", "HEAD (local — could not reach remote)"
 
 
-def _ensure_worktrees_gitignored(repo_root: str) -> None:
-    """Append ``.worktrees/`` to the repo's .gitignore when missing (fail-soft)."""
-    gitignore = Path(repo_root) / ".gitignore"
+def ensure_worktrees_excluded(repo_root: str, git_out=None) -> None:
+    """Keep ``.worktrees/`` out of ``git status`` without touching a TRACKED file (#103302).
+
+    Writes to ``$GIT_COMMON_DIR/info/exclude`` — untracked, local-only, and shared by the repo
+    and every linked worktree — instead of the repo's tracked ``.gitignore``. Appending to
+    ``.gitignore`` dirtied the very checkout worktree isolation exists to leave untouched: the
+    line lands in the user's ``git status``/``git diff``, rides along in an unrelated ``git
+    commit -a``, and conflicts on rebase. ``info/exclude`` is honored identically by git.
+
+    No-op when git already ignores the directory (many repos, this one included, track the
+    entry in ``.gitignore`` themselves) — the exclude is only for repos that don't. Never
+    removes a pre-existing ``.gitignore`` entry: that would be the same tracked-file write in
+    the other direction.
+
+    *git_out* is the caller's own hardened git runner (``args, cwd -> stripped stdout | None``). The
+    default is hardened too: ``check-ignore`` reads the index, which runs the repo's ``core.fsmonitor``.
+    Fail-soft — an exclude we could not write is never worth failing worktree creation over.
+    """
+    runner = git_out or (lambda args, cwd: _git_out(args, cwd, stdin=subprocess.DEVNULL, env=noninteractive_git_env()))
     try:
+        # Covers .gitignore and an existing info/exclude, not a personal core.excludesFile.
+        # A non-zero exit (not ignored, or git failed) falls through to writing our own
+        # exclude, which is harmless if redundant.
+        if runner(["check-ignore", "-q", ".worktrees/"], repo_root) is not None:
+            return
+        # Not --path-format: git before 2.31 echoes it. A relative answer is relative to repo_root.
+        common_dir = runner(["rev-parse", "--git-common-dir"], repo_root)
+        if not common_dir:
+            return
+        exclude = Path(repo_root) / common_dir / "info" / "exclude"
         # utf-8-sig: a Notepad BOM would glue to the first line and defeat the membership check.
-        existing = gitignore.read_text(encoding="utf-8-sig", errors="replace") if gitignore.exists() else ""
-        if ".worktrees/" not in existing.splitlines():
-            with open(gitignore, "a", encoding="utf-8") as f:
-                if existing and not existing.endswith("\n"):
-                    f.write("\n")
-                f.write(".worktrees/\n")
-    except Exception as e:
-        logger.debug("Could not update .gitignore: %s", e)
+        existing = exclude.read_text(encoding="utf-8-sig", errors="replace") if exclude.exists() else ""
+        if ".worktrees/" in existing.splitlines():
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with open(exclude, "a", encoding="utf-8") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(".worktrees/\n")
+    except Exception:
+        logger.debug("Could not update info/exclude", exc_info=True)
+
+
+_ensure_worktrees_gitignored = ensure_worktrees_excluded  # catalog plugin jira-browser imports the old name
 
 
 def _worktreeinclude_entries(repo_root) -> list:
@@ -493,8 +529,14 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
         _cprint(f"\033[31m✗ Worktree already exists: {wt_path}\033[0m")
         print(f"  Pick a different name, or remove it with: git worktree remove {wt_path}")
         return None
+    # The cleanup of a failed add deletes the branch of this name: never one that was there before.
+    if name and _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name}"], repo_root,
+                     stdin=subprocess.DEVNULL, env=noninteractive_git_env()).returncode == 0:
+        _cprint(f"\033[31m✗ Branch already exists: {branch_name}\033[0m")
+        print(f"  Pick a different name, or open it with: git worktree add {wt_path} {branch_name}")
+        return None
 
-    _ensure_worktrees_gitignored(repo_root)
+    ensure_worktrees_excluded(repo_root)
 
     # Resolve the base ref. By default branch from the freshly-fetched remote tip so the worktree starts
     # current with the project, not from the (possibly stale) local HEAD of the standalone clone (#10760

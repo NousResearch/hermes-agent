@@ -1,7 +1,8 @@
 """Opt-in git worktree isolation for delegated subagents (``delegation.worktree_isolation``).
 
-Git-only (outside a repo children share the parent's cwd); local terminal backend only (on
-docker/ssh/modal the host worktree is invisible in the sandbox, so isolation is skipped). One
+Git-only (outside a repo, or before its first commit, children share the parent's cwd); local terminal
+backend only (on docker/ssh/modal the host worktree is invisible in the sandbox, so isolation is skipped).
+Where it does apply, a child whose worktree cannot be made is not started (``WorktreeUnavailable``). One
 worktree per child under ``<repo>/.worktrees/subagent-<id>``, branch ``hermes-subagent/<id>``.
 On finish: zero commits AND clean (both probes ok) -> removed; work left behind -> archived to
 ``refs/hermes/archive/<tree>`` then removed (``worktrees.archive_dirty``, branch kept so the parent
@@ -10,12 +11,17 @@ can merge it); a failed probe or archive -> kept + flagged.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import subprocess
+import threading
 import uuid
-from pathlib import Path
-from typing import Any, Dict, Optional
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from itertools import takewhile
+from pathlib import Path, PurePosixPath
+from typing import Any, Optional
 
 from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_git_env
 from utils.git import run_git
@@ -23,9 +29,34 @@ from utils.git import run_git
 logger = logging.getLogger(__name__)
 
 _GIT_TIMEOUT = 30
+_CHECKOUT_TIMEOUT = 120  # as ``hermes -w``: a large checkout beside several others on a busy disk
+_ADD_LOCK = "hermes-worktree-add.lock"
+_ADD_LOCK_WAIT = 60.0
+_add_lock_holder = threading.local()
+_add_lock_here = threading.Lock()
+_NO_FILE_LOCKS = {errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+SHARED_FOLDER_NOTE = ("Worked in your folder, not in a worktree of its own: delegation.worktree_isolation needs a local "
+                      "terminal and a git repository with a commit.")
 
 
-def _run_git(args, cwd: str, timeout: int = _GIT_TIMEOUT, env=None, git: str = "git"):
+class WorktreeUnavailable(RuntimeError):
+    """A child that must have its own worktree cannot get it (made, or given back for a continue): it is refused,
+    never run elsewhere."""
+
+
+@contextmanager
+def refuse_to_share() -> Iterator[None]:
+    """Any failure to isolate a new child in here becomes the reason it is not started."""
+    try:
+        yield
+    except Exception as exc:
+        raise WorktreeUnavailable(
+            "Not started: delegation.worktree_isolation is on and this subagent's own git worktree could not be set "
+            f"up, so it did no work, and none in your checkout. Cause: {exc}") from exc
+
+
+def _run_git(args, cwd: str, timeout: float = _GIT_TIMEOUT, env=None, git: str = "git"):
     """Run git capturing output; never raises on non-zero exit.
 
     :func:`noninteractive_git_env` (GHSA-7x36-8jrh-v4pw): this runs unattended against whatever
@@ -47,82 +78,169 @@ def local_backend_active() -> bool:
         return True
 
 
-def resolve_repo_root(path: Optional[str]) -> Optional[str]:
-    """Return the git toplevel for *path*, or None when not in a work tree."""
+def _git_error(result: subprocess.CompletedProcess) -> str:
+    """The line in which git says why it failed."""
+    return (result.stderr.strip().splitlines() or [f"git exited with code {result.returncode}"])[-1]
+
+
+def _holds_repository(folder: Path) -> bool:
+    """Whether *folder*'s ``.git`` is or was a repository, or cannot be looked into. An empty or unrelated folder of
+    that name is none: git walks past it."""
+    try:
+        return not {"HEAD", "objects", "refs"}.isdisjoint(os.listdir(folder / ".git"))
+    except OSError:  # a file (linked worktree, submodule), an unreadable folder, a link to a drive that is away
+        return os.path.lexists(folder / ".git")
+
+
+def _repo_root(path: Optional[str]) -> Optional[str]:
+    """The git toplevel for *path*, or None when it is in no work tree. Raises :class:`WorktreeUnavailable` when a
+    repository is there and git cannot use it (damaged, git missing, a timeout, another owner). Git calls a damaged
+    one "not a git repository" as well, or takes the repository around it."""
     candidate = os.path.abspath(os.path.expanduser(str(path))) if path else ""
     if not candidate or not os.path.isdir(candidate):
         return None
+    here = Path(os.path.realpath(candidate))
+    device = os.stat(here).st_dev
+    searched = list(takewhile(lambda folder: os.stat(folder).st_dev == device, (here, *here.parents)))  # as git does
+    top = ""
     try:
-        result = _run_git(["rev-parse", "--show-toplevel"], cwd=candidate)
-    except Exception as exc:
+        result = _run_git(["rev-parse", "--show-toplevel", "--show-prefix"], cwd=candidate,
+                          env={**noninteractive_git_env(), "LC_ALL": "C"})  # the reason is read below
+        if result.returncode == 0:
+            top, _, prefix = result.stdout.partition("\n")
+            searched = searched[:len(PurePosixPath(prefix.strip("\n")).parts)]  # the folders below the toplevel
+        why = _git_error(result)
+    except (OSError, subprocess.SubprocessError) as exc:
+        why = str(exc)
+    if "must be run in a work tree" in why:
+        return None
+    if (broken := next(filter(_holds_repository, searched), None)) is not None:
+        raise WorktreeUnavailable(f"git cannot use the repository in {broken}" + ("" if top else f": {why}"))
+    return top or None
+
+
+def resolve_repo_root(path: Optional[str]) -> Optional[str]:
+    """Return the git toplevel for *path*, or None when not in a work tree git can read."""
+    try:
+        return _repo_root(path)
+    except WorktreeUnavailable as exc:
         logger.debug("subagent worktree: rev-parse failed: %s", exc)
         return None
-    return (result.stdout.strip() or None) if result.returncode == 0 else None
 
 
-def _ensure_gitignore_entry(repo_root: str) -> None:
-    """Best-effort: keep ``.worktrees/`` out of git status."""
-    gitignore = Path(repo_root) / ".gitignore"
-    try:
-        existing = gitignore.read_text(encoding="utf-8-sig", errors="replace") if gitignore.exists() else ""
-        if ".worktrees/" not in existing.splitlines():
-            with open(gitignore, "a", encoding="utf-8") as f:
-                sep = "\n" if existing and not existing.endswith("\n") else ""
-                f.write(f"{sep}.worktrees/\n")
-    except Exception as exc:
-        logger.debug("subagent worktree: could not update .gitignore: %s", exc)
+def _ensure_worktrees_excluded(repo_root: str) -> None:
+    """Keep ``.worktrees/`` out of ``git status`` without writing a TRACKED file (#103302).
+
+    Shares :func:`hermes_cli.worktree_ops.ensure_worktrees_excluded` with the ``hermes -w`` path
+    (same bug class, one implementation), passing THIS module's hardened runner so the
+    GHSA-7x36-8jrh-v4pw env/argv hardening still applies: it writes
+    ``$GIT_COMMON_DIR/info/exclude`` instead of appending to the parent's ``.gitignore``.
+    Appending there contradicted this module's own contract — isolation exists so "the parent's
+    checkout stays untouched", and the appended line showed up in the user's ``git status``.
+    """
+    def _out(args, cwd) -> Optional[str]:
+        try:
+            result = _run_git(args, cwd=cwd)
+        except (OSError, subprocess.SubprocessError):
+            # All `_run_git` can raise: it passes `check=False`, so a non-zero exit is a result,
+            # not an exception — only a missing git (OSError) or the timeout reaches here.
+            return None
+        return (result.stdout.strip() or "") if result.returncode == 0 else None
+
+    from hermes_cli.worktree_ops import ensure_worktrees_excluded
+    ensure_worktrees_excluded(repo_root, git_out=_out)
 
 
 def head_commit(cwd: Optional[str]) -> Optional[str]:
-    """The commit checked out at *cwd*; None outside git."""
+    """The commit checked out at *cwd*; None outside git and before the first commit."""
     repo_root = resolve_repo_root(cwd)
-    base = _run_git(["rev-parse", "HEAD"], cwd=repo_root) if repo_root else None
-    return base.stdout.strip() or None if base is not None and base.returncode == 0 else None
+    return _run_git(["rev-parse", "--verify", "--quiet", "HEAD"], cwd=repo_root).stdout.strip() or None if repo_root else None
+
+
+@contextmanager
+def _adding_worktree(repo_root: str) -> Iterator[None]:
+    """One ``git worktree add`` at a time per repository, over threads and processes. ``add`` reads the admin files
+    of every other worktree and dies on a half-written one ("failed to read .git/worktrees/.../commondir"), so of
+    several children started at once some failed."""
+    from hermes_cli.auth import _file_lock
+    from hermes_cli.git_commit_graph import common_git_dir
+    git_dir = common_git_dir(repo_root)
+    if git_dir is None:
+        raise WorktreeUnavailable(f"cannot find the git directory of {repo_root}")
+    with ExitStack() as held:
+        try:
+            held.enter_context(_file_lock(git_dir / _ADD_LOCK, _add_lock_holder, _ADD_LOCK_WAIT,
+                                          "timed out waiting for other worktrees of this repository to be created"))
+        except OSError as exc:
+            if exc.errno not in _NO_FILE_LOCKS:
+                raise
+            held.enter_context(_add_lock_here)  # some network and FUSE mounts: this process only, plus the retry
+        yield
 
 
 def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None,
                              base_commit: Optional[str] = None) -> Optional[dict[str, str]]:
-    """Create an isolated worktree for one child off *base_commit* (default: HEAD now); None (silent downgrade)
-    outside git/on failure."""
-    repo_root = resolve_repo_root(parent_cwd)
+    """Create an isolated worktree for one child off *base_commit* (default: HEAD now); None where isolation does not
+    apply (no repository, or one without a commit). Raises when it applies and the worktree cannot be made."""
+    repo_root = _repo_root(parent_cwd)
     if not repo_root:
+        if base_commit:  # a call that waited for a slot: there was a repository when it was delegated
+            raise WorktreeUnavailable(f"the repository in {parent_cwd}, where this was delegated, is gone")
+        return None
+    base_commit = base_commit or head_commit(repo_root)
+    if not base_commit:
+        if _run_git(["symbolic-ref", "--quiet", "HEAD"], cwd=repo_root).returncode:  # not just a branch without a commit
+            raise WorktreeUnavailable(f"git cannot read the current commit of {repo_root}: its HEAD or branch is damaged")
         return None
     from hermes_cli.worktree_space import shortfall_summary, worktree_space_shortfall
     shortfall = worktree_space_shortfall(repo_root)
     if shortfall is not None:
-        logger.warning("subagent worktree: %s The child runs in the parent's directory.", shortfall_summary(shortfall))
-        return None
+        raise WorktreeUnavailable(shortfall_summary(shortfall))
     wt_name = f"subagent-{(subagent_id or uuid.uuid4().hex[:8]).replace('/', '-')}"
     branch = f"hermes-subagent/{wt_name}"
     wt_path = Path(repo_root) / ".worktrees" / wt_name
-    try:
-        wt_path.parent.mkdir(parents=True, exist_ok=True)
-        _ensure_gitignore_entry(repo_root)
-        start = base_commit or "HEAD"
-        base_commit = base_commit or head_commit(repo_root) or ""
-        # The checkout runs the repo-named smudge filter; skip isolation when it cannot be neutralized.
-        from hermes_cli._subprocess_compat import workspace_git
-        add = workspace_git(repo_root, worktree_add=True)
-        if add is None:
-            logger.warning("subagent worktree: filter discovery failed; not creating a worktree")
-            return None
-        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, start], cwd=repo_root, env=add[1],
-                          git=add[0])
-    except Exception as exc:
-        logger.warning("subagent worktree: creation failed: %s", exc)
-        return None
-    if result.returncode != 0:
-        # Common on repos with zero commits (unborn HEAD) — degrade silently.
-        logger.warning("subagent worktree: git worktree add failed: %s", result.stderr.strip())
-        return None
+    # The checkout runs the repo-named smudge filter; no worktree when it cannot be neutralized.
+    from hermes_cli._subprocess_compat import workspace_git
+    add = workspace_git(repo_root, worktree_add=True)
+    if add is None:
+        raise WorktreeUnavailable("the repository's git filter settings could not be checked")
+
+    def git(args: list[str], cwd: str, timeout: float) -> str:
+        """Why it failed, or ``""``."""
+        try:
+            result = _run_git(args, cwd=cwd, env=add[1], git=add[0], timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return str(exc)
+        return _git_error(result) if result.returncode else ""
+
+    wt_path.parent.mkdir(parents=True, exist_ok=True)
+    from hermes_cli.worktree_ops import _cleanup_failed_worktree_add
+    with _adding_worktree(repo_root):
+        # The cleanup below deletes the tree and branch of this name: never ones that were there before.
+        if (os.path.lexists(wt_path) and not (wt_path.is_dir() and not os.listdir(wt_path))) or _run_git(
+                ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo_root).returncode == 0:
+            raise WorktreeUnavailable(f"{wt_path} or its branch {branch} already exists")
+        trees = _run_git(["worktree", "list", "--porcelain"], cwd=repo_root).stdout.splitlines()
+        if os.path.realpath(wt_path) in [os.path.realpath(line[9:]) for line in trees if line.startswith("worktree ")]:
+            raise WorktreeUnavailable(f"git still has a worktree registered at {wt_path}, whose folder is away")
+        _ensure_worktrees_excluded(repo_root)
+        for _ in range(2):  # again once: git run by anything else does not take the lock
+            failed = git(["worktree", "add", "--no-checkout", str(wt_path), "-b", branch, base_commit], repo_root,
+                         _GIT_TIMEOUT)
+            if not failed:
+                break
+            _cleanup_failed_worktree_add(repo_root, wt_path, branch)
+        else:
+            raise WorktreeUnavailable(failed)
+    # What ``add`` itself runs last, outside the lock: only the files of this tree, and the slow part in a large repo.
+    if failed := git(["reset", "--hard", "--no-recurse-submodules"], str(wt_path), _CHECKOUT_TIMEOUT):
+        with _adding_worktree(repo_root):
+            _cleanup_failed_worktree_add(repo_root, wt_path, branch)
+        raise WorktreeUnavailable(failed)
     logger.info("subagent worktree created: %s (branch %s)", wt_path, branch)
     from hermes_cli.worktree_registry import record_worktree_repo
     record_worktree_repo(repo_root)
     return {"path": str(wt_path), "branch": branch, "repo_root": repo_root, "base_commit": base_commit}
-
-
-class WorktreeUnavailable(RuntimeError):
-    """A continued child's own worktree cannot be given back; the continue is refused, never run elsewhere."""
 
 
 def _restored_marker(path: str) -> Optional[Path]:
@@ -204,7 +322,10 @@ def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
     if not no_work or out(repo_root, "for-each-ref", f"refs/heads/{branch}"):
         raise WorktreeUnavailable(f"its worktree {path} was deleted and no archive of its last run exists (branch "
                                   f"{branch} may still hold its commits). {advice}")
-    fresh = create_subagent_worktree(repo_root, os.path.basename(path).removeprefix("subagent-"))
+    try:
+        fresh = create_subagent_worktree(repo_root, os.path.basename(path).removeprefix("subagent-"))
+    except (WorktreeUnavailable, OSError, subprocess.SubprocessError) as exc:
+        raise WorktreeUnavailable(f"its worktree {path} could not be created again: {exc}. {advice}") from exc
     if fresh is None:
         raise WorktreeUnavailable(f"its worktree {path} could not be created again. {advice}")
     mark_given_back()

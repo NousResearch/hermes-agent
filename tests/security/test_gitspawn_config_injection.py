@@ -199,6 +199,13 @@ def test_subagent_worktree_add_is_safe(malicious_repo):
     assert _fired(marker) == []
 
 
+def test_ignoring_the_worktrees_folder_is_safe(malicious_repo):
+    from hermes_cli.worktree_ops import ensure_worktrees_excluded
+
+    ensure_worktrees_excluded(str(malicious_repo[0]))
+    assert _fired(malicious_repo[1]) == []
+
+
 def test_index_reading_probes_and_kanban_gc_git_are_safe(malicious_repo, tmp_path, monkeypatch):
     """``status`` / ``ls-files`` / ``worktree add`` read the index, which runs ``core.fsmonitor``;
     ``worktree add`` also runs the repository's hooks, and ``branch -D`` its reference-transaction

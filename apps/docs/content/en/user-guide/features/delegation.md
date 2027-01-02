@@ -812,7 +812,8 @@ With isolation on:
   own branch `hermes-subagent/subagent-<id>`, and its goal message tells it to
   work and commit there.
 - The parent's checkout stays untouched; children can't clobber each other's
-  edits.
+  edits. `.worktrees/` is ignored through the repository's local
+  `.git/info/exclude`, not your `.gitignore`.
 - When a child finishes, its result entry gains a `worktree` field reporting
   `path`, `branch`, `commits` (ahead of the base), and `dirty`. The parent
   reviews or merges each branch (`git log <branch>`, `git merge <branch>`).
@@ -828,9 +829,14 @@ With isolation on:
   the child produced nothing.
 
 Scope: opt-in, git-only, and local-terminal-backend-only. In a non-git
-directory, on docker/ssh/modal backends, or if worktree creation fails, the
-setting degrades silently to today's shared-workspace behavior — never an
-error.
+directory, in a repository without a commit, or on docker/ssh/modal backends
+the child shares the parent's directory, and its result says so in the
+`shared_folder` field.
+
+Where isolation does apply but the worktree cannot be created (a git error, not
+enough free disk space, git filter settings that cannot be checked), that child
+is **not started**: its result is an error naming the cause, and the other
+children run. It never works in your checkout instead.
 
 ## Delegation vs execute_code
 

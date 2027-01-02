@@ -9,6 +9,7 @@ subcommand dispatch.
 
 import json
 import os
+import stat
 import sys
 import tempfile
 import shutil
@@ -297,6 +298,146 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
     assert fallback.user_profile_enabled is True
 
 # ---------------------------------------------------------------------------
+# Pending store permissions
+# ---------------------------------------------------------------------------
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("subsystem", [wa.MEMORY, wa.SKILLS])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("shared_mounts", [False, True])
+def test_pending_records_are_closed_to_other_accounts(hermes_home, monkeypatch, subsystem, existing, shared_mounts):
+    """Staged memory and skill text sits behind an owner-only folder, also when an older version already made the
+    folder 0755; containers (mounts shared across accounts) keep their modes."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: shared_mounts)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    pending = Path(hermes_home) / "pending"
+    if existing:
+        (pending / subsystem).mkdir(parents=True)
+        pending.chmod(0o755)
+    previous = os.umask(0o022)
+    try:
+        record = wa.stage_write(subsystem, {"action": "add", "content": "x"}, summary="x", origin="foreground")
+    finally:
+        os.umask(previous)
+    assert wa.get_pending(subsystem, record["id"]) == record
+    assert stat.S_IMODE(pending.stat().st_mode) == (0o755 if shared_mounts else 0o700)
+
+
+@pytest.mark.platforms("posix")
+def test_staging_through_a_linked_folder_keeps_the_targets_mode(hermes_home, tmp_path, monkeypatch):
+    """A ``pending`` the user linked elsewhere may be shared on purpose: staging works and leaves its mode alone."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    (Path(hermes_home) / "pending").symlink_to(shared)
+    record = wa.stage_write(wa.MEMORY, {"action": "add", "content": "x"}, summary="x", origin="foreground")
+    assert wa.get_pending(wa.MEMORY, record["id"]) == record
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o775
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("euid, folder_uid, shared_mounts, handed_over", [
+    (0, 0, False, True),
+    (0, 0, True, False),  # container: modes and owners stay as they are
+    (0, 4242, False, False),  # set up by another account
+    (1000, 0, False, False),
+])
+def test_root_hands_the_closed_folders_to_the_homes_owner(
+        hermes_home, monkeypatch, euid, folder_uid, shared_mounts, handed_over):
+    """Under sudo the owner-only folder must shut out other accounts, not the user who reviews the records."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: shared_mounts)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    given = {}
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        fields = list(real_fstat(fd))
+        fields[stat.ST_UID] = folder_uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "geteuid", lambda: euid)
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given.update({real_fstat(fd).st_ino: (uid, gid)}))
+    record = wa.stage_write(wa.SKILLS, {"action": "create", "content": "x"}, summary="x", origin="foreground")
+    assert wa.get_pending(wa.SKILLS, record["id"]) == record
+    home = Path(hermes_home)
+    owner = (home.stat().st_uid, home.stat().st_gid)
+    folders = (home / "pending", home / "pending" / wa.SKILLS)
+    assert given == ({f.stat().st_ino: owner for f in folders} if handed_over else {})
+
+
+@pytest.mark.platforms("posix")
+def test_a_failed_hand_over_keeps_the_staged_write(hermes_home, monkeypatch):
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    attempts = []
+
+    def no_folder_fd(path, flags, *args, **kwargs):
+        if flags & os.O_NOFOLLOW and flags & os.O_DIRECTORY:
+            attempts.append(path)
+            raise PermissionError(path)
+        return real_open(path, flags, *args, **kwargs)
+
+    real_open = os.open
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "open", no_folder_fd)
+    record = wa.stage_write(wa.MEMORY, {"action": "add", "content": "x"}, summary="x", origin="foreground")
+    assert attempts
+    assert wa.get_pending(wa.MEMORY, record["id"]) == record
+
+
+def test_staging_does_not_recreate_a_deleted_profile(hermes_home, monkeypatch):
+    home = Path(hermes_home) / "profiles" / "gone"
+    home.parent.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    wa.stage_write(wa.MEMORY, {"action": "add", "content": "x"}, summary="x", origin="background_review")
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("path", ["memory", "memory batch", "background review", "skill"])
+def test_a_write_that_could_not_be_staged_is_reported_as_failed(hermes_home, monkeypatch, path):
+    """No tool may announce a pending record that was never saved, e.g. because ``pending`` belongs to another
+    account. The write itself stays blocked."""
+    from hermes_cli.observability import shared_metrics_loop
+    from tools.memory_tool import load_on_disk_store, memory_tool
+    from tools.skill_manager_tool import skill_manage
+    from tools.skill_provenance import reset_current_write_origin, set_current_write_origin
+
+    store = load_on_disk_store()
+    assert store.add("memory", "kept fact")["success"]
+    for subsystem in (wa.MEMORY, wa.SKILLS):
+        _set_approval(subsystem, path != "background review")  # the review stages removals with the gate off too
+    blocker = Path(hermes_home) / "pending"
+    blocker.write_text("not a folder", encoding="utf-8")
+    recorded = []
+    monkeypatch.setattr(shared_metrics_loop, "record_builtin_memory_call", lambda *a, **kw: recorded.append(kw))
+    write = {
+        "memory": lambda: memory_tool("add", content="new fact", store=store),
+        "memory batch": lambda: memory_tool(operations=[{"action": "add", "content": "new fact"}], store=store),
+        "background review": lambda: memory_tool("remove", old_text="kept fact", store=store),
+        "skill": lambda: skill_manage(action="create", name="demo",
+                                      content="---\nname: demo\ndescription: d\n---\n\n# Demo\n"),
+    }[path]
+    origin = set_current_write_origin("background_review" if path == "background review" else "foreground")
+    try:
+        failed = json.loads(write())
+        blocker.unlink()
+        staged = json.loads(write())
+    finally:
+        reset_current_write_origin(origin)
+
+    assert failed["success"] is False and failed["error"]
+    assert not {"staged", "proposal_staged", "pending_id"} & failed.keys()
+    assert staged["staged"] is True
+    assert wa.get_pending(wa.SKILLS if path == "skill" else wa.MEMORY, staged["pending_id"])
+    assert [r["failure_class"] for r in recorded] == ([] if path == "skill" else ["gate_refused", "staged"])
+    assert load_on_disk_store().memory_entries == ["kept fact"]
+    assert not (Path(hermes_home) / "skills" / "demo").exists()
+
+
+# ---------------------------------------------------------------------------
 # Shared command handler
 # ---------------------------------------------------------------------------
 
@@ -327,8 +468,6 @@ def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, a
 
 
 def test_pending_destination_names(hermes_home):
-    from pathlib import Path
-
     skill = Path(hermes_home) / "skills" / "personal" / "guide"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: handbook\n---\nBody", encoding="utf-8")

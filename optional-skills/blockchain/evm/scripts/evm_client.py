@@ -7,6 +7,7 @@ Zero external dependencies. Uses stdlib only: urllib, json, argparse, time, os, 
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -320,6 +321,10 @@ def print_json(data: Any) -> None:
 # HTTP / JSON-RPC layer
 # ---------------------------------------------------------------------------
 
+class _RPCUnavailable(RuntimeError):
+    """The RPC endpoint failed or a POST exhausted its retry budget."""
+
+
 def _http_post(url: str, payload: Any, retries: int = 5, timeout: int = 20) -> Any:
     body = json.dumps(payload).encode()
     headers = {
@@ -340,6 +345,8 @@ def _http_post(url: str, payload: Any, retries: int = 5, timeout: int = 20) -> A
                 delay = min(delay * 2, 30)
                 last_err = e
                 continue
+            if e.code == 408 or 500 <= e.code < 600:
+                raise _RPCUnavailable(f"RPC endpoint returned HTTP {e.code}") from e
             body_text = ""
             try:
                 body_text = e.read().decode()
@@ -351,7 +358,7 @@ def _http_post(url: str, payload: Any, retries: int = 5, timeout: int = 20) -> A
             if attempt < retries - 1:
                 time.sleep(delay)
                 delay = min(delay * 2, 30)
-    raise RuntimeError(f"Request failed after {retries} retries: {last_err}") from last_err
+    raise _RPCUnavailable(f"Request failed after {retries} retries: {last_err}") from last_err
 
 def _http_get(url: str, retries: int = 5, timeout: int = 20) -> Any:
     headers = {"Accept": "application/json", "User-Agent": "evm_client/1.0"}
@@ -398,18 +405,28 @@ def rpc_call(chain: str, method: str, params: list[Any], req_id: int = 1) -> Any
     url = get_rpc_url(chain)
     payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
     resp = _http_post(url, payload)
+    if not isinstance(resp, dict):
+        raise RuntimeError("Invalid RPC response")
     if "error" in resp:
         raise RuntimeError(f"RPC error: {resp['error']}")
+    if type(resp.get("id")) is not int or resp["id"] != req_id:
+        raise RuntimeError("Unexpected RPC response ID")
     return resp.get("result")
 
-def rpc_batch(chain: str, calls: list[tuple[str, list[Any]]], batch_limit: int = 10) -> list[Any]:
+def rpc_batch(chain: str, calls: list[tuple[str, list[Any]]], batch_limit: int = 10,
+              *, post=None) -> list[Any]:
     """Send a batch of JSON-RPC calls; returns list of results in same order.
 
+    Failed or missing replies leave None at the request index. The wallet
+    supplies a POST function that shares retry state with its other RPC reads.
     Auto-chunks at `batch_limit` (default 10) so we stay under per-RPC limits.
     Base's public RPC caps batches at 10 — exceeding that returns a single error
     dict instead of a results list, which would mask all our calls.
     """
     url = get_rpc_url(chain)
+
+    if post is None:
+        post = _http_post
 
     # Build the full payload, preserving order via JSON-RPC `id`
     items = [
@@ -420,17 +437,19 @@ def rpc_batch(chain: str, calls: list[tuple[str, list[Any]]], batch_limit: int =
     out: list[Any] = [None] * len(items)
     for start in range(0, len(items), batch_limit):
         chunk = items[start:start + batch_limit]
-        resp = _http_post(url, chunk)
+        resp = post(url, chunk)
         if not isinstance(resp, list):
             # Single error response (e.g. batch-too-large) — leave this chunk as None
             continue
+        seen = set()
         for r in resp:
+            if not isinstance(r, dict):
+                continue
             rid = r.get("id")
-            if isinstance(rid, int) and 0 <= rid < len(out):
-                if "error" in r:
-                    out[rid] = None
-                else:
-                    out[rid] = r.get("result")
+            if type(rid) is int and start <= rid < start + len(chunk):
+                # Duplicate IDs cannot be attributed unambiguously.
+                out[rid] = None if rid in seen or "error" in r else r.get("result")
+                seen.add(rid)
     return out
 
 # ---------------------------------------------------------------------------
@@ -642,6 +661,78 @@ def cmd_stats(args: argparse.Namespace) -> None:
     })
 
 
+def _balance_uint(value: Any) -> Optional[int]:
+    """Unlike a zero quantity, missing or invalid RPC data has no known value."""
+    if isinstance(value, str) and re.fullmatch(r"0x[0-9a-fA-F]{1,64}", value):
+        return int(value, 16)
+    return None
+
+
+def _wallet_balances(chain: str, address: str, tokens: dict[str, str], *, batch: bool):
+    """Keep successful reads, including raw units when token decimals are unknown."""
+    unavailable = False
+
+    def read(call, *args) -> Any:
+        nonlocal unavailable
+        if unavailable:
+            return None
+        try:
+            return call(*args)
+        except _RPCUnavailable:
+            # Don't spend another full retry budget for each remaining token.
+            unavailable = True
+            return None
+        except RuntimeError:
+            # An individual RPC error (e.g. a contract revert) is local to this call.
+            return None
+
+    failed = []
+    wei = _balance_uint(read(rpc_call, chain, "eth_getBalance", [address, "latest"]))
+    if wei is None:
+        failed.append("native_balance")
+    native = wei_to_native(wei, CHAINS[chain]["decimals"]) if wei is not None else None
+
+    # Preserve the single-call path for multichain providers without batch support.
+    balances = None
+    if batch and tokens and not unavailable:
+        data = ERC20_SELECTORS["balanceOf(address)"] + _encode_address(address)
+        calls = [("eth_call", [{"to": addr, "data": data}, "latest"]) for addr in tokens.values()]
+        balances = rpc_batch(chain, calls, post=lambda url, chunk: read(_http_post, url, chunk))
+
+    holdings = []
+    has_balance = native is not None
+    for idx, (symbol, contract) in enumerate(tokens.items()):
+        if balances is None:
+            raw = _balance_uint(read(eth_call_erc20, chain, contract, "balanceOf(address)", address))
+        else:
+            raw = _balance_uint(balances[idx])
+        if raw is None:
+            failed.append(f"{symbol}.balanceOf")
+            continue
+        has_balance = True
+        if raw == 0:
+            continue
+
+        decimals = _balance_uint(read(eth_call_erc20, chain, contract, "decimals()"))
+        if decimals is None or decimals > 255:
+            failed.append(f"{symbol}.decimals")
+            balance = None
+        else:
+            balance = wei_to_native(raw, decimals)
+        holdings.append((symbol, contract, raw, balance))
+
+    if not has_balance:
+        raise RuntimeError(f"All balance queries failed on {chain}")
+    return native, holdings, failed
+
+
+def _wallet_price(value: Any) -> Optional[float]:
+    """Accept only nonnegative JSON numbers within the finite float range."""
+    if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+        return value
+    return None
+
+
 def cmd_wallet(args: argparse.Namespace) -> None:
     address = require_address(args.address)
     chain   = args.chain
@@ -649,73 +740,48 @@ def cmd_wallet(args: argparse.Namespace) -> None:
     no_prices = args.no_prices
     cfg     = CHAINS[chain]
 
-    # Native balance
-    balance_hex = rpc_call(chain, "eth_getBalance", [address, "latest"])
-    native_wei  = hex_to_int(balance_hex or "0x0")
-    native_val  = wei_to_native(native_wei, cfg["decimals"])
+    known = dict(list(KNOWN_TOKENS.get(chain, {}).items())[:limit])
+    native_val, holdings, failed = _wallet_balances(chain, address, known, batch=True)
+    native_usd_price = None if no_prices or native_val is None else _wallet_price(get_native_price(chain))
+    native_usd = round(native_val * native_usd_price, 4) if native_usd_price is not None else None
+    if not no_prices and native_val and native_usd_price is None:
+        failed.append("native_price_usd")
 
-    native_usd_price: Optional[float] = None
-    native_usd: Optional[float] = None
-    if not no_prices:
-        native_usd_price = get_native_price(chain)
-        if native_usd_price is not None:
-            native_usd = round(native_val * native_usd_price, 4)
-
-    # ERC-20 tokens
-    token_list = list((KNOWN_TOKENS.get(chain) or {}).items())[:limit]
     tokens_out = []
     portfolio_usd = native_usd or 0.0
+    for symbol, addr, raw, balance in holdings:
+        token_price = token_usd = None
+        if not no_prices and balance is not None:
+            cg_id = COINGECKO_IDS.get(symbol)
+            if cg_id:
+                token_price = _wallet_price(cg_price_by_id(cg_id))
+            if token_price is None:
+                token_price = _wallet_price(cg_price_by_contract(chain, addr))
+            if token_price is None:
+                failed.append(f"{symbol}.price_usd")
+            else:
+                token_usd = round(balance * token_price, 4)
+                portfolio_usd += token_usd
 
-    if token_list:
-        # Batch balanceOf calls
-        balance_calls = [
-            ("eth_call", [{"to": addr, "data": ERC20_SELECTORS["balanceOf(address)"] + _encode_address(address)}, "latest"])
-            for _, addr in token_list
-        ]
-        balances = rpc_batch(chain, balance_calls)
-
-        for idx, (symbol, addr) in enumerate(token_list):
-            raw_bal = decode_uint256(balances[idx] or "0x0")
-            if raw_bal == 0:
-                continue
-
-            # Fetch decimals
-            dec_hex = eth_call_erc20(chain, addr, "decimals()")
-            decimals = decode_uint8(dec_hex) if dec_hex and dec_hex != "0x" else 18
-            bal_human = wei_to_native(raw_bal, decimals)
-
-            token_price: Optional[float] = None
-            token_usd: Optional[float] = None
-            if not no_prices:
-                try:
-                    cg_id = COINGECKO_IDS.get(symbol)
-                    if cg_id:
-                        token_price = cg_price_by_id(cg_id)
-                    if token_price is None:
-                        token_price = cg_price_by_contract(chain, addr)
-                    if token_price is not None:
-                        token_usd = round(bal_human * token_price, 4)
-                        portfolio_usd += token_usd
-                except Exception:
-                    pass
-
-            tokens_out.append({
-                "symbol":       symbol,
-                "contract":     addr,
-                "balance":      round(bal_human, 8),
-                "price_usd":    token_price,
-                "value_usd":    token_usd,
-            })
+        tokens_out.append({
+            "symbol":       symbol,
+            "contract":     addr,
+            "balance":      round(balance, 8) if balance is not None else None,
+            **({"raw_balance": str(raw)} if balance is None else {}),
+            "price_usd":    token_price,
+            "value_usd":    token_usd,
+        })
 
     print_json({
         "chain":             chain,
         "address":           address,
         "native_token":      cfg["native"],
-        "native_balance":    round(native_val, 8),
+        "native_balance":    round(native_val, 8) if native_val is not None else None,
         "native_price_usd":  native_usd_price,
         "native_value_usd":  native_usd,
         "erc20_tokens":      tokens_out,
-        "portfolio_total_usd": round(portfolio_usd, 4) if not no_prices else None,
+        "portfolio_total_usd": None if no_prices or failed else round(portfolio_usd, 4),
+        **({"partial": True, "failed_queries": failed} if failed else {}),
     })
 
 
@@ -1094,43 +1160,35 @@ def cmd_multichain(args: argparse.Namespace) -> None:
     def scan_chain(chain: str) -> None:
         cfg = CHAINS[chain]
         try:
-            bal_hex = rpc_call(chain, "eth_getBalance", [address, "latest"])
-            native_bal = int(bal_hex, 16) / 1e18 if bal_hex else 0.0
-            native_price = get_native_price(chain)
-            native_usd = round(native_bal * native_price, 2) if native_price else None
+            known = KNOWN_TOKENS.get(chain, {})
+            native_bal, holdings, failed = _wallet_balances(chain, address, known, batch=False)
+            native_price = _wallet_price(get_native_price(chain)) if native_bal is not None else None
+            native_usd = round(native_bal * native_price, 2) if native_price is not None else None
+            if native_bal and native_price is None:
+                failed.append("native_price_usd")
             entry: dict[str, Any] = {
                 "native_symbol": cfg["native"],
-                "native_balance": round(native_bal, 8),
+                "native_balance": round(native_bal, 8) if native_bal is not None else None,
                 "native_price_usd": native_price,
                 "native_value_usd": native_usd,
                 "tokens": [],
                 "total_usd": native_usd or 0.0,
             }
-            # Check known tokens for this chain.
-            # KNOWN_TOKENS[chain] maps {symbol: contract_address}, not {addr: (sym, name)}.
-            known = KNOWN_TOKENS.get(chain, {})
-            for symbol, contract in known.items():
-                raw = eth_call_erc20(chain, contract, "balanceOf(address)", address)
-                if not raw or raw == "0x":
-                    continue
-                try:
-                    bal_int = int(raw, 16)
-                except Exception:
-                    continue
-                if bal_int == 0:
-                    continue
-                dec_raw = eth_call_erc20(chain, contract, "decimals()")
-                decimals = decode_uint8(dec_raw) if dec_raw else 18
-                human = bal_int / (10 ** decimals)
-                tok_price = cg_price_by_contract(chain, contract)
-                tok_usd = round(human * tok_price, 2) if tok_price else None
+            for symbol, contract, raw, human in holdings:
+                tok_price = _wallet_price(cg_price_by_contract(chain, contract)) if human is not None else None
+                tok_usd = round(human * tok_price, 2) if tok_price is not None else None
+                if human is not None and tok_price is None:
+                    failed.append(f"{symbol}.price_usd")
                 entry["tokens"].append({
                     "symbol": symbol,
-                    "balance": round(human, 6),
+                    "balance": round(human, 6) if human is not None else None,
+                    **({"raw_balance": str(raw)} if human is None else {}),
                     "value_usd": tok_usd,
                 })
                 if tok_usd:
                     entry["total_usd"] = round(entry["total_usd"] + tok_usd, 2)
+            if failed:
+                entry.update(partial=True, failed_queries=failed, total_usd=None)
             with lock:
                 results[chain] = entry
         except Exception as exc:
@@ -1143,13 +1201,13 @@ def cmd_multichain(args: argparse.Namespace) -> None:
     for t in threads:
         t.join()
 
-    grand_total = sum(
-        v.get("total_usd", 0) for v in results.values() if isinstance(v, dict)
-    )
+    partial = any(entry.get("total_usd") is None for entry in results.values())
+    grand_total = None if partial else round(sum(entry["total_usd"] for entry in results.values()), 2)
     print_json({
         "address": address,
         "chains": results,
-        "grand_total_usd": round(grand_total, 2),
+        "grand_total_usd": grand_total,
+        **({"partial": True} if partial else {}),
     })
 
 

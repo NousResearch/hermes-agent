@@ -516,7 +516,7 @@ interface PauseSegmentsProps {
  *  cache's live/cold state (hidden while its window is unknown). Both share the duration breakpoint. */
 function pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil }: PauseSegmentsProps): ReactNode {
   const sep = stringWidth(' │ ')
-  const idleShown = segs.duration && !busy && lastTurnEndedAt != null
+  const idleShown = segs.duration && ok('idle_since') && !busy && lastTurnEndedAt != null
   const showIdle = idleShown && fits(sep + stringWidth('✓ ') + MAX_DURATION_WIDTH)
   const cacheKnown = segs.duration && ok('cache_state') && promptCacheLive(warmUntil, 0) !== undefined
   // The countdown ticks on its own and can widen (`1m` → `<1m`), so reserve the widest label it reaches.

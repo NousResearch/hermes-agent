@@ -534,4 +534,3 @@ def test_unblocking_the_card_ends_the_agents_hold(board):
     assert pd._out_of_service(board, "alice")
     assert kb.block_task(board, card, reason="out of credit", kind="needs_input") and kb.unblock_task(board, card)
     assert not pd._out_of_service(board, "alice")
-

@@ -300,12 +300,14 @@ async def approvals(connection, ref, params, *, ack=False):
         from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
+    from approval.requester import requester_fields
     # The replay redraws the card in place: without its kind a schedule card comes back as a command card.
     return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
                            'description': prompt['description'], 'choices': list(prompt['choices']),
                            'allow_permanent': 'always' in prompt['choices'],
                            **({'kind': prompt['approval_kind']} if 'approval_kind' in prompt else {}),
-                           **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {})}
+                           **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {}),
+                           **requester_fields(prompt)}
                           for _, prompt in pending]}
 
 

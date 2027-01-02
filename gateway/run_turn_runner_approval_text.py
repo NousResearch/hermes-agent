@@ -24,14 +24,15 @@ def kind_and_body(approval_data: dict, command: str, description: str) -> tuple[
 
 
 def approval_text_prompt(adapter: Any, chat_id: str, session_key: str, request_id: str | None, command: str,
-                         description: str, prefix: str, why: str = "", audience: str = "", **flags: bool) -> str:
+                         description: str, prefix: str, why: str = "", audience: str = "", asked_by: str = "",
+                         **flags: bool) -> str:
     """The plain-text approval prompt for ``adapter``. An adapter that splits long messages gets the
     default layout; one whose send cuts text gets ``_cutting_text_prompt``, and when even that cannot
     show the whole command the request is marked Deny-only like a card that could not. The optional
-    ``why`` line rides as the reason's tail only on a prompt that offers every choice; otherwise it is
-    left out before the command is shortened or a choice dropped."""
-    from gateway.platforms.base_exec_approval import with_why
-    for reason in ((with_why(description, why), description) if why else (description,)):
+    ``asked_by`` and ``why`` lines ride as the reason's tail only on a prompt that offers every choice;
+    otherwise they are left out (``why`` first) before the command is shortened or a choice dropped."""
+    from gateway.platforms.base_exec_approval import reason_tails
+    for reason in reason_tails(description, why, asked_by):
         text, deny_only = _text_prompt(adapter, chat_id, command, reason, prefix, audience=audience, **flags)
         if not deny_only:
             return text

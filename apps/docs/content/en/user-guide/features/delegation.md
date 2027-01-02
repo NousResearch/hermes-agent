@@ -35,6 +35,8 @@ A child should wait for its builds, tests, and other bounded background commands
 
 A background child that needs approval for a command after the parent's turn has ended still asks in the chat the parent was started from. On messaging platforms the approval card (or the plain-text `/approve` prompt) appears there, and `/approve`, `/deny` or a tap on the card answers that child's command. A card the child raised while the parent was still replying stays answerable after the parent finishes. Stopping the child (`/stop`), resetting the session (`/new`) or the child finishing withdraws its open prompts.
 
+The prompt says which child asked (`Asked by subagent: <its goal>`), and `(+1 more)` when another child waits on the same answer. On messaging platforms the line is left out when it would cost any of the command.
+
 Where no chat can show the prompt once the parent's turn is over (API-server runs, webhooks, local viewers), the child's command is refused with an explicit "no approval channel" result. It is never reported as pending.
 
 ## Single Task

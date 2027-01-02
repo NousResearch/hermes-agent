@@ -68,6 +68,23 @@ async def test_approval_replay_keeps_a_schedule_cards_kind(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_approval_replay_keeps_the_subagents_name(tmp_path):
+    with storage_handle(tmp_path) as db:
+        seed_session(db, 's', 'test')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='owned', instance_id='current',
+                                     persistence=db, epoch=db.runtime.begin_epoch(instance_id='current'))
+        live = authority.sessions['s'] = LiveSession(None, 'route')
+        live.controls.register('s', 'route', 1, {'request_id': 'child', 'command': 'rm -rf build',
+                                                 'description': 'recursive delete', 'requested_by': 'Audit files'})
+        viewer = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        try:
+            pending = await viewer.dispatch({'id': 1, 'method': 'approval.pending', 'params': {'session_id': 's'}})
+            assert [row.get('requested_by') for row in pending['result']['approvals']] == ['Audit files'], pending
+        finally:
+            await viewer.close()
+
+
+@pytest.mark.asyncio
 async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_job(tmp_path, monkeypatch):
     """The Desktop answers through ``approval.respond``: the card must carry ``jobs`` and the answer's
     ``include`` must reach the gate, or Allow on a batched card would save every job it lists."""

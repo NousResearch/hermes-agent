@@ -51,6 +51,7 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
         allow_permanent: choices.includes('always'), edit: prompt.edit, kind: prompt.approval_kind, jobs: prompt.jobs,
         why: prompt.why, effect: prompt.effect, file_diff: prompt.file_diff,
+        requested_by: prompt.requested_by, requested_by_more: prompt.requested_by_more,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }

@@ -21,6 +21,7 @@ from tools.builtin.files.v4a import (
     parse_v4a_patch,
     patch_shape,
 )
+from tools.registry import registry
 from tui_gateway.ws import _sanitize_ws_text
 
 
@@ -610,6 +611,63 @@ def test_v4a_addition_keeps_embedded_cr_and_original_bytes(tmp_path, hint, origi
     fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     assert apply_v4a_operations(ops, fops).success
     assert target.read_bytes() == expected
+
+
+def _v4a_patch_error(patch_text: str) -> str:
+    raw = registry.dispatch("patch", {"patch": patch_text})
+    assert isinstance(raw, str)
+    result = _j(raw)
+    assert result["success"] is False
+    return result["error"]
+
+
+@pytest.mark.parametrize("hint, reason", [
+    ("absent-marker", "not found"),
+    ("anchor", "ambiguous (2 occurrences)"),
+])
+def test_v4a_validation_error_numbers_hunks_per_file(tmp_path, monkeypatch, hint, reason):
+    _bind_local(monkeypatch, tmp_path)
+    first, target = tmp_path / "first.txt", tmp_path / "target.txt"
+    original = b"old\nanchor\nbody\nanchor\n"
+    first.write_bytes(b"before\n")
+    target.write_bytes(original)
+    patch_text = (
+        "*** Begin Patch\n"
+        f"*** Update File: {first}\n@@\n-before\n+after\n"
+        f"*** Update File: {target}\n@@\n-old\n+new\n"
+        f"@@ {hint} @@\n+inserted\n"
+        "*** End Patch\n"
+    )
+
+    error = _v4a_patch_error(patch_text)
+    assert "Patch validation failed" in error
+    assert f"{target.name}: addition-only hunk 2" in error
+    assert hint in error and reason in error
+    assert first.read_bytes() == b"before\n"
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("second_hunk, reason", [
+    ("@@ anchor @@\n+inserted\n", "ambiguous (2 occurrences)"),
+    ("@@\n-anchor\n+replacement\n", "2 matches"),
+], ids=["addition-only", "replacement"])
+def test_v4a_apply_error_identifies_failing_hunk(tmp_path, monkeypatch, second_hunk, reason):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / "target.txt"
+    original = b"start\nanchor\nend\n"
+    target.write_bytes(original)
+    # Validation skips additions. Applying the first hunk makes the second anchor ambiguous.
+    patch_text = (
+        "*** Begin Patch\n"
+        f"*** Update File: {target}\n@@ start @@\n+anchor\n"
+        f"{second_hunk}"
+        "*** End Patch\n"
+    )
+
+    error = _v4a_patch_error(patch_text)
+    assert target.name in error and reason in error
+    assert "hunk 2" in error
+    assert target.read_bytes() == original
 
 
 def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):

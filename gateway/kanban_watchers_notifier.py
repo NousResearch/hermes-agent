@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 
 from agent.i18n import t
 
+from gateway.config import Platform
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.wake import session_owned_by_profile
 
@@ -172,9 +173,11 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
     """Resolve a durable route without turning a missing secondary bot into primary authority."""
     adapter = runner._authorization_adapter(platform, owner_profile)
     config = getattr(runner, "config", None)
+    if adapter is None and config is not None:
+        adapter = runner._fronting_relay(platform, owner_profile)
     if not getattr(config, "multiplex_profiles", False):
         return adapter
-    primary = runner.adapters.get(platform)
+    primary = runner.adapters.get(platform) or runner._fronting_relay(platform, None)
     if adapter is not None and adapter is not primary:
         return adapter
     profile = owner_profile or getattr(runner, "_kanban_notifier_profile", None)
@@ -308,9 +311,12 @@ class _Collector:
         self.notifier_profiles.update(str(p).strip() for p in self.profile_adapters if str(p).strip())
         config = getattr(runner, "config", None)
         if getattr(config, "multiplex_profiles", False):
+            primary_platforms = _platform_names(runner.adapters)
+            fronts_platform = getattr(runner.adapters.get(Platform.RELAY), "fronts_platform", None)
             self.notifier_profiles.update(
                 route.profile for route in config.profile_routes
-                if route.enabled and route.platform in _platform_names(runner.adapters)
+                if route.enabled and (route.platform in primary_platforms
+                                      or (callable(fronts_platform) and fronts_platform(route.platform)))
             )
         # Include every platform any secondary profile has live. This is only a
         # coarse pre-filter; exact destination authorization runs before claim
@@ -372,12 +378,17 @@ class _Collector:
         """Claim one subscription's unseen events; None when skipped or nothing new."""
         owner_profile = sub.get("notifier_profile") or None
         platform = (sub.get("platform") or "").lower()
-        if platform not in self.active_platforms:
+        # A Relay is registered under its transport name, not each logical platform it fronts.
+        # Let the exact profile/route resolver decide whether such a subscription is deliverable.
+        if platform not in self.active_platforms and Platform.RELAY.value not in self.active_platforms:
             logger.debug("kanban notifier: subscription for %s on %s skipped; adapter not connected",
                          sub.get("task_id"), platform or "<missing>")
             return None
-        from gateway.config import Platform
-        if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
+        try:
+            logical_platform = Platform(platform)
+        except ValueError:
+            return None
+        if _adapter_for_subscription(self.runner, logical_platform, sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
             return None
         if _wake_backoff(self.runner).waiting(sub):
@@ -761,10 +772,25 @@ class _KanbanNotification:
         metadata: dict[str, Any] = dict(delivery_metadata) if isinstance(delivery_metadata, dict) else {}
         if sub.get("thread_id") and not metadata.get("thread_id"):
             metadata["thread_id"] = sub["thread_id"]
+        is_relay = self.plat != Platform.RELAY and getattr(adapter, "platform", None) == Platform.RELAY
+        if is_relay:
+            # Persisted subscriptions may be delivered before the Relay has seen this chat inbound.
+            # Use the saved routing anchors and keep this independent notice out of a live draft.
+            if sub.get("user_id"):
+                metadata["user_id"] = sub["user_id"]
+            if self.sub_profile:
+                metadata["profile"] = self.sub_profile
+            if metadata.get("guild_id") and not metadata.get("scope_id"):
+                metadata["scope_id"] = metadata["guild_id"]
+            metadata.pop("_relay_logical_platform", None)
         _send_res = None
         async def send_ping():
             nonlocal _send_res
-            _send_res = await adapter.send(sub["chat_id"], msg, metadata=metadata)
+            if is_relay:
+                _send_res = await adapter.send_for_platform(
+                    self.plat, sub["chat_id"], msg, metadata={**metadata, "_interim_send": True})
+            else:
+                _send_res = await adapter.send(sub["chat_id"], msg, metadata=metadata)
         if not await present_notification(send_ping, platform=self.platform_str, diagnostic=diagnostic_event(ev)):
             return False
         # SendResult(success=False) without an exception is a FAILED delivery
@@ -785,7 +811,8 @@ class _KanbanNotification:
             typed = (ev.payload or {}).get("deliver_files") is False
             try:
                 await self.runner._deliver_kanban_artifacts(
-                    adapter=adapter, chat_id=sub["chat_id"], metadata=metadata,
+                    adapter=adapter, chat_id=sub["chat_id"],
+                    metadata={**metadata, "_relay_logical_platform": self.plat.value} if is_relay else metadata,
                     event_payload=None if typed else getattr(ev, "payload", None),
                     task=self.task if self.d.get("result_files") else None,
                 )

@@ -304,3 +304,32 @@ async def test_a_refused_reply_leaves_the_finished_run_finished(monkeypatch):
         for connection in connections:
             await connection.close()
         close_stores_under(rig.authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_reaction_continues_a_finished_inbox_item_as_a_typed_reply_does(monkeypatch):
+    """With ``display.message_reaction_triggers`` on, the first reply to a finished run may be a reaction."""
+    from gateway import session_reactions
+    import gateway.session_policy_refresh as refresh
+    from tests.fixtures.storage_seed import seed_messages
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    monkeypatch.setattr(session_reactions, '_triggers', lambda: set())
+    rig = await _gateway(monkeypatch)
+    store, submitted, connection = rig.authority.persistence, [], None
+
+    async def submit(actor, submission, **flags):
+        submitted.append((submission.payload['text'], store.bindings.receipt(submission.ref.session_id).policy['source']))
+    monkeypatch.setattr(rig.authority, 'submit', submit)
+    try:
+        ref = _filed_run(rig)
+        (row_id,) = seed_messages(store, ref.session_id, {'role': 'assistant', 'content': 'Standup is at ten'})
+        connection = await _relayed_connection(rig, SIGN_IN)
+        rig.authority.authorize(connection.actor, ref, 'session:submit')  # restores the filed run, as opening it does
+        connection.subscriptions[ref.session_id] = 'view'
+        await session_reactions.react(connection, ref, {'session_id': ref.session_id, 'row_id': row_id, 'emoji': '👍'})
+        assert submitted == [('👍', 'gui')]
+    finally:
+        if connection is not None:
+            connection.subscriptions.clear()
+            await connection.close()
+        close_stores_under(store.scope.profile_dir)

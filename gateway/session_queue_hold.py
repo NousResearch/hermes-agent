@@ -241,6 +241,13 @@ def in_flight(live, request_id, principal_id):
         _left(live, request_id, reserved)
 
 
+def carry(live, arrival_id, request_id):
+    """Input reserved as *arrival_id* before its request id was known is now reserved as *request_id*: a
+    Stop that overtook it holds it there too."""
+    reserved = live.hold_successors[request_id]
+    reserved.stopped = max(reserved.stopped, live.hold_successors[arrival_id].stopped)
+
+
 def _left(live, request_id, reserved):
     """A caller or a write of *reserved* ended without a new row: the last one ends the reservation, and
     a Stop no longer holds it once only retries that arrived after that Stop, or their writes, are left."""

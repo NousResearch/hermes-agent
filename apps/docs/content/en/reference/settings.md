@@ -1596,6 +1596,7 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `dashboard.sessions` | no default |  |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `display.busy_ack_enabled` | no default | `HERMES_GATEWAY_BUSY_ACK_ENABLED` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `display.busy_text_mode` | no default | `HERMES_GATEWAY_BUSY_TEXT_MODE` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  |  |
+| `display.message_reaction_triggers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `fallback_model` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `filter_silence_narration` | no default |  |  |  |
 | `group_sessions` | no default |  |  | [Sessions](../user-guide/sessions.mdx) |

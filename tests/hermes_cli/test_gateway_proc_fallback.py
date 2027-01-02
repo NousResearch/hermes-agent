@@ -9,9 +9,11 @@ See: NousResearch/hermes-agent#7622
 import os
 from unittest.mock import MagicMock, patch
 
+import psutil
 import pytest
 
 import hermes_cli.gateway as gateway_mod
+from hermes_cli.gateway_service_pids import gateway_descendants_of
 
 
 # ---------------------------------------------------------------------------
@@ -281,3 +283,76 @@ class TestGetServicePidsAllProfiles:
             pids = gateway_mod._get_service_pids(all_profiles=True)
 
         assert pids == {123}
+
+
+def test_gateway_descendants_keep_only_gateway_processes_and_degrade_to_empty():
+    """A wrapped service job's gateway descendants are found; its other children (tool subprocesses) are
+    not, and a failed process lookup adds nothing, so callers keep just the job PID (#105938)."""
+    def _child(pid, cmd):
+        return MagicMock(pid=pid, cmdline=MagicMock(return_value=cmd.split()))
+
+    tree = MagicMock(Error=psutil.Error)
+    tree.Process.return_value.children.return_value = [
+        _child(11, f"python -m hermes_cli.stderr_timestamp --error-log e.log -- {_GATEWAY_CMD}"),
+        _child(12, _GATEWAY_CMD),
+        _child(13, _OTHER_CMD),
+    ]
+    broken = MagicMock(Error=psutil.Error)
+    broken.Process.side_effect = psutil.NoSuchProcess(10)
+
+    assert gateway_descendants_of(10, psutil_module=tree) == {11, 12}
+    assert gateway_descendants_of(10, psutil_module=broken) == set()
+
+
+@pytest.mark.platforms("linux")
+def test_wrapped_systemd_service_includes_gateway_descendants():
+    """A wrapped systemd unit (e.g. doppler run -> gateway run, #66900) includes its gateway
+    descendants in _get_service_pids() while ignoring unrelated child processes."""
+    def _run_side_effect(args, **kwargs):
+        cmd_str = " ".join(str(a) for a in (list(args) if args else [])[:4])
+        if "list-units" in cmd_str:
+            return MagicMock(returncode=0, stdout="hermes-gateway.service loaded active running\n", stderr="")
+        if "show" in cmd_str and "MainPID" in cmd_str:
+            return MagicMock(returncode=0, stdout="200\n", stderr="")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    def _child(pid, cmd):
+        return MagicMock(pid=pid, cmdline=MagicMock(return_value=cmd.split()))
+
+    fake_psutil = MagicMock(Error=psutil.Error)
+    fake_psutil.Process.return_value.children.return_value = [
+        _child(201, _GATEWAY_CMD),
+        _child(202, _OTHER_CMD),
+    ]
+    with (
+        patch("hermes_cli.gateway.supports_systemd_services", return_value=True),
+        patch("subprocess.run", side_effect=_run_side_effect),
+        patch.dict("sys.modules", {"psutil": fake_psutil}),
+    ):
+        pids = gateway_mod._get_service_pids(all_profiles=True)
+
+    assert pids == {200, 201}
+
+
+def test_update_manual_sweep_rechecks_service_pids_before_signaling(monkeypatch):
+    """A wrapped service's gateway child appearing between the exclusion snapshot and
+    find_gateway_pids() is filtered out before the manual sweep signals anything."""
+    from hermes_cli import update_cmd_fleet as fleet
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    # Snapshot 1 sees only the wrapper (100); by the time find_gateway_pids() runs, child 102 exists.
+    snapshots = iter([{100}, {100, 102}, {100, 102}])
+    monkeypatch.setattr(gateway_mod, "_get_service_pids", lambda all_profiles=False: next(snapshots))
+    monkeypatch.setattr(gateway_mod, "find_gateway_pids", lambda exclude_pids=None, all_profiles=False: [102])
+    monkeypatch.setattr(gateway_mod, "find_profile_gateway_processes", lambda exclude_pids=None: [])
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, keep=None: list(pids))
+    monkeypatch.setattr(pause, "already_restarted", lambda: {"pids": set()})
+    monkeypatch.setattr(pause, "kept_live_isolated", lambda: {"pids": set()})
+    killed: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append(pid))
+
+    out = fleet._GatewayRestartOutcome(False, [], None, [], [], [], [], set())
+    fleet._restart_manual_gateways(out, lambda: 1.0)
+
+    assert killed == []
+    assert out.killed_pids == set()

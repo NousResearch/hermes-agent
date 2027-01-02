@@ -1596,6 +1596,44 @@ def test_unlisted_in_scope_service_pid_guards_isolated_owner_without_bare_stop(t
 
 
 @pytest.mark.platforms("linux")
+def test_isolated_gateway_descendant_of_wrapped_service_root_follows_root_pausability(tmp_path, monkeypatch):
+    """When _get_service_pids expands a wrapped service root to include its gateway child,
+    an isolated child under a pausable root is paused via that root (and marks the root isolated),
+    while one under an unpausable root still refuses pause (#105938)."""
+    from gateway import control_socket
+    from hermes_cli import dashboard_procs, gateway as gw, update_cmd_fleet as fleet
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    iso_home = tmp_path / "iso"
+    iso_home.mkdir()
+    # Config is false so only the running child's live identity proves isolation (tests root propagation too).
+    (iso_home / "config.yaml").write_text("webapp:\n  enabled: true\n  isolate_listener: false\n", encoding="utf-8")
+
+    root_pid, child_pid = 41001, 41002
+    unit = {"kind": "systemd", "scope": "user", "unit": "hermes-gateway.service", "pid": root_pid, "home": str(iso_home)}
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=False: {root_pid, child_pid})
+    monkeypatch.setattr(gw, "find_gateway_pids", lambda **kw: [])
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, quiet=False: list(pids))
+    monkeypatch.setattr(pause, "_home_of", lambda p: str(iso_home) if p == child_pid else None)
+    monkeypatch.setattr(pause, "_discover_systemd", lambda: [dict(unit)])
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _h: {"pid": child_pid, "listener_pid": 41099})
+    monkeypatch.setattr(dashboard_procs, "_process_ancestors", lambda p: [root_pid] if p == child_pid else [])
+
+    # 1. Pausable root: child is covered by stopping root; root inherits _isolated_owner.
+    monkeypatch.setattr(pause, "_left_running", lambda units, jobs: (units, jobs, []))
+    supervised, bare, _ = pause._pause_targets(force=False)
+    assert len(supervised) == 1 and supervised[0]["pid"] == root_pid
+    assert supervised[0].get("_isolated_owner") is True
+    assert bare == []
+
+    # 2. Unpausable root (dropped by _left_running): isolated child still refuses pause.
+    monkeypatch.setattr(pause, "_left_running", lambda units, jobs: ([], [], ["kept"]))
+    with pytest.raises(pause.OwnerStillLive, match=str(child_pid)):
+        pause._pause_targets(force=False)
+
+
+@pytest.mark.platforms("linux")
 def test_isolated_owner_checks_marker_and_config_while_starting_without_listener_pid(tmp_path, monkeypatch):
     from gateway import control_socket
     from gateway.webapp_listener import clear_isolated_owner, mark_isolated_owner

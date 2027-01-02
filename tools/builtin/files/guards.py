@@ -35,7 +35,7 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _resolve_entry_for_task, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
 from tools.results import policy_stop_fields
@@ -108,6 +108,14 @@ def _resolved_or_raw(filepath: str, task_id: str) -> str:
     """Task-resolved path string, falling back to the raw input on resolution failure."""
     try:
         return str(_resolve_path_for_task(filepath, task_id))
+    except (OSError, ValueError):
+        return filepath
+
+
+def _entry_or_raw(filepath: str, task_id: str) -> str:
+    """``_resolved_or_raw`` that keeps a symlink in the last component (``_resolve_entry_for_task``)."""
+    try:
+        return str(_resolve_entry_for_task(filepath, task_id))
     except (OSError, ValueError):
         return filepath
 
@@ -539,6 +547,7 @@ _APPROVAL_WRITE_CLASSES = {
     "ssh_config_write": ("SSH client config file(s)",
                          "The SSH config can carry ProxyCommand / Match exec directives that run commands"),
     "shell_rc_write": ("shell startup file(s)", "Shell startup files run their commands in every new login shell"),
+    "login_item_write": ("login startup item(s)", "Files in these folders are started automatically at every login"),
 }
 
 
@@ -563,7 +572,8 @@ def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
     resolved_paths = [_resolved_or_raw(p, task_id) for p in paths]
     by_key: dict[str, list[str]] = {}
     for p, resolved in zip(paths, resolved_paths):
-        if key := write_approval_key(resolved):
+        # The entry spelling too: a login item that is a link out of its folder resolves to a place nothing gates.
+        if key := write_approval_key(resolved) or write_approval_key(_entry_or_raw(p, task_id)):
             by_key.setdefault(key, []).append(p)
     # Refuse a denied path before prompting (~/.bashrc -> ~/.ssh/authorized_keys) or fingerprinting a
     # local file. On another backend this host-side resolution is not the writer's spelling (a host

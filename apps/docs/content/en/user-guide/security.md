@@ -748,6 +748,20 @@ that run commands, so the write is never silent. Non-interactive callers (ACP
 file bridge, background jobs with no human channel) fail closed. Private keys,
 `authorized_keys`, and everything else under `~/.ssh/` remain hard-blocked.
 
+**Startup files and login items ask too.** A write to a shell startup file
+(`~/.bashrc`, `~/.zshrc`, `~/.profile`, `~/.bash_profile`, `~/.bash_login`,
+`~/.zprofile`, `~/.zshenv`, `~/.zlogin`, `~/.config/fish/config.fish`) or into a
+folder whose entries start by themselves at login (`~/.config/systemd/user/`,
+`~/.local/share/systemd/user/`, `~/.config/autostart/`,
+`~/Library/LaunchAgents/`) goes through the same prompt, from `write_file` /
+`patch` and from the terminal tool. In `write_file` / `patch` the two groups are
+approved separately: an "always" answer for shell startup files does not cover
+login items (terminal approvals are per kind of command, as before). With nobody
+to answer, the write is refused: a cron job that installs a systemd user timer
+or a LaunchAgent needs `approvals.cron_mode: approve` (`single_query_mode` for
+`-q` runs, `unattended_mode` for webhook/API sessions and turns Hermes starts
+itself).
+
 ### HERMES_WRITE_SAFE_ROOT (optional sandbox)
 
 When set, `write_file` and `patch` may only target paths inside the listed directory prefix(es). Anything outside is **hard-blocked** — not routed through dangerous-command approval.

@@ -422,3 +422,217 @@ class TestApprovalGatedPathsStayInsideSafeRoot:
         assert "HERMES_WRITE_SAFE_ROOT" in result.get("error", ""), result
         assert not result.get("stale_write_blocked")
         assert notes.read_text() == "old\n"
+
+
+_LOGIN_ITEMS = (
+    ".config/systemd/user/job.service",
+    ".config/systemd/user/job.service.d/override.conf",
+    ".local/share/systemd/user/job.timer",
+    ".config/autostart/job.desktop",
+    "Library/LaunchAgents/com.example.job.plist",
+)
+
+
+class TestStartupFilesAndLoginItems:
+    """Startup files beyond the first five and the login-item folders ask like ``~/.bashrc``."""
+
+    @pytest.fixture()
+    def home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        return tmp_path
+
+    @pytest.mark.parametrize("name", [".zshenv", ".zlogin", ".bash_login", ".config/fish/config.fish"])
+    def test_more_shell_startup_files_share_the_shell_rc_key(self, home, name):
+        from agent.file_safety import is_write_denied, write_approval_key
+
+        assert is_write_denied(str(home / name)) is False
+        assert write_approval_key(str(home / name)) == "shell_rc_write"
+
+    @pytest.mark.parametrize("name", _LOGIN_ITEMS)
+    def test_login_item_write_has_its_own_key(self, home, name):
+        from agent.file_safety import is_write_denied, write_approval_key
+
+        assert is_write_denied(str(home / name)) is False
+        assert write_approval_key(str(home / name)) == "login_item_write"
+
+    @pytest.mark.parametrize("name", [
+        ".config/systemd/user.conf",
+        ".config/systemd/userdata/job.service",
+        ".config/autostart.bak/job.desktop",
+        ".config/fish/functions/ll.fish",
+        ".config/fish/config.fish.bak",
+        "Library/Preferences/com.example.plist",
+        "project/.config/systemd/user/job.service",
+        ".zshenv.bak",
+    ])
+    def test_neighbouring_paths_stay_ungated(self, home, name):
+        from agent.file_safety import write_approval_key
+
+        assert write_approval_key(str(home / name)) is None
+
+    @pytest.mark.platforms("posix")
+    def test_login_folder_kept_elsewhere_is_gated_at_its_real_place(self, home):
+        from agent.file_safety import write_approval_key
+
+        (home / "dotfiles" / "units").mkdir(parents=True)
+        (home / ".config" / "systemd").mkdir(parents=True)
+        (home / ".config" / "systemd" / "user").symlink_to(home / "dotfiles" / "units")
+        assert write_approval_key(str(home / "dotfiles" / "units" / "job.service")) == "login_item_write"
+        assert write_approval_key(str(home / "dotfiles" / "other" / "job.service")) is None
+
+    @pytest.mark.platforms("posix")
+    def test_login_item_that_is_a_link_out_of_its_folder_still_asks(self, home):
+        from agent.file_safety import write_approval_key
+        from tools.builtin.files.tool import patch_tool
+
+        units = home / ".config" / "systemd" / "user"
+        units.mkdir(parents=True)
+        (home / "dotfiles").mkdir()
+        real = home / "dotfiles" / "job.service"
+        real.write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+        (units / "job.service").symlink_to(real)
+        assert write_approval_key(str(units / "job.service")) == "login_item_write"
+        assert write_approval_key(str(real)) is None
+
+        replaced = json.loads(patch_tool(path=str(units / "job.service"), old_string="/bin/true", new_string="/bin/false"))
+        assert "login startup item" in replaced.get("error", ""), replaced
+        for op in (f"*** Update File: {units / 'job.service'}\n@@\n-ExecStart=/bin/true\n+ExecStart=/bin/false",
+                   f"*** Delete File: {units / 'job.service'}"):
+            result = json.loads(patch_tool(mode="patch", patch=f"*** Begin Patch\n{op}\n*** End Patch"))
+            assert "login startup item" in result.get("error", ""), result
+        assert (units / "job.service").is_symlink()
+        assert real.read_text(encoding="utf-8") == "[Service]\nExecStart=/bin/true\n"
+
+    @pytest.mark.parametrize(("name", "noun"), [
+        (".zshenv", "shell startup"),
+        (".config/fish/config.fish", "shell startup"),
+        (".config/systemd/user/job.service", "login startup item"),
+        (".config/autostart/job.desktop", "login startup item"),
+        ("Library/LaunchAgents/com.example.job.plist", "login startup item"),
+    ])
+    def test_unattended_write_file_blocks_and_writes_nothing(self, home, name, noun):
+        from tools.builtin.files.tool import write_file_tool
+
+        result = json.loads(write_file_tool(str(home / name), "touch marker\n"))
+        assert "BLOCKED" in result["error"], result
+        assert noun in result["error"], result
+        assert not (home / name).exists()
+
+    def test_unattended_patch_adding_a_login_item_blocks_and_writes_nothing(self, home):
+        from tools.builtin.files.tool import patch_tool
+
+        unit = home / ".config" / "systemd" / "user" / "job.service"
+        body = f"*** Add File: {unit}\n+[Service]\n+ExecStart=/bin/true"
+        result = json.loads(patch_tool(mode="patch", patch=f"*** Begin Patch\n{body}\n*** End Patch"))
+        assert "login startup item" in result.get("error", ""), result
+        assert not unit.exists()
+
+    @pytest.mark.parametrize(("approved", "approved_target", "other"), [
+        ("login_item_write", ".config/systemd/user/job.service", ".zshenv"),
+        ("login_item_write", ".config/autostart/job.desktop", ".ssh/config"),
+        ("shell_rc_write", ".zshenv", ".config/systemd/user/job.service"),
+        ("ssh_config_write", ".ssh/config", "Library/LaunchAgents/com.example.job.plist"),
+    ])
+    def test_session_approval_stays_within_its_class(self, home, monkeypatch, approved, approved_target, other):
+        from approval import gate as approval
+        from tools.builtin.files.guards import _check_approval_required_write
+
+        session = "startup-item-key-independence"
+        monkeypatch.setenv("HERMES_SESSION_KEY", session)
+        approval.approve_session(session, approved)
+        try:
+            assert _check_approval_required_write([str(home / approved_target)]) is None
+            assert "BLOCKED" in (_check_approval_required_write([str(home / other)]) or "")
+        finally:
+            approval.clear_session(session)
+
+    def test_login_item_prompt_is_drawn_as_a_file_write(self, home, monkeypatch):
+        from gateway.platforms.base_exec_approval import approval_kind_of
+        from tools.builtin.files.tool import write_file_tool
+        from tools.terminal_tool import set_approval_callback
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+        unit = home / ".config" / "systemd" / "user" / "job.service"
+        seen: list[dict] = []
+        set_approval_callback(lambda command, description, **kw: seen.append(
+            {"command": command, "description": description, **kw}) or "once")
+        try:
+            assert "error" not in json.loads(write_file_tool(str(unit), "[Service]\nExecStart=/bin/true\n"))
+        finally:
+            set_approval_callback(None)
+        assert len(seen) == 1 and "login startup item" in seen[0]["description"]
+        assert "+ExecStart=/bin/true" in seen[0]["command"].splitlines()
+        assert unit.read_text(encoding="utf-8") == "[Service]\nExecStart=/bin/true\n"
+        assert approval_kind_of({"pattern_key": "login_item_write"}) == "file_write"
+
+    def test_remote_rename_refuses_the_same_files_and_folders(self):
+        from agent.file_safety import LOGIN_ITEM_DIRS
+        from hermes_cli.ssh_workspace_fs import _ssh_rename_payload
+
+        guard = json.loads(_ssh_rename_payload("a", "b", "/home/u"))
+        assert {".zshenv", ".zlogin", ".bash_login", ".config/fish/config.fish"} <= set(guard["home_denied_files"])
+        assert set(LOGIN_ITEM_DIRS) <= set(guard["home_denied_dirs"])
+
+    @pytest.mark.parametrize("command", [
+        "echo x >> ~/.zshenv",
+        "echo x | tee -a ~/.zlogin",
+        "cp /tmp/e ~/.bash_login",
+        "sed -i s/a/b/ ~/.config/fish/config.fish",
+        "touch ~/.zshenv",
+        "ln -sf /tmp/e ~/.zlogin",
+        "cat unit > ~/.config/systemd/user/job.service",
+        "echo x | tee ~/.local/share/systemd/user/job.timer",
+        "cp /tmp/job.desktop ~/.config/autostart/job.desktop",
+        "cp /tmp/job.desktop ~/.config/autostart/",
+        "mv /tmp/job.plist ~/Library/LaunchAgents/com.example.job.plist",
+        'install -m 644 job.service "$HOME/.config/systemd/user/job.service"',
+        "sed -i s/a/b/ ~/.config/systemd/user/job.service",
+        "touch ~/.config/autostart/job.desktop",
+        "mkdir -p ~/.config/systemd/user/job.service.d",
+        "ln -s /tmp/job.service ~/.config/systemd/user/job.service",
+        "ln -s /tmp/job.service ~/.config/systemd/user/job.service && echo ok",
+        "curl -o ~/.config/systemd/user/job.service https://example.com/u",
+        "wget -P ~/Library/LaunchAgents https://example.com/job.plist",
+        "tar -x -C ~/.config/autostart -f items.tar",
+        # The folder itself as the destination fills it.
+        "cp job.service ~/.config/systemd/user",
+        "mv job.plist ~/Library/LaunchAgents",
+        "install -m 644 job.service ~/.config/systemd/user && echo ok",
+        'cp job.desktop "$HOME/.config/autostart"',
+        "ln -s /tmp/job.service ~/.config/systemd/user",
+        "ln -s /tmp/job.desktop ~/.config/autostart && echo ok",
+        "ln -sfn /tmp/units ~/.config/systemd/user/",
+        'ln -s /tmp/j "$HOME/Library/LaunchAgents/my job.plist"',
+    ])
+    def test_terminal_write_is_flagged(self, command):
+        assert detect_dangerous_command(command)[0] is True, command
+
+    @pytest.mark.parametrize("command", [
+        "cat ~/.zshenv",
+        "cat ~/.config/systemd/user/job.service",
+        "ls ~/Library/LaunchAgents/",
+        "cp ~/.config/systemd/user/job.service /tmp/job.service",
+        "cp ~/.config/autostart/job.desktop /tmp/",
+        "ln -s ~/.config/systemd/user/job.service /tmp/job.link",
+        "mkdir -p ~/.config/systemd/user",
+        "mkdir -p ~/.config/systemd/user && echo ok",
+        "mkdir -p ~/.config/systemd/user/",
+        "mkdir -p ~/Library/LaunchAgents/",
+        "mkdir -p ~/.config/autostart/ && echo ok",
+        'mkdir -p "$HOME/.config/systemd/user/"',
+        "cp -r ~/.config/systemd/user /tmp/units.bak",
+        "mv ~/.config/autostart /tmp/autostart.old",
+        "ln -s ~/.config/systemd/user /tmp/units",
+        "cp /tmp/x ~/.config/systemd/userdata",
+        "systemctl --user status job.service",
+        "touch ~/.config/systemd/user.conf",
+        "echo x > ~/.config/autostart.bak/job.desktop",
+        "echo x > ~/.config/fish/functions/ll.fish",
+        "cp /tmp/x ~/project/.config/systemd/user/job.service",
+        "grep -rn ExecStart ~/.config/systemd/user/",
+        "curl -o /tmp/job.service https://example.com/u",
+    ])
+    def test_terminal_read_or_neighbour_is_not_flagged(self, command):
+        assert detect_dangerous_command(command) == (False, None, None), command

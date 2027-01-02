@@ -637,6 +637,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         HOME_CREDENTIAL_DIRS,
         HOME_CREDENTIAL_FILES,
+        LOGIN_ITEM_DIRS,
         SHELL_RC_FILES,
     )
     from hermes_cli.home_data_layout import (
@@ -680,7 +681,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
             "sensitive_files": sensitive_files,
             "sensitive_dir_seqs": dir_seqs,
             "home_denied_files": home_denied_files,
-            "home_denied_dirs": list(HOME_CREDENTIAL_DIRS),
+            "home_denied_dirs": [*HOME_CREDENTIAL_DIRS, *LOGIN_ITEM_DIRS],
             "system_denied_files": ["/etc/sudoers", "/etc/passwd", "/etc/shadow"],
             "system_denied_dirs": ["/etc/sudoers.d", "/etc/systemd"],
             "hermes_protected_subpaths": hermes_subpaths,

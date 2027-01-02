@@ -85,7 +85,7 @@ _KIND_KEYS: dict[str, dict[str, str]] = {
     # Render-only: an MCP server's permission form (``prose``). Command words, but its body is a question.
     "mcp_form": {},
 }
-_FILE_WRITE_PATTERNS = frozenset({"protected_instruction_file", "ssh_config_write", "shell_rc_write"})
+_FILE_WRITE_PATTERNS = frozenset({"protected_instruction_file", "ssh_config_write", "shell_rc_write", "login_item_write"})
 # Kinds whose body is a job description (no command fence, nothing "flagged").
 SCHEDULE_KINDS = frozenset({"schedule", "schedule_edit", "schedule_batch"})
 # Every kind whose body is its description, a paid job (``spend``) included.

@@ -394,7 +394,7 @@ async def test_a_confined_profiles_upload_is_staged_where_its_turn_may_read(tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.platforms('posix')  # ``:`` is not a file-name character on Windows
-@pytest.mark.parametrize('name', ['notes:1', 'notes:1-2', 'notes!'])
+@pytest.mark.parametrize('name', ['notes:1', 'notes:1-2', 'notes!', 'notes！', 'notes）'])
 async def test_a_name_that_reads_as_reference_syntax_is_still_the_attached_file(tmp_path, monkeypatch, name):
     """``@file:notes:1`` is line 1 of ``notes`` and ``@file:notes!`` is ``notes`` followed by
     punctuation: a file literally named that way is quoted, or the turn reads its neighbour."""

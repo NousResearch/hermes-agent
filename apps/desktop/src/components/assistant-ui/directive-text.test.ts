@@ -51,6 +51,14 @@ describe('hermesDirectiveFormatter.parse', () => {
     ])
   })
 
+  it('treats full-width sentence punctuation like ASCII punctuation', () => {
+    expect(formatRefValue('重要！', 'folder')).toBe('`重要！`')
+    expect(hermesDirectiveFormatter.parse('@file:main.py。')[0]).toMatchObject({ id: 'main.py' })
+    expect(formatRefValue('草稿）', 'file')).toBe('`草稿）`')
+    expect(hermesDirectiveFormatter.parse('（见 @file:main.py。）')[1]).toMatchObject({ id: 'main.py' })
+    expect(hermesDirectiveFormatter.parse('@folder:项目（旧）')[0]).toMatchObject({ id: '项目（旧）' })
+  })
+
   it('preserves punctuation inside quoted values but trims bare sentence punctuation', () => {
     const quoted = hermesDirectiveFormatter.parse('see @file:`report!` now')
     const bare = hermesDirectiveFormatter.parse('see @file:report! now')

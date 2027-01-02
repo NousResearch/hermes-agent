@@ -451,9 +451,9 @@ tree bound to that profile, losing unsaved tabs). A new browser session then pic
 up your profile.
 :::
 
-- **Supported browsers:** Chrome, Edge, Brave, Brave Origin, Chromium (whichever is your OS
-  default). A non-Chromium default (e.g. Firefox) gets a fresh browser and a clear
-  message rather than a guess at which profile to use.
+- **Supported browsers:** Chrome, Edge, Brave, Brave Origin, Chromium, and Thorium (Linux
+  only) (whichever is your OS default). A non-Chromium default (e.g. Firefox) gets a
+  fresh browser and a clear message rather than a guess at which profile to use.
 - **Works with any browser source.** Locally it's automatic once the toggle
   is on. Under a **cloud** browser provider, the agent can still open a
   real-profile local session on demand via the `browser_exec` tool's `local`

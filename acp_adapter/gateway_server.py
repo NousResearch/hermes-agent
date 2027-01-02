@@ -32,6 +32,11 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
 logger = logging.getLogger(__name__)
 
+#: ACP answers an open permission card ``cancelled`` both for the editor's Stop (which also sends
+#: ``session/cancel``, before or just after) and for a dismissed card (which sends nothing more).
+#: How long a ``cancelled`` answer waits for that ``session/cancel`` before it counts as a no.
+STOP_FOLLOWS_CANCELLED_CARD = 1.0
+
 #: The calls that make the gateway start an editor's MCP servers answer only after it has listed every
 #: server's tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s
 #: default. A lost connection still ends the wait at once.
@@ -124,6 +129,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # Session -> editor MCP servers a replacement connection must re-attach.
         self._editor_mcp = {}
         self._permissions = {}
+        # Session -> event the editor's next Stop (or close) sets; its open cards hold it.
+        self._stops: dict[str, asyncio.Event] = {}
         self._admissions = {}
         self._submitting: dict[str, int] = {}
         self._closing: dict[str, int] = {}
@@ -628,6 +635,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         admissions) and a running turn the gateway started itself, queued-first on the authority,
         falling back cleanly on older owners."""
         from hermes_cli.gateway_client import GatewayRPCError
+        if (stop := self._stops.pop(session_id, None)) is not None:
+            stop.set()
         self._cancel_active_staging(session_id)
         owned = self._owned_admissions(session_id)
         if extra_admission is not None and extra_admission not in owned:
@@ -1555,6 +1564,17 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             logger.info("ACP clarify viewer detached or control expired", exc_info=True)
             return False
 
+    async def _dismissed(self, session_id, stop):
+        """Whether a ``cancelled`` card is the user's no. Not when the editor's Stop explains it: that
+        ends the turn, and a denial would let the model go on first. Nor for a turn this editor did not
+        prompt (its own may be queued behind it): some clients answer those ``cancelled`` unasked, and
+        another viewer may still decide."""
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), STOP_FOLLOWS_CANCELLED_CARD)
+        running = [row["admission_id"] for row in self._snapshots.get(session_id, {}).get("pending", [])
+                   if row.get("status") == "started"]
+        return not stop.is_set() and any((session_id, admission) in self._inflight for admission in running)
+
     async def _answer_permission(self, session_id, prompt):
         from acp.schema import AllowedOutcome
         from acp_adapter.permissions import (
@@ -1570,14 +1590,18 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']), prompt.get('edit_changes') or ())
             else:
                 tool_call = _build_permission_tool_call(prompt.get('command', ''), prompt.get('description', ''))
+            stop = self._stops.setdefault(session_id, asyncio.Event())
             response = await self._ask_card(self._editor_id(session_id), tool_call, options)
-            # Transport loss/cancel is not a denial: the canonical waiter belongs
+            # Transport loss (raised) is not a denial: the canonical waiter belongs
             # to the execution and may still be answered by another viewer.
             if not isinstance(response.outcome, AllowedOutcome):
+                if not await self._dismissed(session_id, stop):
+                    return False
+                choice = "deny"
+            elif response.outcome.option_id not in {option.option_id for option in options}:
                 return False
-            if response.outcome.option_id not in {option.option_id for option in options}:
-                return False
-            choice = _OPTION_ID_TO_HERMES[response.outcome.option_id]
+            else:
+                choice = _OPTION_ID_TO_HERMES[response.outcome.option_id]
             # A batched schedule card has no per-job ticks here: allowing it keeps every job it listed,
             # said explicitly (the gateway refuses an allow of a job list without ``include``).
             jobs = [job["index"] for job in prompt.get("jobs") or ()] if choice != "deny" else []

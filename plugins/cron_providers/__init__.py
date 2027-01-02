@@ -23,12 +23,16 @@ _BUILTIN_PROVIDER_NAMES = frozenset({"", "builtin", "in-process", "inprocess"})
 
 
 def _is_cron_provider_dir(path: Path) -> bool:
-    """Cheap text heuristic: ``__init__.py`` mentions the cron scheduler contract."""
+    """Cheap text heuristic: ``__init__.py`` mentions the cron scheduler contract.
+
+    The whole file is read: registration sits at the bottom of the module, after
+    whatever docstring the author wrote, so a length cap hides documented providers.
+    """
     init_file = path / "__init__.py"
     if not init_file.exists():
         return False
     try:
-        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
+        source = init_file.read_text(errors="replace", encoding="utf-8-sig")
         return "register_cron_scheduler" in source or "CronScheduler" in source
     except Exception:
         return False

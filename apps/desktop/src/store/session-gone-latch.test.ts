@@ -1,7 +1,7 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { isSessionGoneForBackgroundPolling, isSessionNotFoundError } from './session-gone-latch'
+import { isSessionGoneForBackgroundPolling, isSessionNotFoundError, sessionRefusalReason } from './session-gone-latch'
 
 const refusal = (reason: string, message = reason) => new JsonRpcGatewayError(message, { code: 4001, data: { reason } })
 
@@ -42,5 +42,37 @@ describe('isSessionNotFoundError', () => {
   it('shares the reason verdict with the background-polling latch', () => {
     expect(isSessionGoneForBackgroundPolling(refusal('not_found'))).toBe(true)
     expect(isSessionGoneForBackgroundPolling(refusal('permission_denied', 'session not found'))).toBe(false)
+  })
+
+  it("stops background polling on a purged session's receipt_missing, whatever its message says", () => {
+    expect(isSessionGoneForBackgroundPolling(refusal('receipt_missing'))).toBe(true)
+    expect(isSessionGoneForBackgroundPolling(refusal('receipt_missing', 'session not found'))).toBe(true)
+  })
+
+  it('keeps retrying storage_unavailable and every other refusal', () => {
+    for (const reason of ['storage_unavailable', 'session_busy', 'permission_denied', 'stale_epoch']) {
+      expect(isSessionGoneForBackgroundPolling(refusal(reason))).toBe(false)
+    }
+    expect(isSessionGoneForBackgroundPolling(new JsonRpcGatewayError('storage_unavailable', { code: 5001 }))).toBe(
+      false
+    )
+    expect(
+      isSessionGoneForBackgroundPolling({ code: 4001, data: { reason: 'storage_unavailable' }, message: 'busy' })
+    ).toBe(false)
+  })
+})
+
+describe('the foreground verdict', () => {
+  it('stays not_found-only, so a missing receipt does not widen every by-id action', () => {
+    expect(isSessionNotFoundError(refusal('receipt_missing'))).toBe(false)
+  })
+})
+
+describe('sessionRefusalReason', () => {
+  it('reads a string reason off a gateway error or an IPC-bridged plain object', () => {
+    expect(sessionRefusalReason(refusal('receipt_missing'))).toBe('receipt_missing')
+    expect(sessionRefusalReason({ data: { reason: 'storage_unavailable' } })).toBe('storage_unavailable')
+    expect(sessionRefusalReason(new JsonRpcGatewayError('storage_unavailable', { code: 5001 }))).toBeUndefined()
+    expect(sessionRefusalReason({ data: { reason: 7 } })).toBeUndefined()
   })
 })

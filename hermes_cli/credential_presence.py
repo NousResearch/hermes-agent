@@ -41,7 +41,7 @@ def pool_holds_credential_for(env_vars: str | Iterable[str]) -> bool:
     names = (env_vars,) if isinstance(env_vars, str) else tuple(env_vars)
     pool_ids = dict.fromkeys(pid for pid in map(pool_provider_for_env, names) if pid)
     try:
-        return any(_entry_has_secret(entry) for pid in pool_ids for entry in load_pool(pid).entries())
+        return any(_entry_has_secret(entry) for pid in pool_ids for entry in load_pool(pid).candidates())
     except Exception:  # an unreadable auth.json must not crash a diagnostic report
         logger.warning("credential pool unreadable; reporting env-only key status", exc_info=True)
         return False

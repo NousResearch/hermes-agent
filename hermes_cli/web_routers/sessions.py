@@ -27,7 +27,7 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import (
@@ -39,7 +39,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from session_rules.activity import session_is_active
 from persistence.core.health import StorageState
@@ -88,7 +88,7 @@ _PRUNE_STR_FILTERS = (
     "source", "title_like", "end_reason", "cwd_prefix", "model_like", "provider",
     "user_id", "chat_id", "chat_type", "branch_like")
 _PRUNE_NUM_FILTERS = (
-    "min_messages", "max_messages", "min_tokens", "max_tokens", "min_cost", "max_cost",
+    "min_messages", "max_messages", "min_tokens", "max_tokens",
     "min_tool_calls", "max_tool_calls")
 
 
@@ -381,12 +381,16 @@ def get_sessions(
     limit: int = Query(20, ge=0, le=100), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
-    profile: Optional[str] = None):
+    profile: Optional[str] = None, include_internal: bool = False):
     """List sessions.
 
     ``order=recent`` sorts by latest activity across the compression chain, so
     a long-running chat stays on page one after it auto-compresses onto a fresh
     id.  Rows omit ``system_prompt`` / ``model_config`` unless ``full=1``.
+
+    One-shot (never pinned, titled or continued), kanban and tool runs are left out unless
+    ``source``/``sources`` names one or ``include_internal=1`` asks for every source.
+    ``archived=only`` keeps them: that list is where a run is restored or deleted.
     """
     if archived not in ("exclude", "only", "include"):
         raise HTTPException(
@@ -407,11 +411,15 @@ def get_sessions(
             include_subagents, exclude_list = subagent_listing_scope(
                 home, source=source or None, sources=source_list or None,
                 exclude_sources=_csv(exclude_sources) or None)
+            # After the subagent scope: it reads an empty exclusion list as the recents shape.
+            hide_runs = not (source or source_list or include_internal or archived_only)
+            if hide_runs:
+                exclude_list = hide_internal_sources(exclude_list, chosen=bool(_csv(exclude_sources)))
             scope = dict(
                 source=source or None, sources=source_list or None,
                 exclude_sources=exclude_list or None, cwd_prefix=(cwd_prefix or None),
                 min_message_count=min_message_count, include_archived=include_archived,
-                archived_only=archived_only, include_subagents=include_subagents)
+                archived_only=archived_only, include_subagents=include_subagents, exclude_oneshot_runs=hide_runs)
             sessions = _session_rows(
                 store,
                 limit=limit,
@@ -478,16 +486,6 @@ def get_sessions(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-def _is_compression_edge(child, parent) -> bool:
-    parent_ended_at = parent.ended_at
-    started_at = child.started_at
-    return (
-        parent.end_reason == "compression"
-        and parent_ended_at is not None
-        and started_at is not None
-        and started_at >= parent_ended_at)
-
-
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
@@ -532,7 +530,7 @@ async def search_sessions(
                     s = get_session(cur)
                     parent = s.parent_session_id if s is not None else None
                     parent_session = get_session(parent) if parent else None
-                    if not parent_session or not _is_compression_edge(s, parent_session):
+                    if not parent_session or not continues_by_compression(s, parent_session):
                         root = cur
                         break
                     cur = parent
@@ -555,18 +553,24 @@ async def search_sessions(
                         tip_cache[session_id] = session_id
                 return tip_cache[session_id]
 
-            # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
+            # One keyspace for id-hits and content-hits, keyed by the tip that is shown: segments that reach
+            # another tip stay listed. First hit wins, and ID matches run first.
             seen: dict = {}
 
             def add_lineage_result(raw_sid: str, payload: dict) -> None:
                 if not raw_sid:
                     return
-                root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
-                    return
-                payload = dict(payload)
                 sid = lineage_tip(raw_sid)
+                if sid in seen or len(seen) >= safe_limit:
+                    return
+                root = compression_root(raw_sid)
+                end = root
+                for _ in range(100):  # one walk is bounded; a deep chain takes several
+                    if end == sid or end == (end := lineage_tip(end)):
+                        break
+                if end != sid:
+                    root = sid  # clients key rows by it, so a segment the root does not reach is its own
+                payload = dict(payload)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -581,6 +585,7 @@ async def search_sessions(
                     payload.update({
                         "id": row.session_id or sid,
                         "source": row.source,
+                        "created_source": row.created_source,
                         "model": row.model,
                         "title": row.title,
                         "started_at": row.started_at,
@@ -598,7 +603,7 @@ async def search_sessions(
                         "archived": row.archived})
                 else:
                     payload["id"] = sid
-                seen[root] = payload
+                seen[sid] = payload
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS
@@ -621,10 +626,10 @@ async def search_sessions(
                     snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
-            # quoted phrases and existing wildcards are kept as-is.
+            # quoted phrases and existing wildcards are kept as-is. The star would hide a closing full stop or backtick.
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
-                for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
+                for tok in re.findall(r'"[^"]*"|\S+', q.replace("`", " ").strip().rstrip(". ")))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
             matches = store.search.search_messages(
@@ -829,6 +834,14 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
         session["is_default_profile"] = session["profile"] == "default"
+        # Single-row delta refreshes need the same live-turn signal as projects.tree
+        # so mid-turn deltas keep a separate-process turn in Working and end-of-turn
+        # deltas clear it immediately instead of falling back to the 300s is_active window.
+        from tui_gateway.project_tree_paging import session_is_running_for_home
+
+        session["is_running"] = session_is_running_for_home(
+            session, str(_history_profile_home(profile)), persistence=store
+        )
         # A cron run's liveness is scheduler ownership, not the 300s activity
         # window (#88443): a run inside a long tool call is still owned. A
         # unified-runtime run's local id names no job, so stamp its identity first.
@@ -964,7 +977,11 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     every retry (``refusing truncation without fallback``). Hide them the same way the
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
-    from agent.compaction.compaction_display import project_compaction_message_for_display
+    from agent.compaction.ui.display import project_compaction_message_for_display
+    from cron.bot_chat_provenance import declare_delivered_reports
+    from session_rules.bot_chat_cron import cron_notice_view
+    from session_rules.reply_media import auto_media_lines
+    from session_rules.typed_ask import job_prompt_view, typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
         steer_display_text, withheld_prompt_text,
@@ -988,10 +1005,15 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from session_rules.voice_transcripts import without_voice_transcript
 
     projected_messages = []
-    for message in messages:
+    for message in declare_delivered_reports(messages, home):
         message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
+        # Unwrap compaction before cutting the image turn's injected context, while the
+        # original parts are still available.
+        sent = (job_prompt_view(message) or typed_ask_view(project_compaction_message_for_display(message))
+                if message.get("role") == "user" else None)
         if coerce is not None:
             message = coerce(message)
+            sent = None if sent is None else coerce(sent)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).
         failed_turn = not message.get("display_kind") and untyped_failed_turn_display_kind(
             message.get("role"), message.get("content"))
@@ -1008,6 +1030,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected_compaction = project_compaction_message_for_display(message)
             if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
+        if sent is not None:
+            message = {**message, "display_content": sent["content"]}
+        if (notice := cron_notice_view(message)) is not None:
+            message = {**notice, "content": message["content"], "display_content": notice["content"]}
         # A /skill, /plan, /learn, /init or /blueprint turn shows the command, not its prompt (same as session.resume).
         if message.get("role") == "user" and (command := describe_skill_invocation(
                 message.get("display_content", message.get("content")), separator=" ")):
@@ -1019,6 +1045,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
+        if (media := auto_media_lines(message)) and isinstance(message.get("content"), str):
+            message = {**message, "display_content": message["content"] + media}
         if not is_compaction_summary_message(message):
             projected_messages.append(message)
             continue
@@ -1031,7 +1059,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             # Keep the physical content for inspection/export compatibility;
             # Desktop consumes this display-only projection. A legacy hidden
             # wrapper must not hide a successfully recovered live ask.
-            projected["display_content"] = display_view.get("content")
+            projected["display_content"] = (sent or display_view).get("content")
             # A refused ask embedded in a carrier keeps its content_refused tag so the reopened
             # transcript still renders the greyed refused block (#149708 review).
             if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
@@ -1096,13 +1124,20 @@ def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
     return sid, sid
 
 
+# Read contracts this route honours, named in its own reply: the process serving REST may be older than the
+# gateway a client's socket reaches. ``session-history-reads-v1``: the default (active) view keeps the live
+# ``model_only`` rows of a rotated chat, and ``omit_tool_outputs`` works.
+_MESSAGE_READ_CAPABILITIES = ["session-history-reads-v1"]
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    before_cursor: Optional[str] = None, omit_tool_outputs: bool = False,
+    request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
@@ -1120,7 +1155,8 @@ async def get_session_messages(
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
         latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
-        _limit = 500 if limit is None else min(limit, 500)
+        # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
+        _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
@@ -1130,7 +1166,7 @@ async def get_session_messages(
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
-            tool_preview_chars=tool_preview_chars))
+            tool_preview_chars=tool_preview_chars, omit_tool_outputs=omit_tool_outputs))
         rows = [row.as_wire_row() for row in page.rows]
         return sid, _limit, latest_page, rows, page.has_more, page.next_cursor, heal and (store.scope.profile_dir, heal)
 
@@ -1162,6 +1198,7 @@ async def get_session_messages(
         "profile": _serving_profile(profile),
         "messages": projected_messages,
         "pagination": pagination,
+        "capabilities": _MESSAGE_READ_CAPABILITIES,
     }
     return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 
@@ -1303,9 +1340,18 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
         raise
     # The canonical delete retires rows only: scrub each deleted session's on-disk artifacts
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
-    # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
+    # delete path does (#60207), and the Library items kept for it, which no later refresh may resurrect.
+    # Idempotent, so an exact retry of the receipt repeats it safely.
+    from hermes_cli.library_items_cache import remove_entries
     sessions_dir = _session_files_dir(profile)
-    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
+    deleted = [str(sid) for sid in result.get('deleted_ids') or ()]
+
+    def _forget_session_artifacts() -> None:
+        remove_session_files(sessions_dir, deleted)
+        if deleted:
+            remove_entries(sessions_dir.parent, deleted)
+
+    await asyncio.to_thread(_forget_session_artifacts)
     return result
 
 

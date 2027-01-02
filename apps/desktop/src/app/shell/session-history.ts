@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { type NavigateFunction, useLocation, useNavigationType } from 'react-router'
 
-import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
+import { frontPane } from '@/store/fronted-chat'
 import {
   $selectedStoredSessionId,
   $sessions,
@@ -18,8 +18,10 @@ import {
   focusOpenSession,
   markSelectionRestore,
   sessionOwnerOpenable,
+  type SessionTile,
   type SessionTileWorkspaceScope
 } from '@/store/session-states'
+import { tileWorkspaceMode } from '@/store/session-tile-identity'
 
 import { isWorkspacePageRoute, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../routes'
 
@@ -125,6 +127,15 @@ function visitScope(scope: SessionTileWorkspaceScope): SessionHistoryVisit['scop
   }
 }
 
+/** The visit a session TAB records: its stored id and presentation scope. */
+function tileSessionVisit(tile: SessionTile): SessionHistoryVisit {
+  return {
+    sessionId: tile.storedSessionId,
+    // The legacy missing mode reads as Sessions, exactly as the tile itself does.
+    scope: visitScope({ ...tile, workspaceMode: tileWorkspaceMode(tile) })
+  }
+}
+
 function historyState(): Record<string, unknown> {
   const current = typeof window === 'undefined' ? undefined : (window.history.state as { usr?: unknown } | null)?.usr
 
@@ -173,6 +184,21 @@ export function noteSessionVisit(
   }
 
   return true
+}
+
+/** Navigate to the tab a Chats return landed on, carrying its visit on the SAME entry: one entry, so
+ *  Back and Forward replay the tab instead of falling back to the workspace. A page entry can carry
+ *  a visit of its own, which names the page — the return replaces it. */
+export function navigateToSessionVisit(
+  navigate: SessionHistoryNavigate,
+  route: string,
+  tile: SessionTile
+): void {
+  const state = { ...historyState() }
+
+  state[SESSION_VISIT_STATE_KEY] = tileSessionVisit(tile)
+
+  navigate(route, { state })
 }
 
 /**
@@ -275,8 +301,7 @@ export function useSessionHistoryReplay(navigate: NavigateFunction): void {
     // A plain entry names the workspace itself — either main's chat or a page behind a tile.
     if ($focusedSessionIsTile.get()) {
       // Same front a primary navigation does: show the chat tab and drop the tracker to the primary.
-      revealTreePane('workspace')
-      noteActiveTreeGroup(null)
+      frontPane('workspace')
     }
   }, [action, location.key, location.pathname, location.state, navigate])
 }

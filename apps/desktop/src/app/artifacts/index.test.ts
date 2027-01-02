@@ -137,6 +137,27 @@ describe('collectArtifactsForSession', () => {
     expect(artifacts.map(artifact => artifact.value)).toContain('/tmp/plot.png')
   })
 
+  // #85238: the gateway resolves an agent's container path in the profile that owns the
+  // session; an artifact link that names no profile reads the launch profile's sandbox.
+  it('scopes a file artifact to the profile that owns its session', () => {
+    $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't' } as never)
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'session-1', profile: 'other' }), [
+      {
+        content: JSON.stringify({ output: 'done\nMEDIA:/workspace/report.txt', exit_code: 0 }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'terminal'
+      }
+    ])
+
+    expect(artifacts).toHaveLength(1)
+    const url = new URL(artifacts[0].href)
+    expect(url.pathname).toBe('/api/files/download')
+    expect(url.searchParams.get('profile')).toBe('other')
+    expect(url.searchParams.get('session_id')).toBe('session-1')
+  })
+
   it('does not scan generic keys of non-terminal tools as shell output', () => {
     const artifacts = collectArtifactsForSession(makeSession({ id: 'search-noise-session' }), [
       {
@@ -208,6 +229,42 @@ describe('collectArtifactsForSession', () => {
       'https://cdn.example.com/generated/data.csv',
       '/tmp/generated/voice.ogg',
       '/tmp/generated/transcript.md'
+    ])
+  })
+
+  it('keeps the Windows paths a producer tool reported, not their JSON-escaped spelling (#175973)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'windows-producer-session' }), [
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\my report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['\\\\server\\share\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['/srv/data/report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_004,
+        tool_name: 'write_file'
+      }
+    ])
+
+    expect(artifacts.map(({ value }) => value)).toEqual([
+      'C:\\work\\report.md',
+      'C:\\work\\my report.md',
+      '\\\\server\\share\\report.md',
+      '/srv/data/report.md'
     ])
   })
 
@@ -398,6 +455,27 @@ ${payload}
 
     expect(artifacts).toHaveLength(1)
     expect(artifacts[0]).toMatchObject({ kind: 'file', value: '/tmp/generated/palette.icc' })
+  })
+
+  it('leaves out files a stored compaction summary quotes, not files of a reply that quotes one (#177442)', () => {
+    const summary = '[CONTEXT COMPACTION — REFERENCE ONLY] Saved to /work/old.png ![](https://example.com/old.png)'
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'compaction-session' }), [
+      { _compressed_summary: true, content: summary, display_kind: 'hidden', role: 'assistant' },
+      {
+        _compressed_summary: true,
+        content: `Saved to /work/merged.md\n\n${summary}`,
+        display_content: 'Saved to /work/merged.md',
+        role: 'assistant'
+      },
+      { content: summary.replaceAll('old', 'quoted'), role: 'assistant' }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value).sort()).toEqual([
+      '/work/merged.md',
+      '/work/quoted.png',
+      'https://example.com/quoted.png'
+    ])
   })
 
   it('lists the file the agent wrote, not the files it read, listed, grepped or logged to (#164214)', () => {

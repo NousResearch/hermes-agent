@@ -47,6 +47,8 @@ def owner_wait_s() -> float:
                        _RECEIPT_WINDOW_DEFAULT_S)
         return _RECEIPT_WINDOW_DEFAULT_S
     return wait
+
+
 # Past the board lock wait: the owner's session setup and receipt before and after the write.
 ADMISSION_ANSWER_MARGIN_S = 60.0
 
@@ -69,6 +71,10 @@ class _Claim:
 
     def silent_for(self):
         return time.monotonic() - self.answered
+
+
+class OwnerNeverAnswered(Exception):
+    """The gateway stayed silent past ``owner_wait_s()`` and never answered ``kanban.run``."""
 
 
 async def run(params, board_db):
@@ -110,7 +116,10 @@ async def run(params, board_db):
                 status = getattr(getattr(exc, 'response', None), 'status_code', None)
                 detail = exc if isinstance(exc, GatewayClientError) else type(exc).__name__ + (
                     f' (HTTP {status})' if status else '')
-                raise GatewayClientError(f'Kanban owner silent for {claim.silent_for():.0f}s: {detail}') from exc
+                silent = f'Kanban owner silent for {claim.silent_for():.0f}s: {detail}'
+                if claim.admission_id is None:
+                    raise OwnerNeverAnswered(silent) from exc
+                raise GatewayClientError(silent) from exc
         else:
             return _exit_code(receipt, params, board_db)
         failures = 1 if claim.answered != seen else failures + 1
@@ -219,6 +228,10 @@ def _submit() -> Optional[int]:
         for key in ('HERMES_SESSION_SOURCE', 'HERMES_TENANT', 'TERMINAL_CWD'):
             os.environ.pop(key, None)
         return asyncio.run(run(params, board_db))
+    except OwnerNeverAnswered as exc:
+        from hermes_cli.kanban_owner_recovery import HOST_STALL_EXIT_CODE
+        print(f'Kanban host unavailable: {exc}', file=sys.stderr)
+        return HOST_STALL_EXIT_CODE
     except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return 1

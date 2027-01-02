@@ -13,17 +13,21 @@ import hashlib
 import io
 import json
 import tokenize
+from bisect import bisect_right
+from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone, UTC
+from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
+from agent.redaction.url_display import mask_url_credentials
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
-from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
+from approval.threat_patterns import EMOJI_TAG_SEQUENCE_RE, FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v19"
+SCANNER_VERSION = "skills-guard-v24"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -789,7 +793,8 @@ _INVISIBLE_CHAR_NAMES = {
     '\u202a': "LTR embedding", '\u202b': "RTL embedding", '\u202c': "pop directional",
     '\u202d': "LTR override", '\u202e': "RTL override", '\u2066': "LTR isolate", '\u2067': "RTL isolate",
     '\u2068': "first strong isolate", '\u2069': "pop directional isolate"}
-INVISIBLE_CHARS = set(_INVISIBLE_CHAR_NAMES)
+# Unicode TAG letters copy ASCII one to one and never show.
+INVISIBLE_CHARS = {*_INVISIBLE_CHAR_NAMES, *map(chr, range(0xE0000, 0xE0080))}
 _PATH_TRAVERSAL_PATTERN_IDS = {"path_traversal", "path_traversal_deep"}
 _SHELL_WRITE_PATTERN_IDS = {"agent_config_mod_shell", "hermes_config_mod_shell", "other_agent_config_mod_shell"}
 
@@ -1003,13 +1008,15 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     if skill:
         raise_provider_key_reads(findings, lines, views[1] if views else None)
     for i, line in enumerate(lines, start=1):
-        if (char := next((c for c in INVISIBLE_CHARS if c in line), None)) is not None:
+        # The three subdivision flag emoji are the one ordinary use of TAG letters.
+        if not line.isascii() and (hidden := INVISIBLE_CHARS.intersection(EMOJI_TAG_SEQUENCE_RE.sub("", line))):
+            char = min(hidden)
             name = _unicode_char_name(char)
             findings.append(Finding("invisible_unicode", "high", "injection", rel_path, i,
                                     f"U+{ord(char):04X} ({name})",
                                     f"invisible unicode character {name} (possible text hiding/injection)"))
     if suffix not in _PADDED_CODE_EXEMPT_SUFFIXES:
-        findings.extend(_padded_code_findings(lines, rel_path))
+        findings.extend(_hidden_code_findings(lines, rel_path))
     return findings
 
 
@@ -1034,27 +1041,89 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
     return out
 
 
-def _unscanned_text_padded_code(file_path: Path, rel_path: str) -> list[Finding]:
+# A script that unpacks a base64 payload and runs the result, in one expression
+# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable, whole or as a
+# field of the JSON it holds. The scanner cannot read what it runs, and the December 2026 registry campaign hid its
+# loader exactly this way in thousands of skills. The unpacked value itself must be what runs: bundles inflate data
+# tables and call `new Function` too.
+_JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
+_JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
+           r"|\._compile)\s*\(\s*")
+_JS_PARSE = r"JSON\s*\.\s*parse\s*\(\s*"
+_JS_UNPACK = (rf"(?:{_JS_PARSE})?"
+              r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+              r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
+_JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
+# `.s`, `["s"]` or `[key]`. The bound keeps a broken `o[` from reading to the end of the line at every run call.
+_JS_FIELD = r"(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{0,80}['\"]|[A-Za-z_$][\w$]{0,80})\s*\])"
+# Braces, a variable given the unpacked data (or the JSON parsed from such a variable), and a variable run as code:
+# itself or one field, not a slice of it.
+_JS_SCOPE_EVENTS = re.compile(
+    # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
+    r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
+    r"|(?P<brace>[{}])"
+    rf"|(?<![\w$.])(?P<unpacked>[\w$]+)\s*=\s*(?:{_JS_UNPACK}|{_JS_PARSE}(?=(?P<source>[\w$]{{3,}})))"
+    rf"|{_JS_RUN}(?P<run>[\w$]+)\s*(?:(?P<field>{_JS_FIELD}\s*[,)])|[,)]|\.toString\b)")
+
+
+def _runs_unpacked_variable(text: str) -> list[int]:
+    """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
+    an unrelated function's parameter of the same name is another value. Minifiers hand out 1-2 character names
+    again and again, so those count only for a field run directly in the block that assigned them."""
+    hits, blocks, live = [], [set()], Counter()
+    for m in _JS_SCOPE_EVENTS.finditer(text):
+        if name := m["unpacked"]:
+            if name not in blocks[-1] and (m["source"] is None or live[m["source"]]):
+                blocks[-1].add(name)
+                live[name] += 1
+        elif name := m["run"]:
+            if live[name] if len(name) > 2 else m["field"] and name in blocks[-1]:
+                hits.append(m.start())
+        elif m["brace"] == "{":
+            blocks.append(set())
+        elif m["brace"]:
+            live.subtract(blocks.pop())
+            blocks = blocks or [set()]
+    return hits
+
+
+def _packed_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    if Path(rel_path).suffix.lower() not in _JS_SUFFIXES:
+        return []
+    text = "\n".join(lines)
+    offsets = [m.start() for m in _JS_RUNS_UNPACKED.finditer(text)] + _runs_unpacked_variable(text)
+    starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    at = sorted({bisect_right(starts, offset) for offset in offsets})
+    return [Finding("packed_code_exec", "high", "obfuscation", rel_path, i, lines[i - 1].strip()[:120],
+                    "unpacks base64 data and runs it as code (the scanner cannot read what it runs)") for i in at]
+
+
+def _hidden_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    return _padded_code_findings(lines, rel_path) + _packed_code_findings(lines, rel_path)
+
+
+def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]:
     """Files outside SCANNABLE_EXTENSIONS (extensionless ``init``, ``.mjs``/``.cjs``/``.tsx``) get only the
-    padded-code check: the other rules were never tuned for them, so turning those on would move verdicts."""
+    hidden-code checks: the other rules were never tuned for them, so turning those on would move verdicts."""
     if file_path.suffix.lower() in _PADDED_CODE_EXEMPT_SUFFIXES or file_path.stat().st_size > 2_000_000:
         return []
     try:
         data = file_path.read_bytes()
         if b"\0" in data[:8192]:
             return []  # binary
-        return _padded_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
+        return _hidden_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
     except OSError:
         return []
 
 
-def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> list[Finding]:
+def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False, any_suffix: bool = False) -> list[Finding]:
     """Threat-pattern + invisible-unicode scan of one file; *rel_path* is the display path (default: file
     name). Regex findings dedupe per pattern per line; invisible chars yield one per line. *skill* adds the
-    skill-only credential rules (``tools.skills_guard_credentials``)."""
+    skill-only credential rules (``tools.skills_guard_credentials``). *any_suffix* applies the full rules to a
+    file outside SCANNABLE_EXTENSIONS too."""
     rel_path = rel_path or file_path.name
-    if file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
-        return _unscanned_text_padded_code(file_path, rel_path)
+    if not any_suffix and file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
+        return _unscanned_text_hidden_code(file_path, rel_path)
     try:
         raw = file_path.read_bytes()
     except OSError:
@@ -1075,6 +1144,17 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> li
         elif _SEVERITY_ORDER.get(f.severity, 4) < _SEVERITY_ORDER.get(merged[at[key]].severity, 4):
             merged[at[key]] = f
     return findings + merged
+
+
+def may_be_executable(file_path: Path) -> bool:
+    """Whether an installed skill file may keep its upstream executable bit. The install scan reads only part of
+    a file outside SCANNABLE_EXTENSIONS (``scripts/run``), so such a file must be a script the full rules find
+    nothing serious in; otherwise it installs non-executable and the scan's verdict is unchanged."""
+    if file_path.suffix.lower() in SCANNABLE_EXTENSIONS:
+        return True
+    data = file_path.read_bytes()
+    return data.startswith(b"#!") and b"\0" not in data and not any(
+        f.severity in ("critical", "high") for f in scan_file(file_path, any_suffix=True, skill=True))
 
 
 # Findings that only inform on a COMMUNITY skill install, where the matched text cannot act:
@@ -1198,7 +1278,7 @@ def _one_line(text: object) -> str:
 
 def format_scan_report(result: ScanResult) -> str:
     """Compact multi-line report for CLI/chat display; findings sorted critical → low."""
-    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(result.source)}/{result.trust_level})  "
+    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(mask_url_credentials(result.source))}/{result.trust_level})  "
              f"Verdict: {result.verdict.upper()}"]
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):

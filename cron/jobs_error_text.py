@@ -1,4 +1,4 @@
-"""Error text bound for cron's durable stores (jobs.json, executions.db): scrubbed and bounded (#102700)."""
+"""Error text bound for cron's durable stores (jobs.json, executions.db, ticker_last_error): scrubbed and bounded (#102700)."""
 
 import logging
 from typing import Optional
@@ -10,7 +10,7 @@ MAX_PERSISTED_ERROR_CHARS = 2000
 
 
 def sanitize_persisted_error(error: Optional[str]) -> Optional[str]:
-    """Scrub secrets from, and bound, error text bound for jobs.json / executions.db.
+    """Scrub secrets from, and bound, error text bound for jobs.json / executions.db / ticker_last_error.
 
     Those stores outlive restarts and get backed up or synced, so raw provider / stderr text must
     not land there verbatim — the same rule cron/incidents.py and cron/delivery_queue.py already

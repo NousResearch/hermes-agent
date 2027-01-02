@@ -3,16 +3,16 @@ import path from 'node:path'
 
 import { resolveRequestedPathForIpc } from './hardening'
 
-function findGitRoot(start, fsImpl = fs) {
+async function findGitRoot(start, fsImpl = fs) {
   let dir = start
 
   for (let i = 0; i < 50; i += 1) {
     try {
-      if (fsImpl.existsSync(path.join(dir, '.git'))) {
-        return dir
-      }
+      await fsImpl.promises.access(path.join(dir, '.git'))
+
+      return dir
     } catch {
-      return null
+      // Not here: look one folder up.
     }
 
     const parent = path.dirname(dir)

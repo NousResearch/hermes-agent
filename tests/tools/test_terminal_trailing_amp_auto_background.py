@@ -112,3 +112,89 @@ def test_conversion_never_changes_what_runs_or_how_it_is_approved(command):
         def out(script):
             return subprocess.run(["bash", "-c", script], check=False, capture_output=True, timeout=10).stdout
         assert out(stripped) == out(command + " wait")
+
+
+_EXCUSED_WAIT_SHAPES = [
+    "{j1} & {j2} & wait",
+    "{j1} & {j2}; wait",
+    "for i in 1 2; do {j1} & done; {j2} & wait;",
+    "({j1}) & ({j2} 2>&1 | cat) &\nwait",
+    "cd . || exit 1; {j1} & {j2} || true & wait",
+    "({j1} & {j2} & wait) 2>&1",
+]
+
+
+@pytest.mark.parametrize("command, expected", [
+    *[pytest.param(shape, None, marks=pytest.mark.platforms("posix")) for shape in _EXCUSED_WAIT_SHAPES],
+    # Not a bare final wait that always runs: one job, conditional, backgrounded, or more after it.
+    ("{j1} & {j2}; wait $!", "'&' backgrounding"),
+    ("{j1} & {j2} && wait", "'&' backgrounding"),
+    ("{j1} & false &&\nwait", "'&' backgrounding"),
+    ("{j1} & wait &", "'&' backgrounding"),
+    ("{j1} & wait; {j2} &", "'&' backgrounding"),
+    # The shell could end before `wait`.
+    ("{j1} & exit 0; wait", "'&' backgrounding"),
+    ("{j1} & command exit 0; wait", "'&' backgrounding"),
+    ("{j1} & true && exit 0; wait", "'&' backgrounding"),
+    ("set -euo pipefail; {j1} & {j2}; wait", "'&' backgrounding"),
+    ("{j1} & echo ${{X:?}}; wait", "'&' backgrounding"),
+    ("{j1} &\nfi\nwait", "'&' backgrounding"),
+    # A job this shell's `wait` cannot reach: a subshell's, a pipeline stage's, a backgrounded group's.
+    ("( {j1} & ); wait", "'&' backgrounding"),
+    ("({j1} & wait) & {j2}", "'&' backgrounding"),
+    ("{{ {j1} & echo r; }} | cat; wait", "'&' backgrounding"),
+    ("for i in 1; do {j1} & done | cat; wait", "'&' backgrounding"),
+    ("{{ {j1} & }} & wait", "'&' backgrounding"),
+    # Hidden text: a substitution, a comment, a heredoc.
+    ('x="$({j1} & echo 1)"; {j2} & wait', "'&' backgrounding"),
+    ("{j1} & # ; wait", "'&' backgrounding"),
+    ("bash <<EOF\n{j1} &\nEOF\nwait", "'&' backgrounding"),
+    # A server under `wait` still never returns: its own refusal stands.
+    ("python3 -m http.server 8765 & curl -s localhost:8765; wait", "long-lived server"),
+])
+def test_jobs_awaited_by_a_final_bare_wait_run_in_the_foreground(command, expected):
+    """Inspired by Muse Code 1.4.28: a command that starts jobs and waits for them is one bounded
+    foreground call. Only the provable shape is excused; every other spelling keeps the refusal."""
+    from tools.terminal_tool_guards import _foreground_background_guidance
+
+    msg = _foreground_background_guidance(command.format(j1="sleep 0.1", j2="echo b"))
+    if expected is None:
+        assert msg is None
+    else:
+        assert msg is not None and expected in msg
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shape", _EXCUSED_WAIT_SHAPES)
+def test_excused_command_returns_only_after_every_job_finished(tmp_path, shape):
+    """The excuse is sound only if bash returns after ALL jobs. Each job sleeps, then creates its
+    marker; output goes to DEVNULL so a leaked job cannot hold a pipe open. A shell that did not
+    wait would return before the markers exist."""
+    from tools.terminal_tool_guards import _foreground_background_guidance
+
+    jobs = {name: f"sleep 0.4 && touch {tmp_path / name}" for name in ("j1", "j2")}
+    command = shape.format(**jobs)
+    assert _foreground_background_guidance(command) is None
+    subprocess.run(["bash", "-c", command], cwd=tmp_path, check=True, timeout=20,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert all((tmp_path / name).exists() for name in jobs)
+
+
+@pytest.mark.platforms("posix")
+def test_the_marker_check_sees_a_job_bash_did_not_wait_for(tmp_path):
+    """Negative control for the test above, race-free: the jobs block on a release file, so their
+    markers cannot exist when a shell without `wait` returns; releasing them lets them exit."""
+    from tools.terminal_tool_guards import _foreground_background_guidance
+
+    release, marker = tmp_path / "release", tmp_path / "marker"
+    job = f"until [ -e {release} ]; do sleep 0.05; done; touch {marker}"
+    command = f"{{ {job}; }} & {{ {job}; }} &"
+    assert _foreground_background_guidance(command) is not None
+    subprocess.run(["bash", "-c", command], cwd=tmp_path, check=True, timeout=20,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert not marker.exists()
+    release.touch()
+    deadline = time.time() + 10
+    while not marker.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert marker.exists()

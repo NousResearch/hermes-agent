@@ -1,7 +1,7 @@
 import { atom } from 'nanostores'
 
 import { persistStore } from '@/lib/persist-store'
-import { chosenBoolean, persistBoolean } from '@/lib/storage'
+import { chosenBoolean, persistBoolean, storedBoolean } from '@/lib/storage'
 import { modeBound } from '@/store/interface-mode'
 import type { HermesConfig } from '@/types/hermes'
 
@@ -16,7 +16,12 @@ const $reasoningCollapsedByDefaultPref = atom(chosenBoolean(REASONING_COLLAPSED_
 persistStore(
   $reasoningCollapsedByDefaultPref,
   (value, options) => persistBoolean(REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY, value, options),
-  true
+  true,
+  // Another window's pick, not this client's old default: `chosenBoolean` could still read it as one.
+  {
+    key: REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY,
+    read: () => storedBoolean(REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY, true)
+  }
 )
 
 export const $reasoningCollapsedByDefault = modeBound(

@@ -50,6 +50,8 @@ def store(tmp_path):
 # The identifier box of an identifier-first step: the trusted-typing tests drive their keystrokes
 # through it, since the password never goes through Input.insertText.
 _EMAIL_BOX = {"autocomplete": "email", "formIndex": 0, "index": 1, "label": "", "name": "email", "type": "email"}
+_OVERRIDE_WS = "ws://127.0.0.1:9222/devtools/browser/x"
+_SESSION_WS = "ws://127.0.0.1:9444/devtools/browser/s"
 
 
 def _add_login(store, origin="https://example.com", password="s3cret-pw"):
@@ -1473,6 +1475,7 @@ class TestBrowserVaultTools:
         with patch("agent.vault_store.get_vault_store", return_value=store), \
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
              patch("browser.session.session_for_task", return_value={}), \
+             patch("browser.session_cdp.get_cdp_override_raw", return_value=""), \
              patch("browser.supervisor.SUPERVISOR_REGISTRY") as reg:
             reg.get.return_value = None
             raw = browser_vault_tool.browser_vault_fill(meta.id)
@@ -1482,6 +1485,17 @@ class TestBrowserVaultTools:
         reg.get_or_start.assert_not_called()
         assert "s3cret-pw" not in json.dumps([str(c) for c in reg.mock_calls]) and "s3cret-pw" not in raw
 
+    @pytest.mark.parametrize("session,expected", [
+        ({}, _OVERRIDE_WS), ({"cdp_url": _SESSION_WS}, _SESSION_WS), ({"cdp_url": ""}, None)])
+    def test_supervisor_endpoint_choice(self, session, expected):
+        """browser.cdp_url fills the no-session gap; a task's own session wins and never borrows it."""
+        from tools import browser_vault_tool
+        with patch("browser.session.session_for_task", return_value=session), \
+             patch("browser.session_cdp.get_cdp_override_raw", return_value=_OVERRIDE_WS), \
+             patch("browser.supervisor.SUPERVISOR_REGISTRY") as reg:
+            reg.get.return_value = None
+            browser_vault_tool._ensure_supervisor("task-1")
+        assert [c.kwargs["cdp_url"] for c in reg.get_or_start.call_args_list] == ([expected] if expected else [])
 
     def test_vault_canary_redacted_from_browser_cdp_results(self, store):
         """P1-1 regression: a filled, non-token-shaped canary password must be
@@ -1630,8 +1644,6 @@ class TestVaultHardening:
             os.umask(old_umask)
         mode = stat.S_IMODE(os.stat(tmp_path / "vault").st_mode)
         assert not mode & 0o077, oct(mode)
-
-
 
 
 def test_every_registered_tool_schema_declares_openai_style_parameters():

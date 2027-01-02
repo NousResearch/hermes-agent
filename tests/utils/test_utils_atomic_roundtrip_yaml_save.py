@@ -209,6 +209,28 @@ class TestAtomicRoundtripYamlSave:
         result = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         assert result["toolsets"] == ["three"]
 
+    def test_assigning_a_list_entry_does_not_search_the_list(self, config_path, monkeypatch):
+        #180419: a list index is a position, not a member, so ``key in container`` only walked
+        # the whole list per changed entry and made a large save quadratic.
+        from ruamel.yaml.comments import CommentedSeq
+
+        config_path.write_text(
+            "allowed:\n" + "".join(f"- old-{i}\n" for i in range(40)),
+            encoding="utf-8",
+        )
+        state = {"allowed": [f"new-{i}" for i in range(40)]}
+
+        def refuse_scan(seq, item):
+            raise AssertionError(f"searched {type(seq).__name__} for {item!r}")
+
+        monkeypatch.setattr(CommentedSeq, "__contains__", refuse_scan)
+
+        from utils import atomic_roundtrip_yaml_save
+
+        atomic_roundtrip_yaml_save(config_path, state)
+
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == state
+
     def test_emptying_commented_list_keeps_comment_on_key_line(self, config_path):
         """#148524: ``config set kanban.dispatch_profiles '[]'`` wrote the comment, a newline and
         ``[]`` at column 0, then joined the next two keys — the file no longer parsed."""

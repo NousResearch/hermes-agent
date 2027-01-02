@@ -124,6 +124,19 @@ describe('WebAccessSettings', () => {
     expect(link.getAttribute('href')).toContain('#one-owner-per-hermes')
   })
 
+  it('says sign-in is registered for an address this computer lost, and nothing on an older backend', async () => {
+    const moved = renderPane({ ...SERVING, lost_lan_origin: 'http://192.168.1.20:9120' })
+
+    expect(await screen.findByText('Address changed')).toBeTruthy()
+    expect(screen.getByText(/still registered for http:\/\/192\.168\.1\.20:9120/)).toBeTruthy()
+    moved.unmount()
+    queryClient.clear()
+    renderPane(SERVING)
+
+    expect(await screen.findByText('Running')).toBeTruthy()
+    expect(screen.queryByText('Address changed')).toBeNull()
+  })
+
   it('keeps the multi-account warning while a refused Stop leaves the gateway serving', async () => {
     renderPane({ ...OFF, gateway: { ...SERVING.gateway, multi_account_sign_in: ['self-hosted'] } })
 

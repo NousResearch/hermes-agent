@@ -517,6 +517,48 @@ export function reconcileLocalAssistantTimeline(
   })
 }
 
+/**
+ * Stored rows carry no measured turn length, and the merge above can leave one reply holding times from this
+ * computer's clock and from the gateway's. Subtracting those reads "Worked for 5m 6s" for a 6 second turn when the
+ * clocks differ, so a length this window measured follows its turn onto the stored rows that replace it.
+ */
+function keepMeasuredTurnLengths(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
+  const measured = new Map<number, ChatMessage>()
+
+  for (const message of currentMessages) {
+    if (message.role === 'assistant' && message.durationS !== undefined) {
+      for (const id of [message.rowId, ...(message.persistedTurn?.row_ids ?? [])]) {
+        if (id !== undefined) {
+          measured.set(id, message)
+        }
+      }
+    }
+  }
+
+  if (!measured.size) {
+    return nextMessages
+  }
+
+  // A turn a correction split has several stored replies; its length belongs to the last, as it does live.
+  const placed = new Set<ChatMessage>()
+
+  return nextMessages
+    .toReversed()
+    .map(message => {
+      const source =
+        message.role === 'assistant' && message.rowId !== undefined ? measured.get(message.rowId) : undefined
+
+      if (!source || placed.has(source)) {
+        return message
+      }
+
+      placed.add(source)
+
+      return message.durationS === undefined ? { ...message, durationS: source.durationS } : message
+    })
+    .toReversed()
+}
+
 interface PreservedRun {
   after?: string
   before?: string
@@ -867,78 +909,15 @@ export function preserveLocalAssistantErrors(
   nextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
-  const reconciled: ChatMessage[] = reconcileLocalAssistantTimeline(nextMessages, currentMessages)
+  const reconciled: ChatMessage[] = keepMeasuredTurnLengths(
+    reconcileLocalAssistantTimeline(nextMessages, currentMessages),
+    currentMessages
+  )
+
   const merged: ChatMessage[] = mergeStoredAssistantErrors(reconciled, currentMessages)
   const preserveIds: Set<string> = localAssistantErrorIdsToPreserve(merged, currentMessages)
 
   return insertPreservedErrorRuns(merged, currentMessages, preserveIds)
-}
-
-/**
- * A transcript line only this window drew, never stored: every renderer-made
- * `system` row (slash output and the /btw and /bg echoes, the btw.complete and
- * background.complete answers, fallback-switch, deferred-compress,
- * approval-timeout and self-improvement review notices). A stored row owns a
- * `rowId`, so no page read can bring one of these back.
- */
-export function isLocalSystemNotice(message: ChatMessage): boolean {
-  return message.role === 'system' && message.rowId === undefined && !message.asyncResultKind
-}
-
-/** Index in `messages` of the row `held` is, by id or stored row. */
-function heldRowIndex(messages: ChatMessage[], held: ChatMessage): number {
-  return messages.findIndex(
-    message => message.id === held.id || (held.rowId !== undefined && message.rowId === held.rowId)
-  )
-}
-
-/**
- * Re-graft client-local `system` notices (see `isLocalSystemNotice`):
- * refreshes rebuild from stored rows, which never carry them, so the notice
- * vanished on the next refresh (#126422). A notice keeps its place in front of
- * the next row the refreshed transcript still holds, so a /btw answer that
- * landed mid-turn survives the steer that puts later rows below it. Trailing
- * notices go at the end; one whose later rows the refresh no longer holds at
- * all (compaction, rewind) goes with them. Idempotent by id and text.
- */
-export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
-  const nextIds = new Set(nextMessages.map(message => message.id))
-  const nextTexts = new Set(nextMessages.map(message => chatMessageText(message).trim()))
-
-  const missing = (message: ChatMessage) =>
-    isLocalSystemNotice(message) && !nextIds.has(message.id) && !nextTexts.has(chatMessageText(message).trim())
-
-  if (!currentMessages.some(missing)) {
-    return nextMessages
-  }
-
-  const merged = [...nextMessages]
-  let pending: ChatMessage[] = []
-  // Leading part of `pending` already followed by a row the refresh dropped.
-  let orphaned = 0
-
-  for (const message of currentMessages) {
-    if (missing(message)) {
-      pending.push(message)
-
-      continue
-    }
-
-    const at = pending.length ? heldRowIndex(merged, message) : -1
-
-    if (at >= 0) {
-      merged.splice(at, 0, ...pending)
-      pending = []
-      orphaned = 0
-    } else if (message.role !== 'system') {
-      orphaned = pending.length
-    }
-  }
-
-  const trailing = pending.slice(orphaned)
-  const preserved = trailing.length ? [...merged, ...trailing] : merged
-
-  return preserved.length === nextMessages.length ? nextMessages : preserved
 }
 
 export function branchGroupForUser(userMessage: ChatMessage): string {

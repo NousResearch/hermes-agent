@@ -9,7 +9,6 @@ from typing import Any, Callable, Optional
 
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth_zai_kimi import cached_zai_base_url, zai_saved_address
-from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.credential_persistence import (
     fingerprint_secret_value,
     is_borrowed_credential_source,
@@ -361,7 +360,7 @@ def _seed_minimax_singleton(seed: _Seeder) -> None:
         expires_at_ms = None
         raw = state.get("expires_at", "")
         if raw:
-            expires_at = _parse_absolute_timestamp(raw)
+            expires_at = auth_mod._parse_iso_timestamp(raw)
             if expires_at is not None:
                 expires_at_ms = int(expires_at * 1000)
         seed.upsert("oauth", {

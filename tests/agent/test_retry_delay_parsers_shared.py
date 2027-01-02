@@ -124,12 +124,12 @@ class TestAbsoluteTimestampParsing:
             assert nous_account._parse_iso_timestamp("2030-01-01T00:00:00") == utc_epoch
             assert auth_mod._parse_iso_timestamp("2030-01-01T00:00:00") == utc_epoch
 
-            # One hour past, naive: UTC says expired; a UTC+8 host-local read says fresh.
-            expired_naive = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
-            expired_state = {"access_token": "token", "expires_at": expired_naive}
-            monkeypatch.setattr(auth_mod, "get_provider_auth_state", lambda provider: expired_state)
-            assert auth_minimax._minimax_token_is_fresh(expired_state) is False
-            assert auth_mod.get_minimax_oauth_auth_status()["logged_in"] is False
+            # One hour ahead, naive: UTC says fresh; a UTC+8 host-local read says expired.
+            fresh_naive = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+            fresh_state = {"access_token": "token", "expires_at": fresh_naive}
+            monkeypatch.setattr(auth_mod, "get_provider_auth_state", lambda provider: fresh_state)
+            assert auth_minimax._minimax_token_is_fresh(fresh_state) is True
+            assert auth_mod.get_minimax_oauth_auth_status()["logged_in"] is True
 
             seeded = {}
             future_state = {"access_token": "token", "expires_at": "2030-01-01T00:00:00"}
@@ -145,6 +145,28 @@ class TestAbsoluteTimestampParsing:
             else:
                 os.environ["TZ"] = original_tz
             time.tzset()
+
+
+    def test_minimax_seed_keeps_credential_when_expiry_is_not_iso(self, monkeypatch):
+        """MiniMax seeding reads ISO-only expiries; a junk value keeps the credential.
+
+        The credential-pool parser also accepts numeric epoch strings, and NaN
+        reaches int() as a non-finite value, which aborts the whole seed instead
+        of retaining the credential with an unknown expiry.
+        """
+        from agent.credential_pool import seeding
+        import hermes_cli.auth as auth_mod
+
+        for raw in ("NaN", "1893456000000"):
+            seeded = {}
+            state = {"access_token": "token", "expires_at": raw}
+            monkeypatch.setattr(auth_mod, "get_provider_auth_state", lambda provider, s=state: s)
+            seeding._seed_minimax_singleton(
+                SimpleNamespace(upsert=lambda source, payload: seeded.update(source=source, payload=payload))
+            )
+            assert seeded["source"] == "oauth"
+            assert seeded["payload"]["expires_at_ms"] is None
+            assert seeded["payload"]["access_token"] == "token"
 
 
 @pytest.mark.parametrize("host_zone", ["UTC", "Asia/Tokyo"])

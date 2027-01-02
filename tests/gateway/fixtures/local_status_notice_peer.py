@@ -44,9 +44,13 @@ async def probe():
     import run_agent
     from agent.credits_tracker import AgentNotice
 
+    from gateway.session_authorities import active_authority
+
     original = run_agent.AIAgent.run_conversation
+    agents = []
 
     def run_conversation(self, *args, **kwargs):
+        agents.append(self)
         self._emit_warning('PROBE_WARNING_STATUS')
         self._emit_status('PROBE_LIFECYCLE_STATUS')
         self._emit_notice(AgentNotice(text='PROBE_NOTICE', level='warn', key='probe', id='probe'))
@@ -78,7 +82,13 @@ async def probe():
         async with asyncio.timeout(30):
             while not any(f.get('params', {}).get('type') == 'message.complete' for f in frames):
                 frames.append(json.loads(await ws.recv()))
-        events = [f['params'] for f in frames if f.get('method') == 'event']
+        # A background credits check can report recovery after the turn's execution is over.
+        await asyncio.to_thread(agents[0]._emit_notice_clear, 'late', scope='account')
+        # An agent the session replaced must not withdraw its successor's notice.
+        active_authority(runner).agent = lambda _ref: None
+        await asyncio.to_thread(agents[0]._emit_notice_clear, 'replaced')
+        await rpc('session.resume', session_id=sid)  # its reply follows every frame published above
+        events =[f['params'] for f in frames if f.get('method') == 'event']
         # The classic `hermes chat` view renders what reached it on stderr.
         import contextlib
         import io

@@ -208,6 +208,18 @@ delegate_task(
 
 When a top-level agent provides a `tasks` array in a session that can receive a later message, Hermes returns one background handle and runs the subagents in parallel. By default the call returns **one** consolidated message once every task has finished. Results are delivered only between the parent's turns: the parent should finish anything that does not depend on the children, then end its turn rather than polling transcripts, artifacts, or CI while it waits.
 
+### When the results are too large
+
+Many reports can be more than the parent can hold. When the results of one delivery take more than half of the parent's free context, and an even share would leave less than an ordinary report (about 4,000 characters) per child, the parent receives a **digest** instead. Hermes writes it from the recorded results; no model summarises anything. It lists:
+
+1. how many children finished, and how many did not, by what happened;
+2. what went wrong, in enough detail to act on: a child died, was stopped, stopped making progress, hit its step limit, ended without an answer, returned output that does not match its schema, or says it is done although the last check it ran failed. Children that failed with the same error are listed under it once, with the count;
+3. one line per finished child: the start of its report and the path of the file holding the complete report (`cache/delegation/` in the agent's home). A child that changed files without running any check is marked.
+
+Every report the digest shortens is saved in full first. If one cannot be saved, there is no digest and the message stays as it was. Smaller deliveries are not changed. The same applies to results of several calls or groups that reach the parent as one message, and to calls whose results return inside the turn.
+
+A child whose model gave up after repeated empty replies is reported as failed ("did not produce a response"), not as completed.
+
 ### Independent completions (opt-in)
 
 Set `delegation.independent_completions: true` to have results land **per completion unit** as each finishes instead. The model-facing `group` field and grouping guidance are only advertised when this option is enabled. Start a new session after changing it so the tool schema can reflect the setting without changing an existing conversation's cached prefix. Old calls containing `group` remain accepted; with the option off, the whole call still returns together.
@@ -428,7 +440,7 @@ Both roles retain `execute_code` (programmatic tool calling) so children can bat
 
 - When an integration narrows a child's toolsets, `delegation.inherit_mcp_toolsets` defaults to `true`: the parent's MCP toolsets stay available. Set it to `false` to respect the narrower list without adding MCP back.
 - `delegation.subagent_auto_approve` defaults to `false`. The noninteractive worker approval callback normally denies commands needing approval. Enabling it grants those requests without asking. It is not a way to forward requests to chat; leave it off for untrusted tasks.
-- `delegation.max_summary_chars` caps the summary returned to the parent at 24,000 characters by default. A smaller context budget can shorten it further. Zero removes only the static cap. Save large results to a file and return its path.
+- `delegation.max_summary_chars` caps the summary returned to the parent at 24,000 characters by default. A smaller context budget can shorten it further, or turn a large batch into a [digest](#when-the-results-are-too-large). Zero removes only the static cap. Save large results to a file and return its path.
 
 ## Max Iterations
 
@@ -586,11 +598,14 @@ The parent agent orchestrates its own running children with the same `delegate_t
 {"action": "list"}
 {"action": "steer", "subagent_id": "sa-0-1a2b3c4d", "message": "focus on pricing instead"}
 {"action": "stop",  "subagent_id": "sa-0-1a2b3c4d"}
+{"action": "steer", "subagent_id": "bench", "message": "the base branch moved: rebase first"}
+{"action": "stop",  "subagent_id": "deleg_7e861a64"}
 ```
 
-- **`list`** returns the conversation's live children: `subagent_id`, goal, status, `running_seconds`, `accepting_steer`, and the live transcript path. Ids also come back in the spawn dispatch response as `subagent_ids`.
+- **`list`** returns the conversation's live children: `subagent_id`, goal, status, `running_seconds`, `accepting_steer`, what each is doing (`state`, `doing`, `silent_seconds`) and the live transcript path. Above 12 children it returns counts per state and group, and names up to 15 children per state: silent for two minutes or more first, then waiting (and for what), then working. With `subagent_id` set to a child, a group or a delegation id it shows only that. Ids also come back in the spawn dispatch response as `subagent_ids`.
 - **`steer`** queues a course correction into a running child without stopping it (delivery semantics below).
 - **`stop`** ends a child early at its next iteration boundary; the partial result still re-enters the conversation as a normal completion message.
+- **A whole group at once.** Where `steer` and `stop` take a `subagent_id`, they also take a task `group` name, or a `delegation_id` for every child of that call. The reply gives one outcome per child: `queued`, `interrupt_requested`, `will_not_start`, `not_started_yet` (a queued child cannot take steering), `too_late`, `already_finished`. An exact child id wins over a group with the same name, and a group never reaches another conversation's children.
 
 Control actions run synchronously in-turn (never backgrounded), are scoped to the caller's own spawn tree — a conversation can never see or control another session's children — and never consume the per-turn subagent spawn cap, so `stop` keeps working even after the cap is hit.
 

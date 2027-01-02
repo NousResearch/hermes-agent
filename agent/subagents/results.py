@@ -174,8 +174,9 @@ _SUMMARY_HEADROOM_FRACTION = 0.5
 # already nearly full — below this we'd be truncating to noise.
 _MIN_SUMMARY_CHARS = 2000
 
-def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
-    """Save the summary in the session container or cache/delegation, returning None on failure."""
+def _spill_summary_to_file(task_index: int, summary: str, name: str = "") -> Optional[str]:
+    """Save the summary in the session container or cache/delegation, returning None on failure. *name*: a file name
+    unique to this report, so a delivery rendered twice reuses the file it already wrote."""
     try:
         from tools.terminal_tool import _docker_session_isolation_enabled
         content = getattr(summary, "forced", summary)
@@ -185,7 +186,10 @@ def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
         import datetime as _dt
         cache_dir = get_hermes_dir("cache/delegation", "delegation_cache")
         cache_dir.mkdir(parents=True, exist_ok=True)
-        path = cache_dir / f"subagent-summary-{task_index}-{_dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.txt"
+        stamp = name or f"subagent-summary-{task_index}-{_dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+        path = cache_dir / f"{stamp}.txt"
+        if name and path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8") == content:
+            return str(path)
         from utils.spill_safety import write_text_exclusive
         # Exclusive symlink-refusing create; not private because cache/delegation is bind-mounted read-only into
         # remote backends whose container UID must be able to read it.
@@ -196,6 +200,20 @@ def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
     except Exception as exc:
         logger.debug("Failed to spill subagent summary to file: %s", exc)
         return None
+
+def spill_full_report(
+    summary: str, task_index: int, *, head: str = "", structured: bool = True, name: str = "",
+) -> Optional[str]:
+    """Save one child's complete text, *head* (Hermes' own status lines) first, and return the path its parent can
+    read, or None when it could not be saved. Always the forced projection: the file outlives the process."""
+    forced = redact_child_text(summary) if hasattr(summary, "forced") else redact_summary(summary, structured, True)
+    path = _spill_summary_to_file(task_index, redact_child_text(head) + forced if head else forced, name)
+    if path is None:
+        return None
+    # Agent-visible path: the parent's read_file runs inside the active backend (#81984, #77015).
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    return to_agent_visible_cache_path(path)
+
 
 def _trim_summary_with_footer(summary: str, cap: int, task_index: int) -> tuple[str, Optional[str]]:
     """``(model_text, spill_path)`` for one over-budget summary: a ~75% head / ~25% tail window snapped to line
@@ -283,6 +301,11 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
     except Exception:
         logger.debug("Summary budget computation failed", exc_info=True)
         return None
+
+def delivery_char_budget(parent_agent) -> Optional[int]:
+    """Characters one whole delivery may take in *parent_agent*'s context; None when its context state is unknown."""
+    return _parent_summary_char_budget(parent_agent, 1)
+
 
 def _shared_summary_cap(lengths: list[int], share: int, ceiling: int) -> int:
     """Largest common cap fitting the old batch allowance, before footers (share <= ceiling)."""

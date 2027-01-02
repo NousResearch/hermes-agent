@@ -1578,12 +1578,13 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         claimed = await _ledger.claim_async_delegation_siblings(self, deliverable[1:])
         if claimed is None:
             return False
+        from agent.completion_notices.digest import joined_blocks
         siblings = [(evt, claim_id) for evt, _text, claim_id in claimed]
-        blocks = [primary_text, *(text for _evt, text, _claim_id in claimed)]
+        blocks = joined_blocks([(primary_evt, primary_text), *((evt, text) for evt, text, _claim_id in claimed)])
         if not siblings:
             return await self._deliver_completion_notification(primary_text, primary_evt)
         header = (
-            f"[IMPORTANT: {len(blocks)} background subagent delegations "
+            f"[IMPORTANT: {len(siblings) + 1} background subagent delegations "
             "completed for this session. Treat these results as one "
             "completion batch and send at most one consolidated user-facing "
             "response. If a result does not change the current conclusion, absorb it silently.]"

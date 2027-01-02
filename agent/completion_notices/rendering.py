@@ -34,7 +34,9 @@ class ProcessNotificationBatch:
 
     def render(self, registry) -> str | None:
         live = self._live(registry)
-        messages = [text for _event, text in live]
+        # health: allow PLC0415 -- the digest renders with this module's helpers
+        from agent.completion_notices.digest import joined_blocks
+        messages = joined_blocks(live)
         if not messages:
             return None
         if len(messages) == 1:
@@ -377,6 +379,8 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
     if evt.get("error") and not results:
         lines += ["--- ERROR ---", f"The batch did not complete successfully: {evt['error']}"]
         return "\n".join(lines)
+    if evt.get("digest"):  # too large for the parent's context (``completion_notices/digest.py``)
+        return "\n".join([*lines, *_notice_lines(results), "", evt["digest"]])
     # Config-level rejection notice BEFORE the per-task wall — a rejected
     # delegation model fails every task identically and must not stay buried.
     lines += _notice_lines(results)

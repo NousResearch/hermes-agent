@@ -89,6 +89,10 @@ def _register_subagent(record: dict[str, Any]) -> None:
     with _active_subagents_lock:
         if record.get("status") == "running" and _stop_requested(record.get("agent")):
             raise StoppedBeforeStart(sid)
+        # The group is known when the call is dispatched: the run's own registration and a later continue keep it.
+        earlier = _active_subagents.get(sid) or _recent_subagents.get(sid) or {}
+        if earlier.get("group"):
+            record.setdefault("group", earlier["group"])
         _active_subagents[sid] = record
 
 
@@ -115,7 +119,8 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
         sid = record.get("subagent_id")
         if not sid:
             return
-        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id", "owner_profile_home")}
+        retained = {k: record.get(k) for k in (
+            "goal", "delegation_id", "owner_agent_session_id", "owner_profile_home", "group", "task_index")}
         owners = set()
         prev = _recent_subagents.get(sid)
         if prev is not None:
@@ -293,7 +298,7 @@ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[A
 # Registry record fields never exposed to the TUI/RPC snapshot.
 _PRIVATE_RECORD_KEYS = frozenset({
     "agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer",
-    "goal_preview", "owner_profile_home", "start_claimed",
+    "goal_preview", "owner_profile_home", "start_claimed", "group",
 })
 
 def snapshot_started_at(record: dict[str, Any]) -> Optional[float]:
@@ -402,45 +407,57 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
 def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any,
                            *, by: str = "parent") -> str:
     """Synchronous control plane for delegate_task: list/steer/stop. Runs in-turn (never backgrounded) over the same
-    registry the TUI overlay drives, scoped so a conversation can only control its own spawn tree."""
+    registry the TUI overlay drives, scoped so a conversation can only control its own spawn tree. ``subagent_id``
+    also takes a group name or a delegation id: the action then covers every child of it (``group_control``)."""
+    # health: allow PLC0415 -- group_control builds on this module
+    from agent.subagents.group_control import control_group, list_status
+    sid = (subagent_id or "").strip()
     if action == "list":
-        return json.dumps(_list_payload(parent_agent), ensure_ascii=False)
+        return list_status(parent_agent, sid)
 
     # steer / stop need a resolvable, owned target.
-    sid = (subagent_id or "").strip()
     if not sid:
         return tool_error(f"action='{action}' requires subagent_id (from the spawn dispatch response or action='list').")
+    if action not in _CONTROL_OUTCOMES:
+        return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
+    if action == "steer" and not (message or "").strip():
+        return tool_error("action='steer' requires a non-empty 'message' describing the course correction.")
+    grouped = control_group(action, sid, message, parent_agent, by=by)
+    return grouped if grouped is not None else control_child(action, sid, message, parent_agent, by=by)[1]
+
+
+def control_child(action: str, sid: str, message: Optional[str], parent_agent: Any, *, by: str) -> tuple[str, str]:
+    """Steer or stop one child: ``(outcome, tool result)``. The outcome is the one-word form a group reply lists."""
     with _active_subagents_lock:
         record = _active_subagents.get(sid)
     if record is None and action == "stop":
-        from agent.subagents.auto_resume import dismiss
+        from agent.subagents.auto_resume import dismiss  # health: allow PLC0415 -- auto_resume builds on this module
         dismissed = dismiss(parent_agent, sid)
         if dismissed == "dismissed":  # not running, waiting to resume: it never resumes, its pin is released
-            return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
-                               "note": "It will not resume automatically; its worktree is no longer kept."})
+            return "will_not_resume", json.dumps({
+                "action": "stop", "subagent_id": sid, "status": "dismissed",
+                "note": "It will not resume automatically; its worktree is no longer kept."})
         if dismissed == "recorded":  # this conversation's own continue holds it and has not started it yet
-            return json.dumps({"action": "stop", "subagent_id": sid, "status": "stop_recorded",
-                               "note": "Your continue of it had not started: it will not run and "
-                                       "never resumes automatically. That continue reports that it did not run."})
+            return "will_not_start", json.dumps({
+                "action": "stop", "subagent_id": sid, "status": "stop_recorded",
+                "note": "Your continue of it had not started: it will not run and "
+                        "never resumes automatically. That continue reports that it did not run."})
         with _active_subagents_lock:  # it attached while its row was read: stop the running child itself
             record = _active_subagents.get(sid)
         if record is None and dismissed == "unavailable":
-            return tool_error("Could not confirm Stop in the session store. The child may still run.")
+            return "stop_unconfirmed", tool_error(
+                "Could not confirm Stop in the session store. The child may still run.")
     if record is None or not _owns_subagent_record(record, parent_agent):
-        return tool_error(
+        return "already_finished", tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "
             "may have already finished (its result arrives as a normal "
             "completion message). Use action='list' to see live children."
         )
-    if action == "steer" and not (message or "").strip():
-        return tool_error("action='steer' requires a non-empty 'message' describing the course correction.")
-    outcome = _CONTROL_OUTCOMES.get(action)
-    if outcome is None:
-        return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
-    status, note, failure = outcome
+    status, note, failure = _CONTROL_OUTCOMES[action]
     if action == "steer" and record.get("status") == "queued":
-        return tool_error(f"Subagent '{sid}' has not started yet and cannot take steering. Stop it "
-                          "and spawn a corrected task, or steer it once action='list' shows it running.")
+        return "not_started_yet", tool_error(
+            f"Subagent '{sid}' has not started yet and cannot take steering. Stop it "
+            "and spawn a corrected task, or steer it once action='list' shows it running.")
     never_starts = False
     if action == "stop":
         ok, never_starts = _request_stop(sid, agent=record.get("agent"), by=by)
@@ -449,8 +466,9 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     if ok and never_starts:
         note = "It had not started yet: it will never start, and the call reports it as not started."
     if ok:
-        return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
-    return tool_error(failure.format(sid=sid))
+        return "will_not_start" if never_starts else status, json.dumps(
+            {"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
+    return "too_late", tool_error(failure.format(sid=sid))
 
 # action -> (success status, success note, failure error template)
 _CONTROL_OUTCOMES = {

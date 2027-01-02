@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Dict, List, Optional
 
+from agent.completion_notices.digest import joined_result
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
 from agent.subagents.background import (
     ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, is_waiting, record_unit_child,
@@ -28,7 +29,7 @@ from agent.subagents.progress import (
     format_batch_tag,
 )
 from agent.subagents.registry import _capture_gateway_steer_authority, _forget_queued_subagent
-from agent.subagents.results import _finalize_child_results
+from agent.subagents.results import _finalize_child_results, delivery_char_budget
 from agent.subagents.slot_queue import QUEUE_FULL
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -306,6 +307,12 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         combined["group"] = batch.group
     return combined
 
+def _execute_joined(batch: _Batch) -> dict:
+    """Run the call in this turn; a result too large for the parent's context comes back as its digest."""
+    return joined_result(_execute_and_aggregate(batch), [t["goal"] for t in batch.task_list],
+                         delivery_char_budget(batch.parent_agent), batch.live_deleg_id or _new_delegation_id())
+
+
 def _never_started_unit(batch: _Batch, why: str) -> dict:
     """A detached unit handed out whose runner never ran (its worker was cancelled first): its children get the
     unstarted teardown, and each task a not-started entry so the unit's completion still reports it."""
@@ -346,7 +353,7 @@ _SYNC_FALLBACK_NOTES = {
 
 def _run_sync_with_note(batch: _Batch, reason: str) -> str:
     """Inline fallback: run the batch now and explain why it was not detached."""
-    result = _execute_and_aggregate(batch)
+    result = _execute_joined(batch)
     if isinstance(result, dict):
         result["note"] = _SYNC_FALLBACK_NOTES[reason]
     return json.dumps(result, ensure_ascii=False)
@@ -458,9 +465,9 @@ _BACKGROUND_NOTES = {
         "poll transcripts or artifacts to wait for them."
     ),
     "control_hint": (
-        "While a child runs you can orchestrate it live with this same tool: delegate_task(action='list') to see live "
-        "children, action='steer' with subagent_id + message to redirect one, action='stop' with subagent_id to end "
-        "one early."
+        "Control running children with this tool: action='list' (who works, waits or is silent), action='steer' with "
+        "subagent_id + message, action='stop' with subagent_id. A group name or this delegation_id as subagent_id "
+        "covers all its children."
     ),
     "live_transcripts_hint": (
         "Each subagent streams a human-readable transcript of its operations to the file listed above (append-only, "
@@ -543,7 +550,8 @@ def _run_registered_unit(unit: _Batch) -> dict:
     for _, _, child in unit.children:
         child._delegation_unit_id = unit.unit_id
     unit.overall_start = time.monotonic()  # time spent waiting for a slot is not run time
-    return _execute_and_aggregate(unit, honor_parent_interrupt=False)
+    return {**_execute_and_aggregate(unit, honor_parent_interrupt=False),
+            "context_budget_chars": delivery_char_budget(unit.parent_agent)}
 
 def _restore_parent_cancellation(unit: _Batch) -> None:
     """Rejected children stay owned by the parent: re-attach them (``_attach_child`` replays a stop that
@@ -761,7 +769,8 @@ def _register_queued(batch: _Batch) -> None:
     running; a child that never starts is dropped by ``_release_unstarted_child``."""
     for i, task, child in batch.children:
         with _quiet("Could not register queued subagent %d", i):
-            _register_child(child, batch.parent_agent, task["goal"], status="queued", task_index=i, **batch.owner_kwargs())
+            _register_child(child, batch.parent_agent, task["goal"], status="queued", task_index=i,
+                            group=task.get("group"), **batch.owner_kwargs())
 
 
 def _run_batch(batch: _Batch, background: bool) -> str:
@@ -775,7 +784,7 @@ def _run_batch(batch: _Batch, background: bool) -> str:
     try:
         if batch.detached_only or (background and not session_joins_delegation(batch.parent_agent)):
             return _dispatch_background(batch)
-        return json.dumps(_execute_and_aggregate(batch), ensure_ascii=False)
+        return json.dumps(_execute_joined(batch), ensure_ascii=False)
     except BaseException:
         _release_unlaunched_children(batch)
         raise

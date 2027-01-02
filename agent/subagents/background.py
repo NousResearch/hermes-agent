@@ -37,6 +37,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
 from utils import file_signature, mtime_is_racy
+from agent.completion_notices.digest import attach_digest
 from agent.subagents import slot_queue
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
@@ -44,6 +45,8 @@ from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import redact_child_result, redact_child_value, redact_completion_event
+from agent.subagents.registry import ancestors
+from agent.subagents.results import delivery_char_budget
 
 logger = logging.getLogger(__name__)
 
@@ -1490,7 +1493,9 @@ def _keep_finished_children(record: dict[str, Any], result: Any, status: str) ->
     indexes = record.get("task_indexes") or range(len(record.get("goals") or []))
     results = [finished.get(i) or _unfinished_entry(i, status, result.get("error")) for i in indexes]
     mark_shared_workspace(results)  # the unfinished ones may have edited: finished children's checks are not current
-    return {**result, "results": results}
+    children = record.get("_children") or ()
+    budget = delivery_char_budget(next(ancestors(children[0]), None)) if children else None
+    return {**result, "results": results, "context_budget_chars": budget}
 
 
 def _finalize(delegation_id: str, result: Any, status: str) -> bool:
@@ -1552,7 +1557,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             "is_batch": True, "results": children,
             "live_transcripts": result.get("live_transcripts"), "error": result.get("error"),
             "total_duration_seconds": result.get("total_duration_seconds"),
-            **({"group": result["group"]} if result.get("group") is not None else {})}
+            **{k: result[k] for k in ("group", "context_budget_chars") if result.get(k) is not None}}
     else:
         # A runner with no measured count (a cron run without a session) omits api_calls: never a fake 0.
         payload = {
@@ -1576,6 +1581,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         **({} if is_batch else {"exit_reason": result.get("exit_reason")}),
         **{k: record[k] for k in _ROUTING_KEYS if record.get(k)},
         **{k: result[k] for k in _STALL_META_KEYS if k in result}}
+    attach_digest(evt)
     return evt, result, silent
 
 

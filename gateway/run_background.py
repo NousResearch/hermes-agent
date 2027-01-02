@@ -122,8 +122,10 @@ class GatewayBackgroundMixin:
             return
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
         # For the notices that quote the prompt. Scrubbed before it is cut: half a key matches no pattern.
+        # The model receives the rendered pointer. Routing and public notices use only authored text.
+        authored = event.get_command_args().strip() if event is not None else prompt
         quoted_prompt = _sanitize_gateway_final_response(
-            source.platform, prompt or t("gateway.background.voice_prompt"), replace_errors=False)
+            source.platform, authored or t("gateway.background.voice_prompt"), replace_errors=False)
 
         cleanup = ExitStack()
         try:
@@ -143,12 +145,12 @@ class GatewayBackgroundMixin:
             reasoning_config = self._resolve_session_reasoning_config(source=source, model=model)
             self._reasoning_config = reasoning_config
             service_tier = self._resolve_session_service_tier(source=source)
-            turn_route = self._resolve_turn_agent_config(prompt, model, runtime_kwargs, tier=service_tier)
+            turn_route = self._resolve_turn_agent_config(authored, model, runtime_kwargs, tier=service_tier)
 
             enriched_prompt = prompt
             if event is not None:
                 enriched_prompt, transcripts = await self._prepare_background_prompt(prompt, event, source)
-                if transcripts and not prompt:  # the voice note is the prompt: quote what it said
+                if transcripts and not authored:  # the voice note is the prompt: quote what it said
                     quoted_prompt = _sanitize_gateway_final_response(
                         source.platform, " ".join(transcripts), replace_errors=False)
 
@@ -157,7 +159,9 @@ class GatewayBackgroundMixin:
                 engage_session_context()  # /bg can construct the first agent before any regular turn.
                 # This finite /bg session has no route for a completion after its final reply.
                 declare_stateless_channel()
+                from gateway.inbound_reply_context import REPLY_GUIDANCE
                 agent = AIAgent(
+                    ephemeral_system_prompt=REPLY_GUIDANCE if event and event.reply_to_text else None,
                     model=turn_route["model"],
                     **turn_route["runtime"],
                     **_checkpoint_agent_kwargs(user_config),

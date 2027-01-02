@@ -1241,8 +1241,10 @@ class GatewaySlashCommandsMixin(
         if not prompt and not spoken:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
+        from gateway.run_inbound import GatewayInboundMixin
+        agent_prompt = GatewayInboundMixin._prepend_inbound_reply_context(event, event.source, prompt)
         task = self._track_background_task(self._run_background_task(
-            prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
+            agent_prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             event=event))  # its attachments: a voice note alone can be the prompt
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return t("gateway.background.started", task_id=task_id,
@@ -1261,7 +1263,9 @@ class GatewaySlashCommandsMixin(
             history = await self.async_session_store.load_transcript(session_entry.session_id)
         except TranscriptReadError:
             return history_unreadable()
-        if not history:
+        from gateway.inbound_reply_context import with_reply_target
+        side_question = with_reply_target(event, question, isolated=True)
+        if not history and side_question == question and not event.media_urls:
             return t("gateway.btw.no_history")
         try:
             model, rt = self._resolve_session_agent_runtime(source=source)
@@ -1274,7 +1278,7 @@ class GatewaySlashCommandsMixin(
             **{k: rt.get(k) for k in ("provider", "base_url", "api_key", "api_mode")},
             "session_id": session_entry.session_id,
         }
-        history_snapshot = list(history)
+        history_snapshot = list(history or [])
         # Prefer the cache-parity fork when a live cached AIAgent exists: it replays the snapshot
         # against the warm provider prefix cache, giving FULL context at cache-read prices. With no
         # cached agent the cache is cold anyway — answer_side_question's digest fallback handles it.
@@ -1286,12 +1290,24 @@ class GatewaySlashCommandsMixin(
         adapter = self._delivery_adapter_for(source)
         preview = _preview(source.platform, question)
 
+        # A tool-free side question cannot open a document path. Do not silently answer
+        # from an older document in history when the reply selected a different one.
+        attachments = None
+        if event.media_urls:
+            import os
+            media = zip(event.media_urls, event.media_types)
+            paths = [p for p, mime in media if (mime or "").startswith(("image/", "video/", "audio/"))
+                     and os.path.isabs(p)]
+            if len(paths) != len(event.media_urls) or not await asyncio.to_thread(lambda: all(map(os.path.isfile, paths))):
+                return "/btw cannot read this attachment. Reply with a regular message or /bg instead."
+            attachments = paths
+
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question
             from gateway.run import _sanitize_gateway_final_response
             try:
                 answer = await asyncio.to_thread(
-                    answer_side_question, question, history_snapshot,
+                    answer_side_question, side_question, history_snapshot, attachments=attachments,
                     parent_agent=parent_agent, main_runtime=main_runtime)
                 reply = t("gateway.btw.answer", preview=preview, answer=answer or "")
             except Exception as e:

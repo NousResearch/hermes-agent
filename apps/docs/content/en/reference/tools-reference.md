@@ -73,7 +73,7 @@ install. Hosted connector actions need a Nous Portal account with connectors ena
 
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
-| `cronjob_manage` | Unified scheduled-task manager. Use `action="create"`, `"list"`, `"update"`, `"pause"`, `"resume"`, `"run"`, or `"remove"` to manage jobs. Supports skill-backed jobs with one or more attached skills, and `skills=[]` on update clears attached skills. Cron runs happen in fresh sessions with no current-chat context. | — |
+| `cronjob_manage` | Unified scheduled-task manager. Use `action="create"`, `"list"`, `"output"`, `"update"`, `"pause"`, `"resume"`, `"run"`, or `"remove"` to manage jobs. `"output"` returns the saved output of recent successful runs (newest first, `job_id` optional, `limit` 1–20) — saved output, not a delivery receipt. Supports skill-backed jobs with one or more attached skills, and `skills=[]` on update clears attached skills. Cron runs happen in fresh sessions with no current-chat context. | — |
 
 ## `delegation` toolset
 

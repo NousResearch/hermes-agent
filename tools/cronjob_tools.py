@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 
@@ -50,6 +51,7 @@ from cron.constants import NOT_RUNNABLE_ERROR
 from cron.extra_fire import release_unstarted_manual_claim
 from cron.prompt_scan import _scan_cron_prompt
 from cron.scheduler_failure_copy import source_failure_for_model
+from cron.scheduler_prompt import _archive_answer
 from cron.job_args import (
     _apply_continuity,
     _canonical_skills,
@@ -1144,7 +1146,208 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
         {"success": True, "job": _format_job(updated)}, updated, _normalize_deliver_param(a["deliver"])))
 
 
-_JOBLESS_ACTIONS = {"create": _action_create, "list": _action_list}
+# ---------------------------------------------------------------------------
+# Recent saved run outputs (the "pull" side of cron session-awareness)
+# ---------------------------------------------------------------------------
+#
+# Cron run outputs are saved under <cron output dir>/<job_id>/<timestamp>.md by
+# cron.jobs.save_job_output(). Eligible deliveries are additionally mirrored into
+# the origin chat as user-role messages
+# (cron/scheduler_delivery.py::_maybe_mirror_cron_delivery), but the saved files
+# are the complete local record: they are written before silent suppression and
+# before the send, so they also include silent runs and runs whose delivery
+# failed. These helpers read the saved run documents on demand — they are saved
+# outputs, NOT delivery receipts.
+#
+# Only successful report runs are returned. Silent, failed and status/diagnostic
+# documents are skipped so their prompts and runner diagnostics never come back
+# as report content; that is the same model-facing failure policy as
+# cron.scheduler_failure_copy.source_failure_for_model.
+#
+# Saved-file shapes written by the scheduler (cron/scheduler.py):
+#   - agent-mode success: framed prompt + framed "## Response" body
+#   - no_agent success:   "<header>\n---\n\n<script stdout>"
+#   - failures/statuses:  header title ends " (FAILED)" or a "**Status:**" row
+
+_OUTPUT_DEFAULT_LIMIT = 5
+_OUTPUT_MAX_LIMIT = 20
+_OUTPUT_CONTENT_CHARS = 4000
+
+
+def _parse_output_document(text: str) -> Optional[dict[str, Any]]:
+    """Parse one saved cron run document into metadata plus report content.
+
+    Returns ``None`` unless the document is a successful run report:
+    diagnostics without a ``# Cron Job:`` header, failed runs, short-circuit
+    status rows (silent, no_change, script/monitor failure), blank/silent
+    responses and truncated response frames are all skipped.
+    """
+    # Metadata rows live above the prompt (or above the no_agent separator); a
+    # prompt that quotes "**Status:**" or "**Mode:**" must not mask the run.
+    prompt_at = text.find("\n## Prompt\n")
+    header = text[:prompt_at] if prompt_at != -1 else text.split("\n---", 1)[0]
+    title = re.search(r"^# Cron Job:\s*(.+)$", header, re.MULTILINE)
+    if title is None:
+        return None
+    name = title.group(1).strip()
+    if name.endswith("(FAILED)"):
+        return None
+    if re.search(r"^\*\*Status:\*\*", header, re.MULTILINE):
+        return None
+
+    mode = re.search(r"^\*\*Mode:\*\*\s*(.+)$", header, re.MULTILINE)
+    if mode is not None and mode.group(1).strip().startswith("no_agent"):
+        sep = re.search(r"\n---[ \t]*\n", text)
+        if sep is None:
+            return None
+        content = text[sep.end():].strip()
+    else:
+        if "## Response" not in text:
+            return None
+        content = _archive_answer(text)
+    if not content:
+        return None
+
+    def _grab(key: str) -> Optional[str]:
+        match = re.search(rf"^\*\*{key}:\*\*\s*(.+)$", text, re.MULTILINE)
+        return match.group(1).strip() if match else None
+
+    return {
+        "job_id": _grab("Job ID"),
+        "name": name,
+        "run_time": _grab("Run Time"),
+        "content": content,
+    }
+
+
+def _parse_output_file(path: Path) -> Optional[dict[str, Any]]:
+    """Parse one saved cron output ``.md``; ``None`` when it is not a report."""
+    parsed = _parse_output_document(path.read_text(encoding="utf-8-sig", errors="replace"))
+    if parsed is not None:
+        parsed["path"] = str(path)
+    return parsed
+
+
+def _is_safe_output_component(job_id: str) -> bool:
+    """Whether ``job_id`` is a single safe path component under the output root.
+
+    Job IDs scope a filesystem read under the cron output dir. A crafted or
+    unresolved id containing ``..``, path separators, or an absolute path would
+    let the read escape the sandbox and glob ``*.md`` elsewhere. Delegates to
+    ``cron.jobs._job_output_dir``, the containment guard protecting the
+    write/delete side, so both sides accept exactly the same ids.
+    """
+    try:
+        cron_jobs._job_output_dir(job_id)
+    except ValueError:
+        return False
+    return True
+
+
+def _output_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _read_recent_outputs(
+    job_id: Optional[str] = None,
+    limit: int = _OUTPUT_DEFAULT_LIMIT,
+    output_root: Optional[Path] = None,
+) -> list[dict[str, Any]]:
+    """Return the most recent successful saved cron run outputs, newest first.
+
+    When ``job_id`` is given, scope to that one job; otherwise scan every job's
+    output directory and interleave by recency. ``output_root`` is injectable
+    for tests; production resolves the active cron store's output dir.
+    """
+    root = Path(output_root) if output_root is not None else cron_jobs.get_cron_output_dir()
+
+    if not root.is_dir():
+        return []
+
+    if job_id:
+        if not _is_safe_output_component(job_id):
+            logger.warning(
+                "Ignoring unsafe cron output job_id %r (path-escape attempt)", job_id
+            )
+            return []
+        job_dir = root / str(job_id).strip()
+        dirs = [job_dir] if job_dir.is_dir() else []
+    else:
+        dirs = [d for d in root.iterdir() if d.is_dir()]
+
+    files: list[Path] = []
+    for d in dirs:
+        files.extend(d.glob("*.md"))
+    files.sort(key=_output_mtime, reverse=True)
+
+    outputs: list[dict[str, Any]] = []
+    for p in files:
+        if len(outputs) >= limit:
+            break
+        try:
+            parsed = _parse_output_file(p)
+        except OSError as e:  # never let one unreadable file sink the read
+            logger.debug("Skipping unreadable cron output %s: %s", p, e)
+            continue
+        if parsed is not None:
+            outputs.append(parsed)
+    return outputs
+
+
+def _parse_output_limit(raw: Any) -> int:
+    """Validate ``cronjob(action='output', limit=...)`` (1.._OUTPUT_MAX_LIMIT)."""
+    if raw is None or raw == "":
+        return _OUTPUT_DEFAULT_LIMIT
+    if isinstance(raw, bool):
+        raise ValueError(f"limit must be a positive integer up to {_OUTPUT_MAX_LIMIT}")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"limit must be a positive integer up to {_OUTPUT_MAX_LIMIT}")
+    if value < 1:
+        raise ValueError(f"limit must be a positive integer up to {_OUTPUT_MAX_LIMIT}")
+    return min(value, _OUTPUT_MAX_LIMIT)
+
+
+def _bounded_output_content(content: str, path: str) -> tuple[str, bool]:
+    """Clip a long report so ``limit`` files cannot balloon model context."""
+    if len(content) <= _OUTPUT_CONTENT_CHARS:
+        return content, False
+    clipped = content[:_OUTPUT_CONTENT_CHARS].rstrip()
+    return f"{clipped}\n… [truncated; full saved output: {path}]", True
+
+
+def _action_output(a: dict[str, Any]) -> str:
+    """Read recent saved cron run outputs (successful runs, not delivery receipts)."""
+    job_id = a.get("job_id")
+    resolved_id = None
+    if job_id:
+        job, error = _resolve_job_or_error(str(job_id))
+        if error is not None:
+            return error
+        resolved_id = job.get("id")
+    try:
+        limit = _parse_output_limit(a.get("limit"))
+    except ValueError as exc:
+        return tool_error(str(exc), success=False)
+    outputs = _read_recent_outputs(job_id=resolved_id, limit=limit)
+    for item in outputs:
+        content, truncated = _bounded_output_content(item["content"], item["path"])
+        item["content"] = content
+        item["truncated"] = truncated
+    return _dumps({"success": True, "count": len(outputs), "outputs": outputs})
+
+
+_JOBLESS_ACTIONS = {
+    "create": _action_create,
+    "list": _action_list,
+    "output": _action_output,
+    "outputs": _action_output,
+    "history": _action_output,
+}
 
 
 def _action_cancel(job: dict[str, Any], a: dict[str, Any]) -> str:
@@ -1228,6 +1431,7 @@ def cronjob(
     workdir: Optional[str] = None,
     no_agent: Optional[bool] = None,
     attach_to_session: Optional[bool] = None,
+    limit: Optional[int] = None,
     monitor_script: Optional[str] = None,
     monitor_url: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
@@ -1288,7 +1492,7 @@ Good uses, each at the moment the help is needed:
 - After an event: check how it went, or offer the next step.
 Most help is not forever-recurring: prefer a one-shot ('in 2h', an ISO time) or a few runs over an open-ended schedule, waking-hours times, and the least frequent cadence that helps unless the user gave one. A job drafts, reminds and checks; it never sends, buys or submits on the user's behalf. A new job or an edit may be shown to the user for approval before it is saved; a declined one is their answer: never retry it.
 
-Cron jobs: action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
+Cron jobs: action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight); 'output' reads the saved output of recent successful runs (not a delivery receipt).
 
 Jobs run in a fresh session with no current-chat context, so prompts must be self-contained, and the agent's FINAL RESPONSE is what gets delivered — cron runs are autonomous and cannot ask questions. Jobs run on the main agent model (whatever `hermes model` is set to when they fire) unless the user pins one. Prefer updating an existing job over creating near-duplicates.""",
     "parameters": {
@@ -1298,7 +1502,11 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             "paused_reason": {"type": "string", "description": "Create only: auditable reason; requires paused=true."},
             "action": {
                 "type": "string",
-                "description": "One of: create, list, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."
+                "description": "One of: create, list, output, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED. action=output reads recently saved cron run outputs from successful runs (job_id optional; saved output, not a delivery receipt)."
+            },
+            "limit": {
+                "type": "integer",
+                "description": "For action=output: how many recent saved run outputs to return (1-20, default 5)."
             },
             "job_id": {
                 "type": "string",
@@ -1418,7 +1626,7 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
+    "limit", "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
 
 
 def _trim_source_failures_for_model(result: str) -> str:

@@ -1564,6 +1564,8 @@ The agent uses `cronjob_manage`. These examples show tool arguments, not a Pytho
 ```python
 cronjob_manage(action="create", ...)
 cronjob_manage(action="list")
+cronjob_manage(action="output")                     # recent saved run outputs (successful runs)
+cronjob_manage(action="output", job_id="...", limit=3)
 cronjob_manage(action="update", job_id="...")
 cronjob_manage(action="pause", job_id="...")
 cronjob_manage(action="resume", job_id="...")
@@ -1573,6 +1575,8 @@ cronjob_manage(action="remove", job_id="...")
 ```
 
 For `update`, pass `skills=[]` to remove all attached skills.
+
+`action="output"` reads the saved output of recent successful runs, newest first, from the cron output directory (`~/.hermes/cron/output/<job_id>/`). `job_id` scopes the read to one job; `limit` accepts 1–20 (default 5). This is saved run output, not a delivery receipt: silent runs, failed runs and status/diagnostic documents are skipped, and eligible deliveries may also have been mirrored into the chat separately. Long reports are clipped in the result (`truncated: true`) and carry the saved file's `path` so the full text can be read; an ambiguous job name returns `success: false` plus the matching jobs.
 
 ### Manual runs are asynchronous
 

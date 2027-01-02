@@ -8,6 +8,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from itertools import chain, repeat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -944,6 +945,7 @@ class TestGatewaySystemServiceRouting:
         def fake_subprocess_run(cmd, **kwargs):
             raise AssertionError(f"Unexpected systemctl call: {cmd}")
 
+        monkeypatch.setattr(gateway_cli, "_read_systemd_unit_properties", lambda **_: {"ActiveState": "active", "MainPID": "654"})
         monkeypatch.setattr(gateway_cli.subprocess, "run", fake_subprocess_run)
         monkeypatch.setattr(
             gateway_cli,
@@ -982,11 +984,8 @@ class TestGatewaySystemServiceRouting:
             lambda system=False, previous_pid=None, replacement_observed=None: next(waits),
         )
         monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_read_systemd_unit_properties",
-            lambda system=False, properties=None: {"ActiveState": "inactive", "MainPID": "0"},
-        )
+        states = chain(["active"], repeat("inactive"))  # running until the handoff
+        monkeypatch.setattr(gateway_cli, "_read_systemd_unit_properties", lambda **_: {"ActiveState": next(states), "MainPID": "0"})
         monkeypatch.setattr(
             gateway_cli,
             "_run_systemctl",
@@ -1048,6 +1047,7 @@ class TestGatewaySystemServiceRouting:
             "_wait_for_systemd_service_restart",
             failed_replacement_wait,
         )
+        monkeypatch.setattr(gateway_cli, "_read_systemd_unit_properties", lambda **_: {"ActiveState": "active"})
         monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda args, **kwargs: calls.append(args))
 
         gateway_cli.systemd_restart()

@@ -4179,3 +4179,6 @@ local_models:
   engine_in_use: "이 컴퓨터의 다른 Hermes가 로컬 모델을 실행 중이라 지금은 엔진을 업데이트할 수 없습니다. 해당 Hermes(예: 터미널)를 닫고 다시 시도하세요."
   restart_failed: "로컬 서버를 다시 시작하지 못했습니다. 로컬 모델에서 서버를 켜세요."
   stop_failed: "로컬 서버를 중지하지 못했습니다. llama-server 프로세스를 종료하고 다시 시도하세요."
+request_pacing:
+  waiting: "⏳ 제공자 대기 중: 이 로그인의 에이전트들이 요청 한도를 함께 사용합니다 (앞에 {ahead}개, 지금까지 {waited}초)"
+  paused: "⏳ 제공자가 일시 중지를 요청했습니다: 이 로그인의 에이전트들은 {seconds}초 후 재개합니다 (앞에 {ahead}개)"

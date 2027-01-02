@@ -29,7 +29,7 @@ from agent.served_model import install_llm_response_hook
 from agent.compaction.persistence.locks import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
-from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
+from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors, request_pacing
 from agent.error_classifier import (
     FailoverReason,
     UNSUPPORTED_PARAM_MARKERS,
@@ -49,11 +49,8 @@ from agent.auxiliary_profile_gates import (
 )
 from agent.auxiliary_structured_output import _route_key, _without_structured_output_format, remember_structured_output_rejection
 from agent.codex_headers import (
-    CODEX_AUX_BASE_URL as _CODEX_AUX_BASE_URL,
-    apply_required_codex_headers as _apply_required_codex_headers,
-    codex_cloudflare_headers as _codex_cloudflare_headers,
-    is_official_codex_base_url as _is_official_codex_base_url,
-)
+    CODEX_AUX_BASE_URL as _CODEX_AUX_BASE_URL, apply_required_codex_headers as _apply_required_codex_headers,
+    codex_cloudflare_headers as _codex_cloudflare_headers, is_official_codex_base_url as _is_official_codex_base_url)
 from agent.backend_identity import FailureScope, _failed_backend_skip, _fallback_lane, client_credential, credential_fingerprint, entry_credential
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
@@ -2570,6 +2567,7 @@ def _provider_callback_async(create: Callable[[dict[str, Any]], Any], judged: li
     return call
 
 
+@request_pacing.auxiliary
 def _relay_sync_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
@@ -2613,6 +2611,7 @@ def _relay_sync_completion(
         raise
 
 
+@request_pacing.auxiliary
 async def _relay_async_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
@@ -2647,6 +2646,7 @@ async def _relay_async_completion(
         raise
 
 
+@request_pacing.auxiliary
 def _relay_sync_stream(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None, api_mode: str | None = None
 ) -> Any:

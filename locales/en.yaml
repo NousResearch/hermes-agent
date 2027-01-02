@@ -4291,3 +4291,7 @@ local_models:
   engine_in_use: "Another Hermes on this computer is running the local model, so the engine cannot be updated now. Close that Hermes (a terminal, for example) and try again."
   restart_failed: "The local server could not be started again. Turn it on in Local Models."
   stop_failed: "The local server could not be stopped. End the llama-server process and try again."
+request_pacing:
+  # Live wait line of an agent queued behind others on a rate-limited login (agent/request_pacing.py).
+  waiting: "⏳ waiting for the provider: agents on this login share its request limit ({ahead} ahead, {waited}s so far)"
+  paused: "⏳ the provider asked for a pause: agents on this login resume in {seconds}s ({ahead} ahead)"

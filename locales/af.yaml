@@ -4179,3 +4179,6 @@ local_models:
   engine_in_use: "'n Ander Hermes op hierdie rekenaar gebruik die plaaslike model, daarom kan die enjin nie nou opgedateer word nie. Maak daardie Hermes toe (byvoorbeeld 'n terminaal) en probeer weer."
   restart_failed: "Die plaaslike bediener kon nie weer begin word nie. Skakel dit aan onder plaaslike modelle."
   stop_failed: "Die plaaslike bediener kon nie gestop word nie. Beëindig die llama-server-proses en probeer weer."
+request_pacing:
+  waiting: "⏳ wag vir die verskaffer: agente op hierdie aanmelding deel sy versoeklimiet ({ahead} voor, {waited}s tot dusver)"
+  paused: "⏳ die verskaffer het 'n pouse gevra: agente op hierdie aanmelding gaan oor {seconds}s voort ({ahead} voor)"

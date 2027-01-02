@@ -23,6 +23,7 @@ from agent.post_fallback_transition import FallbackResume, activate_fallback_tra
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
 from agent.reply_delivery import reply_held
+from agent.request_pacing import may_requeue
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
 from agent.stream_ending import StreamEndKind, responses_stream_ending
 from agent.transports.chat_completions import is_metered_empty_completion
@@ -359,6 +360,8 @@ def retry_invalid_response(
     # pool-recoverable reasons FIRST (a healthy sibling account beats burning cross-provider
     # fallback); content-policy and other failures keep the fallback/retry path (#24159).
     _soft, _soft_ctx = classify_codex_soft_failure(agent, response)
+    if _soft is not None and may_requeue(agent, _retry, _soft):
+        return _verdict("continue")
     if _soft is not None and (_soft.reason in (FailoverReason.rate_limit, FailoverReason.billing) or _soft.is_auth):
         _recovered, _retry.has_retried_429 = agent._recover_with_credential_pool(
             status_code=None, has_retried_429=_retry.has_retried_429, classified_reason=_soft.reason,

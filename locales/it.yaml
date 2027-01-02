@@ -4179,3 +4179,6 @@ local_models:
   engine_in_use: "Un altro Hermes su questo computer sta eseguendo il modello locale, quindi ora il motore non può essere aggiornato. Chiudi quell'Hermes (per esempio un terminale) e riprova."
   restart_failed: "Non è stato possibile riavviare il server locale. Attivalo nei modelli locali."
   stop_failed: "Non è stato possibile arrestare il server locale. Termina il processo llama-server e riprova."
+request_pacing:
+  waiting: "⏳ in attesa del provider: gli agenti di questo accesso condividono il suo limite di richieste ({ahead} davanti, {waited}s finora)"
+  paused: "⏳ il provider ha chiesto una pausa: gli agenti di questo accesso riprendono tra {seconds}s ({ahead} davanti)"

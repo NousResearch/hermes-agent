@@ -793,7 +793,7 @@ def _recover_by_reason(agent: Any, api_error: Exception, reason: Any, _retry: Tu
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
-    api_messages: Any,
+    api_messages: Any, requeue: bool = False,
 ) -> tuple[bool, bool]:
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
@@ -806,7 +806,8 @@ def recover_after_classification(
 
     if _recover_before_pool(agent, api_error, classified, _retry, messages, api_messages):
         return True, False
-    recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
+    # ``requeue``: the key is only busy with the other agents on it, so its pool entry stays usable.
+    recovered_with_pool, _retry.has_retried_429 = (False, _retry.has_retried_429) if requeue else recover_with_pool_unless_declined(
         agent, classified, _retry.has_retried_429, status_code=status_code,
         error_context=_pool_error_context(agent, classified, error_context))
     if recovered_with_pool:

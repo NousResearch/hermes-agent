@@ -303,8 +303,10 @@ def gateway_serving(host, manifest: dict) -> Optional[str]:
         statuses.append(status)
     status = statuses[0]
     # /api/status answers even when the bundle is missing or broken; dashboard moves verify the page too.
-    if not _is_serve_manifest(manifest) and (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
-        return problem
+    if not _is_serve_manifest(manifest):
+        for dial in _verify_hosts(manifest):
+            if (problem := host.webapp_page_problem(dial, port)) is not None:
+                return problem
     pid = host.gateway_pid()
     if pid is None or not host.pid_listens_on(pid, port):
         return f"the listener on port {port} is not the gateway's (gateway pid {pid})"

@@ -73,6 +73,29 @@ def test_a_specific_ip_backend_is_probed_where_it_listens_and_verified_on_ip_and
     assert ("127.0.0.1", 9119) in after_stop  # the loopback companion was verified too
 
 
+class _PageFailsOnLoopback(FakeHost):
+    """The gateway answers on both verify addresses, but the Webapp page is missing on the loopback one."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.page_probes: list[tuple[str, int]] = []
+
+    def webapp_page_problem(self, host, port):
+        self.page_probes.append((host, port))
+        if host == "127.0.0.1":
+            return "GET http://127.0.0.1:9119/ answered 404, not the Webapp page"
+        return None
+
+
+def test_a_dashboard_move_verifies_the_webapp_page_on_every_verify_address(home):
+    """A page that fails on the second verify address fails verification, like one failing on the first."""
+    host = _PageFailsOnLoopback(home, host="192.168.7.20")  # verify_hosts: that IP then the loopback companion
+
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLED_BACK
+
+    assert ("192.168.7.20", 9119) in host.page_probes and ("127.0.0.1", 9119) in host.page_probes
+
+
 def test_never_prints_a_secret_and_carries_credentials_into_a_private_env(home, capsys):
     host = FakeHost(home)
 

@@ -1,5 +1,7 @@
 import { optimisticSend } from '@/app/session/hooks/use-session-actions/optimistic-user-dedup'
-import { type ChatMessage, chatMessageText, heldSubmissionIds } from '@/lib/chat-messages'
+import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
+import { type ChatMessage, chatMessageText, heldSubmissionIds, isLocalSystemNotice } from '@/lib/chat-messages'
+import { normalizeWs } from '@/lib/chat-messages/parts'
 
 /**
  * Which live window rows a refreshed transcript page already holds. A row
@@ -71,7 +73,84 @@ function repliesByPrompt(page: ChatMessage[]): Map<number | string, ChatMessage>
   return replies
 }
 
-export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage[]): (live: ChatMessage) => boolean {
+/** Narration `message.interim` sealed into its own bubble: no stored row, and no tool call to find it by. */
+const isSealedNarration = (message: ChatMessage): boolean =>
+  message.interim === true && !message.pending && message.rowId === undefined && !toolCallIdsOf(message).length
+
+/** What each stored row says in a run of folded parts: every text part, and the row's parts together
+ *  (one seal can carry several commentary parts of a row). Its reasoning is read the same way. */
+function storedTexts(parts: ChatMessage['parts'], type: 'reasoning' | 'text' = 'text'): Set<string> {
+  const texts = new Set<string>()
+  const rows = new Map<number, string>()
+
+  for (const part of parts) {
+    if (part.type === type) {
+      texts.add(normalizeWs(part.text))
+
+      if (part.sourceRowId !== undefined) {
+        rows.set(part.sourceRowId, `${rows.get(part.sourceRowId) ?? ''} ${part.text}`)
+      }
+    }
+  }
+
+  return new Set([...texts, ...[...rows.values()].map(normalizeWs)])
+}
+
+/** The parts the page folds in front of `bubble`, found by the bubble's own calls and stored rows.
+ *  Undefined when the bubble carries neither. */
+function storedPartsAhead(freshRows: ChatMessage[], bubble: ChatMessage): ChatMessage['parts'] | undefined {
+  const calls = new Set(toolCallIdsOf(bubble))
+  const rowIds = new Set([...transcriptRowIds(bubble), bubble.persistedTurn?.final_assistant_row_id])
+
+  const isOwnPart = (part: ChatMessage['parts'][number]) =>
+    part.type === 'tool-call'
+      ? part.toolCallId !== undefined && calls.has(part.toolCallId)
+      : part.sourceRowId !== undefined && rowIds.has(part.sourceRowId)
+
+  // Newest first: a call id can repeat across turns.
+  for (const { parts, role } of freshRows.toReversed()) {
+    const at = role === 'assistant' ? parts.findIndex(isOwnPart) : -1
+
+    if (at >= 0) {
+      return parts.slice(0, at)
+    }
+  }
+
+  return calls.size || transcriptRowIds(bubble).length ? [] : undefined
+}
+
+/**
+ * The stored parts each sealed narration can be a copy of. The narration has no identity of its own, but
+ * the next bubble of its turn does, and the store folds the narration in front of that bubble's parts.
+ * Undefined when nothing after it in the turn names a stored row or a call; empty when the next bubble
+ * is not on the page, or a turn no user prompt opened starts there.
+ */
+function partsAheadOfNextBubble(freshRows: ChatMessage[], previous: ChatMessage[]) {
+  const ahead = new Map<ChatMessage, ChatMessage['parts'] | undefined>()
+  let parts: ChatMessage['parts'] | undefined
+
+  for (const row of previous.toReversed()) {
+    if (isSealedNarration(row)) {
+      ahead.set(row, parts)
+    } else if (row.role === 'assistant') {
+      parts = storedPartsAhead(freshRows, row)
+    } else if (row.role === 'user') {
+      parts = undefined
+    } else if (!isLocalSystemNotice(row)) {
+      parts = []
+    }
+
+    // A hidden prompt opened this bubble's turn: what is above belongs to an earlier one.
+    if (row.afterHiddenPrompt) {
+      parts = []
+    }
+  }
+
+  return ahead
+}
+
+/** Each unstored bubble's reply on the page, by the prompt above it in the window. */
+function repliesOfLiveRows(freshRows: ChatMessage[], previous: ChatMessage[]): Map<ChatMessage, ChatMessage> {
   const replies = repliesByPrompt(freshRows)
   const anchored = new Map<ChatMessage, ChatMessage>()
   let reply: ChatMessage | undefined
@@ -80,12 +159,47 @@ export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage
   for (const row of previous) {
     if (row.role === 'user') {
       reply = replies.get(row.rowId ?? optimisticSend(row))
-    } else if (reply && row.role === 'assistant' && row.rowId === undefined) {
-      anchored.set(row, reply)
+    } else if (reply && row.role === 'assistant') {
+      if (row.rowId === undefined) {
+        anchored.set(row, reply)
+      } else if (transcriptRowIds(reply).includes(row.rowId)) {
+        // The window already draws that reply. A bubble below it is another one, even in the same words:
+        // a turn sent from elsewhere can run here without its prompt.
+        reply = undefined
+      }
     }
   }
 
-  return live => {
+  return anchored
+}
+
+/** A sealed bubble without the text and reasoning `stored` holds. A reference answer, or reasoning the
+ *  store never got, was streamed into the same bubble and exists nowhere else. */
+function withoutStoredNarration(live: ChatMessage, stored: ChatMessage['parts']): ChatMessage | undefined {
+  const text = normalizeWs(chatMessageText(live))
+
+  if (!text || !storedTexts(stored).has(text)) {
+    return live
+  }
+
+  const thoughts = storedTexts(stored, 'reasoning').add('')
+
+  const parts = live.parts.filter(part =>
+    part.type === 'reasoning' ? !thoughts.has(normalizeWs(part.text)) : part.type !== 'text'
+  )
+
+  return parts.length || live.error ? { ...live, parts } : undefined
+}
+
+/** What the page lacks of a live row: the row itself, a sealed bubble's unstored parts, or nothing. */
+export function unstoredPartOfLiveRow(
+  freshRows: ChatMessage[],
+  previous: ChatMessage[]
+): (live: ChatMessage) => ChatMessage | undefined {
+  const anchored = repliesOfLiveRows(freshRows, previous)
+  const ahead = partsAheadOfNextBubble(freshRows, previous)
+
+  const pageHolds = (live: ChatMessage): boolean => {
     if (live.role !== 'assistant') {
       return false
     }
@@ -106,5 +220,19 @@ export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage
     const liveText = chatMessageText(live).trim()
 
     return liveText !== '' && chatMessageText(lastFreshAssistant).trim() === liveText
+  }
+
+  return live => {
+    if (isSealedNarration(live)) {
+      const reply = anchored.get(live)?.parts ?? []
+      const lastCall = reply.findLastIndex(part => part.type === 'tool-call')
+      const rest = withoutStoredNarration(live, ahead.get(live) ?? reply.slice(0, Math.max(0, lastCall)))
+
+      if (rest !== live) {
+        return rest
+      }
+    }
+
+    return pageHolds(live) ? undefined : live
   }
 }

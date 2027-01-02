@@ -23,6 +23,21 @@ export function conflictingTranscriptIdentity(local: ChatMessage, authoritative:
   return Boolean(localIds.length && authoritativeIds.length && !localIds.some(id => authoritativeIds.includes(id)))
 }
 
+/** Whether a `cached` row can lend its parts to the `page` row at its ordinal. A sealed bubble drawn on
+ *  both sides is its own counterpart: it neither lends to another row nor borrows from one. */
+export function canLendParts(
+  local: ChatMessage,
+  row: ChatMessage,
+  { cached, page }: Record<'cached' | 'page', ChatMessage[]>
+): boolean {
+  const pairsWithItself = (bubble: ChatMessage, others: ChatMessage[]) =>
+    bubble.interim === true && others.some(({ id }) => id === bubble.id)
+
+  const misaligned = local.id !== row.id && (pairsWithItself(local, page) || pairsWithItself(row, cached))
+
+  return !misaligned && !conflictingTranscriptIdentity(local, row)
+}
+
 export function persistedTurnsEquivalent(a: ChatMessage['persistedTurn'], b: ChatMessage['persistedTurn']): boolean {
   return (
     a === b ||

@@ -15,7 +15,7 @@
  * drift on the next page.
  */
 
-import { isLiveStreamBubble, pageHoldsLiveRow } from '@/app/chat/transcript-live-copy'
+import { isLiveStreamBubble, unstoredPartOfLiveRow } from '@/app/chat/transcript-live-copy'
 import {
   dropPageFoldsCutByTheBoundary,
   dropPageRowsOfStoppedTurns,
@@ -513,8 +513,10 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       return false
     }
 
-    if (windowKeepsUnstoredRow(message)) {
-      anchored.set(slot, [...(anchored.get(slot) ?? []), message])
+    const kept = keptUnstoredRow(message)
+
+    if (kept) {
+      anchored.set(slot, [...(anchored.get(slot) ?? []), kept])
     }
 
     return true
@@ -523,12 +525,13 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   // The page rows that actually land on screen. Computed before placing the
   // previous window so the live-copy check sees the filtered page, not the raw one.
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
-  const freshRowHoldsLiveRow = pageHoldsLiveRow(freshRows, previous)
+  const missingFromPage = unstoredPartOfLiveRow(freshRows, previous)
 
   // A window row with no stored id stays unless the page carries it already,
-  // by its own id or as the hydrated copy of a live row.
-  const windowKeepsUnstoredRow = (message: ChatMessage): boolean =>
-    !refreshedIds.has(message.id) && !freshRowHoldsLiveRow(message)
+  // by its own id or as the hydrated copy of a live row. A sealed bubble the
+  // page holds in part keeps the rest.
+  const keptUnstoredRow = (message: ChatMessage): ChatMessage | undefined =>
+    refreshedIds.has(message.id) ? undefined : missingFromPage(message)
 
   const place = (messages: ChatMessage[], fresh: boolean): ChatMessage[] => {
     let pending: ChatMessage[] = []
@@ -551,8 +554,10 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       if (rowId === undefined) {
         // The fresh page's copy of an unstored row wins over the window's:
         // re-appending a live copy the page already holds renders the turn twice.
-        if (fresh || windowKeepsUnstoredRow(message)) {
-          pending.push(message)
+        const kept = fresh ? message : keptUnstoredRow(message)
+
+        if (kept) {
+          pending.push(kept)
         }
 
         continue

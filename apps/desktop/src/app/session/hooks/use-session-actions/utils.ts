@@ -106,6 +106,7 @@ import {
 import { askEachAgent, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
+  canLendParts,
   conflictingTranscriptIdentity,
   placePreservedTurnRows,
   receiptRetiresReply,
@@ -237,7 +238,7 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
 
     const previous = previousByRoleOrdinal.get(`${message.role}:${ordinal}`)
 
-    if (!previous || conflictingTranscriptIdentity(previous, message)) {
+    if (!previous || !canLendParts(previous, message, { cached: previousMessages, page: nextMessages })) {
       return message
     }
 
@@ -442,8 +443,9 @@ const localPendingSupersedes = (local: ChatMessage, authoritative: ChatMessage):
   const authoritativeText = chatMessageText(authoritative).trim()
 
   if (isLiveTailRow(authoritative)) {
+    // A sealed bubble with parts but no text is no shell: the merge took out the line the page stores.
     if (!authoritativeText.length) {
-      return hasStreamedContent(local)
+      return hasStreamedContent(local) && !(authoritative.interim && authoritative.parts.length)
     }
 
     const localText = chatMessageText(local).trim()
@@ -544,11 +546,8 @@ function committedFoldsOfLocalTurn(candidates: ChatMessage[], previous: ChatMess
  * holds with a partial or missing completion receipt, where full-bubble
  * equality sees neither.
  *
- * A still-streaming bubble with tool calls is that occurrence only through its
- * answer after the tools: a fold that committed that response (equal or
- * extended) proves the tools before it finished. A reconnect resume can land
- * the committed reply ahead of the turn's `message.complete`, and keeping the
- * live bubble then drew the answer twice until the next refresh.
+ * A still-streaming bubble with tool calls is that occurrence when it streamed nothing past those
+ * calls, or a fold committed its answer after them (equal or extended), as a reconnect resume can.
  */
 function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage): boolean {
   const liveToolIds = toolCallIdsOf(live)
@@ -559,6 +558,7 @@ function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage):
   }
 
   const liveTexts = textPartsOf(live)
+  const onlyCalls = !liveTexts.length && live.parts.every(part => part.type === 'tool-call' || part.type === 'text')
 
   const answer = liveToolIds.length
     ? lastFoldedResponseText(live)
@@ -574,7 +574,7 @@ function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage):
     return false
   }
 
-  if (sealed && liveTexts.every(text => folds.some(fold => foldCarriesText(fold, text)))) {
+  if ((sealed || onlyCalls) && liveTexts.every(text => folds.some(fold => foldCarriesText(fold, text)))) {
     return true
   }
 

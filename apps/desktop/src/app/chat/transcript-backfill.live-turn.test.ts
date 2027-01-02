@@ -437,3 +437,237 @@ describe.each(Object.entries(compositions))('a woken turn whose opening row comp
     expect(refresh(toChatMessages(steps), [...toChatMessages(history), live]).at(-1)?.id).toBe('assistant-stream-1')
   })
 })
+
+describe.each(
+  Object.entries({ ...compositions, 'the graft alone': graftRefreshedTailOntoBackfill })
+)('narration sealed before a tool, through %s', (_label, refresh) => {
+  // `message.interim` seals the opening line into its own bubble. The tool and the answer land in the
+  // next one, and the store folds all three rows into one.
+  const LINE = 'reading the notes'
+  const text = (value: string): ChatMessage['parts'] => [{ type: 'text', text: value }]
+  const prompt: ChatMessage = { id: 'user-13', role: 'user', rowId: 13, parts: text(PROMPT) }
+  const rows = [user(13, PROMPT), narration(14, LINE, 'live-1'), tool(15, 'live-1')]
+  const complete = { complete: true, user_row_id: 13, row_ids: [13, 14, 15, 16], final_assistant_row_id: 16 }
+
+  const sealed = (value = LINE, id = 'assistant-stream-1'): ChatMessage => ({
+    id,
+    role: 'assistant',
+    pending: false,
+    interim: true,
+    parts: text(value)
+  })
+
+  const next = (extra: Partial<ChatMessage> = {}, value = 'notes tidied'): ChatMessage => ({
+    id: 'assistant-stream-2',
+    role: 'assistant',
+    pending: false,
+    parts: [liveCall('live-1'), ...text(value)],
+    ...extra
+  })
+
+  /** Refresh twice: a second read of the same page must change nothing. */
+  const read = (stored: SessionMessage[], live: ChatMessage[], head = history.slice(3)) => {
+    const page = toChatMessages([...head, ...stored])
+    const once = refresh(page, [...toChatMessages(history), ...live])
+    const twice = refresh(page, once)
+
+    expect(twice.map(message => chatMessageText(message))).toEqual(once.map(message => chatMessageText(message)))
+
+    return twice
+  }
+
+  const settled = { rowId: 16, durableComplete: true }
+
+  it.each([
+    ['a sealed stream, no prompt drawn', [sealed(), next({ ...settled, persistedTurn: complete })]],
+    ['a standalone seal, no prompt drawn', [sealed(LINE, 'assistant-interim-1'), next({ ...settled, persistedTurn: complete })]],
+    ['the prompt drawn, no receipt', [prompt, sealed(), next(settled)]],
+    ['a standalone seal, the prompt drawn, no receipt', [prompt, sealed(LINE, 'assistant-interim-1'), next(settled)]],
+    ['a final bubble without its tool', [sealed(), next({ ...settled, parts: text('notes tidied') })]],
+    ['a missed completion', [sealed(), next()]],
+    ['a missed completion, the prompt drawn', [prompt, sealed(LINE, 'assistant-interim-1'), next()]]
+  ])('draws it once after the turn settled: %s', (_shape, live) => {
+    const merged = read([...rows, answer(16, 'notes tidied')], live)
+
+    expect(count(merged, LINE)).toBe(1)
+    expect(count(merged, 'notes tidied')).toBe(1)
+    expect(count(merged, PROMPT)).toBe(1)
+  })
+
+  it.each([
+    ['no prompt drawn', [sealed(), next({ pending: true }, '')]],
+    ['a standalone seal, no prompt drawn', [sealed(LINE, 'assistant-interim-1'), next({ pending: true }, '')]],
+    ['newer text than the page', [sealed(), next({ pending: true }, 'almost there')]],
+    ['the prompt drawn, no tool call yet', [prompt, sealed(LINE, 'assistant-interim-1'), next({ pending: true, parts: text('almost there') })]]
+  ])('draws it once while the turn still runs: %s', (_shape, live) => {
+    const merged = read(rows, live)
+
+    expect(count(merged, LINE)).toBe(1)
+    expect(count(merged, 'almost there')).toBe(count(live, 'almost there'))
+  })
+
+  describe('sealed together with parts that are not text', () => {
+    const THOUGHT = 'need to compare the drafts'
+    const thought = { type: 'reasoning' as const, text: THOUGHT }
+    const parts = (messages: ChatMessage[], type: string) =>
+      messages.flatMap(message => message.parts).filter(part => part.type === type)
+
+    const withThought = (id: string, value = LINE): ChatMessage => ({ ...sealed(value, id), parts: [thought, ...text(value)] })
+    const reasoned = { ...rows[1], reasoning: THOUGHT } as SessionMessage
+
+    const shapes: [string, (seal: ChatMessage) => ChatMessage[]][] = [
+      ['a receipt, no prompt drawn', seal => [seal, next({ ...settled, persistedTurn: complete })]],
+      ['a missed completion, the prompt drawn', seal => [prompt, seal, next()]]
+    ]
+
+    const cases = shapes.flatMap(([shape, live]) =>
+      ['assistant-stream-1', 'assistant-interim-1'].map(id => [`${shape}, ${id}`, live, id] as const)
+    )
+
+    it.each(cases)('keeps reasoning the store never got and draws the line once: %s', (_shape, live, id) => {
+      const merged = read([...rows, answer(16, 'notes tidied')], live(withThought(id)))
+
+      expect(parts(merged, 'reasoning')).toMatchObject([{ text: THOUGHT }])
+      expect(count(merged, LINE)).toBe(1)
+      expect(count(merged, 'notes tidied')).toBe(1)
+    })
+
+    it.each(cases)('drops the whole bubble when its row stores the reasoning too: %s', (_shape, live, id) => {
+      const merged = read([rows[0], reasoned, rows[2], answer(16, 'notes tidied')], live(withThought(id)))
+
+      expect(parts(merged, 'reasoning')).toMatchObject([{ text: THOUGHT }])
+      expect(merged.filter(message => message.interim)).toHaveLength(0)
+      expect(count(merged, LINE)).toBe(1)
+    })
+
+    it.each(cases)('keeps only the reference answer beside stored reasoning: %s', (_shape, live, id) => {
+      const seal = withThought(id)
+      const both = { ...seal, parts: [{ type: 'reasoning' as const, text: 'advisor says yes' }, ...seal.parts] }
+      const merged = read([rows[0], reasoned, rows[2], answer(16, 'notes tidied')], live(both))
+
+      expect(parts(merged, 'reasoning').map(part => 'text' in part && part.text).sort()).toEqual(['advisor says yes', THOUGHT])
+      expect(count(merged, LINE)).toBe(1)
+    })
+
+    it.each(cases)('keeps a tool call with no id: %s', (_shape, live, id) => {
+      const call = { ...liveCall(''), toolCallId: undefined, toolName: 'unnamed' }
+      const merged = read([...rows, answer(16, 'notes tidied')], live({ ...sealed(LINE, id), parts: [...text(LINE), call] }))
+
+      expect(parts(merged, 'tool-call').filter(part => 'toolName' in part && part.toolName === 'unnamed')).toHaveLength(1)
+      expect(count(merged, LINE)).toBe(1)
+    })
+
+    it.each(cases)('keeps an error: %s', (_shape, live, id) => {
+      const merged = read([...rows, answer(16, 'notes tidied')], live({ ...sealed(LINE, id), error: 'stream lost' }))
+
+      expect(merged.filter(message => message.error === 'stream lost')).toHaveLength(1)
+      expect(count(merged, LINE)).toBe(1)
+    })
+
+    it('draws the line once when a later completed turn anchors the bubble', () => {
+      // The completion of the first turn was missed, so its rows travel with the next turn's receipt.
+      const [laterPrompt, laterReply] = toChatMessages([user(17, 'and now?'), answer(18, 'later answer')])
+      const receipt = { complete: true, user_row_id: 17, row_ids: [17, 18], final_assistant_row_id: 18 }
+
+      const merged = read(
+        [...rows, answer(16, 'notes tidied'), user(17, 'and now?'), answer(18, 'later answer')],
+        [withThought('assistant-stream-1'), next(), laterPrompt, { ...laterReply, id: 'assistant-stream-3', persistedTurn: receipt }]
+      )
+
+      expect(parts(merged, 'reasoning')).toMatchObject([{ text: THOUGHT }])
+      expect(count(merged, LINE)).toBe(1)
+      expect(count(merged, 'notes tidied')).toBe(1)
+      expect(merged.slice(-2).map(message => chatMessageText(message))).toEqual(['and now?', 'later answer'])
+    })
+  })
+
+  it('matches commentary the store keeps as several parts of one row', () => {
+    const row = { ...narration(14, '', 'live-1'), display_commentary: ['reading', 'the notes'] } as SessionMessage
+    const merged = read([rows[0], row, rows[2], answer(16, 'notes tidied')], [sealed('reading\n\nthe notes'), next(settled)])
+
+    expect(merged.filter(message => message.interim)).toHaveLength(0)
+  })
+
+  it.each([
+    ['a sealed stream', 'assistant-stream-1'],
+    ['a standalone seal', 'assistant-interim-1']
+  ])('keeps %s that repeats the previous reply while its own turn has no stored reply', (_shape, id) => {
+    const merged = refresh(toChatMessages([...history.slice(3), rows[0], answer(16, 'all good'), user(17, 'again')]), [
+      ...toChatMessages([...history, rows[0], answer(16, 'all good')]),
+      sealed('all good', id)
+    ])
+
+    expect(count(merged, 'all good')).toBe(2)
+  })
+
+  it.each([
+    // The page opens on the tool result, so the line's own row is not on it. The answer repeats the line.
+    ['the page opens after its row', [tool(15, 'live-1'), answer(16, LINE)], [sealed(), next(settled, LINE)], 2],
+    ['its words are only part of a stored word', [rows[0], narration(14, 'booked', 'live-1'), rows[2], answer(16, 'notes tidied')], [sealed('ok'), next(settled)], 1]
+  ])('keeps it when %s', (_shape, stored, live, drawn) => {
+    // An older row glued on late sends the graft down the stored-id merge.
+    const merged = refresh(toChatMessages([...stored, user(17, 'thanks')]), [
+      ...toChatMessages([user(40, 'glued on late'), ...history]),
+      ...live,
+      ...toChatMessages([user(17, 'thanks')])
+    ])
+
+    expect(merged.filter(message => message.interim)).toHaveLength(1)
+    expect(count(merged, chatMessageText(live[0]))).toBeGreaterThanOrEqual(drawn)
+  })
+
+  it('keeps it when the page does not hold the turn that sealed it', () => {
+    const merged = refresh(
+      toChatMessages([narration(18, LINE, 'later-1'), tool(19, 'later-1'), answer(20, 'later answer'), user(21, 'thanks')]),
+      [...toChatMessages(history), sealed(), next(settled), ...toChatMessages([user(17, 'and now?'), user(21, 'thanks')])]
+    )
+
+    expect(merged.filter(message => message.interim)).toHaveLength(1)
+  })
+
+  it.each([
+    ['a prompt', { id: 'user-17', role: 'user', rowId: 17, parts: text('and now?') } as ChatMessage],
+    ['a delivered result', { id: 'system-17', role: 'system', rowId: 17, asyncResultKind: 'process', parts: text('done') } as ChatMessage]
+  ])('never matches a later turn across %s', (_shape, boundary) => {
+    const later = [user(17, 'and now?'), narration(18, LINE, 'live-1'), tool(19, 'live-1'), answer(20, 'later answer')]
+    const merged = graftRefreshedTailOntoBackfill(toChatMessages([...history.slice(3), ...later]), [
+      ...toChatMessages(history),
+      sealed(),
+      boundary,
+      next({ rowId: 20 }, 'later answer')
+    ])
+
+    expect(merged.filter(message => message.interim)).toHaveLength(1)
+  })
+
+  it('never matches a later turn a hidden prompt opened', () => {
+    const hidden = { ...user(17, 'wake up'), display_kind: 'hidden' } as SessionMessage
+    const merged = graftRefreshedTailOntoBackfill(
+      toChatMessages([...history.slice(3), hidden, narration(18, LINE, 'live-1'), tool(19, 'live-1'), answer(20, 'later answer')]),
+      [...toChatMessages(history), sealed(), next({ rowId: 20, afterHiddenPrompt: true }, 'later answer')]
+    )
+
+    expect(merged.filter(message => message.interim)).toHaveLength(1)
+  })
+
+  it('finds its own turn when an earlier turn used the same call id', () => {
+    const later = [user(17, 'and now?'), narration(18, 'checking the links', 'live-1'), tool(19, 'live-1'), answer(20, 'later answer')]
+    const first = [...rows, answer(16, 'notes tidied')]
+    const live = [...toChatMessages([...first, later[0]]), sealed('checking the links'), next({ ...settled, rowId: 20 }, 'later answer')]
+
+    expect(count(read([...first, ...later], live), 'checking the links')).toBe(1)
+  })
+
+  it.each([
+    ['the prompt drawn', [prompt]],
+    ['no prompt drawn', []]
+  ])('keeps a side answer and an unstored final reply beside it, %s', (_shape, drawn) => {
+    const side: ChatMessage = { id: 'btw-complete-1', role: 'system', parts: text('SIDE ANSWER') }
+    const partial = { complete: false, user_row_id: 13, row_ids: [13, 14, 15] }
+    const merged = read(rows, [...drawn, sealed(), side, next({ persistedTurn: partial }, 'unstored answer')])
+
+    expect(count(merged, LINE)).toBe(1)
+    expect(count(merged, 'SIDE ANSWER')).toBe(1)
+    expect(count(merged, 'unstored answer')).toBe(1)
+  })
+})

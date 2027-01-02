@@ -9,6 +9,7 @@ import os
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
+from approval.detection.git_programs import git_program_payloads
 from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
@@ -88,3 +89,4 @@ def _deny_projection_variants(command: str, capped: list[str]):
         # -c payloads and eval code; eval nesting is bounded as on the floors, and *capped* records a source
         # whose deeper eval code was not projected so the caller can refuse it.
         pending.extend(_nested_payloads(source, eval_depth, capped))
+        pending.extend((payload, eval_depth) for payload in git_program_payloads(source))  # `git -c alias.x='!CMD' x`

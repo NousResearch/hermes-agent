@@ -18,6 +18,8 @@ import itertools
 import os
 import re
 
+from approval.detection.git_programs import git_program_payloads
+
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
     "sudo", "doas", "env", "exec", "nohup", "setsid", "time",
@@ -324,14 +326,15 @@ def _carried_payloads(command: str):
 
 def carried_command_variants(command: str, capped: list[str] | None = None):
     """Detection variants for literal carried command strings, recursing a bounded depth; each is
-    wrapper-peeled and command-start marked like the top-level command."""
+    wrapper-peeled and command-start marked like the top-level command. The commands git starts for its own
+    settings and aliases count as carried."""
     from approval.detection.patterns import _command_detection_variants
 
     seen, frontier = {command}, [command]
     for _ in range(_MAX_CARRIER_DEPTH):
         nested = []
         for source in frontier:
-            for payload in _carried_payloads(source):
+            for payload in itertools.chain(_carried_payloads(source), git_program_payloads(source)):
                 if payload in seen:
                     continue
                 seen.add(payload)

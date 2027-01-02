@@ -787,6 +787,33 @@ class TestDeliveryFailureStatuses:
         assert len(text) < 2000
 
     @pytest.mark.asyncio
+    async def test_failed_status_formats_only_shown_errors(self, caplog):
+        """Errors past the shown ones are counted, not formatted; invalid entries count for neither."""
+        import logging
+
+        from plugins.platforms.whatsapp_cloud.adapter import _MAX_ERRORS_SHOWN
+
+        formatted = []
+
+        class _Code:
+            def __init__(self, number):
+                self.number = number
+
+            def __str__(self):
+                formatted.append(self.number)
+                return str(self.number)
+
+        errors = ["not-a-dict", *({"code": _Code(i), "title": "t"} for i in range(50)), None]
+        adapter = _make_adapter()
+        payload = self._status_payload([{"id": "wamid.LAZY", "status": "failed", "errors": errors}])
+        with caplog.at_level(logging.WARNING):
+            await adapter._dispatch_payload(payload)
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 1
+        assert f"(+{50 - _MAX_ERRORS_SHOWN} more)" in warnings[0].getMessage()
+        assert formatted == list(range(_MAX_ERRORS_SHOWN))
+
+    @pytest.mark.asyncio
     async def test_failed_status_long_errors_preserve_overflow_marker(self, caplog):
         import logging
 

@@ -868,10 +868,14 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     "[whatsapp_cloud] delivery failed for wamid %s to %s: no error details in status payload",
                     wamid, recipient)
                 return
-            parts = []
+            parts: list[str] = []
+            valid_count = 0
             for error in errors:
                 if not isinstance(error, dict):
                     continue
+                valid_count += 1
+                if valid_count > _MAX_ERRORS_SHOWN:
+                    continue  # only counted, for the overflow marker
                 data = error.get("error_data")
                 details = (data.get("details") if isinstance(data, dict) else None) or error.get("message")
                 parts.append(
@@ -885,11 +889,11 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # Summary of the first few errors, bounded by _CAUSE_LIMIT;
             # the overflow marker is always preserved.
             marker = (
-                f" (+{len(parts) - _MAX_ERRORS_SHOWN} more)"
-                if len(parts) > _MAX_ERRORS_SHOWN else ""
+                f" (+{valid_count - _MAX_ERRORS_SHOWN} more)"
+                if valid_count > _MAX_ERRORS_SHOWN else ""
             )
             budget = _CAUSE_LIMIT - len(marker)
-            cause = "; ".join(parts[:_MAX_ERRORS_SHOWN])
+            cause = "; ".join(parts)
             if len(cause) > budget:
                 cause = cause[:max(0, budget - 3)] + "..."
             cause += marker

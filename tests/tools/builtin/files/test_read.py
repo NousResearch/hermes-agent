@@ -119,12 +119,13 @@ def test_extracted_notebook_pages_keep_blank_rows_and_flag_clipped_lines(monkeyp
     assert _j(read_file_tool(str(long_nb)))["truncated_lines"] is True
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("native", [False, True])
 @settings(max_examples=12)
 @given(
     lines=st.lists(st.text(alphabet="abcdefghij012345 ", min_size=0, max_size=24), min_size=1, max_size=25),
     page_size=st.integers(min_value=1, max_value=8),
     trailing_nl=st.booleans(),
-    native=st.booleans(),
 )
 def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines, page_size, trailing_nl, native):
     body = "\n".join(lines) + ("\n" if trailing_nl else "")
@@ -135,11 +136,11 @@ def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines,
     target.write_text(body, encoding="utf-8")
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(root)), cwd=str(root))
-    with patch.object(ops.shell, "native_read_enabled", return_value=native):
+    with patch.dict(os.environ, HERMES_NATIVE_FILE_READ=str(int(native))):
         reconstructed: list[str] = []
         offset = 1
         while True:
-            r = ops.read_file(str(target), offset=offset, limit=page_size)
+            r = _page_on_transport(ops, str(target), offset, page_size, native)
             assert r.error is None
             assert r.total_lines == len(expected_lines)
             page_lines = [ln.split("|", 1)[1] for ln in r.content.split("\n")] if r.content else []
@@ -151,6 +152,31 @@ def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines,
     assert reconstructed == expected_lines
 
 
+def _page_on_transport(ops, path, offset, limit, native):
+    with patch.object(ops.env, "execute", wraps=ops.env.execute) as execute:
+        result = ops.read_file(path, offset=offset, limit=limit)
+    if native:
+        execute.assert_not_called()
+        assert result._snapshot is not None
+    else:
+        execute.assert_called_once()
+        assert result._snapshot is None
+    return result
+
+
+@pytest.mark.platforms("posix")
+def test_native_posix_pages_keep_carriage_returns(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1")
+    path = tmp_path / "posix.txt"
+    path.write_bytes(b"first\rinside\r\nlast\r")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path), persistent=False))
+    first = _page_on_transport(ops, str(path), 1, 1, True)
+    last = _page_on_transport(ops, str(path), 2, 1, True)
+    assert (first.total_lines, first.content, first.truncated) == (2, "1|first\rinside\r", True)
+    assert (last.total_lines, last.content, last.truncated) == (2, "2|last\r", False)
+
+
+@pytest.mark.platforms("posix")
 def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
     """A page deep in a big file must not walk every earlier line one ``find`` at a
     time, and skipping whole chunks must keep the page, counts and snapshot equal to
@@ -193,9 +219,9 @@ def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
     short = tmp_path / "short.txt"  # 3 MiB of 2-byte lines: 1.5M lines, newline on each chunk edge
     short.write_bytes(b"x\n" * (3 * mib // 2) + b"tail")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
-    with patch.object(ops.shell, "native_read_enabled", return_value=True), \
+    with patch.dict(os.environ, HERMES_NATIVE_FILE_READ="1"), \
             patch.object(ops_mod, "open", counting_open, create=True):
-        deep = ops.read_file(str(short), offset=mib + 7, limit=10)
+        deep = _page_on_transport(ops, str(short), mib + 7, 10, True)
         full_counts.clear()
         sparse = tmp_path / "sparse.txt"
         sparse.write_bytes((b"a" * 8191 + b"\n") * 256 + b"answer")
@@ -211,8 +237,8 @@ def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
         for offset in (edge - 1, edge, edge + 1, edge + 2, mib - 1, mib, mib + 1, 3 * mib // 2, 3 * mib // 2 + 1, 10**7):
             got = {}
             for native in (True, False):
-                with patch.object(ops.shell, "native_read_enabled", return_value=native):
-                    r = ops.read_file(str(path), offset=offset, limit=3)
+                with patch.dict(os.environ, HERMES_NATIVE_FILE_READ=str(int(native))):
+                    r = _page_on_transport(ops, str(path), offset, 3, native)
                 got[native] = (r.content, r.total_lines, r.truncated, r.error, r.hint)
             assert got[True] == got[False], (path.name, offset)
 

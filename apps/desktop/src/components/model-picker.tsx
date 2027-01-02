@@ -123,11 +123,11 @@ function PickerAccounts({
   providers: readonly ModelOptionProvider[]
   highlight: string
   current: string
-  owner: ReturnType<typeof modelSetupOwner>
+  owner: Parameters<typeof setupScope>[0]
   close: () => void
 }) {
   const provider = providers.find(p => highlight.startsWith(`${p.slug}:`))?.slug || current
-  const scope = owner.connectionId === undefined ? owner.profile : owner
+  const scope = setupScope(owner)
   if (!open || !provider) {
     return null
   }
@@ -299,7 +299,7 @@ export function ModelPickerDialog({
           current={currentProvider}
           highlight={highlight}
           open={open}
-          owner={modelSetupOwner(ownerConnectionId, profile, setupProfile)}
+          owner={setupOwner ?? { connectionId: ownerConnectionId, profile }}
           providers={providers}
         />
 

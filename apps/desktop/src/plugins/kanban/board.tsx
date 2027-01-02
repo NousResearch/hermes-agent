@@ -86,6 +86,7 @@ import {
 import { BoardSwitcher } from './board-switcher'
 import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
+import { buildLineageMap, type ColumnGroup, groupColumnTasks, type LineageInfo } from './lineage'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
@@ -152,7 +153,33 @@ function Meta({ children, icon }: { children: ReactNode; icon: string }) {
   )
 }
 
-function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
+function LineageChip({ lineage }: { lineage?: LineageInfo | null }) {
+  const k = useKanban()
+
+  if (!lineage) {
+    return null
+  }
+
+  const label = k.lineageChipTitle(lineage.rootTitle, lineage.rootId, lineage.size)
+
+  return (
+    <Tip label={label}>
+      <span aria-label={label} className="inline-flex shrink-0 cursor-help items-center">
+        <span className="size-1.5 rounded-full" style={{ backgroundColor: lineage.color }} />
+      </span>
+    </Tip>
+  )
+}
+
+function CardFooter({
+  arc,
+  lineage,
+  task
+}: {
+  arc: ArcState | null
+  lineage?: LineageInfo | null
+  task: KanbanTask
+}) {
   const k = useKanban()
   const created = ago(task.created_at)
   const links = task.link_counts ? task.link_counts.parents + task.link_counts.children : 0
@@ -244,6 +271,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
         {created && !task.assignee && !unassignedReady ? (
           <span className="text-(--ui-text-quaternary)">{created}</span>
         ) : null}
+        <LineageChip lineage={lineage} />
         <span className="min-w-0 truncate font-mono text-(--ui-text-quaternary)">{shortId(task.id)}</span>
       </div>
     </div>
@@ -252,6 +280,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
 
 function Card({
   columns,
+  lineage,
   onDelete,
   onMove,
   onOpen,
@@ -261,6 +290,7 @@ function Card({
   tenants
 }: {
   columns: string[]
+  lineage?: LineageInfo | null
   onDelete: (id: string) => void
   onMove: (id: string, status: string) => void
   onOpen: (id: string) => void
@@ -316,7 +346,7 @@ function Card({
           {summary && (
             <span className="line-clamp-2 text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{summary}</span>
           )}
-          <CardFooter arc={arc} task={task} />
+          <CardFooter arc={arc} lineage={lineage} task={task} />
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -347,12 +377,97 @@ function Card({
   )
 }
 
+// ── lineage groups ───────────────────────────────────────────────────────────
+
+function TaskGroups({
+  columns,
+  groups,
+  onDelete,
+  onMove,
+  onOpen,
+  onToggleSelect,
+  selected,
+  tenants
+}: {
+  columns: string[]
+  groups: ColumnGroup[]
+  onDelete: (id: string) => void
+  onMove: (id: string, status: string) => void
+  onOpen: (id: string) => void
+  onToggleSelect: (id: string) => void
+  selected: ReadonlySet<string>
+  tenants: readonly string[]
+}) {
+  const k = useKanban()
+
+  return (
+    <>
+      {groups.map(group => {
+        const lineage = group.lineage
+        const cards = group.tasks.map(task => (
+          <Card
+            columns={columns}
+            key={task.id}
+            lineage={lineage}
+            onDelete={onDelete}
+            onMove={onMove}
+            onOpen={onOpen}
+            onToggleSelect={onToggleSelect}
+            selected={selected.has(task.id)}
+            task={task}
+            tenants={tenants}
+          />
+        ))
+
+        if (!lineage) {
+          return cards[0]
+        }
+
+        const countLabel =
+          lineage.size > group.tasks.length ? `${group.tasks.length}/${lineage.size}` : String(lineage.size)
+        const groupTitle = k.lineageGroupTitle(
+          lineage.rootTitle,
+          lineage.rootId,
+          group.tasks.length,
+          lineage.size
+        )
+
+        return (
+          <div
+            className="hermes-kanban-lineage flex flex-col gap-2 rounded-md border-l-[3px] py-1 pr-1 pl-1.5"
+            key={group.key}
+            style={
+              {
+                '--lineage-color': lineage.color,
+                backgroundColor: `color-mix(in srgb, ${lineage.color} 8%, transparent)`,
+                borderLeftColor: lineage.color
+              } as CSSProperties
+            }
+          >
+            <div className="flex min-w-0 items-center gap-1.5 px-0.5" title={groupTitle}>
+              <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: lineage.color }} />
+              <span className="min-w-0 truncate text-[0.625rem] font-medium text-(--ui-text-tertiary)">
+                ↳ {lineage.rootTitle}
+              </span>
+              <span className="ml-auto shrink-0 text-[0.625rem] tabular-nums text-(--ui-text-quaternary)">
+                {countLabel}
+              </span>
+            </div>
+            {cards}
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
 // ── column ───────────────────────────────────────────────────────────────────
 
 function Column({
   collapsed,
   column,
   columns,
+  lineageByTask,
   onAdd,
   onDelete,
   onDropTask,
@@ -366,6 +481,7 @@ function Column({
   collapsed: boolean
   column: { name: string; tasks: KanbanTask[] }
   columns: string[]
+  lineageByTask: ReadonlyMap<string, LineageInfo> | null
   onAdd: (status: string) => void
   onDelete: (id: string) => void
   onDropTask: (id: string, status: string) => void
@@ -488,34 +604,30 @@ function Column({
                   {assignee}
                   <span className="tabular-nums">{tasks.length}</span>
                 </div>
-                {tasks.map(task => (
-                  <Card
-                    columns={columns}
-                    key={task.id}
-                    onDelete={onDelete}
-                    onMove={onMove}
-                    onOpen={onOpen}
-                    onToggleSelect={onToggleSelect}
-                    selected={selected.has(task.id)}
-                    task={task}
-                    tenants={tenants}
-                  />
-                ))}
+                <TaskGroups
+                  columns={columns}
+                  groups={groupColumnTasks(tasks, lineageByTask)}
+                  onDelete={onDelete}
+                  onMove={onMove}
+                  onOpen={onOpen}
+                  onToggleSelect={onToggleSelect}
+                  selected={selected}
+                  tenants={tenants}
+                />
               </div>
             ))
-          : column.tasks.map(task => (
-              <Card
+          : (
+              <TaskGroups
                 columns={columns}
-                key={task.id}
+                groups={groupColumnTasks(column.tasks, lineageByTask)}
                 onDelete={onDelete}
                 onMove={onMove}
                 onOpen={onOpen}
                 onToggleSelect={onToggleSelect}
-                selected={selected.has(task.id)}
-                task={task}
+                selected={selected}
                 tenants={tenants}
               />
-            ))}
+            )}
         {/* Jira-style lane add — dashed, faded in on lane hover. Opacity (not
             display) so it always holds its slot and never thrashes layout.
             Locked lanes get none: you can't create into a system state. */}
@@ -1212,6 +1324,14 @@ export function KanbanBoardPage() {
   // away finishes, or rolls back, on the board it was made on.
   const view = boardKey(scope, slug, archived)
 
+  // Lineage groups span the whole board, so compute them before filtering:
+  // a lineage keeps its colour and true size even when a filter hides some
+  // of its cards.
+  const lineageByTask = useMemo(
+    () => (board ? buildLineageMap(board.columns.flatMap(col => col.tasks)) : null),
+    [board]
+  )
+
   const moveMut = useMutation({
     mutationKey: boardEditKey(view),
     mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
@@ -1424,6 +1544,7 @@ export function KanbanBoardPage() {
                 column={col}
                 columns={columnNames}
                 key={col.name}
+                lineageByTask={lineageByTask}
                 onAdd={setAddStatus}
                 onDelete={id => deleteMut.mutate(id)}
                 onDropTask={onMove}

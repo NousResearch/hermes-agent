@@ -947,6 +947,10 @@ export interface Translations {
     saving?: string;
     commentHint?: string;
     commentHintTitle?: string;
+    // Optional lineage-group strings; non-English locales fall back to the
+    // English literals in the bundle.
+    lineageGroupTitle?: string;
+    lineageChipTitle?: string;
     // Optional in-app confirm-dialog strings for the trash/delete flow;
     // non-English locales fall back to the English literals in the bundle.
     trash?: {

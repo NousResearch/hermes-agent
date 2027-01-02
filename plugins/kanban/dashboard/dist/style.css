@@ -1609,3 +1609,67 @@
 .hermes-kanban-trash-label {
   font-weight: 500;
 }
+
+/* ---- Lineage grouping (derived-task colour bands) --------------------- *
+ * Tasks connected through task_links are painted with one stable colour
+ * (--lineage-color, set inline per group) and kept contiguous inside each
+ * status column. The band wraps the cards, tints the background and shows
+ * the root task's title so grouped derivations read as one block. */
+.hermes-kanban-lineage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.35rem 0.3rem 0.4rem 0.45rem;
+  border-left: 3px solid var(--lineage-color, var(--color-border));
+  border-radius: 0.45rem;
+  background: color-mix(in srgb, var(--lineage-color, transparent) 9%, transparent);
+}
+
+.hermes-kanban-lineage-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0 0.1rem;
+  font-size: 0.68rem;
+  line-height: 1.2;
+  color: var(--color-muted-foreground);
+}
+
+.hermes-kanban-lineage-dot {
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 2px;
+  background: var(--lineage-color, var(--color-border));
+}
+
+.hermes-kanban-lineage-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.hermes-kanban-lineage-count {
+  flex: none;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--lineage-color, currentColor) 22%, transparent);
+  color: var(--color-foreground, inherit);
+}
+
+.hermes-kanban-lineage-chip {
+  flex: none;
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+}
+
+.hermes-kanban-lineage .hermes-kanban-card {
+  background: transparent;
+}

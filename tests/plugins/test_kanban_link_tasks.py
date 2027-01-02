@@ -79,3 +79,74 @@ def test_link_tasks_empty_when_no_links(kanban_home, api):
     detail = api.get(f"/api/plugins/kanban/tasks/{task_id}").json()
     assert detail["links"] == {"parents": [], "children": []}
     assert detail["link_tasks"] == []
+
+
+def _board_cards(api, **params):
+    board = api.get("/api/plugins/kanban/board", params=params).json()
+    return {t["id"]: t for col in board["columns"] for t in col["tasks"]}
+
+
+def _create_task(api, **task):
+    return api.post("/api/plugins/kanban/tasks", json=task).json()["task"]["id"]
+
+
+def _lineage_root(cards, task_id):
+    """Connected component shared with ``task_id`` over the cards' ``links``."""
+    seen, stack = {task_id}, [task_id]
+    while stack:
+        current = stack.pop()
+        links = cards[current].get("links") or {}
+        for other in [*links.get("parents", []), *links.get("children", [])]:
+            if other in cards and other not in seen:
+                seen.add(other)
+                stack.append(other)
+    return frozenset(seen)
+
+
+def test_board_compact_cards_carry_links_added_through_the_api(kanban_home, api):
+    parent = _create_task(api, title="Parent")
+    child = _create_task(api, title="Child")
+    solo = _create_task(api, title="Solo")
+    assert api.post("/api/plugins/kanban/links", json={"parent_id": parent, "child_id": child}).status_code == 200
+
+    cards = _board_cards(api, cards="compact")
+    assert cards[parent]["links"] == {"parents": [], "children": [child]}
+    assert cards[child]["links"] == {"parents": [parent], "children": []}
+    assert cards[solo]["links"] == {"parents": [], "children": []}
+
+
+def test_board_compact_cards_keep_links_and_group_into_lineages(kanban_home, api):
+    parent = _create_task(api, title="parent")
+    child = _create_task(api, title="child", parents=[parent])
+    grandchild = _create_task(api, title="grandchild", parents=[child])
+    solo = _create_task(api, title="solo")
+
+    cards = _board_cards(api, cards="compact")
+
+    assert cards[parent]["links"] == {"parents": [], "children": [child]}
+    assert cards[child]["links"] == {"parents": [parent], "children": [grandchild]}
+    assert cards[grandchild]["links"] == {"parents": [child], "children": []}
+    assert cards[solo]["links"] == {"parents": [], "children": []}
+    assert cards[solo]["link_counts"] == {"parents": 0, "children": 0}
+    assert cards[parent]["link_counts"] == {"parents": 0, "children": 1}
+    assert cards[child]["link_counts"] == {"parents": 1, "children": 1}
+    assert cards[grandchild]["link_counts"] == {"parents": 1, "children": 0}
+
+    lineage = _lineage_root(cards, parent)
+    assert {parent, child, grandchild} <= lineage
+    assert _lineage_root(cards, grandchild) == lineage
+    assert _lineage_root(cards, solo) == frozenset({solo})
+
+
+def test_board_compact_links_and_link_counts_match_the_full_board(kanban_home, api):
+    parent = _create_task(api, title="parent")
+    child = _create_task(api, title="child", parents=[parent])
+    grandchild = _create_task(api, title="grandchild", parents=[child])
+    solo = _create_task(api, title="solo")
+
+    full = _board_cards(api)
+    compact = _board_cards(api, cards="compact")
+    assert set(compact) == set(full) == {parent, child, grandchild, solo}
+    for task_id, card in full.items():
+        assert compact[task_id].get("link_counts") == card["link_counts"], task_id
+        assert compact[task_id].get("links") == card["links"], task_id

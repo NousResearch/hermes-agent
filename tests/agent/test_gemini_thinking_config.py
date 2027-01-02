@@ -178,6 +178,49 @@ def test_gemini_25_effort_maps_to_bounded_thinking_budget():
     assert _build_gemini_thinking_config("gemini-2.5-flash", {"effort": "unknown"})["thinkingBudget"] == 2048
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["gemini-2.5-pro", "google/gemini-2.5-flash", "gemini/gemini-2.5-flash-lite", "gemini-2.5-flash-preview-09-2025"],
+)
+@pytest.mark.parametrize(
+    "effort,budget",
+    [("minimal", 512), ("low", 1024), ("medium", 2048), ("high", 4096), ("xhigh", 8192), ("max", 16384), ("ultra", 24576)],
+)
+def test_gemini_25_every_tier_is_bounded_and_monotonic(model, effort, budget):
+    # Each step of the effort ladder spends at most its own budget on thinking; every value sits at or
+    # under the smallest documented 2.5 ceiling (Flash / Flash-Lite: 24,576).
+    assert _build_gemini_thinking_config(model, {"enabled": True, "effort": effort}) == {
+        "includeThoughts": True,
+        "thinkingBudget": budget,
+    }
+
+
+def test_gemini_25_unrecognised_effort_falls_back_to_the_medium_budget():
+    # An effort the mapping does not know (new vocabulary, a typo) must stay bounded, not go dynamic.
+    for effort in ("unknown", "persistent", ""):
+        assert _build_gemini_thinking_config("gemini-2.5-pro", {"enabled": True, "effort": effort})["thinkingBudget"] == 2048
+
+
+def test_gemini_25_default_effort_is_the_medium_budget_not_dynamic():
+    # No explicit effort is the reported #130289 shape: reasoning enabled, effort left at its default.
+    # The builder applies the same ``medium`` default it always did, now as a 2048 budget.
+    assert _build_gemini_thinking_config("gemini-2.5-pro", {"enabled": True}) == {"includeThoughts": True, "thinkingBudget": 2048}
+
+
+def test_vertex_provider_carries_a_positive_2_5_thinking_budget_in_snake_case():
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("vertex")
+    assert profile is not None
+    base_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
+    assert profile.build_extra_body(
+        model="gemini-2.5-flash", reasoning_config={"enabled": True, "effort": "high"}, base_url=base_url
+    ) == {"extra_body": {"google": {"thinking_config": {"include_thoughts": True, "thinking_budget": 4096}}}}
+    assert profile.build_extra_body(
+        model="gemini-2.5-pro", reasoning_config={"enabled": False}, base_url=base_url
+    ) == {"extra_body": {"google": {"thinking_config": {"include_thoughts": False, "thinking_budget": 0}}}}
+
+
 _HELIUM_IDS = (
     "gemini-helium",
     "google/gemini-helium",

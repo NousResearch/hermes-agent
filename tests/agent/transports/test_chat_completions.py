@@ -363,6 +363,58 @@ class TestChatCompletionsBuildKwargs:
             "thinking_level": "high",
         }
 
+    @pytest.mark.parametrize(
+        "effort,wire_budget",
+        [("medium", 2048), ("high", 4096), ("xhigh", 8192), ("max", 16384), ("ultra", 16384)],
+    )
+    def test_gemini_25_request_carries_a_bounded_thinking_budget(self, transport, effort, wire_budget):
+        """Request-level: the budget reaches the wire in snake_case and every request keeps answer headroom.
+
+        ``ultra`` is not in the OpenAI-compatible wire vocabulary, so the entry clamp lowers it to ``max``
+        before the Gemini translation runs; on this route the two top tiers therefore share one budget.
+        """
+        from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+
+        kw = transport.build_kwargs(
+            model="gemini-2.5-flash",
+            messages=[{"role": "user", "content": "Hi"}],
+            provider_name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            max_tokens=4096,
+            max_tokens_param_fn=lambda n: {"max_tokens": n},
+            reasoning_config={"enabled": True, "effort": effort},
+        )
+        assert kw["extra_body"]["extra_body"]["google"]["thinking_config"] == {
+            "include_thoughts": True,
+            "thinking_budget": wire_budget,
+        }
+        assert kw["max_tokens"] == GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+
+    def test_gemini_25_request_without_an_effort_is_bounded_too(self, transport):
+        """The #130289 shape — reasoning on, effort never set — no longer leaves allocation dynamic."""
+        kw = transport.build_kwargs(
+            model="gemini-2.5-flash",
+            messages=[{"role": "user", "content": "Hi"}],
+            provider_name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            reasoning_config={"enabled": True},
+        )
+        assert kw["extra_body"]["extra_body"]["google"]["thinking_config"] == {
+            "include_thoughts": True,
+            "thinking_budget": 2048,
+        }
+
+    def test_gemini_25_disabled_reasoning_still_sends_a_zero_budget(self, transport):
+        """The reported workaround in #130289 (reasoning off) is unchanged: budget 0, thoughts hidden."""
+        kw = transport.build_kwargs(
+            model="gemini-2.5-flash",
+            messages=[{"role": "user", "content": "Hi"}],
+            provider_name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            reasoning_config={"enabled": False},
+        )
+        assert kw["extra_body"]["extra_body"]["google"]["thinking_config"] == {"include_thoughts": False, "thinking_budget": 0}
+
     def test_gemini_ultra_thinking_raises_first_request_max_tokens(self, transport):
         from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
         from agent.reasoning_effort import gemini_thinking_config

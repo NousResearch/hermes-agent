@@ -39,6 +39,7 @@ class StreamJsonEmitter:
 
     def __init__(self, model: str = "", session_id: str = ""):
         self._session_id = session_id
+        self._model = model
         self._start = time.time()
         self._tool_started: dict[str, float] = {}
         self._emit({"type": "system", "subtype": "init", "model": model, "session_id": session_id})
@@ -94,6 +95,13 @@ class StreamJsonEmitter:
                               "total": data.get("total_tokens") or 0, "cache_read": data.get("cache_read_tokens") or 0,
                               "cache_write": data.get("cache_write_tokens") or 0},
                    "duration_ms": int((time.time() - self._start) * 1000)}
+        # A fallback before the agent is built leaves it naming the fallback as requested.
+        if data.get("model") and self._model:
+            data = {**data, "requested_model": self._model}
+        for key in ("model", "provider", "requested_model", "served_model"):
+            value = str(data.get(key) or "")
+            if value and "://" not in value:  # a routing proxy can report its address as the served model
+                payload[key] = value
         if data.get("error"):
             payload["error"] = str(data["error"])
         if data.get("replay_gap"):

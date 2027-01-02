@@ -135,3 +135,88 @@ def test_chat_stream_json_rejects_interactive_combinations(monkeypatch, capsys, 
         cli_entry.cmd_chat(parser.parse_args(argv))
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_emit_result_forwards_model_provenance(capsys):
+    emitter = StreamJsonEmitter(model="gpt-6.3-astra", session_id="s-1")
+    code = emitter.emit_result({
+        "final_response": "OK",
+        "model": "glm-5.4",
+        "provider": "newapi",
+        "requested_model": "gpt-6.3-astra",
+        "served_model": "glm-5.4",
+    })
+
+    events = _events(capsys)
+    assert code == 0
+    assert events[0]["model"] == "gpt-6.3-astra"
+    assert events[-1]["model"] == "glm-5.4"
+    assert events[-1]["provider"] == "newapi"
+    assert events[-1]["requested_model"] == "gpt-6.3-astra"
+    assert events[-1]["served_model"] == "glm-5.4"
+
+    # Without fallback or proxy headers, served_model is None and omitted from the result payload.
+    emitter.emit_result({
+        "final_response": "OK",
+        "model": "gpt-6.3-astra",
+        "provider": "openai",
+        "requested_model": "gpt-6.3-astra",
+        "served_model": None,
+    })
+    events = _events(capsys)
+    assert events[-1]["model"] == "gpt-6.3-astra"
+    assert events[-1]["provider"] == "openai"
+    assert events[-1]["requested_model"] == "gpt-6.3-astra"
+    assert "served_model" not in events[-1]
+
+    # A proxy's upstream address is not printed.
+    emitter.emit_result({"final_response": "OK", "model": "gpt-6.3-astra", "served_model": "https://llm.internal:4000/v1"})
+    assert "served_model" not in _events(capsys)[-1]
+
+
+@pytest.mark.asyncio
+async def test_gateway_stream_json_result_preserves_fallback_model(capsys):
+    import asyncio
+    from hermes_cli.gateway_chat_view import GatewayChatView
+
+    class Peer:
+        def __init__(self):
+            self.events = asyncio.Queue()
+
+        async def rpc(self, method, **params):
+            if method == "prompt.receipt":
+                return {"status": "terminal", "result": {
+                    "completed": True, "final_response": "OK", "model": "glm-5.4",
+                    "provider": "newapi", "requested_model": "gpt-6.3-astra", "served_model": "glm-5.4",
+                }}
+            assert method == "prompt.submit"
+            self.events.put_nowait({"method": "event", "params": {
+                "type": "message.complete", "session_id": "s-1", "admission_id": "adm-1",
+                "payload": {"admission_id": "adm-1", "text": "OK", "outcome": "completed"},
+            }})
+            return {"admission_id": "adm-1"}
+
+    emitter = StreamJsonEmitter(model="gpt-6.3-astra", session_id="s-1")
+    view = GatewayChatView(Peer(), {"stored_session_id": "s-1", "info": {"model": "gpt-6.3-astra"}},
+                           quiet=True, emitter=emitter)
+    code = await view.run("hi", oneshot=True)
+    events = _events(capsys)
+    assert code == 0
+    assert events[-1]["model"] == "glm-5.4"
+    assert events[-1]["provider"] == "newapi"
+    assert events[-1]["requested_model"] == "gpt-6.3-astra"
+    assert events[-1]["served_model"] == "glm-5.4"
+
+
+def test_result_keeps_the_launch_model_when_fallback_came_before_the_agent(capsys):
+    emitter = StreamJsonEmitter(model="prim-model", session_id="s")
+    emitter.emit_result({"final_response": "OK", "model": "fb-model", "requested_model": "fb-model"})
+    result = _events(capsys)[-1]
+    assert result["model"] == "fb-model"
+    assert result["requested_model"] == "prim-model"
+
+
+def test_gateway_projection_carries_the_model_fields():
+    from gateway.run_turn_runner import _LEDGER_PASSTHROUGH_KEYS
+
+    assert {"requested_model", "served_model"} <= set(_LEDGER_PASSTHROUGH_KEYS)

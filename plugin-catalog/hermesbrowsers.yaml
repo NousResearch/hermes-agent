@@ -1,0 +1,24 @@
+# Hermes Browsers: cloud browser provider for Hermes' built-in browser tools.
+# Submitted by the plugin's owner. Select it with `browser.cloud_provider: hermesbrowsers`.
+name: hermesbrowsers
+title: Hermes Browsers
+repo: https://github.com/ostrich-star/hermesbrowsers-plugin
+sha: 55d90be7562bc4b2646591cdcbef0fa9b4151a2f
+description: "Run Hermes' built-in browser tools on a hosted Chrome, and take over in a live view when a page needs a login, a 2FA code or a CAPTCHA. Independent service by ZUI Technology, not affiliated with Nous Research. Disclosure: every browser session runs on Hermes Browsers' servers (hermesbrowsers.com), so the pages the agent opens, their content and anything typed into them pass through them; browser time and shared proxy traffic are billed to the user's account after a 30-minute trial; HERMESBROWSERS_API_KEY is read through Hermes and sent only to cdp.hermesbrowsers.com, with a hermes-agent-plugin user agent; the live view link, which lets anyone holding it control that browser until the session ends, is returned to the agent and so reaches the chat history and the model provider; no other telemetry."
+maintainer: ostrich-star
+tier: community
+category: web
+docs_url: https://hermesbrowsers.com/hermes-agent
+requires_hermes: ">=1.1.0"
+version: "0.1.0"
+readme: true
+known_issues:
+  - "If a hosted browser can't start (no balance or too many at once), Hermes falls back to a local browser and says why."
+  - "A session lasts up to 15 minutes; set `profile` to stay signed in across sessions."
+capabilities:
+  provides_tools:
+    - hermesbrowsers_live_view
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HERMESBROWSERS_API_KEY

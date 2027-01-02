@@ -1122,10 +1122,8 @@ from tools.terminal_tool_guards import (
     gateway_lifecycle_block, locked_skill_block, malformed_command_error, self_repo_block,
     trailing_amp_background_command,
 )
-from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
-from tools.terminal_tool_result import (
-    _cwd_fallback_note, _error_json, _stopped_before_start, finalize_foreground_result, yielded_output,
-)
+from tools.terminal_tool_background import foreground_yield_kwargs, spawn_background_process, yielded_result
+from tools.terminal_tool_result import _error_json, _stopped_before_start, finalize_foreground_result
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1548,12 +1546,6 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
         return new_env
 
 
-def _yield_kwargs(command: str, **ctx) -> dict:
-    """``env.execute`` kwargs enabling yield-to-background (local backend only)."""
-    handler = yield_to_background_handler(command=command, **ctx)
-    return {"yield_handler": handler} if handler is not None else {}
-
-
 def _run_foreground(
     command: str, env: Any, plan: _ExecPlan, *,
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
@@ -1592,8 +1584,8 @@ def _run_foreground(
             result = env.execute(
                 command, timeout=effective_timeout, cwd=command_cwd, bounded_capture=True,
                 allow_cwd_fallback=not workdir,
-                **_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
-                                task_id=task_id, session_key=session_key),
+                **foreground_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
+                                          task_id=task_id, session_key=session_key),
             )
             break
         except Exception as e:
@@ -1613,12 +1605,7 @@ def _run_foreground(
             return _error_json(_redact_terminal_error_text(f"Command execution failed: {type(e).__name__}: {e}"))
 
     if result.get("yielded_session_id"):  # handed to the background: no exit status yet
-        return json.dumps({
-            "output": yielded_output(command, result, eff, env_type), "exit_code": None, "error": None,
-            "status": "yielded_to_background", "session_id": result["yielded_session_id"],
-            "pid": result.get("pid"), "notify_on_complete": True, "note": _YIELDED_NOTE,
-            **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),
-        }, ensure_ascii=False)
+        return yielded_result(command, result, timeout=effective_timeout, effective_task_id=eff, env_type=env_type)
     if metered:
         record_terminal_outcome(command, env_type, result)
     return finalize_foreground_result(

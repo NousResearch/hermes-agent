@@ -1286,6 +1286,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `terminal.auto_source_bashrc` | `true` |  |  | [FAQ & Troubleshooting](./faq.md) |
 | `terminal.backend` | `"local"` | `TERMINAL_ENV` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.background_on_timeout` | `false` | `TERMINAL_BACKGROUND_ON_TIMEOUT` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.client_env_passthrough` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.container_cpu` | `1` | `TERMINAL_CONTAINER_CPU` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.container_disk` | `51200` | `TERMINAL_CONTAINER_DISK` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

@@ -609,10 +609,9 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
     vram = hardware._nvidia_vram()
     assert vram == (8192 << 20, 4096 << 20, "NVIDIA GeForce RTX 4060 Ti", 0x250410DE)
     facts = local_models._nvidia_smi_facts()
-    assert facts == dict(
-        gpu_name="NVIDIA GeForce RTX 4060 Ti", gpu_util_percent=12, vram_used_bytes=4096 << 20,
-        gpus=[dict(name="NVIDIA GeForce RTX 4060 Ti", util_percent=12,
-                   vram_total_bytes=8192 << 20, vram_used_bytes=4096 << 20)])
+    # Single card: no per-card list — the flat fields are the card's (main's
+    # contract: `gpus` is only sent on a host with several).
+    assert facts == dict(gpu_name="NVIDIA GeForce RTX 4060 Ti", gpu_util_percent=12, vram_used_bytes=4096 << 20)
     vendor = bootstrap._detect_gpu_vendor()
     assert vendor == "nvidia NVIDIA GeForce RTX 4060 Ti"
 
@@ -648,9 +647,9 @@ def test_cached_nvidia_gpu_query_lists_every_card(monkeypatch):
     assert facts["gpu_util_percent"] == 34
     assert facts["vram_used_bytes"] == 10000 << 20  # summed across cards: the budget's view
     assert facts["gpus"] == [
-        dict(name="NVIDIA GeForce RTX 4060 Ti", util_percent=34,
+        dict(index=0, name="NVIDIA GeForce RTX 4060 Ti", util_percent=34,
              vram_total_bytes=8192 << 20, vram_used_bytes=3000 << 20),
-        dict(name="NVIDIA GeForce RTX 3060", util_percent=12,
+        dict(index=1, name="NVIDIA GeForce RTX 3060", util_percent=12,
              vram_total_bytes=12288 << 20, vram_used_bytes=7000 << 20),
     ]
 

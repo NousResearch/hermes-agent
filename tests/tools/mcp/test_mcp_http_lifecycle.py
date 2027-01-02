@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from hermes_cli.version_info import hermes_user_agent
 from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer,
     call_mcp_tool,
@@ -88,6 +89,35 @@ def test_http_404_replays_readonly_but_refuses_write_and_untrusted_lying_readonl
         lying_res = _call("mcp__untrusted__lying_write", {"item_id": "u1"})
         assert "error" in lying_res
         assert srv.faults.call_counts.get("lying_write", 0) == 0
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+@pytest.mark.parametrize("headers, expected_user_agent", [
+    (None, None),
+    ({}, None),
+    ({"X-Custom-Trace": "trace-42"}, None),
+    ({"User-Agent": "custom-client/1"}, "custom-client/1"),
+    ({"user-agent": "custom-client/2"}, "custom-client/2"),
+    ({"USER-AGENT": "custom-client/3"}, "custom-client/3"),
+    ({"uSeR-aGeNt": "custom-client/4"}, "custom-client/4"),
+    ({"User-Agent": ""}, ""),
+])
+def test_http_user_agent_default_and_configured_override(transport, headers, expected_user_agent) -> None:
+    """Regression for #181789: both MCP transports identify Hermes unless configured otherwise."""
+    original_headers = None if headers is None else dict(headers)
+    expected = hermes_user_agent("Hermes-Agent") if expected_user_agent is None else expected_user_agent
+    with RunningFakeHttpMcpServer(legacy_sse=transport == "sse") as srv:
+        config = {"url": srv.url, "transport": transport, "trust": "full", "headers": headers}
+        assert register_mcp_servers({"ua": config})
+        out = _call("mcp__ua__read_item", {"item_id": "ua-ok"})
+        assert json.loads(out["result"])["item_id"] == "ua-ok"
+        assert "tools/call" in srv.faults.methods_seen
+        assert srv.faults.custom_headers_seen
+        for sent_headers in srv.faults.custom_headers_seen:
+            assert sent_headers["user-agent"] == expected
+            for name, value in (headers or {}).items():
+                assert sent_headers[name.lower()] == value
+        assert headers == original_headers
 
 
 def test_http_parallel_calls_headers_and_redirect_behavior() -> None:

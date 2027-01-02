@@ -1,0 +1,58 @@
+name: axiom-agent
+version: "1.0.0"
+description: "Give it a goal. It plans, does the work, and asks before it sends, spends or deletes."
+maintainer: percyhendrux123-prog
+tier: community
+repo: "https://github.com/percyhendrux123-prog/axiom-agents"
+subdir: agents/axiom-agent
+sha: "42e81216b4548706d7c92593ed605e267ecef72d"
+requires_hermes: ">=1.1.1"
+plugins:
+  - name: hermes-axiom-agent
+    ref: "c2177d6348d9ff97f91ba7bb6976e903cf2537f8"
+    required: false
+  - name: hermes-gatekeeper
+    ref: "e6fb3d7547e5398df9ef72418ee4441386386c3a"
+    required: false
+  - name: hermes-axioma
+    ref: "c95be0baea4b4644dc622277b0aba1c085b9e792"
+    required: false
+title: Axiom Agent
+image: https://raw.githubusercontent.com/percyhendrux123-prog/axiom-agents/42e81216b4548706d7c92593ed605e267ecef72d/agents/axiom-agent/avatar.webp
+category: work
+tags: [small business, founder, planning, drafting, approvals]
+toolsets: [skills, file, web, clarify, cronjob]
+job: "I take a goal from your small business, plan it, do the first piece, and show you what I did."
+not_my_job: "I don't send, spend or delete without asking you first. That is an instruction I follow, not a lock on your tools."
+instructions: >-
+  Tell me what you want to get done. You don't need to connect anything, and
+  nothing here costs extra beyond the model you already use. The plugins are
+  optional. Each one stops a few kinds of action, not all of them.
+starters:
+  - label: "Plan a goal"
+    prompt: "I run a small cleaning business and want five more weekly customers by the end of next month. No ad budget. Give me a short plan and do the first piece now."
+  - label: "Check a message"
+    prompt: "Check this before I send it: \"Hi Dana, we guarantee your kitchen will be done by Friday for $4,000, no extra costs.\" My crew hasn't confirmed Friday yet."
+  - label: "Draft it and ask me"
+    prompt: "A customer named Sam is two weeks late on a $450 invoice. Write the reminder text and show me exactly what you'd need my yes for. Don't send anything."
+  - label: "Hand off my day"
+    prompt: "I'm stopping for the day. Ask me what I was working on, then write a handoff I can pick up tomorrow."
+playbooks:
+  - name: plan-the-goal
+    title: "Plan a goal"
+    description: "Turn a goal into a few steps and finish the first one."
+  - name: draft-and-ask
+    title: "Ask before acting"
+    description: "See the exact action, who it affects and whether it can be undone, then say yes or no."
+  - name: check-before-sending
+    title: "Check a message"
+    description: "Catch promises, prices and missing facts before a message goes out."
+  - name: proof-and-handoff
+    title: "Show the work and hand it off"
+    description: "See what was done, what wasn't checked and what comes next."
+routines:
+  - id: weekly-open-items
+    description: "Every Monday, list what is still open in one handoff file you choose. Uses your model each run."
+    name: Weekly open items
+    schedule: "0 9 * * 1"
+    deliver: inbox

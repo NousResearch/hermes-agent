@@ -46,6 +46,10 @@ class TestExactMatch:
 
 
 class TestWhitespaceDifference:
+    def test_trimmed_match_can_start_inside_a_rejected_window(self):
+        result = fuzzy_find_and_replace("  頭\n  頭\n    尾  ", "頭\n尾", "replacement")
+        assert result == ("  頭\n  replacement", 1, "line_trimmed", None)
+
     def test_extra_spaces_match(self):
         content = "def  foo(  x,  y  ):"
         new, count, _, _err = fuzzy_find_and_replace(content, "def foo( x, y ):", "def bar(x, y):")

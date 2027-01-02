@@ -203,11 +203,12 @@ def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:
 
 
 class GatewayTurnProgressMixin:
+    _ctx: TurnContext
 
     def _skip_discord_voice_consult_text_progress(self) -> bool:
         """True when this turn is a Grok Voice hand-off whose text stays out of the bound channel
         (no "running terminal" bubbles in #general for a spoken task; decided at turn start)."""
-        return getattr(self._ctx, "voice_consult_silent", False)  # ty: ignore[missing-attribute]
+        return getattr(self._ctx, "voice_consult_silent", False)
 
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
@@ -365,11 +366,9 @@ class GatewayTurnProgressMixin:
         except Exception as err:
             logger.debug("tool-progress onboarding hint failed: %s", err)
 
-    @staticmethod
-    def _preview_cap() -> int:
+    def _preview_cap(self) -> int:
         """tool_preview_length (default 40): the one-line preview budget for "all"/"new" modes."""
-        from agent.display import get_tool_preview_max_len
-        pl = get_tool_preview_max_len()
+        pl = self._ctx.tool_preview_length
         return pl if pl > 0 else 40
 
     def _progress_terminal_blocks(self, adapter, tool_name, args, emoji):
@@ -398,26 +397,31 @@ class GatewayTurnProgressMixin:
     def _progress_build_message(self, tool_name, preview, args) -> Optional[str]:
         """Render the progress line. Verbose mode queues directly (no dedup) and returns None."""
         ctx = self._ctx
-        from agent.display import get_tool_emoji
+        from agent.display import get_tool_emoji, get_tool_verb, prepare_tool_comment_preview
         emoji = get_tool_emoji(tool_name, default="⚙️")
-        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
-            from agent.display import get_tool_verb
-            verb = get_tool_verb(tool_name)
+        if _latest_only(ctx):
+            verb = get_tool_verb(tool_name, friendly=ctx.friendly_tool_labels)
             return f"{emoji} {verb}…" if verb else t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name)
         try:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
             adapter = None
+        if ctx.progress_mode in {"all", "new"} and ctx.tool_progress_comment_descriptions:
+            comment = prepare_tool_comment_preview(tool_name, args, max_len=self._preview_cap())
+            if comment is not None:
+                ctx.last_was_terminal_block[0] = False
+                verb = get_tool_verb(tool_name, friendly=ctx.friendly_tool_labels) or tool_name
+                return f"{emoji} {verb}: {comment.text}"
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
         code = code_full if verbose else code_short
         ctx.last_was_terminal_block[0] = code is not None
         if verbose:
             if code is None and args:
-                from agent.display import get_tool_preview_max_len, verbose_tool_args_text
+                from agent.display import verbose_tool_args_text
                 # tool_preview_length 0 (default) = no truncation in verbose mode; the user asked
                 # for full detail and platform message-length limits handle the rest.
-                args_str = verbose_tool_args_text(args, get_tool_preview_max_len(),
+                args_str = verbose_tool_args_text(args, ctx.tool_preview_length,
                                                   getattr(adapter, "supports_code_blocks", False))
                 code = t("gateway.progress.tool_verbose", emoji=emoji, tool=tool_name, keys=list(args.keys()), args=args_str)
             elif code is None:
@@ -429,12 +433,12 @@ class GatewayTurnProgressMixin:
             return code
         if not preview:
             return t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name)
-        from agent.display import get_tool_verb, prepare_tool_preview, tool_verb_connector, verb_drops_preview
+        from agent.display import prepare_tool_preview, tool_verb_connector, verb_drops_preview
         prepared = prepare_tool_preview(tool_name, args, fallback=preview, max_len=self._preview_cap())
         preview = adapter.format_tool_preview(prepared) if adapter is not None else prepared.text
         # Friendly labels: human-phrased line for built-in tools ("🔍 Searching the web for ...")
         # by prefixing the verb onto the computed preview, so the command/url/query is kept.
-        verb = get_tool_verb(tool_name)
+        verb = get_tool_verb(tool_name, friendly=ctx.friendly_tool_labels)
         if not verb:
             return t("gateway.progress.tool_preview", emoji=emoji, tool=tool_name, preview=preview)
         return f"{emoji} {verb}" if verb_drops_preview(tool_name) else f"{emoji} {verb}{tool_verb_connector(tool_name)}{preview}"
@@ -894,7 +898,7 @@ class GatewayTurnProgressMixin:
         below it; else tool edits hit the ORIGINAL message above (out of order)."""
         carried: list = []
         # latest: what is still held back belongs below the content, not on the message above.
-        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
+        if _latest_only(self._ctx):
             carried = _unshown_lines(st, st.progress_lines, actions=st.flood_pending)
             st.flood_pending = bool(carried)
         elif st.flood_pending and st.can_edit and st.progress_msg_id is not None and st.progress_lines:
@@ -933,7 +937,7 @@ class GatewayTurnProgressMixin:
     async def _flush_unsent_lines(self, st) -> None:
         """Turn end without edits (one message per tool): the held line and everything still queued go out
         in order as one message, since a message each would burst into the rate limit just before the answer."""
-        ctx = self._ctx  # ty: ignore[missing-attribute]
+        ctx = self._ctx
         lines = [] if st.held_line is None else [st.held_line]
         if _latest_only(ctx):
             lines = list(st.progress_lines)  # it includes the held line
@@ -1005,7 +1009,7 @@ class GatewayTurnProgressMixin:
         Transient network errors (ConnectError, timeouts) must not disable editing; only permanent
         failures (not found, permissions) set can_edit=False. Flood control backs off but keeps editing.
         """
-        ctx = self._ctx  # ty: ignore[missing-attribute]
+        ctx = self._ctx
         if _in_flood_window(st):
             st.flood_pending = True
             return False
@@ -1120,7 +1124,7 @@ class GatewayTurnProgressMixin:
             await self._drain_progress_on_cancel(st)
 
     async def _run_progress_loop(self, st) -> None:
-        ctx = self._ctx  # ty: ignore[missing-attribute]
+        ctx = self._ctx
         last_edit_ts = 0.0
         EDIT_INTERVAL = 1.5  # Minimum seconds between edits (Telegram flood control)
         while True:

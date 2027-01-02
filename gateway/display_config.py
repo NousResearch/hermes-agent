@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from utils.booleans import parse_bool_token
+
 logger = logging.getLogger(__name__)
 
 # Settings configurable per-platform; other display settings are CLI-only.
@@ -22,6 +24,7 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     "show_reasoning": False,
     "reasoning_style": "code",  # "code" (💭 **Reasoning:** + fence), "blockquote" ("> "), "subtext" ("-# " Discord)
     "tool_preview_length": 0,
+    "tool_progress_comment_descriptions": False,
     "streaming": None,  # None = follow top-level streaming config
     # Gateway-only assistant/status chatter; mobile platforms opt down to final-answer-first.
     "interim_assistant_messages": True,
@@ -165,6 +168,12 @@ def _norm_bool(value: Any) -> bool:
     return value.strip().lower() in _TRUTHY | {"raw", "verbose"} if isinstance(value, str) else bool(value)
 
 
+def _norm_strict_bool(value: Any) -> bool | None:
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return parse_bool_token(value) if isinstance(value, str) else None
+
+
 def _norm_long_running(value: Any) -> Any:
     return "generic" if isinstance(value, str) and value.strip().lower() == "generic" else _norm_bool(value)
 
@@ -190,9 +199,11 @@ def _norm_choice(choices: tuple[str, ...]) -> Any:
     return norm
 
 
-def _norm_int(value: Any) -> int:
+def _norm_int(value: Any) -> int | None:
     try:
         return int(value)
+    except OverflowError:  # YAML .inf / -.inf: inherit a usable preview length.
+        return None
     except (TypeError, ValueError):
         return 0
 
@@ -212,6 +223,8 @@ _NORMALISERS: dict[str, Any] = {
     "tool_progress_grouping": _norm_choice(("accumulate", "latest", "separate")),
     "reasoning_style": _norm_choice(("code", "blockquote", "subtext")),
     "tool_preview_length": _norm_int,
+    "tool_progress_comment_descriptions": _norm_strict_bool,
+    "friendly_tool_labels": _norm_bool,
 }
 
 

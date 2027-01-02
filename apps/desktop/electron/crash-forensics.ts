@@ -13,7 +13,16 @@ export interface CrashForensicsTarget {
   on: (event: 'uncaughtException' | 'unhandledRejection', listener: (value: unknown) => void) => unknown
 }
 
+export interface ChildProcessGoneSource {
+  on: (
+    event: 'child-process-gone',
+    listener: (event: unknown, details: { exitCode: number; name?: string; reason: string; type: string }) => void
+  ) => unknown
+}
+
 export interface CrashForensicsOptions {
+  /** Electron's `app`, which reports lost helper processes. */
+  app?: ChildProcessGoneSource
   flush: () => void
   log: (message: string) => void
   target?: CrashForensicsTarget
@@ -65,8 +74,13 @@ export function isExpectedTransition(reason: unknown): reason is Error {
 /**
  * Record main-process faults to desktop.log and flush synchronously, since a
  * fault that does prove fatal leaves no chance for the batched async flush.
+ *
+ * A lost helper process (graphics, network, audio) is recorded too. Chromium ends
+ * the whole app once its graphics process keeps failing, from native code that runs
+ * none of our exit paths, so these lines can be the only sign of why the window
+ * vanished (#179933).
  */
-export function installCrashForensics({ flush, log, target = process }: CrashForensicsOptions): void {
+export function installCrashForensics({ app, flush, log, target = process }: CrashForensicsOptions): void {
   const record = (label: string) => (reason: unknown) => {
     if (isExpectedTransition(reason)) {
       log(`[main] ${label}: expected shutdown transition — ${reason.message}`)
@@ -81,4 +95,13 @@ export function installCrashForensics({ flush, log, target = process }: CrashFor
 
   target.on('uncaughtException', record('Uncaught exception'))
   target.on('unhandledRejection', record('Unhandled rejection'))
+
+  app?.on('child-process-gone', (_event, { exitCode, name, reason, type }) => {
+    if (reason === 'clean-exit') {
+      return
+    }
+
+    log(`[main] helper process gone: type=${type} reason=${reason} exitCode=${exitCode}${name ? ` name=${name}` : ''}`)
+    flush()
+  })
 }

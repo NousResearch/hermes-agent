@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -97,5 +99,29 @@ describe('installCrashForensics', () => {
 
     expect(isExpectedTransition(lookalike)).toBe(false)
     expect(log).toHaveBeenCalledWith(expect.stringContaining('at main'))
+  })
+
+  it('puts a lost helper process on disk before the event returns, and leaves an orderly exit out', () => {
+    const app = new EventEmitter()
+    const disk: string[] = []
+    const buffer: string[] = []
+
+    installCrashForensics({
+      app,
+      flush: () => disk.push(...buffer.splice(0)),
+      log: line => buffer.push(line),
+      target: { on: () => undefined }
+    })
+
+    app.emit('child-process-gone', {}, { exitCode: 0, reason: 'clean-exit', type: 'Utility' })
+    expect([...disk, ...buffer]).toEqual([])
+
+    app.emit('child-process-gone', {}, { exitCode: -1073741819, reason: 'crashed', type: 'GPU' })
+    app.emit('child-process-gone', {}, { exitCode: 15, name: 'Network Service', reason: 'killed', type: 'Utility' })
+
+    expect(disk).toEqual([
+      '[main] helper process gone: type=GPU reason=crashed exitCode=-1073741819',
+      '[main] helper process gone: type=Utility reason=killed exitCode=15 name=Network Service'
+    ])
   })
 })

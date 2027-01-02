@@ -2134,7 +2134,7 @@ const mainProcessLagWatchdog = createMainProcessLagWatchdog({
   clearInterval
 })
 
-installCrashForensics({ flush: flushDesktopLogBufferSync, log: rememberLog })
+installCrashForensics({ app, flush: flushDesktopLogBufferSync, log: rememberLog })
 
 // A rejected loadURL leaves a blank window and, unhandled, no trace anywhere
 // the user can send us. `label` names the surface so the log says which one.

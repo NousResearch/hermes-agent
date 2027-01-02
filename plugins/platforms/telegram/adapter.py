@@ -231,7 +231,9 @@ from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_
 from plugins.platforms.telegram.telegram_split import (
     REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
-from plugins.platforms.telegram.telegram_voice_mention import admit_media, cache_inbound_voice
+from plugins.platforms.telegram.telegram_voice_mention import cache_inbound_voice
+from plugins.platforms.telegram.telegram_album_mention import (
+    admit_album_item, cache_replied_album_siblings, dispatch_earlier_album_items)
 from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, observed_media_note
 from plugins.platforms.telegram.telegram_picker_labels import model_button_labels
 from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin
@@ -5706,6 +5708,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _cache_replied_media(self, msg: Any, event: MessageEvent) -> None:
         """Cache media from the message this turn replies to, if any (see telegram_media_fetch)."""
         await cache_replied_media(self, msg, event)
+        await cache_replied_album_siblings(self, msg, event)  # a reply quotes one album item; bring the rest
 
     def _observed_media_source(self, msg: Message):
         """Return (telegram_file_source, filename, mime, default_kind) or Nones."""
@@ -6213,7 +6216,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg, level=logging.INFO, what="media from unauthorized user")
             return
-        if (clips := await admit_media(self, msg)) is None:  # {} = admitted as usual, else spoken-wake-word clips
+        if (clips := await admit_album_item(self, msg, update.update_id)) is None:  # [] = admitted as usual, else spoken-wake-word clips
             if self._should_observe_unmentioned_group_message(msg):
                 _event = self._build_message_event(msg, self._media_message_type(msg), update_id=update.update_id)
                 if msg.caption:
@@ -6221,7 +6224,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await self._cache_observed_media(msg, _event)
                 self._observe_unmentioned_group_message(msg, _event.message_type, update_id=update.update_id, event=_event)
             return
-        event = self._build_message_event(msg, self._media_message_type(msg), update_id=update.update_id)
+        await dispatch_earlier_album_items(self, msg)  # skipped by the gate before this one
+        await self._dispatch_media_message(msg, update.update_id, clips)
+
+    async def _dispatch_media_message(self, msg: Message, update_id: Optional[int], clips: list[str]) -> None:
+        """Cache and route a media message that passed the group gate."""
+        event = self._build_message_event(msg, self._media_message_type(msg), update_id=update_id)
         if msg.caption:
             from plugins.platforms.telegram.telegram_context import group_trigger_text
             event.text = group_trigger_text(self, msg, expand_link_entities(msg)) or ""

@@ -115,6 +115,13 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
             setattr(event, attr, getattr(pending, attr))
 
 
+def release_text_claim(adapter: Any, msg: Any) -> None:
+    """Let the text batch ``msg`` claimed (if any) flush: its media is done."""
+    claim = _claims(adapter).pop(id(msg), None) if msg is not None else None
+    if claim is not None:
+        claim[2].set()
+
+
 def tracking_media_items(handler):
     """Decorate the media handler: album tracking, and the release of its text claim when it returns."""
     @functools.wraps(handler)

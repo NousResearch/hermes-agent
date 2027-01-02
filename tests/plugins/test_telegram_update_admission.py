@@ -388,6 +388,43 @@ async def _check_nonblocking_plugin(monkeypatch, adapter, app, stage, failure):
     assert len(adapter._seen_update_ids) <= 4096
 
 
+@pytest.mark.asyncio
+async def test_earlier_album_item_does_not_accept_the_addressed_update(monkeypatch, tmp_path):
+    """The gate-dropped item joins the addressed one's turn, but only the addressed item's own handoff may
+    receipt its update: a restart during that download must leave it to Telegram's redelivery."""
+    downloading, stalled = asyncio.Event(), True
+
+    async def get_file(photo, *_args, **_kwargs):
+        if photo.file_id == "addressed" and stalled:
+            downloading.set()
+            await asyncio.Event().wait()
+        return SimpleNamespace(file_path="offline.png", download_as_bytearray=AsyncMock(return_value=bytearray(b"offline")))
+
+    monkeypatch.setattr(PhotoSize, "get_file", get_file)
+    monkeypatch.setattr("plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+                        AsyncMock(return_value=str(tmp_path / "photo.png")))
+
+    def item(bot, uid, file_id, caption=None):
+        data = update(bot, uid, "album", group=True).to_dict()
+        data["message"].update(message_id=uid, photo=[{"file_id": file_id, "file_unique_id": file_id, "width": 1, "height": 1}])
+        if caption:
+            data["message"].update(caption=caption, caption_entities=[{"type": "mention", "offset": 0, "length": 12}])
+        return Update.de_json(data, bot)
+
+    async with connected(monkeypatch, extra={"require_mention": True, "allowed_chats": ["42"], "group_allowed_chats": ["42"]}) as (
+            adapter, app, delivered):
+        adapter.MEDIA_GROUP_WAIT_SECONDS = 0.01
+        await app.process_update(item(app.bot, 20, "earlier"))
+        addressed = asyncio.create_task(app.process_update(item(app.bot, 21, "addressed", "@offline_bot fill this in")))
+        await asyncio.wait_for(downloading.wait(), 2)
+        addressed.cancel()
+        await asyncio.gather(addressed, return_exceptions=True)
+        stalled = False
+        await app.process_update(item(app.bot, 21, "addressed", "@offline_bot fill this in"))
+        await async_wait_until(lambda: any("fill this in" in (event.text or "") for event in delivered))
+        assert sum(len(event.media_urls) for event in delivered) == 2
+
+
 async def _check_error_registration(monkeypatch, adapter, app):
     effects = []
 

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -69,6 +70,10 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
     CATALOG_WALK_BUDGET_SECONDS = 12
     ZIP_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
     ZIP_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+    # Extraction holds at most ZIP_DOWNLOAD_MAX_BYTES of text in at most this many members: unbounded, a
+    # 25 MB archive of compressible members inflates ~800x in memory (and quarantine). Far above
+    # skills_guard's informational 50-file / 5 MB skill limits.
+    ZIP_EXTRACT_MAX_MEMBERS = 1000
     _SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*$")
 
     _get_json = staticmethod(_get_json)
@@ -497,7 +502,6 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
     def _download_zip(self, slug: str, version: str, owner: Optional[str] = None) -> dict[str, str]:
         """Download the skill ZIP from /download (bounded, streamed) and extract its text files."""
         import io
-        import zipfile
 
         files: dict[str, str] = {}
         params = {"slug": slug, "version": version}
@@ -561,21 +565,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                     continue
 
                 with zipfile.ZipFile(archive) as zf:
-                    for info in zf.infolist():
-                        if info.is_dir():
-                            continue
-                        try:
-                            name = _validate_bundle_rel_path(info.filename)
-                        except ValueError:
-                            logger.debug("Skipping unsafe ZIP member path: %s", info.filename)
-                            continue
-                        if info.file_size > 500_000:  # skip large binaries
-                            logger.debug("Skipping large file in ZIP: %s (%d bytes)", name, info.file_size)
-                            continue
-                        try:
-                            files[name] = zf.read(info.filename).decode("utf-8")
-                        except (UnicodeDecodeError, KeyError):
-                            logger.debug("Skipping non-text file in ZIP: %s", name)
+                    if not self._extract_zip_members(zf, files, slug, version):
+                        return {}
                 return files
             except zipfile.BadZipFile:
                 logger.warning("ClawHub returned invalid ZIP for %s v%s", slug, version)
@@ -585,3 +576,41 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                 return files
         logger.debug("ClawHub ZIP download exhausted retries for %s v%s", slug, version)
         return files
+
+    def _extract_zip_members(self, zf: zipfile.ZipFile, files: dict[str, str], slug: str, version: str) -> bool:
+        """Decode the archive's text members into ``files``; False when the archive is over the extraction bounds."""
+        members = extracted_bytes = 0
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            try:
+                name = _validate_bundle_rel_path(info.filename)
+            except ValueError:
+                logger.debug("Skipping unsafe ZIP member path: %s", info.filename)
+                continue
+            if info.file_size > 500_000:  # skip large binaries
+                logger.debug("Skipping large file in ZIP: %s (%d bytes)", name, info.file_size)
+                continue
+            # Only stored and deflate streams can be inflated a bounded piece at a time.
+            if info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+                logger.debug("Skipping ZIP member packed with an unsupported method: %s", name)
+                continue
+            # The sized read below never inflates a member past its declared file_size, so the
+            # sum bounds what is held before any bytes are decompressed — provided we read
+            # THIS entry: a by-name read resolves a duplicated name to its last entry.
+            members += 1
+            extracted_bytes += info.file_size
+            if members > self.ZIP_EXTRACT_MAX_MEMBERS or extracted_bytes > self.ZIP_DOWNLOAD_MAX_BYTES:
+                logger.warning(
+                    "Refusing ClawHub ZIP for %s v%s: over %d members or %d decompressed bytes",
+                    slug, version, self.ZIP_EXTRACT_MAX_MEMBERS, self.ZIP_DOWNLOAD_MAX_BYTES,
+                )
+                return False
+            try:
+                # Sized: ZipFile.read() inflates the whole stream before cutting it to the
+                # declared size. Never read(0), which returns without the checksum test.
+                with zf.open(info) as member:
+                    files[name] = member.read(max(info.file_size, 1)).decode("utf-8")
+            except UnicodeDecodeError:
+                logger.debug("Skipping non-text file in ZIP: %s", name)
+        return True

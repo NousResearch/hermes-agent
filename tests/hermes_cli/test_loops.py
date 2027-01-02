@@ -129,6 +129,26 @@ class TestParseLoopArgs:
         assert p["interval_seconds"] is None
         assert p["prompt"].startswith("3 things")
 
+    def test_valid_forms_and_trailing_flag_text_preserved(self):
+        from hermes_cli.loops import parse_loop_args
+
+        later = parse_loop_args("5m check --later --times 2")
+        assert later["error"] is None
+        assert later["later"] is True and later["times"] == 2 and later["prompt"] == "check"
+
+        trailing_later = parse_loop_args("5m check --times 2 --later")
+        assert trailing_later["error"] is None
+        assert trailing_later["later"] is True and trailing_later["times"] == 2
+
+        until = parse_loop_args("5m check --until done when output mentions --times")
+        assert until["error"] is None
+        assert until["until"] == "done when output mentions --times"
+        assert until["prompt"] == "check"
+
+        prose = parse_loop_args("5m check --timesheet and --until=now")
+        assert prose["error"] is None
+        assert prose["prompt"] == "check --timesheet and --until=now"
+
 
 class TestFormatInterval:
     def test_render(self):
@@ -611,6 +631,35 @@ class TestDispatchLoopCommand:
         result = dispatch_loop_command(mgr, "5m poll --times banana")
         assert result["created"] is False
         assert "--times" in result["output"]
+
+    @pytest.mark.parametrize(
+        ("bad_args", "flag"),
+        [
+            ("5m check --times", "--times"),
+            ("5m --times", "--times"),
+            ("5m check --until", "--until"),
+            ("5m check --until --times 2", "--until"),
+            ("5m check --times --until", "--times"),
+            ("5m check --until --times", "--times"),
+            ("5m check --times --later", "--times"),
+            ("5m check --until --later", "--until"),
+        ],
+    )
+    def test_missing_trailing_flag_value_keeps_active_loop(self, hermes_home, bad_args, flag):
+        from hermes_cli.loops import LoopManager, dispatch_loop_command, load_loop
+
+        mgr = LoopManager(session_id="d8")
+        assert dispatch_loop_command(mgr, "5m monitor --times 2")["created"] is True
+        before = mgr.state.to_json()
+
+        result = dispatch_loop_command(mgr, bad_args)
+
+        assert result["created"] is False
+        assert flag in result["output"] and "missing its value" in result["output"]
+        assert mgr.state.to_json() == before
+        kept = load_loop("d8")
+        assert kept.prompt == "monitor" and kept.times == 2
+        assert kept.until == "" and kept.status == "active"
 
 
 # ──────────────────────────────────────────────────────────────────────

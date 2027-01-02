@@ -119,6 +119,8 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     times, until = 0, ""
     m_times = re.search(r"\s--times\s+(\S+)", raw)
     if m_times:
+        if m_times.group(1) in ("--times", "--until"):
+            return {**result, "error": "--times is missing its value"}
         try:
             times = int(m_times.group(1))
             if times < 1:
@@ -131,6 +133,14 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     if m_until:
         until = m_until.group(1).strip()
         raw = raw[: m_until.start()].strip()
+        if until in ("--times", "--until"):
+            return {**result, "error": f"{until} is missing its value"}
+
+    # Check after extracting valid conditions, but before stripping the interval:
+    # even `5m --times` must not replace the current loop with a default-budget one.
+    missing = re.search(r"\s(--times|--until)$", raw)
+    if missing:
+        return {**result, "error": f"{missing.group(1)} is missing its value"}
 
     # Leading "every" sugar: /loop every 5m <prompt>
     tokens = raw.split(None, 1)

@@ -28,6 +28,8 @@ from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import legacy_copy_filter, not_a_later_copy_sql
 
+from persistence.sqlite.conversation._store.assistant_join import page_originals, prefer_originals
+from persistence.sqlite.conversation._store.messages_sql import logger
 from persistence.sqlite.conversation._store.uid_rows import UID_INDEX, uid_source
 
 # The re-statement frame's ASCII lead (a JSON-encoded parts list stores its em dash as ``\u2014``).
@@ -140,6 +142,8 @@ class UidGroups:
                         ts_first_sid[ts] = sid
                     elif prev_sid != sid:
                         shared_ts.add(ts)
+        prefer_originals(rows_list, self.groups, self.key,
+                         lambda row: row["id"] not in skipped and is_occurrence(row))
         self.lineage = len({sid for sid, _uid in self.groups}) > 1
         self.legacy_slots: dict[int, int] = {}
         self.handoffs: dict[tuple[Any, ...], list[tuple[Any, ...]]] = {}
@@ -404,9 +408,11 @@ def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True,
 def with_earliest_timestamps(conn, session_id: str, rows: list[Any], *, users_only: bool = False) -> list[Any]:
     """*rows* (rows a slot shows, by ``id``) at their uid's earliest timestamp; several live rows keep theirs."""
     groups = _groups_of(conn, session_id, [row["message_uid"] for row in rows if is_occurrence(row)], users_only=users_only)
+    originals = {} if users_only else page_originals(conn, session_id, groups, rows, is_occurrence)
     out = []
     for row in rows:
         group = groups.get(row["message_uid"]) if is_occurrence(row) else None
+        row = originals.get(row["id"], row)
         out.append(with_timestamp(row, group.min_ts) if group is not None and len(group.live_ids) <= 1 else row)
     return out
 
@@ -427,6 +433,7 @@ def resolve_uid_rows(conn, session_id: str, rows: list[Any], refetch: Callable[[
             picks[row["id"]] = (group, choose(group, row["id"])[1] or row["id"])
     by_id = {row["id"]: row for row in rows}
     by_id.update(refetch(sorted({shown for _g, shown in picks.values()} - by_id.keys())))
+    by_id.update(page_originals(conn, session_id, groups, by_id.values(), is_occurrence))
     out = []
     for row in rows:
         if row["id"] not in picks:

@@ -300,6 +300,9 @@ class MemoryProvider(ABC):
     def on_memory_write(self, action: str, target: str, content: str, metadata: Optional[dict[str, Any]] = None) -> None:
         """Mirror a built-in memory-tool write (``action``: add | replace | remove; ``target``:
         memory | user; ``metadata``: provenance such as write_origin, session_id, tool_name).
+        For background reviews, ``metadata["review_attended"]`` is True when the user started
+        the review (``/refine``) and False for an automatic review. It does not establish that
+        the user requested or approved any individual change. Providers decide what to retain.
         For replace/remove, ``metadata["previous_content"]`` is the full entry selected
         under the native-store lock. A memory-tool patch arrives as a replace whose
         ``content`` is the whole entry after the edit. Notifications follow a successful complete write

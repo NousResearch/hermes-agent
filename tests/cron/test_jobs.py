@@ -28,6 +28,7 @@ from cron.jobs import (
     heartbeat_run_claim,
     get_due_jobs,
     save_job_output,
+    referenced_skill_names,
     _hermes_now,
 )
 from cron.output_retention import prune_job_output
@@ -1270,6 +1271,79 @@ class TestPerJobScanContainment:
         with mock_patch.object(jobs_mod, "_compute_grace_seconds", selective_grace):
             due2 = get_due_jobs()
         assert any(j["id"] == "good-sibling" for j in due2)
+
+    def test_a_scalar_skills_field_does_not_abort_the_scan_or_the_listing(self, hermes_home):
+        """A record whose ``skills`` is a scalar (hand edit, external writer) used to raise
+        TypeError while the scan pre-applied skill fields, starving every healthy sibling."""
+        now = datetime.now(UTC)
+        past = (now - timedelta(seconds=30)).isoformat()
+        poison = {
+            "id": "bad-skills",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+            "skills": 5,
+        }
+        good = {
+            "id": "good-sibling",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+        }
+        good["skills"] = ["kept-skill"]
+        save_jobs([poison, good])
+
+        due = get_due_jobs()  # must not raise
+        assert "good-sibling" in [j["id"] for j in due]
+        listed = list_jobs()  # must not raise either
+        assert any(j["id"] == "good-sibling" for j in listed)
+
+        # The curator's skill reference scan uses the same normaliser: a scalar must not raise
+        # there either, and the healthy job's skill is still protected from archival.
+        names = referenced_skill_names()
+        assert {"5", "kept-skill"} <= names
+
+    def test_a_skill_normalizer_exception_is_contained_per_job(self, hermes_home):
+        """_apply_skill_fields is applied INSIDE the per-job try: a future malformed skill
+        shape that makes it raise must skip only that job, not starve its sibling."""
+        from unittest.mock import patch as mock_patch
+
+        import cron.jobs as jobs_mod
+
+        now = datetime.now(UTC)
+        past = (now - timedelta(seconds=30)).isoformat()
+        poison = {
+            "id": "poison-skills",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+            "skills": ["boom"],
+        }
+        good = {
+            "id": "good-sibling",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+        }
+        save_jobs([poison, good])
+
+        real_apply = jobs_mod._apply_skill_fields
+
+        def selective_apply(job):
+            if job.get("id") == "poison-skills":
+                raise RuntimeError("simulated unforeseen skill shape")
+            return real_apply(job)
+
+        with mock_patch.object(jobs_mod, "_apply_skill_fields", selective_apply):
+            due = get_due_jobs()  # must not raise
+
+        ids = [j["id"] for j in due]
+        assert "good-sibling" in ids, f"healthy sibling starved: {ids}"
+        assert "poison-skills" not in ids
 
 
 class TestSaveJobOutput:

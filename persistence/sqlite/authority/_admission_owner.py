@@ -284,6 +284,21 @@ def admission_result(holder, admission_id):
         return (_row(row), load_result(saved[0])) if saved else None
 
 
+def settled_result_text(holder, admission_id):
+    """Just the reply of a terminal admission, read with ``json_extract`` instead of decoding the full result.
+    Hosted-room `info`/`history` polls call this once per terminal row and only need that reply."""
+    with holder._read_ctx() as conn:
+        row = _admission(conn, admission_id)
+        if row['status'] != 'terminal':
+            return None
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                             (RESULT_PREFIX + admission_id,)).fetchone()
+        if saved is None:
+            return None
+        reply = conn.execute("SELECT json_extract(?, '$.result.final_response')", (saved[0],)).fetchone()[0]
+        return '' if reply is None else str(reply)
+
+
 def _status_in(statuses) -> str:
     """``status IN (...)`` with one ``?`` each. Repeating the partial index's own predicate when it holds is what lets
     SQLite use ``idx_session_admissions_open``; it does not derive it from the list."""

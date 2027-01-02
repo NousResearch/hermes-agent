@@ -147,9 +147,9 @@ def read_plugin_description(plugin_dir: Path) -> str:
     """Return ``description`` from ``plugin.yaml`` (empty string if absent/unreadable)."""
     try:
         from utils import fast_safe_load
+        from utils.files import read_regular_text  # health: allow PLC0415 -- same lazy load as its utils neighbour
 
-        with open(plugin_dir / "plugin.yaml", encoding="utf-8-sig") as f:
-            meta = fast_safe_load(f) or {}
+        meta = fast_safe_load(read_regular_text(plugin_dir / "plugin.yaml")) or {}
         return meta.get("description", "")
     except Exception:
         return ""
@@ -164,19 +164,26 @@ class PluginChoice:
     enabled: frozenset = frozenset()
     disabled: frozenset = frozenset()
 
-    def is_disabled(self, plugin_dir: Path, name: str) -> bool:
-        """Whether ``plugins.disabled`` lists the plugin under any spelling the plugin commands write:
-        the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+    @staticmethod
+    def _spellings(plugin_dir: Optional[Path], name: str) -> set[str]:
+        """Every name the plugin lists may use; a pip plugin without a package directory has only its own."""
         from pm.plugins_state import plugin_spellings
 
-        return bool(self.disabled and plugin_spellings(plugin_dir, name) & self.disabled)
+        return {name} if plugin_dir is None else plugin_spellings(plugin_dir, name)
 
-    def allows_import(self, plugin_dir: Path, name: str) -> bool:
+    def disabled_entries(self, plugin_dir: Optional[Path], name: str) -> list[str]:
+        """The entries of ``plugins.disabled`` that name the plugin, under any spelling the plugin commands
+        write: the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+        return sorted(self._spellings(plugin_dir, name) & self.disabled) if self.disabled else []
+
+    def is_disabled(self, plugin_dir: Optional[Path], name: str) -> bool:
+        """Whether ``plugins.disabled`` lists the plugin under any spelling."""
+        return bool(self.disabled_entries(plugin_dir, name))
+
+    def allows_import(self, plugin_dir: Optional[Path], name: str) -> bool:
         """A user plugin's code may run for a listing only when it is turned on: selected for this
         category or in ``plugins.enabled``, and not in ``plugins.disabled``."""
-        from pm.plugins_state import plugin_spellings
-
-        spellings = plugin_spellings(plugin_dir, name)
+        spellings = self._spellings(plugin_dir, name)
         if spellings & self.disabled:
             return False
         return name == self.selected or bool(spellings & self.enabled)

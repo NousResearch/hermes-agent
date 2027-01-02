@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
     _SUMMARY_END_MARKER,

@@ -84,7 +84,7 @@ async function readDirForIpc(dirPath, options: any = {}) {
 
   // On a Windows host with a WSL backend, a WSL/POSIX cwd (`/home/...`,
   // `/mnt/c/...`) isn't readable as-is; bridge it to a UNC/drive form first.
-  const readPath = resolveLocalReadPath(String(dirPath ?? ''))
+  const readPath = await resolveLocalReadPath(String(dirPath ?? ''))
 
   try {
     ;({ resolvedPath: resolved } = await resolveDirectoryForIpc(readPath, {

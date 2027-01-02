@@ -400,9 +400,10 @@ async def test_a_person_s_answer_to_a_server_request_counts_as_input(tmp_path, m
         _rid, value = await answer(lambda: ask_viewer(events, sid, 'preview.read', {}, timeout=10, replay=False),
                                    {'result': {'value': 'page text'}})
         assert value == 'page text' and _viewers(conn, sid)[0]['basis'] is None
-        rid, result = await answer(lambda: ask_viewer_result(events, sid, 'clarify', clarify, qids=['q'], timeout=10),
-                                   {'result': {'answers': {'q': 'yes'}}})
-        assert result['answers'] == {'q': 'yes'} and open_requests(events, sid) == []
+        rid, (result, outcome) = await answer(
+            lambda: ask_viewer_result(events, sid, 'clarify', clarify, qids=['q'], timeout=10),
+            {'result': {'answers': {'q': 'yes'}}})
+        assert outcome == 'answered' and result['answers'] == {'q': 'yes'} and open_requests(events, sid) == []
         assert [(v['idle_seconds'], v['basis']) for v in _viewers(conn, sid)] == [(0.0, 'input')]
         clock[0] += 5
         await client.connection.dispatch({'jsonrpc': '2.0', 'id': rid, 'result': {'answers': {'q': 'no'}}})
@@ -485,7 +486,7 @@ async def test_a_failing_presence_still_settles_the_answered_request(tmp_path, m
         sent = await async_wait_until(frame, timeout=10)
         escaped, _ = await _escaped(client.connection.dispatch(
             {'jsonrpc': '2.0', 'id': sent['id'], 'result': {'answers': {'q': 'yes'}}}))
-        result = await asking  # the waiter's own timeout if nothing woke it
+        result, _outcome = await asking  # the waiter's own timeout if nothing woke it
         assert (escaped, open_requests(events, sid), (result or {}).get('answers')) == (None, [], {'q': 'yes'})
     finally:
         await client.connection.close()

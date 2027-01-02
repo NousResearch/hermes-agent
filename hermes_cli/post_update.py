@@ -45,19 +45,21 @@ def _backup_existing(paths: Iterable[Path]) -> dict:
             continue
         dest = _backup_path(path, stamp)
         shutil.copy2(path, dest)
-        from hermes_cli.config import _secure_file  # copy2 keeps the source's (possibly 0644) mode
+        from hermes_cli.config_backups import secure_backup_file  # copy2 keeps the source's (possibly 0644) mode
 
-        _secure_file(dest)
+        secure_backup_file(dest)
         backups[path] = dest
     return backups
 
 
 def _restore_backups(backups: dict) -> list:
+    from hermes_cli.config_backups import restore_backup_file
+
     restored = []
     for original, backup in backups.items():
         if not backup.is_file():
             continue
-        shutil.copy2(backup, original)
+        restore_backup_file(backup, original)
         restored.append(original)
     return restored
 
@@ -130,6 +132,10 @@ def step_migrate_config() -> dict:
                 "migrated": f"{current_ver}->{post_ver}",
                 "error": f"config migration to v{failed} failed; kept v{current_ver}->v{post_ver}, "
                          "retried on the next start"}
+    # Most migrations never touch .env, so its backup is byte-identical to the
+    # live file. Leaving it behind creates a plaintext credential copy on every
+    # successful schema bump (issue #158376). Mirror the failed-step path.
+    _drop_unchanged_backups(backups)
     return {"ok": True, "migrated": f"{current_ver}->{latest_ver}"}
 
 

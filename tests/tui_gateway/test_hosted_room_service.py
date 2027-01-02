@@ -406,7 +406,10 @@ def test_idle_publication_reads_do_not_grow_with_retained_tasks(store):
             assert not service._publish_terminal_tasks(room)
         return reads.call_count
 
+    for _setup in range(2):  # the first two passes create a new room's tables and check them once
+        idle_reads()
     baseline = idle_reads()
+    assert baseline == 1
     for n in range(1, 9):
         task = HostedTaskIdentity("room-1", f"task-{n}", "thread", f"turn-{n}")
         store.hosted_room_driver.admit_task(task, placement="profile",

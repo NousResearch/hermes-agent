@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { App } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 
 import {
@@ -10,8 +11,10 @@ import {
 } from '../state-compat-guard'
 
 import { applyPackagedHandoff } from './packaged-handoff'
+import { consumePendingRelaunch, writePendingRelaunch } from './relaunch'
+import { UpdateFailure } from './update-failure'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface MacStrategyDeps {
   updater: Pick<AppUpdater, 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'on' | 'removeListener'>
@@ -23,6 +26,7 @@ export interface MacStrategyDeps {
   /** Fail-closed D7b saved-state compatibility check on downloaded bundled ZIP before teardown/install. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   appVersion: string
+  relaunchApp?: Pick<App, 'getPath'>
   /** Squirrel verifies the signed app before any backend is stopped. */
   prepareInstall: () => Promise<void>
   beforeInstall: () => Promise<void>
@@ -71,6 +75,9 @@ export class MacStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[]; nativePrepared: boolean } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  /** Step of the running preparation, sent to the current `apply()` even when it joined a background one. */
+  private step: 'fetch' | 'prepare' = 'fetch'
+  private onStep: UpdaterApplyOptions['onStep']
 
   constructor(private readonly deps: MacStrategyDeps) {
     this.canPrestage = !deps.expectedVersion
@@ -96,6 +103,8 @@ export class MacStrategy implements UpdaterStrategy {
     if (this.preparing) {
       return this.preparing
     }
+
+    this.step = 'fetch'
 
     const run = (async (): Promise<{ version: string } | null> => {
       const outcome = await this.prepareRelease(false)
@@ -135,7 +144,9 @@ export class MacStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== version) {
       this.prepared = null
+      this.enter('fetch')
       const files = await this.deps.updater.downloadUpdate()
+      this.enter('prepare')
       await this.deps.verifyDownload?.(files)
 
       if (this.deps.light) {
@@ -153,6 +164,11 @@ export class MacStrategy implements UpdaterStrategy {
     }
 
     return { kind: 'ready', version, files: this.prepared.files }
+  }
+
+  private enter(step: 'fetch' | 'prepare'): void {
+    this.step = step
+    this.onStep?.(step)
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; version: string }> {
@@ -190,12 +206,13 @@ export class MacStrategy implements UpdaterStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
     }
 
     this.applying = true
+    this.onStep = opts?.onStep
 
     const progress = ({ percent }: { percent: number }): void => {
       this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
@@ -205,6 +222,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
+        this.onStep?.(this.step)
         await this.preparing.catch(() => null)
       }
 
@@ -218,7 +236,7 @@ export class MacStrategy implements UpdaterStrategy {
           const outcome = await this.prepareRelease(true)
 
           if (outcome.kind === 'read-only') {
-            throw new Error(outcome.reason)
+            throw new UpdateFailure('read_only_location', outcome.reason)
           }
 
           if (outcome.kind === 'up-to-date') {
@@ -278,19 +296,34 @@ export class MacStrategy implements UpdaterStrategy {
             }
           }
 
+          // Squirrel holds the verified update and can install it on any exit, even during teardown.
+          this.onStep?.('install')
           await stop()
           this.deps.emitProgress({
             stage: 'restart',
             message: 'Restarting Hermes to install the update.',
             percent: 100
           })
-          this.deps.updater.quitAndInstall()
+          // Only a verified, explicit install counts. Background staging alone must never warn.
+          const { relaunchApp, appVersion } = this.deps
+          const marked = relaunchApp && writePendingRelaunch(relaunchApp, appVersion, undefined, outcome.version)
+
+          try {
+            this.deps.updater.quitAndInstall()
+          } catch (error) {
+            if (relaunchApp && marked) {
+              consumePendingRelaunch(relaunchApp, appVersion)
+            }
+
+            throw error
+          }
 
           return { ok: true, bundled: true, handedOff: true, mechanism: this.mechanism }
         }
       )
     } finally {
       this.deps.updater.removeListener('download-progress', progress)
+      this.onStep = undefined
       this.applying = false
     }
   }

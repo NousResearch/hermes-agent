@@ -52,15 +52,18 @@ REQUIRED_NAMES: dict[str, str] = {
     "tui_gateway": "package",  # fresh processes: -m, launchers, service units
     # Sessions that outlive an update import these compaction modules lazily from code they had
     # already loaded: the compaction package move (#176395) swapped the files underneath them.
-    "agent.agent_init_compression_notice": "module",  # v0.22.6..v1.1.0: agent/status_output.py:35@v1.1.0
-    "agent.compaction_display": "module",  # v0.21.6..v1.1.0: hermes_cli/cli_backtrack_browse.py:26@v1.1.0
-    "agent.compaction_events": "module",  # v0.21.6..v1.1.0: agent/turn_preflight.py:507@v1.1.0
+    "agent.agent_init_compression_notice": "module",  # v0.22.6..canary.20261225T064627Z-v1.1.1: agent/status_output.py:35@canary.20261225T064627Z-v1.1.1
+    "agent.compaction_display": "module",  # v0.21.6..canary.20261225T064627Z-v1.1.1: hermes_cli/cli_backtrack_browse.py:26@v1.1.0 (also gateway/platforms/api_server.py:310, gateway/session_transcript_rows.py, hermes_cli/web_routers/sessions.py)
+    "agent.compaction_events": "module",  # v0.21.6..canary.20261225T064627Z-v1.1.1: agent/turn_preflight.py:507@v1.1.0 (also agent/codex_runtime.py:291, gateway/session_mutation_compress.py)
+    "agent.context_breakdown": "module",  # v0.21.6..canary.20261226T064437Z-v1.1.1: gateway/slash_commands_status.py:223@canary.20261226T064437Z-v1.1.1 (also /context and session_usage: gateway/session_usage.py:35, gateway/session_tui_reads.py:104, tui_gateway/methods_slash.py, hermes_cli/cli_info_mixin.py)
     "agent.delegation_context": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:307@v0.23.0
     "agent.compression_automation": "module",  # v2026.9.11..v1.1.0: agent/conversation_compression.py:3065@v1.1.0
     "agent.compression_lock_attestation": "module",  # v0.21.6..v1.1.0: agent/turn_api_request.py:260@v1.1.0
     "agent.compression_marker": "module",  # v0.21.6..v1.1.0: agent/context_compressor_prune.py:172@v1.1.0
+    "agent.conversation_compression": "module",  # v0.21.6..canary.20261228T065539Z-v1.1.2: agent/codex_runtime.py:278@canary.20261228T065539Z-v1.1.2 (also agent/agent_init.py:1793, agent/chat_completion_helpers.py:1720, agent/compaction/_feasibility.py:21)
     "agent.conversation_compression_archive": "module",  # v0.21.6..v1.1.0: agent/conversation_compression.py:3470@v1.1.0
     "agent.conversation_compression_checkpoint": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1324@v1.1.0
+    "agent.conversation_compression_deadline": "module",  # rc.1-v0.22.2..canary.20261225T064627Z-v1.1.1: gateway/run_turn_hygiene.py:283@canary.20261225T064627Z-v1.1.1 (also agent/conversation_compression.py:2809, agent/compression_facade.py:265)
     "agent.conversation_compression_feasibility": "module",  # v0.23.0..v1.1.0: agent/agent_runtime_helpers.py:1842@v1.1.0
     "agent.conversation_compression_image_shrink": "module",  # v0.21.6..v1.1.0: agent/turn_request_assembly.py:139@v1.1.0
     "agent.compaction.conversation_compression_image_shrink": "module",  # canary.20261226T064437Z-v1.1.1: agent/turn_request_assembly.py:139@canary.20261226T064437Z-v1.1.1
@@ -72,17 +75,38 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.compaction.image_token_cost": "module",  # canary.20261226T205946Z-v1.1.1: agent/chat_completion_helpers.py:396@canary.20261226T205946Z-v1.1.1
     "agent.compaction.usage_anchor": "module",  # canary.20261226T205946Z-v1.1.1: agent/anthropic_thinking_replay.py:194@canary.20261226T205946Z-v1.1.1
     "agent.compaction.replay_cleanup": "module",  # main 6a312e46653..589490d613b: agent/turn_context.py:1861@589490d613b
+    # Collapsed into agent.compaction.ui.display: sessions of the canaries and v1.1.2 that outlive an update
+    # import these lazily from status, /context, usage, transcript and /compress code they had already loaded.
+    "agent.compaction.agent_init_compression_notice": "module",  # canary.20261226T064437Z-v1.1.1..v1.1.2: agent/status_output.py:35@v1.1.2
+    "agent.compaction.compaction_display": "module",  # canary.20261226T064437Z-v1.1.1..v1.1.2: gateway/platforms/api_server.py:310@v1.1.2 (also gateway/session_transcript_rows.py, hermes_cli/cli_backtrack_browse.py, hermes_cli/web_routers/sessions.py)
+    "agent.compaction.compaction_events": "module",  # canary.20261226T064437Z-v1.1.1..v1.1.2: agent/codex_runtime.py:307@v1.1.2 (also agent/compaction/turn/preflight_flow.py, gateway/session_mutation_compress.py)
+    "agent.compaction.context_breakdown": "module",  # canary.20261226T205946Z-v1.1.1..v1.1.2: gateway/slash_commands_status.py:223@v1.1.2 (also gateway/session_usage.py:35, gateway/session_tui_reads.py:104, tui_gateway/methods_slash.py, hermes_cli/cli_info_mixin.py)
+    "agent.compaction.relay_compaction": "module",  # canary.20261226T064437Z-v1.1.1: agent/compaction/compaction_events.py:276@canary.20261226T064437Z-v1.1.1 (also :290)
+    "agent.compaction.manual_compression_feedback": "module",  # canary.20261226T064437Z-v1.1.1..v1.1.2: agent/compaction/conversation_compression_manual.py:106@v1.1.2 (also gateway/session_mutation_compress.py, tui_gateway/methods_slash.py, tui_gateway/session_compression.py)
+    # Collapsed into agent.compaction.modes: canary sessions that outlive an update import these lazily.
+    "agent.compaction.conversation_compression_manual": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2 (v1.1.2 too): gateway/slash_commands_session.py:905@canary.20261226T064437Z-v1.1.1 (also hermes_cli/cli_session_mixin.py:1033, tui_gateway/methods_slash.py:456, agent/compaction/stubs.py:1347)
+    "agent.compaction.native_compaction": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2 (v1.1.2 too): agent/chat_completion_helpers.py:1418@canary.20261226T064437Z-v1.1.1 (also agent/codex_responses_adapter.py:1002, hermes_cli/model_switch.py:1767, tui_gateway/session_compression.py:103)
+    "agent.compaction.prepared_compaction": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261228T024322Z-v1.1.2 (v1.1.2 too): agent/agent_init.py:1812@canary.20261226T205946Z-v1.1.1 (also run_agent.py:1011, agent/turn_tool_round.py:52, agent/compaction/attempt.py:1316)
     # Regrouped into agent.compaction.turn: canary sessions that outlive an update import these lazily
     # from compaction and turn code they had already loaded.
     "agent.compaction.compression_automation": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/compaction/conversation_compression_rotation.py:254@canary.20261226T205946Z-v1.1.1 (also agent/conversation_compression.py:3064@canary.20261226T064437Z-v1.1.1)
     "agent.compaction.session_host": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/turn_overflow.py:502@canary.20261226T205946Z-v1.1.1 (also run_agent.py:191, agent/context_engine/contract.py:358, agent/compaction/compression_facade.py:245)
     "agent.compaction.turn_context_compaction": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/turn_context.py:1572@canary.20261226T205946Z-v1.1.1 (also gateway/run_watchers_idle.py:92)
     "agent.compaction.turn_preflight": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/compaction/stubs.py:1267@canary.20261226T205946Z-v1.1.1 (also agent/compaction/turn_context_compaction.py:529)
+    # Collapsed into agent.compaction.persistence (store / locks): canary sessions that outlive an update
+    # import these lazily from compaction, gateway and agent code they had already loaded.
+    "agent.compaction.compression_lock_attestation": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: gateway/run_inbound.py:1454@canary.20261228T024322Z-v1.1.2
+    "agent.compaction.conversation_compression_archive": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/conversation_compression.py:1133@canary.20261228T024322Z-v1.1.2 (also agent/session_persistence.py:308, agent/compaction/turn/runtime_bridge.py:597)
+    "agent.compaction.conversation_compression_checkpoint": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/agent_init.py:1343@canary.20261228T024322Z-v1.1.2 (also agent/codex_runtime.py:894, agent/curator.py:1121)
+    "agent.compaction.conversation_compression_deadline": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: gateway/run_turn_hygiene.py:285@canary.20261228T024322Z-v1.1.2 (also agent/conversation_compression.py:612, agent/turn_api_request.py:286)
+    "agent.compaction.conversation_compression_store": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/compaction/attempt.py:986@canary.20261228T024322Z-v1.1.2 (also agent/compaction/conversation_compression_manual.py:106@canary.20261226T205946Z-v1.1.1)
+    "agent.compaction.conversation_compression_watermark": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/compaction/summary.py:499@canary.20261228T024322Z-v1.1.2
     "agent.conversation_compression_manual": "module",  # v0.21.6..v1.1.0: gateway/slash_commands_session.py:867@v1.1.0 (also CLI/TUI /compress: hermes_cli/cli_session_mixin.py:1030, tui_gateway/methods_slash.py:456)
     "agent.conversation_compression_reply_anchor": "module",  # v2026.9.24..v1.1.0: agent/conversation_compression.py:2284@v1.1.0
     "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0
     "agent.conversation_compression_store": "module",  # v0.21.6..v1.1.0: agent/conversation_compression_manual.py:106@v1.1.0
     "agent.conversation_compression_watermark": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:380@v1.1.0
+    "agent.context_compressor": "module",  # v0.21.6..canary.20261228T065539Z-v1.1.2: agent/agent_runtime_helpers.py:220@v1.1.2 (also agent/chat_completion_helpers.py:2102; pinned catalog plugins import it)
     "agent.context_compressor_handoff_drive": "module",  # v0.23.6..v1.1.0: agent/conversation_loop.py:194@v1.1.0
     "agent.context_compressor_prune": "module",  # v0.21.6..v1.1.0: agent/turn_identity_projection.py:66@v1.1.0
     "agent.context_compressor_summary": "module",  # v0.21.6..v1.1.0: agent/subagents/routes.py:332@v1.1.0
@@ -90,7 +114,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.context_pin": "module",  # v0.21.6..canary.20261226T064437Z-v1.1.1: agent/agent_init.py:1668@canary.20261226T064437Z-v1.1.1
     "agent.context_compressor_window": "module",  # v0.21.6..v1.1.0: agent/prepared_compaction.py:752@v1.1.0
     "agent.image_token_cost": "module",  # v0.21.6..canary.20261226T064437Z-v1.1.1: agent/chat_completion_helpers.py:396@canary.20261226T064437Z-v1.1.1
-    "agent.manual_compression_feedback": "module",  # v0.21.6..v1.1.0: tui_gateway/methods_slash.py:458@v1.1.0
+    "agent.manual_compression_feedback": "module",  # v0.21.6..canary.20261225T064627Z-v1.1.1: tui_gateway/methods_slash.py:458@v1.1.0 (also agent/conversation_compression_manual.py:107, gateway/session_mutation_compress.py, tui_gateway/session_compression.py, tui_gateway/session_reaper.py)
     "agent.native_compaction": "module",  # v0.21.6..v1.1.0: agent/chat_completion_helpers.py:1418@v1.1.0
     "agent.prepared_compaction": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1812@v1.1.0
     "agent.relay_compaction": "module",  # v0.21.7..v1.1.0: agent/compaction_events.py:276@v1.1.0
@@ -301,17 +325,13 @@ REQUIRED_NAMES: dict[str, str] = {
     "plugins/platforms/email/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/feishu/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/google_chat/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
-    "plugins/platforms/irc/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/line/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/matrix/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/mattermost/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/ntfy/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/photon/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
-    "plugins/platforms/raft/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/signal/__init__.py": "exists",  # v0.22.3..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
-    "plugins/platforms/simplex/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/slack/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
-    "plugins/platforms/sms/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/teams/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/telegram/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
     "plugins/platforms/whatsapp/__init__.py": "exists",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:286@v0.23.1
@@ -323,17 +343,13 @@ REQUIRED_NAMES: dict[str, str] = {
     "plugins/platforms/email/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/feishu/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/google_chat/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
-    "plugins/platforms/irc/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/line/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/matrix/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/mattermost/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/ntfy/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/photon/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
-    "plugins/platforms/raft/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/signal/plugin.yaml": "copy",  # v0.22.3..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
-    "plugins/platforms/simplex/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/slack/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
-    "plugins/platforms/sms/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/teams/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/telegram/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
     "plugins/platforms/whatsapp/plugin.yaml": "copy",  # v0.21.6..rc.4-v0.23.2: gateway/config.py:287@v0.23.1
@@ -346,7 +362,6 @@ REQUIRED_NAMES: dict[str, str] = {
     "plugins/platforms/mattermost/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1
     "plugins/platforms/signal/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1
     "plugins/platforms/slack/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1
-    "plugins/platforms/sms/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1
     "plugins/platforms/telegram/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1
     "plugins/platforms/whatsapp/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1
     "plugins/platforms/whatsapp_cloud/gateway_env.py": "by-path",  # v0.22.3..rc.4-v0.23.2: gateway/platform_env.py:198@v0.23.1

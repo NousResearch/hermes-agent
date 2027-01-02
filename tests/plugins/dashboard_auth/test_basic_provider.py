@@ -9,6 +9,8 @@ import path as a package) and exercises the provider behaviour + the
 from __future__ import annotations
 
 import base64
+import hashlib
+import logging
 import secrets
 import sys
 from types import SimpleNamespace
@@ -186,6 +188,16 @@ class TestRegister:
         assert "username" in basic.LAST_SKIP_REASON
 
 
+    def test_registration_log_names_the_user_by_fingerprint_only(self, basic, monkeypatch, caplog):
+        monkeypatch.setattr(basic, "_load_config_basic_auth_section", dict)
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "sensitive-identity")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        with caplog.at_level(logging.INFO, logger=basic.logger.name):
+            basic.register(MagicMock())
+        assert "registered password provider" in caplog.text
+        assert hashlib.sha256(b"sensitive-identity").hexdigest()[:12] + ")" in caplog.text
+        assert "sensitive-identity" not in caplog.text
+
     def test_registers_with_env_plaintext_password(self, basic, monkeypatch):
         monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")
         monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
@@ -337,6 +349,20 @@ class TestRegister:
                 assert p3.verify_session(access_token=kept.access_token) is None
         finally:
             clear_providers()
+
+    def test_a_sign_in_outlives_the_process_when_no_secret_is_configured(self, basic, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        before = basic.BasicAuthProvider(username="admin", password_hash=(kept := basic.hash_password("pw")),
+                                         secret=basic._resolve_secret({}))
+        session = before.complete_password_login(username="admin", password="pw")
+        monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_FALLBACK_SECRETS", {})  # a new process
+        after = basic.BasicAuthProvider(username="admin", password_hash=kept, secret=basic._resolve_secret({}))
+        assert after.verify_session(access_token=session.access_token) is not None
+        assert after.refresh_session(refresh_token=session.refresh_token) is not None
+        # A changed password still ends it.
+        changed = basic.BasicAuthProvider(username="admin", password_hash=basic.hash_password("new"),
+                                          secret=basic._resolve_secret({}))
+        assert changed.verify_session(access_token=session.access_token) is None
 
     def test_fallback_key_is_per_home(self, basic, monkeypatch, tmp_path):
         keys = {}

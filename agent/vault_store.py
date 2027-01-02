@@ -333,6 +333,9 @@ class VaultStore:
             try:
                 ref = self._adopt(ref)
                 key = kc.load_key(ref)
+            except kc.KeychainNoAnswer as exc:
+                # Not a lost key: never mint a new one or print the "start over" recovery advice.
+                raise VaultError(f"The vault could not be opened: {exc}.") from exc
             except kc.KeychainUnavailable as exc:
                 key, why = None, f"the OS keychain is not reachable here: {exc}"
             else:
@@ -368,6 +371,12 @@ class VaultStore:
             ref = kc.new_ref(self._base)
             try:
                 kc.store_key(ref, key)
+            except kc.KeychainNoAnswer as exc:
+                # The write may have landed: never put the key in a file the user opted out of. The saved
+                # pointer lets a retry read that entry, or make a new one if it is not there.
+                with suppress(OSError):
+                    kc.write_ref(self._keyref_path, ref)
+                raise VaultError(f"The vault could not be created: {exc}.") from exc
             except kc.KeychainUnavailable as exc:
                 # Headless boxes (no Secret Service), and installs without the keychain extra, keep
                 # working: the key goes to the 0600 file exactly as it always has.

@@ -310,6 +310,15 @@ def test_two_accounts_on_one_endpoint_never_share_a_catalog():
     assert mer.peek_endpoint_reasoning_efforts(BASE_URL, MODEL) == ["low"]
 
 
+def test_the_no_key_placeholder_reads_the_catalog_its_own_fetch_stored():
+    """``no-key-required`` is the keyless identity to the fetch, so the reader must look there too."""
+    normalized = mm._normalize_base_url(BASE_URL)
+    cache = {MODEL: {"name": MODEL, "reasoning_efforts": ["low"]}}
+    mm._remember_endpoint_models(auth.probe_memo_key(normalized, "no-key-required"), cache)
+    _resolve_as(normalized, "no-key-required")
+    assert mer.peek_endpoint_reasoning_efforts(BASE_URL, MODEL) == ["low"]
+
+
 def test_a_live_credential_source_reads_the_keyless_slot(monkeypatch):
     """A key_cmd/Entra-owned endpoint probes keyless beside any saved key, so the foreground
     reads the slot the background fetch memoizes."""

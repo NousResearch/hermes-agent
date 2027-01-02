@@ -57,8 +57,7 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     compressed = []
     st.agent._compress_context = lambda msgs, *a, **k: (compressed.append(1) or [{"role": "user", "content": "x"}], None)
     with patch("agent.model_metadata.estimate_request_tokens_rough", return_value=request_tokens), \
-         patch("agent.model_metadata.estimate_messages_tokens_rough", side_effect=[request_tokens, 10]), \
-         patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", lambda *a, **k: None):
+         patch("agent.model_metadata.estimate_messages_tokens_rough", side_effect=[request_tokens, 10]):
         verdict = _recover_context_length(st, TurnRetryState(), error)
     return verdict, compressed
 

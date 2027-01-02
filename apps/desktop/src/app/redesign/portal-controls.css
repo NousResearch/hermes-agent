@@ -783,10 +783,7 @@
    lands at 4.1:1 on the dark field and 3.4:1 on the light one, under AA. Take the hint ink whole
    (the same rung the placeholder uses) so the glyph clears AA in both modes: 7.0:1 dark, 6.9:1
    light. */
-:root[data-shell='portal']
-  [data-slot='settings-page-search']
-  [data-slot='search-field'][data-variant='box']
-  > svg {
+:root[data-shell='portal'] [data-slot='settings-page-search'] [data-slot='search-field'][data-variant='box'] > svg {
   color: var(--portal-text-tertiary);
 }
 
@@ -858,6 +855,18 @@
     min-width: var(--portal-touch-target);
   }
 
+  /* What lines up with a grown button grows with it: the place a row keeps free for its missing menu
+     button, and a key's field, which holds its eye button. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-slot='row-menu-space'] {
+    min-width: var(--portal-touch-target);
+  }
+
+  /* The id step again: a page's and a card's own field height is the longer chain. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] :is(#root, body > :not(#root)) [data-key-field] {
+    --key-field-eye-room: calc(var(--portal-touch-target) + 0.5rem);
+    min-height: var(--portal-touch-target);
+  }
+
   /* Pages carry many bespoke buttons (tabs, segments, filters, table titles, header plates): on touch
      every button in a page, a workspace page or the conversation header is at least the target tall.
      Not the ones that keep their visual and extend their hit area instead (below): a carousel dot
@@ -865,7 +874,7 @@
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     #root
     :is([data-page-surface], [data-zone-page], [data-slot='portal-conversation-header'])
-    button:not([data-slot='switch'], [data-slot='checkbox'], .catalog-featured-dot) {
+    button:not([data-slot='switch'], [data-slot='checkbox'], .catalog-featured-dot, .market-tier) {
     min-height: var(--portal-touch-target);
   }
 
@@ -874,7 +883,7 @@
   }
 
   /* Controls whose visual is smaller than the target on either axis: a tool run's summary row, the
-     sidebar's agent rows and machine status chip, the catalog carousel's dots. */
+     sidebar's agent rows and machine status chip, the catalog carousel's dots, an agent card's tier badge. */
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     :is(
       [data-slot='switch'],
@@ -882,7 +891,8 @@
       [data-slot='disclosure-row-toggle'],
       .portal-agent-chat,
       .portal-machine-status,
-      .catalog-featured-dot
+      .catalog-featured-dot,
+      .market-tier
     ) {
     position: relative;
   }
@@ -894,7 +904,8 @@
       [data-slot='disclosure-row-toggle'],
       .portal-agent-chat,
       .portal-machine-status,
-      .catalog-featured-dot
+      .catalog-featured-dot,
+      .market-tier
     )::after {
     content: '';
     position: absolute;

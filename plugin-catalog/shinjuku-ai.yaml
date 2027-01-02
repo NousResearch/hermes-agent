@@ -1,7 +1,7 @@
 name: shinjuku-ai
 title: Shinjuku private AI
 repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
-sha: c23a24070c67ed127b04f759644e26504aa5b7bc
+sha: 750d2f19fe1b6e56cde28fba498cec118c242f19
 description: >-
   Shinjuku private AI - private models, paid per answer in USDC from a prepaid balance on a
   Shinjuku key: no account, no email and no card. You get the key and add USDC at
@@ -12,7 +12,7 @@ description: >-
   address each request comes from (your computer, or the Hermes Cloud server) and keeps no log of it, writes no question or answer to disk, and stores only a SHA-256
   of your key. All questions of one key are linked to each other; a key moved to a new key on the
   key page stays linked to it on Shinjuku's server. Shinjuku holds your prepaid
-  balance; an unused balance is not paid back yet. Hermes keeps the key in your profile's .env; a
+  balance; it does not expire and cannot be taken out. Hermes keeps the key in your profile's .env; a
   key pasted in hermes model in a terminal, and the model chosen there, are saved by Hermes's own
   functions; the plugin reads a saved key only through Hermes's secret scope, and a key pasted in
   hermes model is read back from there after Hermes saves it. The plugin installs and starts no
@@ -30,10 +30,12 @@ category: models
 requires_hermes: ">=1.0.8"
 docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
 readme: true
-version: "2.0.5"
+image: https://raw.githubusercontent.com/ShinjukuStaition/shinjuku-shield/015d6931e48a8288c29397a5a3b6b1615ff40112/docs/hermes/shinjuku-ai-card.png
+version: "2.0.6"
 known_issues:
   - "A version 1.x setup keeps working: with your wallet's key and the address 127.0.0.1 that 1.x saved, Hermes keeps sending to your wallet. If Hermes's settings lose that address (for example after you choose another provider and then Shinjuku again), Hermes sends the wallet key to Shinjuku's server, which refuses it and charges nothing: run hermes model, choose Shinjuku private AI and press Enter at the key question: a wallet key gets the wallet's address again."
   - "If Shinjuku's server does not answer at all, Hermes shows no message and does not stop by itself (tested with Hermes 1.0.8). Press Ctrl+C, then ask again later."
+  - "If SHINJUKU_API_KEY holds a recovery code from the key page (it starts with CODE1-) in place of the key, Hermes's own model-list reads still send it to Shinjuku's server before this plugin can stop anything; the server refuses it and keeps no copy. The plugin then stops each question and says how to make a new code (Move to a new key on the key page) and paste the key (tested with Hermes 1.1.0)."
 capabilities:
   provides_tools: []
   provides_hooks: []

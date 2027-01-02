@@ -9,16 +9,19 @@ import {
   enqueueQueuedPrompt,
   getQueuedPrompts
 } from '@/store/composer-queue'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
+import { $pinnedSessionIds } from '@/store/layout'
 import {
   $activeSessionId,
   $connection,
   $gatewayState,
   $selectedStoredSessionId,
+  $sessions,
   setSessions,
   setSessionsLoading
 } from '@/store/session'
-import { clearAllSessionStates } from '@/store/session-states'
+import { $sessionTiles, clearAllSessionStates } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import type { SubmitTextOptions } from '../session/hooks/use-prompt-actions/utils'
@@ -39,7 +42,8 @@ const fixture = vi.hoisted(() => ({
   runtimeMap: { current: new Map([['stored-remote', 'rt-remote']]) },
   stateMap: { current: new Map() },
   selectedRef: { current: 'stored-foreground' },
-  activeRef: { current: 'rt-foreground' }
+  activeRef: { current: 'rt-foreground' },
+  keybinds: null as null | Record<string, unknown>
 }))
 
 vi.mock('@/store/gateway', async importActual => ({
@@ -80,7 +84,6 @@ vi.mock('@/components/confirm-host', () => ({ ConfirmHost: () => null }))
 vi.mock('@/components/desktop-install-overlay', () => ({ DesktopInstallOverlay: () => null }))
 vi.mock('@/components/find-bar', () => ({ FindBar: () => null }))
 vi.mock('@/components/gateway-connecting-overlay', () => ({ GatewayConnectingOverlay: () => null }))
-vi.mock('@/components/notifications', () => ({ NotificationStack: () => null }))
 vi.mock('@/components/onboarding', () => ({ DesktopOnboardingOverlay: () => null }))
 vi.mock('@/components/pet/floating-pet', () => ({ FloatingPet: () => null }))
 vi.mock('@/components/remote-display-banner', () => ({ RemoteDisplayBanner: () => null }))
@@ -101,6 +104,7 @@ vi.mock('../session-switcher', () => ({ SessionSwitcher: () => null }))
 vi.mock('../settings/plugin-install-modal', () => ({ PluginInstallModal: () => null }))
 vi.mock('../shell/titlebar-controls', () => ({ TitlebarControls: () => null, TitlebarSessionTab: () => null }))
 vi.mock('../updates-overlay', () => ({ UpdatesOverlay: () => null }))
+vi.mock('./error-toasts', () => ({ ErrorToasts: () => null }))
 vi.mock('./mcp-install-deeplink-dialog', () => ({ McpInstallDeepLinkDialog: () => null }))
 vi.mock('./surfaces', () => ({
   ChatRoutesSurface: () => null,
@@ -118,7 +122,11 @@ vi.mock('../session/hooks/use-route-resume', () => ({ useRouteResume: () => ({})
 vi.mock('../session/hooks/use-session-actions', () => ({ useSessionActions: () => ({}) }))
 vi.mock('../session/hooks/use-session-list-actions', () => ({ useSessionListActions: () => ({}) }))
 vi.mock('../chat/hooks/use-composer-actions', () => ({ useComposerActions: () => ({}) }))
-vi.mock('../hooks/use-keybinds', () => ({ useKeybinds: () => ({}) }))
+vi.mock('../hooks/use-keybinds', () => ({
+  useKeybinds: (deps: Record<string, unknown>) => {
+    fixture.keybinds = deps
+  }
+}))
 vi.mock('../hud/handoff', () => ({ useHudHandoff: () => ({}) }))
 vi.mock('../shell/hooks/use-overlay-routing', () => ({ useOverlayRouting: () => ({}) }))
 vi.mock('./hooks/use-background-sync', () => ({ useBackgroundSync: () => ({}) }))
@@ -182,17 +190,21 @@ afterEach(() => {
   setSessions([])
   setSessionsLoading(true)
   clearAllSessionStates()
+  _resetConnectionSocketsForTests()
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $connection.set(null)
   $gatewayState.set('closed')
   fixture.requestGateway = null
+  fixture.keybinds = null
   vi.useRealTimers()
 })
 
 describe('ContribWiring background queue: independent remote owner', () => {
   it.each(['open', 'closed'] as const)('submits healthy remote queue with foreground %s', async foregroundState => {
     $gatewayState.set(foregroundState)
+    // Healthy: the window holds its kept socket to the machine open.
+    reportConnectionSocket({}, 'remote-healthy', 'open')
     render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -223,6 +235,9 @@ describe('ContribWiring background queue: independent remote owner', () => {
     expect($activeConnectionId.get()).toBe('local')
     expect.soft(fixture.submitText).toHaveBeenCalledExactlyOnceWith('continue remotely', {
       attachments: [],
+      automatic: true,
+      onNotTaken: expect.any(Function),
+      onResendUnsafe: expect.any(Function),
       fromQueue: true,
       sessionId: 'rt-remote',
       storedSessionId: 'stored-remote',
@@ -299,5 +314,31 @@ describe('ContribWiring background queue: independent remote owner', () => {
       await Promise.resolve()
     })
     expect(requested).not.toContain('complete.path')
+  })
+
+  it('never unpins another connection’s same-id chat when the focused owner has no loaded row', () => {
+    $gatewayState.set('open')
+    $selectedStoredSessionId.set('twin')
+    $sessionTiles.set([
+      { ownerRoute: { connectionId: 'gateway-c', profile: 'default' }, storedSessionId: 'twin' } as never
+    ])
+    setSessions([makeSessionInfo({ connection_id: 'gateway-b', id: 'twin', pinned: true, profile: 'default' })])
+    $pinnedSessionIds.set([])
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <ContribWiring>{null}</ContribWiring>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    const toggle = fixture.keybinds?.toggleSelectedPin as undefined | (() => void)
+    act(() => toggle?.())
+
+    // C owns this tile but has no loaded row. The id-only fallback must not reach B's pinned copy.
+    expect($sessions.get().find(candidate => candidate.connection_id === 'gateway-b')?.pinned).toBe(true)
+    // The toggle names an id this window does not hold, so it pins locally instead of unpinning B.
+    expect($pinnedSessionIds.get()).toContain('twin')
   })
 })

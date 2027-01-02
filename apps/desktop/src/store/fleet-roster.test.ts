@@ -308,4 +308,88 @@ describe('fleet roster recovery', () => {
       off()
     }
   })
+
+  it('publishes an updated roster when remote profileMetadata changes in ui_meta, description, or has_avatar', async () => {
+    const makeRoster = (
+      profileMetadata: DesktopAgentRoster['agents'][number]['profileMetadata']
+    ): DesktopAgentRoster => ({
+      agents: [
+        {
+          connectionId: 'lab',
+          connectionKind: 'remote',
+          connectionLabel: 'Lab',
+          handle: 'ops',
+          profile: 'ops',
+          profileMetadata
+        }
+      ],
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab', reachable: true }]
+    })
+
+    const initial = makeRoster({
+      description: 'First pass',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: false, sectionId: 'sec-a', sectionName: 'Alpha' } }
+    })
+    const sameDifferentKeyOrder = makeRoster({
+      description: 'First pass',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { sectionName: 'Alpha', sectionId: 'sec-a', pinned: false } }
+    })
+    const movedSection = makeRoster({
+      description: 'First pass',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-b', sectionName: 'Beta' } }
+    })
+    const changedDescription = makeRoster({
+      description: 'Updated role',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-b', sectionName: 'Beta' } }
+    })
+    const addedAvatar = makeRoster({
+      description: 'Updated role',
+      has_avatar: true,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-b', sectionName: 'Beta' } }
+    })
+
+    const getAgentRoster = vi
+      .fn()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(sameDifferentKeyOrder)
+      .mockResolvedValueOnce(movedSection)
+      .mockResolvedValueOnce(changedDescription)
+      .mockResolvedValueOnce(addedAvatar)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    const first = $fleetRoster.get()
+    const notifications = vi.fn()
+    const off = $fleetRoster.listen(notifications)
+
+    try {
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(first)
+      expect(notifications).toHaveBeenCalledTimes(0)
+
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(movedSection)
+      expect(notifications).toHaveBeenCalledTimes(1)
+
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(changedDescription)
+      expect(notifications).toHaveBeenCalledTimes(2)
+
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(addedAvatar)
+      expect(notifications).toHaveBeenCalledTimes(3)
+    } finally {
+      off()
+    }
+  })
 })

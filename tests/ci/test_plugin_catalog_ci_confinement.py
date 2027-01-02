@@ -60,6 +60,14 @@ def _run(script_text: str, tmp_path: Path, cwd: Path, env: dict) -> subprocess.C
 
 # ── pinned-source step ────────────────────────────────────────────────────────
 
+def test_pinned_source_validator_provisions_desktop_parser():
+    from scripts.ci.setup_toolchain import packages, parse_package_list
+
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-source-validate"]["steps"]
+    inputs = next(step["with"] for step in steps if step.get("uses") == "./.github/actions/setup-pm")
+    assert "node" in packages(inputs["toolchain"], parse_package_list(inputs.get("packages", "")))
+
+
 @pytest.fixture
 def origin(tmp_path):
     repo = tmp_path / "origin"
@@ -386,6 +394,49 @@ def test_structural_and_pinned_gates_agree(tmp_path, origin, mut):
     gate = _gate(tmp_path, origin, [entry])
     assert (structural.returncode == 0) == (gate.returncode == 0), (
         f"{structural.stdout}{structural.stderr}\n{gate.stdout}{gate.stderr}")
+
+
+@pytest.mark.parametrize("failures,code,clones,passes", [(2, 128, 3, True), (3, 128, 3, False), (1, 124, 1, False)],
+                         ids=["recovers", "stays-down", "timed-out"])
+def test_a_clone_that_fails_is_tried_again_but_a_timeout_is_not(
+        tmp_path, origin, monkeypatch, failures, code, clones, passes):
+    """The gate blocks merges, so a short outage at a plugin's host must not fail it. A clone that
+    used its whole time limit is not repeated: three of them would outlast the job."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts" / "ci"))
+    import catalog_validate_pinned_entries as gate
+
+    run, tried, waits = gate._run, [], []
+
+    def flaky(argv, **kwargs):
+        if argv[:2] == ["git", "clone"]:
+            tried.append(argv)
+            if len(tried) <= failures:
+                return subprocess.CompletedProcess(argv, code)
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(gate, "_run", flaky)
+    monkeypatch.setattr("time.sleep", waits.append)
+    clone, sha = tmp_path / "clone", _git(origin, "rev-parse", "HEAD")
+    if passes:
+        gate._checkout_pin(origin.as_uri(), sha, str(clone))
+        assert _git(clone, "rev-parse", "HEAD") == sha
+    else:
+        with pytest.raises(gate.EntryRejected, match="clone failed for"):
+            gate._checkout_pin(origin.as_uri(), sha, str(clone))
+    assert (len(tried), len(waits)) == (clones, clones - 1)
+
+
+def test_ci_hands_the_admission_checks_a_read_only_token_and_no_secret():
+    """ci.yaml's own token can write to the pull request; these jobs run submitted plugin code."""
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8"))
+    call = ci["jobs"]["plugin-catalog-ci"]
+    assert call["permissions"] == {"contents": "read"} and "secrets" not in call
+    called = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert called["permissions"] == {"contents": "read"}
+    for name, job in called["jobs"].items():
+        assert "permissions" not in job, name
+        checkouts = [step for step in job["steps"] if "/checkout@" in step.get("uses", "")]
+        assert checkouts and all(step["with"]["persist-credentials"] is False for step in checkouts), name
 
 
 # ── changed-entries step ──────────────────────────────────────────────────────

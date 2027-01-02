@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 import contextvars
 import json
 import os
+import sys
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
@@ -90,6 +91,13 @@ class GatewayRPCError(GatewayClientError):
         """The owner has no such method (it predates this client): ``-32601``, or only the reason
         name from an owner that sends no code."""
         return self.code == -32601 or str(self) == "unknown_method"
+
+
+def command_refusal(command, exc) -> str:
+    """The line the CLI prints for a refused slash command: the owner's own sentence when it sent one
+    (``unsupported_command`` with ``data.detail``), else *command* and the error's text."""
+    detail = exc.data.get("detail") if isinstance(exc, GatewayRPCError) and str(exc) == "unsupported_command" else None
+    return str(detail or f"{command}: {exc}")
 
 
 def _bounded_reason(value):
@@ -179,6 +187,10 @@ def put_behind(events, item):
         events.put_nowait(item)
 
 
+# How the interactive CLI names its connection, so ``turn_client()`` reads a prompt typed in it.
+CLI_IDENTITY = {"name": "hermes-cli", "kind": "cli"}
+
+
 def cli_reply_surface(client):
     """Interactive CLI only: old gateways reject ordinary surface names."""
     return {"surface": "cli"} if getattr(client, "reply_surface_supported", False) is True else {}
@@ -190,6 +202,7 @@ class GatewayClient:
         self.events = EventQueue(maxsize=4096)
         self.reply_surface_supported = False
         self.observe_computer_supported = False
+        self.automatic_turns_supported = False
         self.pending = {}
         self.sequence = 0
         self.reader = None
@@ -208,6 +221,7 @@ class GatewayClient:
             payload = event.get("payload")
             self.reply_surface_supported = isinstance(payload, dict) and payload.get("reply_surface") is True
             self.observe_computer_supported = isinstance(payload, dict) and payload.get("observe_computer") is True
+            self.automatic_turns_supported = isinstance(payload, dict) and payload.get("automatic_turns") is True
         self.events.hold(frame, size)
         if self._read_on():
             return
@@ -317,7 +331,7 @@ _BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False, via=None) -> str:
+                    refuse_restart_wait=False, via=None, browser_base="") -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
@@ -326,19 +340,29 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
     # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
+    # ``browser_base``: where that client's browser reaches the dashboard, for a sign-in that returns there.
     newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
-              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
-    request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
-    answer = private_control_query(home, request)
-    refused = json.loads(answer.split(b"\n", 1)[0]) if newer else None
-    if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
-        # An owner older than this client (the code on disk was updated under it) cannot hold the
-        # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
-        for name in newer:
-            del params[name]
-        answer = private_control_query(home, json.dumps(
+              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer,
+              **({"browser_base": browser_base} if browser_base else {})}
+
+    def ask() -> bytes:
+        return private_control_query(home, json.dumps(
             {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
+
+    answer = ask()
+    # An owner older than this client (the code on disk was updated under it) cannot hold the
+    # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
+    # Newest first, so an owner that knows the older ones keeps them.
+    for names in (["browser_base"] if browser_base else [], list(newer)):
+        if not names:
+            continue
+        refused = json.loads(answer.split(b"\n", 1)[0])
+        if not isinstance(refused, dict) or refused.get("error") != _UNKNOWN_TICKET_PARAMS:
+            break
+        for name in names:
+            del params[name]
+        answer = ask()
     reply = json.loads(answer.split(b"\n", 1)[0])
     if isinstance(reply, dict) and reply.get("error") == _BINDING_REJECTED:
         # The owner does not serve this profile (a parked or standalone one): its final answer,
@@ -369,13 +393,16 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None,
+                          early=False):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
     no cron ticker, no platform plugin recovery: ``gateway.run_sessions_only``), for a one-shot run
     that answers one prompt and exits. A running gateway is attached to as it is. None: this process
     is such a run (the ``-q`` path's ``HERMES_SINGLE_QUERY_SESSION`` marker).
+    ``early``: also attach while the chat platforms are still logging in. Only for a person at a terminal: a
+    one-shot or scripted run waits for ready, nobody is there to try again what needs a bot.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
     rather than the socket identity; only a peer the owner already trusts may name one.
     ``max_size``: the largest frame accepted; a ``session.resume`` answer carries the whole history.
@@ -407,8 +434,9 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         # cron/kanban work or admission), and the next client starts a fresh one.
         if sessions_only is None:
             sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
+        early = early and not sessions_only and sys.stdin is not None and sys.stdin.isatty()
         result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
-                                                    sessions_only=sessions_only)
+                                                    sessions_only=sessions_only, **({"early": True} if early else {}))
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:

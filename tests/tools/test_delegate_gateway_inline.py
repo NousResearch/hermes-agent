@@ -94,7 +94,7 @@ def test_a_session_keeps_its_mode_until_a_new_session():
 
 
 @pytest.mark.parametrize("refresh", [
-    {"content_aware": True},  # the compaction boundary (agent/conversation_compression.py)
+    {"content_aware": True},  # the compaction boundary (agent/compaction/conversation_compression.py)
     {},  # /reload-mcp over the cached agents (gateway/run_turn.py)
 ], ids=["compaction-refresh", "reload-mcp"])
 @pytest.mark.parametrize("pinned_inline", [True, False], ids=["pinned-inline", "pinned-background"])

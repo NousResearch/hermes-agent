@@ -22,6 +22,8 @@
  * never itself fail on a torn install.
  */
 
+import { previousAppImage } from './previous-appimage'
+
 export interface RendererLoadErrorDetails {
   /** Chromium error code, e.g. -6 (ERR_FILE_NOT_FOUND) or its name. */
   errorCode?: number | string | undefined
@@ -42,6 +44,8 @@ export interface RendererLoadErrorDetails {
    * place (harmless: the caller's load-failure policy re-surfaces).
    */
   reloadUrl?: string
+  /** The AppImage this version replaced, while it has never opened. */
+  previousAppImage?: string | null
 }
 
 /**
@@ -100,6 +104,14 @@ function missingAssetsList(missingAssets?: string[]): string {
     `(first ${assets.length} shown) — the last update replaced the app while ` +
     `its files were locked.</p><ul>${items}</ul>`
   )
+}
+
+function previousAppImageHelp(file?: string | null): string {
+  return file
+    ? `<p>The version you had is still at <code>${escapeHtml(file)}</code>. To go back, quit Hermes and ` +
+        'open that file. To quit, choose <b>Quit Hermes</b> in its tray menu, or press Alt+F4 if it has no tray ' +
+        'icon. If it says a newer version is already installed, choose <b>Continue without changing links</b>.</p>'
+    : ''
 }
 
 /**
@@ -176,6 +188,7 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   ${url}
   ${missingAssetsList(details.missingAssets)}
   ${repair}
+  ${previousAppImageHelp(details.previousAppImage)}
   <p>If this keeps happening, ${retry}</p>
   ${reloadButtonJs(details)}
 </main>
@@ -234,7 +247,7 @@ export async function loadRendererLoadErrorPage(
   win: LoadErrorWindowLike,
   details: RendererLoadErrorDetails = {}
 ): Promise<void> {
-  const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage(details))}`
+  const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage({ previousAppImage: previousAppImage(), ...details }))}`
 
   if (details.reloadUrl) {
     armMainProcessReload(win, details.reloadUrl)

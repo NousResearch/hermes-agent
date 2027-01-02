@@ -31,4 +31,25 @@ function isPackagedInstallPath(dir, { installRoots, isPackaged }: { installRoots
   return false
 }
 
-export { isPackagedInstallPath }
+/** The first of `candidates` that may hold a workspace. Asked without blocking: the default project folder
+ *  can sit on a drive that is asleep, and every window would wait for it. */
+async function firstWorkspaceDir(
+  candidates: (null | string | undefined)[],
+  usable: (dir: string) => boolean | Promise<boolean>
+): Promise<null | string> {
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue
+    }
+
+    const resolved = path.resolve(candidate)
+
+    if (await usable(resolved)) {
+      return resolved
+    }
+  }
+
+  return null
+}
+
+export { firstWorkspaceDir, isPackagedInstallPath }

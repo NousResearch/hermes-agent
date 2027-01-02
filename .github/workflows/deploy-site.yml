@@ -12,11 +12,15 @@ on:
       - 'website/**'
       - 'skills/**'
       - 'optional-skills/**'
-      # Catalog entry/removal merges must republish /docs/api/plugin-catalog.json —
-      # installed clients fetch it for live catalog refresh.
+      # Catalog entry/removal merges must republish /docs/api/{plugin,agent}-catalog.json —
+      # installed clients fetch them for live catalog refresh.
       - 'plugin-catalog/**'
       # Same for the revoked skills list (/docs/api/revoked-skills.json).
       - 'hermes_cli/data/revoked-skills.json'
+      - 'agent-catalog/**'
+      - 'scripts/validate_agent_catalog.py'
+      - 'scripts/agent_catalog_manifest.py'
+      - 'apps/shared/src/catalog-curation.json'
       - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
     inputs:
@@ -32,9 +36,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -94,8 +95,46 @@ jobs:
           VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
         run: curl -fsS --retry 3 --retry-delay 10 -X POST "$VERCEL_DEPLOY_HOOK"
 
+  # Every deploy publishes the whole site, and the group runs one at a time. While a newer main run
+  # waits, a push's own deploy only delays it, so a burst of pushes would keep the site hours behind.
+  superseded:
+    if: github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      actions: read
+    timeout-minutes: 5
+    outputs:
+      newer: ${{ steps.check.outputs.newer }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=100"
+          pick="select(.id > $GITHUB_RUN_ID and (.event == \"push\" or .event == \"workflow_dispatch\"))"
+          newer="$(gh api "$runs" --jq "[.workflow_runs[] | $pick | select(.status != \"completed\")][0].id // empty")"
+          # Only a re-run gets here with newer runs finished: one of those counts if it deployed.
+          if [ -z "$newer" ]; then
+            for id in $(gh api "$runs" --jq ".workflow_runs[] | $pick | .id"); do
+              deployed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                --jq '.jobs[] | select(.name == "deploy-docs" and .conclusion == "success") | .id')"
+              if [ -n "$deployed" ]; then newer="$id"; break; fi
+            done
+          fi
+          if [ -n "$newer" ]; then
+            echo "newer=$newer" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deploy Site run $newer is newer and publishes this push too; skipping this deploy."
+          fi
+
   deploy-docs:
-    if: github.repository == 'NousResearch/hermes-agent'
+    needs: superseded
+    # A failed check deploys as usual. Releases and dispatches always deploy.
+    if: ${{ !cancelled() && github.repository == 'NousResearch/hermes-agent' && needs.superseded.outputs.newer == '' }}
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     environment:
@@ -112,6 +151,8 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
 
       - name: Set up the locked site toolchain
         uses: ./.github/actions/setup-pm
@@ -216,7 +257,8 @@ jobs:
         with:
           command: just docs-install
 
-      - name: Prepare and validate catalog feeds
+      # Use this checkout for agent admission (including plugin pins and removals), not the renderer.
+      - name: Admit agents and prepare validated catalog feeds
         working-directory: apps/docs
         run: node scripts/prepare-catalogs.mjs --input-dir .cache/catalog-inputs
 
@@ -228,7 +270,8 @@ jobs:
           pages="$RUNNER_TEMP/pages/apps/docs"
           mkdir -p "$RUNNER_TEMP/pages"
           git archive "$renderer" apps/docs | tar -x -C "$RUNNER_TEMP/pages"
-          cp apps/docs/.cache/catalogs/*.json "$pages/public/api/"
+          # Include the validated agent-art/ directory alongside the catalog JSON.
+          cp -R apps/docs/.cache/catalogs/. "$pages/public/api/"
           cp apps/docs/public/oauth/client-metadata.json "$pages/public/oauth/"
           (
             cd "$pages"
@@ -367,7 +410,7 @@ jobs:
           name: catalog-feeds
           path: apps/docs/.cache/catalogs/*.json
           if-no-files-found: error
-          # Long enough to re-run a failed mirror job alone (while it is still the newest run).
+          # Long enough to re-run a failed mirror job alone (until a newer run has mirrored).
           retention-days: 7
 
   # Mirrors the catalog feeds (scripts/releases/catalog_feeds.py FEEDS) to the public assets bucket
@@ -376,7 +419,8 @@ jobs:
   # A release deploys its tag, which may be older than main, so it must not move the mirror.
   publish-catalog-feeds:
     needs: deploy-docs
-    if: github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    # Without a status function, a skipped `superseded` (every dispatch) would skip this job too.
+    if: ${{ !cancelled() && needs.deploy-docs.result == 'success' && github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     permissions:
@@ -398,19 +442,25 @@ jobs:
           name: catalog-feeds
           path: ${{ runner.temp }}/catalog-feeds
       # The pages group orders first attempts, not re-runs: re-running an older run's job would
-      # put its older feeds over a newer run's. Only the newest Deploy Site push or dispatch run on
-      # main mirrors; an older one leaves the feeds to it (re-run that one instead).
-      - name: Check this is the newest mirroring run on main
+      # put its older feeds over a newer run's. A newer run that is still waiting has mirrored
+      # nothing yet, so it must not hold this one back, or steady pushes would freeze the feeds.
+      - name: Check no newer run on main has mirrored
         id: newest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
-            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id')"
-          if [ "$newest" = "$GITHUB_RUN_ID" ]; then
+          newer=''
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&status=completed&per_page=100" \
+            --jq ".workflow_runs[] | select(.id > $GITHUB_RUN_ID and
+              (.event == \"push\" or .event == \"workflow_dispatch\")) | .id"); do
+            mirrored="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+              --jq '.jobs[] | select(.name == "publish-catalog-feeds" and .conclusion == "success") | .id')"
+            if [ -n "$mirrored" ]; then newer="$id"; break; fi
+          done
+          if [ -z "$newer" ]; then
             echo 'newest=true' >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Deploy Site run $newest is newer and mirrors its own catalog feeds; this run does not overwrite them."
+            echo "::notice::Deploy Site run $newer is newer and already mirrored its feeds; this run does not overwrite them."
           fi
       # Runner Python: scripts.releases is stdlib-only. A job-level `if` cannot read `secrets`;
       # an unprovisioned release-signing environment skips the mirror instead of failing main.

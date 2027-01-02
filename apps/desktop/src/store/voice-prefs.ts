@@ -1,4 +1,4 @@
-import { atom } from 'nanostores'
+import { atom, map, subscribeKeys } from 'nanostores'
 
 import type { ResolvedOwner } from '@/api/client'
 import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
@@ -191,11 +191,26 @@ export function applyVoiceEndpointFromConfig(config: ConfigPayload) {
   $voiceEndpointMaxMs.set(positiveMs(voiceValue(config, 'endpoint_max_ms'), DEFAULT_ENDPOINT_MAX_MS))
 }
 
+// `voice.input_device` — the microphone the voice capture paths record from.
+// The CLI/TUI voice mode honours it as a PortAudio device number or a name
+// fragment; Desktop matches the browser-listed device by exact ID or by part
+// of its name (lib/voice-input-device.ts). A numeric device index is
+// CLI/TUI-only and never matches here. null (unset, or unmatched at capture
+// time) = the system default input.
+export const $voiceInputDevice = atom<string | null>(null)
+
+/** Seed the voice input device from a loaded config payload. */
+export function applyVoiceInputDeviceFromConfig(config: ConfigPayload) {
+  const raw = voiceValue(config, 'input_device')
+
+  $voiceInputDevice.set(typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null)
+}
+
 const DEFAULT_MAX_RECORDING_SECONDS = 120
-// The last cap each dictation owner (connection + profile) reported. A take
+// The last cap each recording owner (connection + profile) reported. A take
 // starts on it while that owner's config is re-read, so a failed read never
 // drops a known longer (or unlimited) cap back to the default.
-const knownMaxRecordingSeconds = new Map<string, number>()
+const $recordingCaps = map<Record<string, number>>({})
 
 const recordingCapKey = (owner: ResolvedOwner) => JSON.stringify([owner.connectionId, owner.profile])
 
@@ -215,14 +230,21 @@ export function voiceMaxRecordingSecondsFromConfig(config: ConfigPayload): numbe
 export function rememberVoiceMaxRecordingSeconds(owner: ResolvedOwner, config: ConfigPayload): number {
   const seconds = voiceMaxRecordingSecondsFromConfig(config)
 
-  knownMaxRecordingSeconds.set(recordingCapKey(owner), seconds)
+  $recordingCaps.setKey(recordingCapKey(owner), seconds)
 
   return seconds
 }
 
 /** The owner's last known cap (`0` = none), else the 120 s default. */
 export function knownVoiceMaxRecordingSeconds(owner: ResolvedOwner): number {
-  return knownMaxRecordingSeconds.get(recordingCapKey(owner)) ?? DEFAULT_MAX_RECORDING_SECONDS
+  return $recordingCaps.get()[recordingCapKey(owner)] ?? DEFAULT_MAX_RECORDING_SECONDS
+}
+
+/** Report the current limit immediately and any changes for this owner during a take. */
+export function subscribeVoiceRecordingCap(owner: ResolvedOwner, apply: (seconds: number) => void) {
+  const key = recordingCapKey(owner)
+
+  return subscribeKeys($recordingCaps, [key], caps => apply(caps[key] ?? DEFAULT_MAX_RECORDING_SECONDS))
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a

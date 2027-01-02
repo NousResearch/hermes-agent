@@ -407,3 +407,26 @@ async def test_paused_platform_during_slow_probe_is_not_revived_or_overwritten(m
     finally:
         await runner.stop()
         platform_registry.unregister(platform.value)
+
+
+@pytest.mark.asyncio
+async def test_disabled_platform_plugin_is_not_marked_adapter_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "hermes_cli.plugins_discovery._get_disabled_plugins",
+        lambda: {"platforms/irc"},
+    )
+    runner = _runner(
+        monkeypatch, tmp_path,
+        {Platform("irc"): PlatformConfig(enabled=True, token="***")},
+        lambda platform, platform_config: None,
+    )
+    try:
+        assert await runner.start() is True
+        state = read_runtime_status()
+        irc = state["platforms"]["irc"]
+        assert irc["state"] == "disabled"
+        assert irc.get("error_code") is None
+        assert irc.get("needs_attention") is False
+        assert runner._failed_platforms == {}
+    finally:
+        await runner.stop()

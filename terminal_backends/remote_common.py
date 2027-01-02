@@ -122,6 +122,18 @@ def ssh_connect_timeout(target_args: list[str], default: int) -> tuple[list[str]
 EXEC_OUT_BEGIN = "__HERMES_SSH_OUT_BEGIN__"
 EXEC_OUT_END = "__HERMES_SSH_OUT_END__"
 
+_PRINTF_B_ESCAPES = {
+    "\\": "\\\\",
+    "\n": "\\n",
+    "\r": "\\0015",
+    "!": "\\0041",
+    '"': "\\0042",
+    "$": "\\0044",
+    "'": "\\0047",
+    "`": "\\0140",
+}
+_PRINTF_B_ESCAPE_RE = re.compile(r"[\\\n\r!\"$'`]")
+
 
 def login_shell_quote(value: str) -> str:
     """Quote for the login shell sshd invokes. fish treats ``\\`` inside ``'…'``; POSIX does not, so
@@ -143,9 +155,11 @@ def posix_exec_command(script: str, *, runner: str = "sh -c", frame: str = "both
         "begin": f"printf '\\n%s\\n' {EXEC_OUT_BEGIN}\n{script}",
         "none": script,
     }[frame]
-    # ``!`` becomes octal too: tcsh/csh run history substitution even inside single quotes.
-    encoded = body.replace("\\", "\\\\").replace("\n", "\\n").replace("!", "\\0041")
-    return f"{runner} " + login_shell_quote('eval "$(printf %b ' + shlex.quote(encoded) + ')"')
+    # Escape characters that break single-quoted login shells (\n, \r, ', and ! for tcsh/csh history)
+    # or trip macOS /bin/sh's (Bash 3.2) outer double-quoted "$(...)" lexer (", $, `), keeping the
+    # printf %b argument one unbroken '...' word so quoted {...} literals are never brace-expanded.
+    encoded = _PRINTF_B_ESCAPE_RE.sub(lambda m: _PRINTF_B_ESCAPES[m.group(0)], body)
+    return f"{runner} " + login_shell_quote(f"eval \"$(printf %b '{encoded}')\"")
 
 
 def unframe_exec_output(stdout: str) -> str:

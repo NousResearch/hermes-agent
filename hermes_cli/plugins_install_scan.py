@@ -46,6 +46,17 @@ EXCLUDED_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox"}
 
+
+def _is_excluded_dir(name: str) -> bool:
+    """Whether a directory *name* is an install artefact rather than plugin content.
+
+    ``.venv311`` / ``.venv-test`` are versioned spellings of the excluded ``.venv``, so the
+    prefix test covers them without widening the flat name set. Shared by the scanner walk
+    and the install-preserve walk so both agree on what is not plugin content.
+    """
+    return name in EXCLUDED_DIRS or name.startswith(".venv")
+
+
 # Test trees ARE scanned (``plugins_loader`` sets ``submodule_search_locations`` to the
 # plugin root, so ``from .tests import evil`` runs whatever lives there), but findings under
 # them step down one severity (``plugins_install_scan_context.is_test_tree``): fixtures deliberately
@@ -132,7 +143,7 @@ def _walk(plugin_dir: Path) -> Iterator[tuple[Path, str]]:
             rel_parts = f.relative_to(plugin_dir).parts
         except ValueError:
             continue
-        if not any(part in EXCLUDED_DIRS for part in rel_parts):
+        if not any(_is_excluded_dir(part) for part in rel_parts):
             yield f, "/".join(rel_parts)
 
 

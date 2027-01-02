@@ -7,7 +7,8 @@ from pathlib import Path
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugin_validate_core_override import _python_files
-from hermes_cli.plugin_validate_private_imports import _hermes_packages, _public_api, private_attributes
+from hermes_cli.plugin_validate_private_imports import (
+    _hermes_packages, _is_hermes_import, _local_modules, _public_api, private_attributes)
 
 
 def sdk_applicable(plugin_dir: Path) -> bool:
@@ -181,18 +182,22 @@ def _sdk_dependencies(root: Path) -> Iterator[str]:
     core = _hermes_packages() | {"hermes_plugins", "hermes_sdk"}
     dashboard = Path("dashboard/plugin_api.py")
     files: dict[Path, ast.Module] = {}
-    violations: set[tuple[Path, int, str]] = set()
-    standalone = True
     for path, rel in _python_files(root):
         if any(part.startswith(".") for part in rel.parts[:-1]):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(rel))
-        files[rel] = tree
+        files[rel] = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(rel))
+    # The plugin's own modules are not Hermes core imports just because a core package shares
+    # their top-level name: `from tools import helper` beside a plugin-local tools.py is local.
+    # Same subtraction the private-import check applies through `_is_hermes_import`.
+    local = _local_modules(rel for rel in files)
+    violations: set[tuple[Path, int, str]] = set()
+    standalone = True
+    for rel, tree in files.items():
         for line, module, name in _imports(tree, rel):
             target = f"{module}.{name}" if name else module
             if rel != dashboard and "dashboard.plugin_api" in (module.lstrip("."), target.lstrip(".")):
                 standalone = False
-            if module.partition(".")[0] not in core:
+            if not _is_hermes_import(module, name, core, local):
                 continue
             if module not in surface or (name and name != "*" and name not in surface[module]):
                 violations.add((rel, line, target))

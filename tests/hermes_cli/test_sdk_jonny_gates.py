@@ -94,3 +94,47 @@ def test_sdk_callbacks_and_nested_scopes_may_use_the_name_register(tmp_path, sou
     plugin = _package(tmp_path / "demo", _SDK + source)
     assert sdk_issues(plugin) == []
     assert declares_sdk(plugin)
+
+
+@pytest.mark.parametrize("local_files, source", [
+    (("tools.py", "utils.py"), "from tools import helper\nfrom utils import fmt\n"),
+    (("tools.py",), "from tools import helper\n"),
+    (("tools/__init__.py", "tools/helpers.py"), "from tools.helpers import answer\n"),
+])
+def test_plugin_local_modules_shadowing_core_packages_are_not_flagged(tmp_path, local_files, source):
+    """A plugin's own ``tools``/``utils`` module is a local import, not a Hermes core import."""
+    plugin = _package(tmp_path / "demo", _SDK)
+    for rel in local_files:
+        path = plugin / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (plugin / "logic.py").write_text(source, encoding="utf-8")
+    assert sdk_issues(plugin) == []
+
+
+def test_local_module_does_not_exempt_other_core_package_names(tmp_path):
+    plugin = _package(tmp_path / "demo", _SDK)
+    (plugin / "tools.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (plugin / "logic.py").write_text("from tools import helper\nfrom utils import fmt\n", encoding="utf-8")
+    issues = sdk_issues(plugin)
+    assert not any("tools.helper" in issue for issue in issues)
+    assert any("utils.fmt" in issue and "only public hermes_sdk imports are allowed" in issue for issue in issues)
+
+
+@pytest.mark.parametrize("source, target", [
+    ("import tools.file_operations\n", "tools.file_operations"),
+    ("from utils import helpers\n", "utils.helpers"),
+])
+def test_core_package_imports_without_a_local_module_are_still_flagged(tmp_path, source, target):
+    plugin = _package(tmp_path / "demo", _SDK)
+    (plugin / "logic.py").write_text(source, encoding="utf-8")
+    issues = sdk_issues(plugin)
+    assert any(target in issue and "only public hermes_sdk imports are allowed" in issue for issue in issues)
+
+
+def test_local_root_module_does_not_exempt_a_core_submodule_path(tmp_path):
+    """Only the names the plugin itself defines are exempt; a core path still flags."""
+    plugin = _package(tmp_path / "demo", _SDK)
+    (plugin / "tools.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (plugin / "logic.py").write_text("import tools.file_operations\n", encoding="utf-8")
+    assert any("tools.file_operations" in issue for issue in sdk_issues(plugin))

@@ -1250,10 +1250,8 @@ def _fast_mode_route_supported(
 
 def model_supports_ultrafast(model_id: Optional[str]) -> bool:
     """OpenAI Ultrafast (``service_tier: "ultrafast"``) is published per model, not per family."""
-    from agent.model_metadata import strip_codex_context_variant_suffix
-
-    base = _strip_vendor_prefix(strip_codex_context_variant_suffix(str(model_id or ""))).split(":")[0]
-    return base in _OPENAI_ULTRAFAST_MODELS
+    from hermes_cli.models_fast_regions import openai_model_slug
+    return openai_model_slug(model_id) in _OPENAI_ULTRAFAST_MODELS
 
 
 def resolve_fast_mode_overrides(
@@ -1268,8 +1266,9 @@ def resolve_fast_mode_overrides(
         return None
     if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url, tier):
         return None
-    if tier == "ultrafast":
-        return {"service_tier": "ultrafast"} if model_supports_ultrafast(model_id) else None
+    if tier in ("ultrafast", "flex"):
+        from hermes_cli.models_fast_regions import openai_per_model_tier
+        return openai_per_model_tier(model_id, tier, provider, base_url)
     return {"speed": "fast"} if _is_anthropic_fast_model(model_id) else {"service_tier": "priority"}
 
 

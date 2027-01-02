@@ -202,7 +202,7 @@ _OVERLOADED_PATTERNS = (
     "service overloaded", "service is overloaded", "upstream overloaded", "currently overloaded",
     # CommandCode's 429 body for an unavailable upstream model — the key is healthy (#117111).
     "upstream model provider is temporarily unavailable. please try again in a moment.",
-    "at capacity", "over capacity",
+    "at capacity", "over capacity", "flex_unavailable",  # OpenAI: no Flex capacity right now (unbilled)
 )
 
 # Usage-limit patterns that need disambiguation (billing OR rate_limit), and

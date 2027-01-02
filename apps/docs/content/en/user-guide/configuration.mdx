@@ -2441,7 +2441,7 @@ Fast mode asks the provider for faster output at a premium price: OpenAI [Priori
 
 ```yaml
 agent:
-  service_tier: ""          # "" / normal | fast | priority | ultrafast | auto | cold
+  service_tier: ""          # "" / normal | fast | priority | ultrafast | auto | cold | flex
   fast_auto_seconds: 60     # window for auto / cold
 ```
 
@@ -2461,6 +2461,14 @@ agent:
 Fast mode's speedup is in output tokens per second, so long answers gain the most.
 
 When an Anthropic organization has no fast-mode capacity for a model (the API answers a fast request with a fast-mode limit of 0), Hermes switches that model to standard speed for the rest of the session and retries the request.
+
+### Flex (cheaper, slower)
+
+`agent.service_tier: flex` asks OpenAI for [Flex processing](https://developers.openai.com/api/docs/guides/flex-processing): Batch API rates (half of Standard, cached input included) in exchange for slower responses and occasional unavailability. It is the opposite of fast mode, so it is set in `config.yaml` only: `/fast` does not set it, the Fast label stays off, and `/fast` toggles a flex session to Fast. `delegation.service_tier: flex` (or a task's `service_tier`) runs subagents on Flex the same way.
+
+Flex is sent only to the first-party OpenAI API (`api.openai.com`) and only for the models OpenAI lists for it (GPT-5.1 through GPT-6.1). Other models, providers, regional hosts and the Codex subscription run at standard speed. OpenAI is winding the Flex beta down and is not adding it to new models (GPT-6.2 and later have none).
+
+When Flex has no capacity, OpenAI answers `429 flex_unavailable` and does not bill the attempt. Hermes backs off and retries on the same key without benching it; it never moves the request to Standard on its own, because that doubles the price. A [fallback chain](./features/fallback-providers.md) you configured still applies once retries run out. Flex responses can be slow to start; if long non-streaming calls are cut off, raise `providers.<id>.stale_timeout_seconds` (see [Provider Timeouts](#provider-timeouts)).
 
 ### Fast tiers behind a gateway or proxy
 

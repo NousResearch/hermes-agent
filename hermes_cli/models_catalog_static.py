@@ -704,6 +704,15 @@ _OPENAI_FAST_MODE_PREFIXES: tuple[str, ...] = ("gpt-", "o1", "o3", "o4")
 # Rates, including GPT-6.2's launch discount, live in agent.usage_pricing.
 # Exact wire slugs, matched after stripping the vendor prefix and the Hermes-side ``-900k`` alias.
 _OPENAI_ULTRAFAST_MODELS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"})
+# OpenAI Flex (service_tier="flex"): the models OpenAI's Flex pricing table lists
+# (developers.openai.com/api/docs/pricing?latest-pricing=flex). OpenAI is winding the Flex beta
+# down and will not add it to future models (GPT-6.2 and later have none), so this list only
+# shrinks. Exact wire slugs, matched like _OPENAI_ULTRAFAST_MODELS.
+_OPENAI_FLEX_MODELS: frozenset[str] = frozenset({
+    "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+    "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.5-pro",
+    "gpt-5.4", "gpt-5.4-pro", "gpt-5.4-mini", "gpt-5.2", "gpt-5.1",
+})
 
 
 # Providers where models.dev is authoritative: the curated list is an offline fallback plus custom

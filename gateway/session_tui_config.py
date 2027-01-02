@@ -295,19 +295,21 @@ async def _set_fast(connection, ref, policy, value):
     The words parse through the shared tier table (``parse_exact_service_tier``, as the classic CLI's
     ``config.set service_tier`` does); the pin is the same per-session override the next turn reads
     (``current_service_tier``). TUI-only on top: ``toggle`` / ``status`` and the route check."""
-    from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier, service_tier_word
+    from agent.fast_mode import FAST_TIERS, parse_exact_service_tier, service_tier_word
     if not ref.session_id:
         raise AuthorityRefusal('invalid_params')
     raw, current = _word(value), current_tier(connection, ref, policy)
     if raw == 'status':
         return {'key': 'fast', 'value': service_tier_word(current)}
     if raw in ('', 'toggle'):
-        raw = 'normal' if current in STATIC_TIERS else 'fast'
+        raw = 'normal' if current in FAST_TIERS else 'fast'
     try:
         tier = parse_exact_service_tier(raw) or None
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
-    if tier in STATIC_TIERS:
+    if tier == 'flex':  # a config tier (agent.service_tier), not a speed: /fast does not set it
+        raise AuthorityRefusal('invalid_params')
+    if tier in FAST_TIERS:
         options = await asyncio.to_thread(service_tier_options, connection, ref, policy,
                                           include_ultrafast=tier == 'ultrafast')
         if service_tier_word(tier) not in options:

@@ -22,8 +22,10 @@ Two independent layers are asserted here:
    logged without invalidating the already-durable write.
 """
 
+import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -44,6 +46,35 @@ def db(tmp_path, monkeypatch):
     d = StoreHolder(tmp_path / "state.db")
     yield d
     d.close()
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("reader", [False, True], ids=["writer", "pooled-reader"])
+def test_statement_is_prepared_again_after_thread_handoff(db, reader):
+    """#178060: observe preparation directly, without waiting for a native crash."""
+    prepared = []
+
+    def authorize(action, *_):
+        if action == sqlite3.SQLITE_SELECT:
+            prepared.append(threading.get_ident())
+        return sqlite3.SQLITE_OK
+
+    def query(conn, value):
+        if not prepared:
+            conn.set_authorizer(authorize)
+        return conn.execute("SELECT ? AS handoff", (value,)).fetchone()[0]
+
+    def run(value):
+        if reader:
+            with db._read_ctx(pooled_only=True) as conn:
+                assert conn is not None
+                return query(conn, value)
+        return db._execute_write(lambda conn: query(conn, value))
+
+    assert run(1) == 1
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        assert worker.submit(run, 2).result(timeout=10) == 2
+    assert len(set(prepared)) == 2
 
 
 class TestConcurrentReadersDoNotRaceTheWriter:

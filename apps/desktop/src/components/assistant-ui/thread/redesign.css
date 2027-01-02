@@ -644,10 +644,11 @@
 }
 
 /* A prompt hugs its text at the far edge (491:40653): Figma's 380 in its 640 column, and the same
-   share of a wider one, so a long prompt does not stand as a narrow tower beside a 960 reply. */
+   share of a wider one, so a long prompt does not stand as a narrow tower beside a 960 reply. Its
+   Copy, Reply and Restore sit beside it, so a narrow column keeps 5.5rem for them. */
 :root[data-shell='portal'] [data-slot='aui_user-bubble-actions'] {
   width: fit-content;
-  max-width: min(100%, max(23.75rem, 60%));
+  max-width: min(100% - 5.5rem, max(23.75rem, 60%));
   align-self: flex-end;
 }
 
@@ -1678,6 +1679,11 @@
   html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-slot='aui_user-bubble-tail'] {
     inset: auto 0 0 auto;
     height: auto;
+  }
+
+  /* The actions are under the prompt here, so it takes the whole column. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-slot='aui_user-bubble-actions'] {
+    max-width: min(100%, max(23.75rem, 60%));
   }
 
   html[data-hermes-desktop-host='browser'][data-shell='portal']

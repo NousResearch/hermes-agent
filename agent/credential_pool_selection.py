@@ -63,10 +63,25 @@ def _endpoint_scope(entries: list, endpoint_url: Optional[str]) -> Optional[str]
 
 
 def sole_credential(entries: list[PooledCredential]) -> bool:
-    """DEAD entries never re-enter rotation; at most one other row leaves nothing to rotate to."""
+    """Rows backed by the same live runtime key offer only one rotation option.
+
+    Exhausting one such row also benches its siblings; keyless live rows still
+    count individually, and DEAD rows never re-enter rotation.
+    """
     from agent.credential_pool import STATUS_DEAD
 
-    return sum(1 for e in entries if e.last_status != STATUS_DEAD) <= 1
+    live = [entry for entry in entries if entry.last_status != STATUS_DEAD]
+    if len(live) <= 1:
+        return True
+    distinct_keys: set[str] = set()
+    keyless = 0
+    for entry in live:
+        key = entry.runtime_api_key
+        if key:
+            distinct_keys.add(key)
+        else:
+            keyless += 1
+    return len(distinct_keys) + keyless <= 1
 
 
 PUBLISHED_BY = "published_by"  # row key: the folder of the plugin package that saved the login

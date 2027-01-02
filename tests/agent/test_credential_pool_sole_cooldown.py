@@ -22,6 +22,7 @@ def _entry(
     cred_id: str = "cred-1",
     priority: int = 0,
     failure_reason: str | None = None,
+    access_token: str = "***",
 ) -> dict:
     entry = {
         "id": cred_id,
@@ -29,7 +30,7 @@ def _entry(
         "auth_type": "api_key",
         "priority": priority,
         "source": "manual",
-        "access_token": "***",
+        "access_token": access_token,
         "base_url": "https://openrouter.ai/api/v1",
         "last_status": "exhausted",
         "last_status_at": time.time() - age_seconds,
@@ -118,18 +119,102 @@ def test_sole_credential_next_available_at_uses_short_cooldown(tmp_path, monkeyp
     )
 
 def test_multi_key_429_keeps_full_bench(tmp_path, monkeypatch):
-    """With more than one non-DEAD entry there IS something to rotate to, so the
+    """With more than one distinct live key there IS something to rotate to, so the
     short cooldown must not kick in — both recently-throttled keys stay benched."""
     pool = _load(
         tmp_path,
         monkeypatch,
         [
-            _entry(429, age_seconds=90, cred_id="cred-1", priority=0),
-            _entry(429, age_seconds=90, cred_id="cred-2", priority=1),
+            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token="test-key-1"),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token="test-key-2"),
         ],
     )
     assert pool.has_available() is False
     assert pool.select() is None
+
+
+def test_twin_entries_sharing_one_key_429_recovers_after_short_cooldown(tmp_path, monkeypatch):
+    """Two rows sharing one key are one rotation option, not two (#169551)."""
+    from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    pool = _load(tmp_path, monkeypatch, [
+        _entry(429, age_seconds=90, cred_id="explicit", priority=0, access_token="test-shared-key"),
+        _entry(429, age_seconds=90, cred_id="twin", priority=1, access_token="test-shared-key"),
+    ])
+    assert len(eligible_pool_entries(pool.entries())) == 2
+    assert pool.has_available()
+    entry = pool.select()
+    assert entry is not None and entry.last_status == "ok"
+
+    recent = _load(tmp_path, monkeypatch, [
+        _entry(429, age_seconds=10, cred_id="explicit", priority=0, access_token="test-shared-key"),
+        _entry(429, age_seconds=10, cred_id="twin", priority=1, access_token="test-shared-key"),
+    ])
+    next_at = recent.next_available_at()
+    assert next_at is not None
+    assert 0 < next_at - time.time() < EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+
+
+def test_twin_entries_repeated_transient_throttle_uses_sole_cap(tmp_path, monkeypatch):
+    """The second transient strike would otherwise bench both rows for two minutes."""
+    from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    token = "test-shared-key"
+    rows = [
+        _entry(429, age_seconds=90, cred_id="explicit", priority=0, access_token=token),
+        _entry(429, age_seconds=90, cred_id="twin", priority=1, access_token=token),
+    ]
+    for row in rows:
+        row.update(cooldown_kind="transient", transient_strikes=1, transient_at=time.time() - 90)
+    pool = _load(tmp_path, monkeypatch, rows)
+    assert pool.select() is not None
+    real_time = time.time
+    offset = [0.0]
+    monkeypatch.setattr(time, "time", lambda: real_time() + offset[0])
+    pool.mark_exhausted_and_rotate(
+        status_code=429, api_key_hint=token,
+        error_context={"message": "Too many requests"}, failure_reason="rate_limit",
+    )
+    assert all(entry.transient_strikes == 2 for entry in pool.entries())
+    assert not eligible_pool_entries(pool.entries())
+    assert pool.select() is None
+    offset[0] += EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS + 1
+    assert len(eligible_pool_entries(pool.entries())) == 2
+    assert pool.select() is not None
+
+
+def test_twin_entries_keep_billing_bench_and_explicit_provider_reset(tmp_path, monkeypatch):
+    """Counting twins as one does not lift a confirmed billing bench or provider reset."""
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    for error_code, failure_reason, reset_at in ((402, "billing", None), (429, None, time.time() + 600)):
+        rows = [
+            _entry(error_code, age_seconds=90, cred_id="explicit", priority=0,
+                   access_token="test-shared-key", failure_reason=failure_reason),
+            _entry(error_code, age_seconds=90, cred_id="twin", priority=1,
+                   access_token="test-shared-key", failure_reason=failure_reason),
+        ]
+        if reset_at is not None:
+            for row in rows:
+                row["last_error_reset_at"] = reset_at
+        pool = _load(tmp_path, monkeypatch, rows)
+        assert not eligible_pool_entries(pool.entries())
+        assert pool.select() is None
+
+
+def test_keyless_live_entries_fall_back_to_entry_counting():
+    """Absent runtime keys must not collapse into one rotation option."""
+    from agent.credential_pool import PooledCredential
+    from agent.credential_pool_selection import sole_credential
+
+    rows = [
+        PooledCredential.from_dict("openrouter", _entry(429, age_seconds=90, cred_id="empty-1", access_token="")),
+        PooledCredential.from_dict("openrouter", _entry(429, age_seconds=90, cred_id="empty-2", access_token="")),
+    ]
+    assert not sole_credential(rows)
+
 
 # ── #82154: UNVERIFIED billing must not keep the one-hour bench ──────────────
 # Anthropic's "out of extra usage" 400 is ambiguous: the same body is returned

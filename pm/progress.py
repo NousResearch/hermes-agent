@@ -11,7 +11,11 @@ Stdlib-only: the bootstrap runner imports this from a pre-3.11 system Python.
 """
 from __future__ import annotations
 
+import codecs
 from collections import deque
+from contextlib import suppress
+import io
+import math
 import os
 import re
 import shutil
@@ -29,6 +33,8 @@ _FALSE = {"0", "false", "no", "off"}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # A redraw per child line would dominate a fast install's runtime on slow terminals.
 _REDRAW_INTERVAL = 0.05
+# Off a terminal, emit at most one status line per interval so quiet progress stays visible without flooding logs.
+_HEARTBEAT_SECONDS = 30.0
 
 
 class TextSink(Protocol):
@@ -55,6 +61,12 @@ def _is_terminal(stream: IO[str]) -> bool:
         return False
 
 
+def _validate_heartbeat_seconds(heartbeat_seconds: float) -> float:
+    if isinstance(heartbeat_seconds, bool) or not math.isfinite(heartbeat_seconds) or heartbeat_seconds < 0:
+        raise ValueError(f"heartbeat_seconds must be a finite non-negative number, got {heartbeat_seconds!r}")
+    return float(heartbeat_seconds)
+
+
 class LiveTail:
     """A text sink that contains a child's output behind one status line.
 
@@ -63,7 +75,9 @@ class LiveTail:
     """
 
     def __init__(self, label: Optional[str], stream: Optional[IO[str]] = None, *,
-                 hide: Optional[Callable[[str], bool]] = None, indent: str = "") -> None:
+                 hide: Optional[Callable[[str], bool]] = None, indent: str = "",
+                 heartbeat_seconds: float = _HEARTBEAT_SECONDS) -> None:
+        self._heartbeat_seconds = _validate_heartbeat_seconds(heartbeat_seconds)
         self.label = label
         self.stream = sys.stdout if stream is None else stream
         self.hide = hide
@@ -73,6 +87,7 @@ class LiveTail:
         self._partial = ""
         self._drawn = 0
         self._last_draw = 0.0
+        self._last_heartbeat = time.monotonic()
         if label is not None:
             if self.live:
                 self._draw(f"{indent}→ {label}…")
@@ -126,9 +141,14 @@ class LiveTail:
         if not line.strip():
             return
         self.tail.append(line)
-        if not self.live or (self.hide is not None and self.hide(line)):
+        if self.label is None or (self.hide is not None and self.hide(line)):
             return
         now = time.monotonic()
+        if not self.live:
+            if self._heartbeat_seconds > 0 and now - self._last_heartbeat >= self._heartbeat_seconds:
+                self._last_heartbeat = now
+                self._emit(f"{self.indent}→ {self.label}… {line.strip()}\n")
+            return
         if now - self._last_draw < _REDRAW_INTERVAL:
             return
         self._last_draw = now
@@ -146,39 +166,60 @@ class LiveTail:
         self.stream.flush()
 
 
+def _kill_child(proc: subprocess.Popen) -> None:
+    """Best-effort terminate *proc* and its process tree; falls back to ``proc.kill()``."""
+    try:
+        from hermes_cli._subprocess_compat import kill_process_tree
+    except ImportError:
+        with suppress(OSError):
+            proc.kill()
+        return
+    with suppress(OSError):
+        kill_process_tree(proc)
+
+
 def run_contained(command: Sequence[str], label: str, *, stream: Optional[IO[str]] = None,
                   hide: Optional[Callable[[str], bool]] = None, indent: str = "",
+                  heartbeat_seconds: float = _HEARTBEAT_SECONDS,
                   **kwargs) -> subprocess.CompletedProcess:
-    """``subprocess.run(check=True)`` under the output policy."""
+    """``subprocess.run(check=True)`` under the output policy.
+
+    When contained (non-verbose), ``CompletedProcess.stdout`` holds at most the
+    last ``TAIL_LINES`` ANSI-stripped lines, matching the interactive tail.
+    """
+    heartbeat = _validate_heartbeat_seconds(heartbeat_seconds)
     if verbose_output():
         out = sys.stdout if stream is None else stream
         out.write(f"{indent}→ {label}…\n")
         out.flush()
         return subprocess.run(command, check=True, **kwargs)
-    tail = LiveTail(label, stream, hide=hide, indent=indent)
-    captured = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                    encoding="utf-8", errors="replace")
-    if not tail.live:
-        try:
-            result = subprocess.run(command, check=True, **captured, **kwargs)
-        except subprocess.CalledProcessError as exc:
-            tail.write(exc.output or "")
-            tail.close(False)
-            raise
-        except BaseException:
-            tail.close(False)
-            raise
-        tail.close(True)
-        return result
+    tail = LiveTail(label, stream, hide=hide, indent=indent, heartbeat_seconds=heartbeat)
+    proc: Optional[subprocess.Popen] = None
     try:
-        with subprocess.Popen(command, **captured, **kwargs) as proc:
-            assert proc.stdout is not None  # stdout=PIPE above.
-            for line in proc.stdout:
-                tail.write(line)
-            code = proc.wait()
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
+        assert proc.stdout is not None  # stdout=PIPE above.
+        read = getattr(proc.stdout, "read1", None) or proc.stdout.read
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), True)
+        while True:
+            chunk = read(8192)
+            text = decoder.decode(chunk, final=not chunk)
+            if text:
+                tail.write(text)
+            if not chunk:
+                break
+        code = proc.wait()  # health: allow HX006 -- unbounded build/install child; stdout is already at EOF
     except BaseException:
-        tail.close(False)
+        if proc is not None:
+            _kill_child(proc)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+        with suppress(Exception):
+            tail.close(False)
         raise
+    finally:
+        if proc is not None and proc.stdout is not None:
+            with suppress(Exception):
+                proc.stdout.close()
     tail.close(code == 0)
     output = "\n".join(tail.tail)
     if code:

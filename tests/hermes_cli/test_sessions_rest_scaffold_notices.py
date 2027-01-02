@@ -78,8 +78,101 @@ def test_rest_projection_still_projects_compaction_summaries():
     projected = _project_for_display([summary])
 
     assert len(projected) == 1
-    # A pure handoff compacts to `hidden` — the pre-existing behavior this edit sits in.
+    # A pure handoff compacts to `hidden` with empty display_content.
     assert projected[0]["display_kind"] == "hidden"
+    assert projected[0]["display_content"] == ""
+    assert projected[0]["display_metadata"]["compaction_boundary"] is True
+    # Input row is not mutated in place.
+    assert "display_metadata" not in summary
+
+
+@pytest.mark.parametrize("prior_kind", ["steer", "content_refused", "model_switch"])
+def test_rest_projection_hides_pure_handoff_even_with_preexisting_display_kind(prior_kind):
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+
+    summary = {
+        "role": "user",
+        "id": 11,
+        "content": "[CONTEXT COMPACTION — REFERENCE ONLY] earlier turns were compacted",
+        "display_kind": prior_kind,
+        "timestamp": 5.0,
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+    }
+
+    [projected] = _project_for_display([summary])
+
+    assert projected["display_kind"] == "hidden"
+    assert projected["display_content"] == ""
+    assert projected["display_metadata"]["compaction_boundary"] is True
+    assert projected["content"] == summary["content"]
+
+
+@pytest.mark.parametrize("metadata", [{"typed_ask": "look at this"}, '{"typed_ask": "look at this"}'],
+                         ids=["dict-meta", "json-string-meta"])
+def test_rest_projection_compaction_carrier_preserves_existing_display_metadata(metadata):
+    row = {
+        "role": "user",
+        "id": 42,
+        "content": _PARTS,
+        "display_metadata": metadata,
+    }
+    carrier = _wrapped_by_compaction(row)
+
+    [projected] = _project_for_display([carrier])
+
+    assert projected["display_metadata"]["compaction_boundary"] is True
+    assert projected["display_metadata"]["typed_ask"] == "look at this"
+    assert projected["display_content"] == "look at this\n[screenshot]"
+    assert "PLUGIN-CTX" not in str(projected["display_content"])
+    assert "compaction_boundary" not in str(carrier.get("display_metadata"))
+
+
+def test_rest_projection_unwraps_merged_steer_compaction_carrier():
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
+    from session_rules.turns import _durable_content
+
+    row = {
+        "role": "user",
+        "id": 43,
+        "content": f"{STEER_MARKER_OPEN}\nfocus on the parser bug\n{STEER_MARKER_CLOSE}",
+        "display_kind": "steer",
+    }
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor._summary_has_user_turn = True
+    compressor._merge_summary_into_tail_row(row, "[CONTEXT COMPACTION] old work", "user", False)
+    carrier = {**row, "content": _durable_content(row["content"])}
+
+    [projected] = _project_for_display([carrier])
+
+    assert projected["display_metadata"]["compaction_boundary"] is True
+    assert projected["display_kind"] == "steer"
+    assert projected["display_content"] == "focus on the parser bug"
+    assert "OUT-OF-BAND USER MESSAGE" not in projected["display_content"]
+
+
+def test_rest_projection_sanitizes_tool_result_compaction_carrier():
+    from agent.compaction.context_compressor import ContextCompressor
+    from session_rules.turns import _durable_content
+
+    row = {
+        "role": "tool",
+        "id": 44,
+        "tool_call_id": "tc-1",
+        "tool_name": "read_file",
+        "content": "file body line 1",
+    }
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor._summary_has_user_turn = True
+    compressor._merge_summary_into_tail_row(row, "[CONTEXT COMPACTION] old work", "tool", False)
+    carrier = {**row, "content": _durable_content(row["content"])}
+
+    [projected] = _project_for_display([carrier])
+
+    assert projected["display_metadata"]["compaction_boundary"] is True
+    assert projected["display_content"] == "file body line 1"
+    assert "PRIOR CONTEXT" not in projected["display_content"]
+    assert "PRIOR CONTEXT" in projected["content"]
 
 
 def test_rest_projection_unwraps_steer_rows_for_display():
@@ -179,3 +272,21 @@ def test_rest_projection_shows_an_image_turn_without_its_injected_context(row, i
     assert "PLUGIN-CTX" not in str(shown) and "memory-context" not in str(shown)
     if inline_images:
         assert projected["content"] == row["content"]  # export and inspection keep the stored row
+
+
+@pytest.mark.parametrize("metadata", [
+    {"job_prompt": "run the report", "typed_ask": "scheduler instructions"},
+    '{"job_prompt": "run the report", "typed_ask": "scheduler instructions"}',
+])
+def test_rest_projection_preserves_scheduled_job_prompt_over_typed_ask(metadata):
+    row = {
+        "role": "user",
+        "id": 43,
+        "content": "scheduler instructions\nrun the report\ninternal context",
+        "display_metadata": metadata,
+    }
+    [projected] = _project_for_display([row])
+    assert projected["display_content"] == "run the report"
+    assert projected["content"] == row["content"]
+    assert row["display_metadata"] == metadata
+    assert "display_content" not in row

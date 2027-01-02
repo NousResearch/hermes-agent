@@ -965,6 +965,75 @@ def _is_untyped_scaffold_notice(message) -> bool:
     return isinstance(content, str) and content.lstrip().startswith("[System:")
 
 
+def _with_decoded_display_metadata(message: dict) -> dict:
+    """Decode JSON-string ``display_metadata`` into a shallow copy without mutating *message*."""
+    meta = message.get("display_metadata")
+    if isinstance(meta, str):
+        try:
+            parsed = json.loads(meta)
+        except ValueError:
+            return message
+        if isinstance(parsed, dict):
+            return {**message, "display_metadata": parsed}
+    return message
+
+
+def _project_compaction_carrier(
+    message: dict,
+    projected: dict,
+    candidate: dict,
+    *,
+    cron_notice_view,
+    describe_skill_invocation,
+    steer_display_text,
+    withheld_prompt_text,
+    content_refused_kind: str,
+    steer_kind: str,
+) -> None:
+    """Unwrap display content and keep carrier display_kind tags without exposing model scaffolding."""
+    display_content = candidate.get("content")
+    original_kind = projected.get("display_kind")
+    cron_kind = None
+    if (notice := cron_notice_view(candidate)) is not None:
+        for key, value in notice.items():
+            if key != "content":
+                projected[key] = value
+        display_content = notice["content"]
+        cron_kind = notice.get("display_kind")
+    if candidate.get("role") == "user" and (command := describe_skill_invocation(display_content, separator=" ")):
+        display_content = command
+    if candidate.get("role") == "user" and original_kind == steer_kind:
+        steer_candidate = (
+            {**candidate, "api_content": message["api_content"]}
+            if "api_content" in message and "api_content" not in candidate
+            else candidate
+        )
+        if steer_text := steer_display_text(steer_candidate):
+            display_content = steer_text
+    if candidate.get("role") == "user" and (typed := withheld_prompt_text(candidate)) is not None:
+        display_content = typed
+    # Keep physical content for export; Desktop consumes display_content.
+    projected["display_content"] = display_content
+    # Preserve refused asks (#149708 review), /steer carriers, and cron notices;
+    # every other carrier drops its internal/legacy display_kind.
+    if cron_kind:
+        projected["display_kind"] = cron_kind
+    elif original_kind in (content_refused_kind, steer_kind):
+        projected["display_kind"] = original_kind
+    else:
+        projected.pop("display_kind", None)
+
+
+def _with_compaction_boundary_metadata(projected: dict) -> None:
+    """Stamp ``compaction_boundary`` without dropping carrier keys or older JSON-text metadata."""
+    decoded = _with_decoded_display_metadata(projected)
+    meta = decoded.get("display_metadata") if isinstance(decoded, dict) else None
+    projected["display_metadata"] = {
+        **(meta if isinstance(meta, dict) else {}),
+        "compaction_boundary": True,
+    }
+
+
 def _project_for_display(messages: list, *, home=None, inline_images: bool = True) -> list:
     """Replace compaction summaries with their display-only projection and hide untyped
     gateway-scaffold notices.
@@ -1009,8 +1078,13 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
         # Unwrap compaction before cutting the image turn's injected context, while the
         # original parts are still available.
-        sent = (job_prompt_view(message) or typed_ask_view(project_compaction_message_for_display(message))
-                if message.get("role") == "user" else None)
+        sent = None
+        if message.get("role") == "user":
+            sent = job_prompt_view(_with_decoded_display_metadata(message))
+            if sent is None:
+                unwrapped = project_compaction_message_for_display(message)
+                if unwrapped is not None:
+                    sent = typed_ask_view(_with_decoded_display_metadata(unwrapped))
         if coerce is not None:
             message = coerce(message)
             sent = None if sent is None else coerce(sent)
@@ -1043,7 +1117,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
                 steer_text := steer_display_text(message)):
             message = {**message, "display_content": steer_text}
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
-        if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
+        if message.get("role") == "user" and (
+                typed := withheld_prompt_text(_with_decoded_display_metadata(message))) is not None:
             message = {**message, "display_content": typed}
         if (media := auto_media_lines(message)) and isinstance(message.get("content"), str):
             message = {**message, "display_content": message["content"] + media}
@@ -1053,17 +1128,22 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         display_view = project_compaction_message_for_display(message)
         projected = message.copy()
         if display_view is None:
-            if not projected.get("display_kind"):
-                projected["display_kind"] = "hidden"
+            # Pure handoffs never expose physical content even if a row arrived with a non-hidden display_kind.
+            projected["display_kind"] = "hidden"
+            projected["display_content"] = ""
         else:
-            # Keep the physical content for inspection/export compatibility;
-            # Desktop consumes this display-only projection. A legacy hidden
-            # wrapper must not hide a successfully recovered live ask.
-            projected["display_content"] = (sent or display_view).get("content")
-            # A refused ask embedded in a carrier keeps its content_refused tag so the reopened
-            # transcript still renders the greyed refused block (#149708 review).
-            if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
-                projected.pop("display_kind", None)
+            _project_compaction_carrier(
+                message,
+                projected,
+                _with_decoded_display_metadata(sent or display_view),
+                cron_notice_view=cron_notice_view,
+                describe_skill_invocation=describe_skill_invocation,
+                steer_display_text=steer_display_text,
+                withheld_prompt_text=withheld_prompt_text,
+                content_refused_kind=CONTENT_REFUSED_DISPLAY_KIND,
+                steer_kind=STEER_DISPLAY_KIND,
+            )
+        _with_compaction_boundary_metadata(projected)
         projected_messages.append(projected)
     return project_history_commentary(projected_messages, home=home)
 

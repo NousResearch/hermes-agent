@@ -56,15 +56,17 @@ export function alignToBranchGroup(messages: readonly ChatMessage[], start: numb
     return Math.max(0, Math.min(start, messages.length))
   }
 
-  const group = messages[start].branchGroupId
+  let aligned = start
+  const group = messages[aligned].branchGroupId
 
-  if (!group) {
-    return start
+  if (group) {
+    while (aligned > 0 && messages[aligned - 1].branchGroupId === group) {
+      aligned--
+    }
   }
 
-  let aligned = start
-
-  while (aligned > 0 && messages[aligned - 1].branchGroupId === group) {
+  // Keep a merged carrier's zero-span compaction boundary attached to its owning row.
+  while (aligned > 0 && messages[aligned - 1].serverRowSpan === 0) {
     aligned--
   }
 
@@ -187,7 +189,8 @@ function holdStickyWindow(
   pages: number,
   stickyBudget: number
 ): null | TranscriptWindowState {
-  const start = prev.anchorId === null ? 0 : messages.findIndex(message => message.id === prev.anchorId)
+  const rawStart = prev.anchorId === null ? 0 : messages.findIndex(message => message.id === prev.anchorId)
+  const start = rawStart > 0 ? alignToBranchGroup(messages, rawStart) : rawStart
 
   if (start === -1 || windowWeight(messages, start) > stickyBudget + TRANSCRIPT_WINDOW_SLACK) {
     return null

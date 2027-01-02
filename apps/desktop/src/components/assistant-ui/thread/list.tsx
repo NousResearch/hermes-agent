@@ -312,7 +312,7 @@ export function buildGroups(signature: string): MessageGroup[] {
     const ids = [message.id]
     let weight = message.weight
 
-    while (i + 1 < messages.length && messages[i + 1].role !== 'user') {
+    while (i + 1 < messages.length && messages[i + 1].role !== 'user' && messages[i + 1].role !== 'compaction-boundary') {
       weight += messages[++i].weight
       indices.push(messages[i].index)
       ids.push(messages[i].id)

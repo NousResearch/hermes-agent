@@ -4192,6 +4192,8 @@ export const jaOverrides = {
         action: 'もう一度送信',
         after: 'してください。'
       },
+      compactionBoundaryLabel:
+        'コンテキストを要約しました。これは継続用の要約であり、以前のチャットを復元するリクエストではありません。',
       editMessage: 'メッセージを編集',
       pinPrompts: 'プロンプトを固定',
       unpinPrompts: 'プロンプトの固定を解除',

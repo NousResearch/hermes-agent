@@ -184,6 +184,8 @@ export type ChatMessage = {
   contentRefused?: { notice?: string }
   /** The original prompt behind a failed-turn notice, offered for inline resend. */
   failedTurnRetry?: FailedTurnRetry
+  /** Durable compaction boundary marker sourced from stored handoff metadata. */
+  compactionBoundary?: boolean
   /** `display.runtime_footer` of this reply (`display_metadata.runtime_footer`): drawn under it, never
    *  part of its text, so copying, quoting and reading aloud leave it out. */
   runtimeFooter?: string

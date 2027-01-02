@@ -40,6 +40,10 @@ interface GroupMessage {
 export function responseMessageRole(message: GroupMessage): string {
   const custom = message.metadata?.custom
 
+  if (message.role === 'system' && custom?.compactionBoundary === true) {
+    return 'compaction-boundary'
+  }
+
   // A row its producer declared a notice (hydrated to a system row) is a delivery; a user row only when
   // hydration flagged it as a process notice stored before that declaration existed.
   const background =

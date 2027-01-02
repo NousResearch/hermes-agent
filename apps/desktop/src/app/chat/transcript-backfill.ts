@@ -43,8 +43,64 @@ import {
 } from '@/store/transcript-tail'
 import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
-import { durableRowIds, joinBoundaryToolResults } from './transcript-backfill-overlap'
+import {
+  durableMessageKey,
+  isDurableSyntheticId,
+  joinBoundaryToolResults
+} from './transcript-backfill-overlap'
 import { withCurrentRowIds, withOpeningReplyJoined } from './transcript-carried-rows'
+
+function isHiddenCompactionHandoff(message: SessionMessage): boolean {
+  if (message.row_kind === 'compaction') {
+    return true
+  }
+
+  if (message.display_kind !== 'hidden') {
+    return false
+  }
+
+  let metadata: unknown = message.display_metadata
+
+  if (typeof metadata === 'string') {
+    try {
+      metadata = JSON.parse(metadata)
+    } catch {
+      metadata = null
+    }
+  }
+
+  if (metadata && typeof metadata === 'object' && (metadata as Record<string, unknown>).compaction_boundary === true) {
+    return true
+  }
+
+  const rawText = typeof message.content === 'string' ? message.content : typeof message.text === 'string' ? message.text : ''
+  const trimmed = rawText.trimStart()
+
+  return trimmed.startsWith('[CONTEXT COMPACTION') || trimmed.startsWith('[PRIOR CONTEXT —')
+}
+
+function isNonDurableBoundary(message: ChatMessage): boolean {
+  return Boolean(message.compactionBoundary) && message.rowId === undefined && !isDurableSyntheticId(message.id)
+}
+
+function withUniqueId(message: ChatMessage, usedIds: Set<string>): ChatMessage {
+  if (!usedIds.has(message.id)) {
+    usedIds.add(message.id)
+
+    return message
+  }
+
+  let suffix = 1
+
+  while (usedIds.has(`${message.id}#${suffix}`)) {
+    suffix += 1
+  }
+
+  const uniqueId = `${message.id}#${suffix}`
+  usedIds.add(uniqueId)
+
+  return { ...message, id: uniqueId }
+}
 
 /**
  * Compaction projection can stamp the session's opening USER row
@@ -55,7 +111,8 @@ import { withCurrentRowIds, withOpeningReplyJoined } from './transcript-carried-
  * display projection) so `toChatMessages` keeps it on screen. Only the
  * FIRST user row with content is unhidden — later hidden rows stay hidden
  * (model scaffolding, muted turns), and an opening row with no content
- * was never a greeting.
+ * was never a greeting. Never unhide a compaction handoff or a hidden user
+ * row preceded by assistant/tool turns.
  */
 export function unhideOpeningUserRows(messages: SessionMessage[]): SessionMessage[] {
   const openingIndex = messages.findIndex(message => message.role === 'user')
@@ -64,9 +121,13 @@ export function unhideOpeningUserRows(messages: SessionMessage[]): SessionMessag
     return messages
   }
 
+  if (messages.slice(0, openingIndex).some(message => message.role === 'assistant' || message.role === 'tool')) {
+    return messages
+  }
+
   const opening = messages[openingIndex]
 
-  if (opening.display_kind !== 'hidden') {
+  if (opening.display_kind !== 'hidden' || isHiddenCompactionHandoff(opening)) {
     return messages
   }
 
@@ -125,6 +186,85 @@ function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMe
   return retired
 }
 
+function hasSharedOlderAnchor(
+  olderPage: ChatMessage[],
+  existingDurableIndices: ReadonlyMap<string, number>,
+  existingIdIndices: ReadonlyMap<string, number>,
+  partRowAnchor: (message: ChatMessage) => number | undefined
+): boolean {
+  return olderPage.some(message => {
+    const key = durableMessageKey(message)
+
+    return (
+      (key !== undefined && existingDurableIndices.has(key)) ||
+      (!isNonDurableBoundary(message) && existingIdIndices.has(message.id)) ||
+      (!message.compactionBoundary && partRowAnchor(message) !== undefined)
+    )
+  })
+}
+
+function placeBoundaryInSlot(
+  byRowId: Map<number, StoredRowSlot>,
+  freshReplacedBoundaries: Set<number>,
+  rowId: number,
+  message: ChatMessage,
+  pending: ChatMessage[],
+  fresh: boolean
+): void {
+  const existing = byRowId.get(rowId)
+  const leading =
+    fresh && existing && pending.length === 0 ? existing.leading : pending.length ? pending : (existing?.leading ?? [])
+
+  if (!fresh) {
+    const boundaries = existing?.boundaries.some(item => item.id === message.id)
+      ? existing.boundaries
+      : [...(existing?.boundaries ?? []), message]
+    byRowId.set(rowId, { boundaries, leading, message: existing?.message })
+
+    return
+  }
+
+  if (!freshReplacedBoundaries.has(rowId)) {
+    freshReplacedBoundaries.add(rowId)
+    byRowId.set(rowId, { boundaries: [message], leading, message: existing?.message })
+
+    return
+  }
+
+  const boundaries = existing?.boundaries.some(item => item.id === message.id)
+    ? existing.boundaries.map(item => (item.id === message.id ? message : item))
+    : [...(existing?.boundaries ?? []), message]
+  byRowId.set(rowId, { boundaries, leading, message: existing?.message })
+}
+
+function resolveOlderMessageAnchor(
+  message: ChatMessage,
+  sharesAnyDurableAnchor: boolean,
+  existingDurableIndices: ReadonlyMap<string, number>,
+  existingIdIndices: ReadonlyMap<string, number>,
+  partRowAnchor: (message: ChatMessage) => number | undefined
+): number | undefined {
+  const durableKey = durableMessageKey(message)
+
+  if (durableKey !== undefined) {
+    const byDurable = existingDurableIndices.get(durableKey)
+
+    if (byDurable !== undefined) {
+      return byDurable
+    }
+  }
+
+  if (!(isNonDurableBoundary(message) && !sharesAnyDurableAnchor)) {
+    const byId = existingIdIndices.get(message.id)
+
+    if (byId !== undefined) {
+      return byId
+    }
+  }
+
+  return message.compactionBoundary ? undefined : partRowAnchor(message)
+}
+
 export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: ChatMessage[]): ChatMessage[] {
   // Backfill only makes sense under an already-hydrated tail. An empty store
   // here means the session was swapped or wiped mid-fetch; prepending would
@@ -135,7 +275,8 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
 
   const retired = retiredOptimisticUserIndices(existing, olderPage)
 
-  const existingRowIndices = new Map<number, number>()
+  const existingDurableIndices = new Map<string, number>()
+  const existingNonBoundaryRowIndices = new Map<number, number>()
   const existingIdIndices = new Map<string, number>()
   // Part-level durable identity. Hydration folds a turn's tool rows and its
   // final reply into one bubble addressed by its FIRST source row
@@ -146,8 +287,14 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   const existingPartRowIndices = new Map<number, number>()
 
   existing.forEach((message, index) => {
-    if (message.rowId !== undefined) {
-      existingRowIndices.set(message.rowId, index)
+    const key = durableMessageKey(message)
+
+    if (key !== undefined) {
+      existingDurableIndices.set(key, index)
+    }
+
+    if (!message.compactionBoundary && message.rowId !== undefined) {
+      existingNonBoundaryRowIndices.set(message.rowId, index)
     }
 
     for (const part of message.parts) {
@@ -167,7 +314,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   let pending: ChatMessage[] = []
   let lastAnchor = -1
 
-  const heldRowAnchor = (row: number) => existingRowIndices.get(row) ?? existingPartRowIndices.get(row)
+  const heldRowAnchor = (row: number) => existingNonBoundaryRowIndices.get(row) ?? existingPartRowIndices.get(row)
 
   // A fetched fold is only a duplicate when EVERY row it carries is already
   // held; one unheld row (narration beside a tool call) means dropping it
@@ -186,11 +333,21 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     return message.rowId !== undefined ? anchors[0] : anchors[anchors.length - 1]
   }
 
+  const sharesAnyDurableAnchor = hasSharedOlderAnchor(
+    olderPage,
+    existingDurableIndices,
+    existingIdIndices,
+    partRowAnchor
+  )
+
   for (const message of olderPage) {
-    const anchor =
-      (message.rowId !== undefined ? existingRowIndices.get(message.rowId) : undefined) ??
-      existingIdIndices.get(message.id) ??
-      partRowAnchor(message)
+    const anchor = resolveOlderMessageAnchor(
+      message,
+      sharesAnyDurableAnchor,
+      existingDurableIndices,
+      existingIdIndices,
+      partRowAnchor
+    )
 
     if (anchor === undefined) {
       pending.push(message)
@@ -215,13 +372,14 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     return existing
   }
 
+  const usedIds = new Set(existing.filter((_, index) => !retired.has(index)).map(message => message.id))
   const merged: ChatMessage[] = []
 
   for (let index = 0; index <= existing.length; index++) {
     const additions = insertions.get(index)
 
     if (additions) {
-      merged.push(...additions)
+      merged.push(...additions.map(message => (isNonDurableBoundary(message) ? withUniqueId(message, usedIds) : message)))
     }
 
     if (index < existing.length && !retired.has(index)) {
@@ -243,13 +401,20 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
   }
 
   const { existing, newerPage } = joinBoundaryToolResults(held, fetched)
-  const existingRowIds = new Set<number>()
+  const existingDurableKeys = new Set<string>()
+  const existingNonBoundaryRowIds = new Set<number>()
   const existingIds = new Set<string>()
   const existingPartRowIds = new Set<number>()
 
   for (const message of existing) {
-    if (message.rowId !== undefined) {
-      existingRowIds.add(message.rowId)
+    const key = durableMessageKey(message)
+
+    if (key !== undefined) {
+      existingDurableKeys.add(key)
+    }
+
+    if (!message.compactionBoundary && message.rowId !== undefined) {
+      existingNonBoundaryRowIds.add(message.rowId)
     }
 
     for (const part of message.parts) {
@@ -261,24 +426,51 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
     existingIds.add(message.id)
   }
 
+  const sharesAnyDurableAnchor = newerPage.some(message => {
+    const key = durableMessageKey(message)
+
+    if (key !== undefined && existingDurableKeys.has(key)) {
+      return true
+    }
+
+    if (!isNonDurableBoundary(message) && existingIds.has(message.id)) {
+      return true
+    }
+
+    if (message.compactionBoundary) {
+      return false
+    }
+
+    const sourceRows = transcriptRowIds(message)
+
+    return sourceRows.length > 0 && sourceRows.every(row => existingNonBoundaryRowIds.has(row) || existingPartRowIds.has(row))
+  })
+
+  const usedIds = new Set(existingIds)
   const additions: ChatMessage[] = []
 
   for (const message of newerPage) {
-    if (message.rowId !== undefined && existingRowIds.has(message.rowId)) {
+    const durableKey = durableMessageKey(message)
+
+    if (durableKey !== undefined && existingDurableKeys.has(durableKey)) {
       continue
     }
 
-    if (existingIds.has(message.id)) {
+    if (!(isNonDurableBoundary(message) && !sharesAnyDurableAnchor) && existingIds.has(message.id)) {
       continue
     }
 
     const sourceRows = transcriptRowIds(message)
 
-    if (sourceRows.length > 0 && sourceRows.every(row => existingRowIds.has(row) || existingPartRowIds.has(row))) {
+    if (
+      !message.compactionBoundary &&
+      sourceRows.length > 0 &&
+      sourceRows.every(row => existingNonBoundaryRowIds.has(row) || existingPartRowIds.has(row))
+    ) {
       continue
     }
 
-    additions.push(message)
+    additions.push(isNonDurableBoundary(message) ? withUniqueId(message, usedIds) : message)
   }
 
   return additions.length ? [...existing, ...additions] : existing
@@ -302,13 +494,20 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
  * reconcilers re-attach a live row the page has not persisted yet. A
  * standalone interim row is not one of those: they never restore it.
  */
-function pageCoversWindow(previous: ChatMessage[], refreshedIds: Set<string>, refreshedRowIds: Set<number>): boolean {
-  return previous.every(
-    message =>
-      isLiveStreamBubble(message) ||
-      (message.rowId !== undefined && refreshedRowIds.has(message.rowId)) ||
-      refreshedIds.has(message.id)
-  )
+function pageCoversWindow(
+  previous: ChatMessage[],
+  refreshedIds: Set<string>,
+  refreshedDurableKeys: Set<string>
+): boolean {
+  return previous.every(message => {
+    if (isLiveStreamBubble(message)) {
+      return true
+    }
+
+    const key = durableMessageKey(message)
+
+    return (key !== undefined && refreshedDurableKeys.has(key)) || refreshedIds.has(message.id)
+  })
 }
 
 /** A text-only refresh can omit the live tool bubble after the turn settles. */
@@ -378,13 +577,25 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
 }
 
 function sharesDurableRow(first: ChatMessage[], second: ChatMessage[]): boolean {
-  const rowIds = durableRowIds(first)
+  const keys = new Set(
+    first.flatMap(message => {
+      const key = durableMessageKey(message)
 
-  return second.some(message => message.rowId !== undefined && rowIds.has(message.rowId))
+      return key === undefined ? [] : [key]
+    })
+  )
+
+  return second.some(message => {
+    const key = durableMessageKey(message)
+
+    return key !== undefined && keys.has(key)
+  })
 }
 
 interface StoredRowSlot {
-  message: ChatMessage
+  /** Gateway compaction boundaries sharing this physical row_id with a message row. */
+  boundaries: ChatMessage[]
+  message?: ChatMessage
   /** Rows without a stored id (e.g. a page-local tool fold) that precede this row. */
   leading: ChatMessage[]
 }
@@ -473,8 +684,24 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const refreshedBySource = new Map<number, ChatMessage>()
 
   for (const message of refreshedTail) {
+    if (message.compactionBoundary) {
+      continue
+    }
+
     for (const rowId of transcriptRowIds(message)) {
       refreshedBySource.set(rowId, message)
+    }
+  }
+
+  for (const message of refreshedTail) {
+    if (!message.compactionBoundary) {
+      continue
+    }
+
+    for (const rowId of transcriptRowIds(message)) {
+      if (!refreshedBySource.has(rowId)) {
+        refreshedBySource.set(rowId, message)
+      }
     }
   }
 
@@ -530,18 +757,21 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const windowKeepsUnstoredRow = (message: ChatMessage): boolean =>
     !refreshedIds.has(message.id) && !freshRowHoldsLiveRow(message)
 
+  const freshReplacedBoundaries = new Set<number>()
+
   const place = (messages: ChatMessage[], fresh: boolean): ChatMessage[] => {
     let pending: ChatMessage[] = []
 
     for (const message of messages) {
       const sourceIds = transcriptRowIds(message)
-      const folded = sourceIds.length ? refreshedBySource.get(sourceIds[0]) : undefined
+      const folded = !message.compactionBoundary && sourceIds.length ? refreshedBySource.get(sourceIds[0]) : undefined
 
       // A completed live reply is addressed by its final row; hydration can
       // fold that row into an earlier tool bubble. Give both the fold's slot,
       // so the fresh copy replaces the live one without losing its leading rows.
       const covered =
         !fresh &&
+        !message.compactionBoundary &&
         isAddressedByItsFinalRow(message) &&
         folded?.role === message.role &&
         sourceIds.every(id => refreshedBySource.get(id) === folded)
@@ -560,16 +790,23 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
 
       const existing = byRowId.get(rowId)
 
-      if (!fresh && existing) {
+      if (message.compactionBoundary) {
+        placeBoundaryInSlot(byRowId, freshReplacedBoundaries, rowId, message, pending, fresh)
+        pending = []
+
+        continue
+      }
+
+      if (!fresh && existing?.message) {
         pending = []
 
         continue
       }
 
       // The fresh page replaces the row; keep the window's leading rows when
-      // the page brought none of its own for it.
+      // the page brought none of its own for it, and keep any co-located boundaries.
       const leading = fresh && existing && pending.length === 0 ? existing.leading : pending
-      byRowId.set(rowId, { message, leading })
+      byRowId.set(rowId, { boundaries: existing?.boundaries ?? [], leading, message })
       pending = []
     }
 
@@ -590,10 +827,11 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
 
       return leftLowest - rightLowest || rightAhead - leftAhead
     })
-    .flatMap(([rowId, { leading, message }]) => [
+    .flatMap(([rowId, { boundaries, leading, message }]) => [
       ...leading,
+      ...boundaries,
       ...withoutLiveTurnsThePageStores(anchored.get(rowId) ?? [], refreshedTail),
-      message
+      ...(message ? [message] : [])
     ])
 
   const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, [...stored, ...refreshedTrailing])
@@ -794,12 +1032,17 @@ function graftTail(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatM
 
   // The first rendered message can be a page-local tool fold whose id is not
   // durable. Anchor on the first shared persisted row anywhere in the page.
-  const refreshedRowIds = durableRowIds(refreshedTail)
+  const refreshedDurableKeys = new Set(
+    refreshedTail.flatMap(message => {
+      const key = durableMessageKey(message)
+
+      return key === undefined ? [] : [key]
+    })
+  )
 
   const firstDurable = refreshedTail.find(message => message.rowId !== undefined)
-
-  const anchor = firstDurable === undefined ? -1 : previous.findIndex(message => message.rowId === firstDurable.rowId)
-
+  const firstKey = firstDurable === undefined ? undefined : durableMessageKey(firstDurable)
+  const anchor = firstKey === undefined ? -1 : previous.findIndex(message => durableMessageKey(message) === firstKey)
   const anchorRowId = firstDurable?.rowId
 
   // A hit on the first row, or a hit after a prefix whose stored ids are all
@@ -808,7 +1051,14 @@ function graftTail(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatM
   const prefixIsEarlier =
     anchor > 0 &&
     anchorRowId !== undefined &&
-    previous.slice(0, anchor).every(message => message.rowId === undefined || message.rowId < anchorRowId)
+    previous
+      .slice(0, anchor)
+      .every(
+        message =>
+          message.rowId === undefined ||
+          message.rowId < anchorRowId ||
+          (message.rowId === anchorRowId && Boolean(message.compactionBoundary) && !firstDurable?.compactionBoundary)
+      )
 
   if (anchor === 0) {
     return retainCompletedTurnTools(refreshedTail, previous)
@@ -835,10 +1085,28 @@ function graftTail(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatM
 
   const refreshedIds = new Set(refreshedTail.map(message => message.id))
 
+  if (firstDurable === undefined) {
+    const firstSynthetic = refreshedTail.find(message => isDurableSyntheticId(message.id))
+    const syntheticAnchor =
+      firstSynthetic === undefined ? -1 : previous.findIndex(message => message.id === firstSynthetic.id)
+
+    if (syntheticAnchor === 0) {
+      return retainCompletedTurnTools(refreshedTail, previous)
+    }
+
+    if (syntheticAnchor > 0) {
+      const prefix = previous.slice(0, syntheticAnchor)
+
+      if (prefix.every(message => !refreshedIds.has(message.id))) {
+        return retainCompletedTurnTools([...prefix, ...refreshedTail], previous)
+      }
+    }
+  }
+
   // The page already contains everything on screen, including a live row the
   // tail really did cover. Take the page. This is what keeps a finished reply
   // through a long tool turn.
-  if (pageCoversWindow(previous, refreshedIds, refreshedRowIds)) {
+  if (pageCoversWindow(previous, refreshedIds, refreshedDurableKeys)) {
     return retainCompletedTurnTools(refreshedTail, previous)
   }
 
@@ -986,13 +1254,14 @@ async function walkToOlderRows(
     // prepends whatever prefix the store is missing, and the recorded state
     // marks the session fully loaded so the REST action retires.
     recordTranscriptBackfillPage(storedSessionId, page, profile, { usedCursor })
-    const olderRows = unhideOpeningUserRows(page.messages)
+    const nextTail = transcriptTailState(storedSessionId, profile) ?? tail
+    const olderRows = nextTail.possiblyTruncated ? page.messages : unhideOpeningUserRows(page.messages)
     const added = request.applyOlderPage(toChatMessages(olderRows)) !== false
     // The same rows as the page before is a backend repeating itself.
     const pageRows = page.messages.map(row => row.row_id ?? row.id).join(',')
     const repeated = pageRows === previousPage
     previousPage = pageRows
-    tail = transcriptTailState(storedSessionId, profile) ?? tail
+    tail = nextTail
 
     if (added || !held.length || repeated || !tail.possiblyTruncated || (heldPages += 1) >= MAX_HELD_PAGES) {
       return { olderRows, tail }

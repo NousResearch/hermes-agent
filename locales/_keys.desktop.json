@@ -318,6 +318,7 @@
     "assistant.thread.attachingFile",
     "assistant.thread.branchNewChat",
     "assistant.thread.cancelReply",
+    "assistant.thread.compactionBoundaryLabel",
     "assistant.thread.contentRefusedNotice",
     "assistant.thread.continuingWithModel",
     "assistant.thread.copy",

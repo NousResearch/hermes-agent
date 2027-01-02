@@ -125,6 +125,25 @@ const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, 
   </MessagePrimitive.Root>
 )
 
+const CompactionBoundaryNote: FC<{ label: string }> = ({ label }) => (
+  <MessagePrimitive.Root
+    aria-label={label}
+    className="flex w-full min-w-0 max-w-full items-center gap-2 self-center py-1.5 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-secondary)"
+    data-role="system"
+    data-slot="aui_compaction-boundary"
+    role="note"
+  >
+    <div aria-hidden="true" className="h-px min-w-2 flex-1 bg-(--ui-stroke-tertiary)" />
+    <span className="min-w-0 text-center wrap-anywhere" data-selectable-text="true">
+      <span data-slot="aui_compaction-boundary-label" dir="auto">
+        {label}
+      </span>{' '}
+      <MessageTimelineTimestamp className="ms-1 inline-block whitespace-nowrap text-[length:inherit] leading-[inherit] text-inherit" />
+    </span>
+    <div aria-hidden="true" className="h-px min-w-2 flex-1 bg-(--ui-stroke-tertiary)" />
+  </MessagePrimitive.Root>
+)
+
 /**
  * The failed-turn notice, with its own resend invitation rendered as the
  * inline action it describes. Only the latest failed turn in a writable chat
@@ -445,7 +464,13 @@ const SystemMessageBody: FC = () => {
 export const SystemMessage: FC<{
   onRetryFailedTurn?: (parentId: string | null) => Promise<void> | void
 }> = ({ onRetryFailedTurn }) => {
+  const { t } = useI18n()
+  const compactionBoundary = useAuiState(s => s.message.metadata.custom?.compactionBoundary === true)
   const failedTurnRetry = useAuiState(s => s.message.metadata.custom?.failedTurnRetry as FailedTurnRetry | undefined)
+
+  if (compactionBoundary) {
+    return <CompactionBoundaryNote label={t.assistant.thread.compactionBoundaryLabel} />
+  }
 
   return failedTurnRetry ? (
     <FailedTurnRetryNotice onRetryFailedTurn={onRetryFailedTurn} payload={failedTurnRetry} />

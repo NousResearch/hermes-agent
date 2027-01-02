@@ -1171,7 +1171,7 @@ function storedResultFields(toolMessage: SessionMessage): {
   }
 }
 
-export function applyStoredToolResult(messages: ChatMessage[], toolMessage: SessionMessage): boolean {
+export function applyStoredToolResultAt(messages: ChatMessage[], toolMessage: SessionMessage): number {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]
 
@@ -1187,10 +1187,14 @@ export function applyStoredToolResult(messages: ChatMessage[], toolMessage: Sess
 
     messages[i] = { ...message, parts, serverRowSpan: (message.serverRowSpan ?? 1) + 1 }
 
-    return true
+    return i
   }
 
-  return false
+  return -1
+}
+
+export function applyStoredToolResult(messages: ChatMessage[], toolMessage: SessionMessage): boolean {
+  return applyStoredToolResultAt(messages, toolMessage) >= 0
 }
 
 export function applyStoredToolResultToParts(
@@ -1199,11 +1203,10 @@ export function applyStoredToolResultToParts(
 ): ChatMessagePart[] | null {
   const toolCallId = toolMessage.tool_call_id || undefined
   const toolName = toolMessage.tool_name || toolMessage.name || 'tool'
+  const displayed = toolMessage.display_content !== undefined ? toolMessage.display_content : toolMessage.content
 
   const content =
-    toolMessage.content !== undefined
-      ? toolMessage.content
-      : (toolMessage.text ?? toolMessage.context ?? toolMessage.name)
+    displayed !== undefined ? displayed : (toolMessage.text ?? toolMessage.context ?? toolMessage.name)
 
   // Tool-call ids are not unique across turns (llama.cpp/Hermes reuse them),
   // so only an unresolved part may own a stored result. Property presence,
@@ -1236,7 +1239,8 @@ export function applyStoredToolResultToParts(
 
 export function storedToolMessagePart(toolMessage: SessionMessage, fallbackIndex: number): ChatMessagePart {
   const name = toolMessage.tool_name || toolMessage.name || 'tool'
-  const context = textFromUnknown(toolMessage.context || toolMessage.text || toolMessage.content || '')
+  const displayed = toolMessage.display_content !== undefined ? toolMessage.display_content : toolMessage.content
+  const context = textFromUnknown(toolMessage.context || toolMessage.text || displayed || '')
   // Prefer the full arguments when the gateway projection carries them:
   // `context` is an 80-char display preview, and the expanded tool row
   // rebuilds the real command from args. Keep `context` alongside as the
@@ -1255,7 +1259,7 @@ export function storedToolMessagePart(toolMessage: SessionMessage, fallbackIndex
     argsText: Object.keys(args).length ? JSON.stringify(args) : '',
     timestamp: toolMessage.timestamp,
     completedAt: toolMessage.timestamp,
-    result: toolMessage.content !== undefined ? parseStoredToolResult(toolMessage.content) : context ? { context } : {},
+    result: displayed !== undefined ? parseStoredToolResult(displayed) : context ? { context } : {},
     toolResultMetadata: storedToolResultMetadata(toolMessage),
     ...storedResultFields(toolMessage),
     isError: false

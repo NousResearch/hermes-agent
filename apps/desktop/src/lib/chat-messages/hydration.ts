@@ -32,7 +32,7 @@ import { storedRendererId, storedRowId } from './stored-ids'
 import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
 import {
-  applyStoredToolResult,
+  applyStoredToolResultAt,
   applyStoredToolResultToParts,
   isTurnPrompt,
   storedToolMessagePart,
@@ -719,6 +719,99 @@ function isHiddenToolRow(message: SessionMessage): boolean {
   return message.role === 'tool' && message.display_kind === 'hidden'
 }
 
+interface CompactionBoundaryOptions {
+  rowId?: number
+  serverRowSpan?: number
+}
+
+// REST / Desktop session.resume stamp display_metadata.compaction_boundary;
+// gateway session.transcript emits standalone rows with row_kind === 'compaction'.
+function isCompactionBoundaryRow(message: SessionMessage): boolean {
+  return (
+    message.row_kind === 'compaction' || parseDisplayMetadata(message.display_metadata)?.compaction_boundary === true
+  )
+}
+
+function isStandaloneCompactionRow(message: SessionMessage, isCompactionBoundary: boolean): boolean {
+  return isCompactionBoundary && (message.row_kind === 'compaction' || message.display_kind === 'hidden')
+}
+
+function fnv1a32Hex(input: string): string {
+  let hash = 0x811c9dc5
+
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+function disambiguateId(base: string, used: Set<string>): string {
+  if (!used.has(base)) {
+    used.add(base)
+
+    return base
+  }
+
+  let suffix = 2
+
+  while (used.has(`${base}-${suffix}`)) {
+    suffix += 1
+  }
+
+  const unique = `${base}-${suffix}`
+  used.add(unique)
+
+  return unique
+}
+
+// A carrier's message_uid can span multiple compactions when physical row IDs are absent
+// (see gateway/session_transcript_rows.py::handoff_occurrence).
+function compactionBoundaryRendererId(message: SessionMessage): string | undefined {
+  const base = storedRendererId(message, 'compaction-boundary')
+
+  if (base === undefined || storedRowId(message) !== undefined) {
+    return base
+  }
+
+  const rawContent =
+    typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? message.text ?? '')
+
+  return `${base}-${fnv1a32Hex(`${rawContent}\0${message.timestamp ?? ''}`)}`
+}
+
+function buildCompactionBoundaryMessage(
+  message: SessionMessage,
+  index: number,
+  options: CompactionBoundaryOptions,
+  usedBoundaryIds: Set<string>
+): ChatMessage {
+  const baseId =
+    compactionBoundaryRendererId(message) ?? `${message.timestamp || Date.now()}-${index}-compaction-boundary`
+
+  return {
+    id: disambiguateId(baseId, usedBoundaryIds),
+    role: 'system',
+    parts: [],
+    compactionBoundary: true,
+    ...(options.rowId !== undefined ? { rowId: options.rowId } : {}),
+    ...(options.serverRowSpan !== undefined ? { serverRowSpan: options.serverRowSpan } : {}),
+    ...(message.timestamp ? { timestamp: message.timestamp } : {})
+  }
+}
+
+function isVisibleHydratedMessage(message: ChatMessage): boolean {
+  return Boolean(
+    chatMessageText(message).trim() ||
+      message.parts.some(part => part.type !== 'text') ||
+      message.attachmentRefs?.length ||
+      message.error ||
+      message.contentRefused ||
+      message.compactionBoundary
+  )
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -915,10 +1008,160 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
   }
 
+  const usedBoundaryIds = new Set<string>()
+
+  const createBoundaryMessage = (
+    message: SessionMessage,
+    index: number,
+    options: CompactionBoundaryOptions
+  ): ChatMessage => buildCompactionBoundaryMessage(message, index, options, usedBoundaryIds)
+
+  const emitCompactionBoundary = (
+    message: SessionMessage,
+    index: number,
+    options: CompactionBoundaryOptions
+  ) => {
+    flushPendingTools(index)
+    activeAssistantIndex = null
+    const boundary = createBoundaryMessage(message, index, options)
+    result.push(boundary)
+    drawnRow(boundary)
+  }
+
+  const emitStandaloneCompactionBoundary = (
+    message: SessionMessage,
+    index: number,
+    isCompactionBoundary: boolean,
+    rowId: number | undefined,
+    messageRowIds: ReadonlySet<number>
+  ): boolean => {
+    if (!isStandaloneCompactionRow(message, isCompactionBoundary)) {
+      return false
+    }
+
+    // Retain upstream hidden-summary grouping for a real hidden user summary.
+    // A synthetic gateway marker has no user prompt of its own.
+    const summary = message.content ?? message.text
+    if (
+      message.role === 'user' &&
+      message.display_kind === 'hidden' &&
+      COMPACTION_SUMMARY_RE.test(String(summary ?? ''))
+    ) {
+      flushPendingTools(index)
+      undrawnPrompt(null, summary)
+    }
+
+    const sharedWithMessage = message.row_kind === 'compaction' && rowId !== undefined && messageRowIds.has(rowId)
+    emitCompactionBoundary(message, index, sharedWithMessage ? { rowId, serverRowSpan: 0 } : { rowId })
+
+    return true
+  }
+
+  // serverRowSpan: 0 keeps paging counts exact because the merged user prompt owns the stored row.
+  const emitInlineCompactionBoundary = (
+    message: SessionMessage,
+    index: number,
+    isCompactionBoundary: boolean
+  ): void => {
+    if (isCompactionBoundary) {
+      emitCompactionBoundary(message, index, { serverRowSpan: 0 })
+    }
+  }
+
+  const handleEmptyRow = (
+    message: SessionMessage,
+    index: number,
+    isCompactionBoundary: boolean,
+    rowId: number | undefined,
+    rawDisplayContent: string | null,
+    content: unknown
+  ): void => {
+    if (isCompactionBoundary) {
+      emitCompactionBoundary(message, index, { rowId })
+    } else if (message.role === 'assistant') {
+      lendStoppedMark(message, index)
+    } else {
+      flushPendingTools(index)
+      activeAssistantIndex = null
+      undrawnPrompt(rawDisplayContent, content)
+      emptyRow(message)
+    }
+  }
+
+  const handleToolRow = (message: SessionMessage, index: number): void => {
+    const isBoundary = isCompactionBoundaryRow(message)
+
+    const insertToolCarrierBoundary = (beforeIndex?: number) => {
+      if (!isBoundary) {
+        return
+      }
+
+      const boundary = createBoundaryMessage(message, index, { serverRowSpan: 0 })
+
+      if (beforeIndex !== undefined) {
+        result.splice(beforeIndex, 0, boundary)
+
+        if (activeAssistantIndex !== null && activeAssistantIndex >= beforeIndex) {
+          activeAssistantIndex += 1
+        }
+      } else {
+        result.push(boundary)
+        drawnRow(boundary)
+      }
+    }
+
+    if (isTodoToolName(message.tool_name) && !pairedTodoResult(message)) {
+      if (isBoundary && pendingToolParts.length === 0) {
+        insertToolCarrierBoundary()
+      }
+
+      queueTools(message, [storedToolMessagePart(message, index)])
+
+      return
+    }
+
+    const updatedPendingToolParts = applyStoredToolResultToParts(pendingToolParts, message)
+
+    if (updatedPendingToolParts) {
+      if (isBoundary) {
+        insertToolCarrierBoundary(activeAssistantIndex ?? undefined)
+      }
+
+      pendingToolParts = updatedPendingToolParts
+      pendingToolRows += 1
+
+      return
+    }
+
+    const matchedIndex = applyStoredToolResultAt(result, message)
+
+    if (matchedIndex >= 0) {
+      insertToolCarrierBoundary(matchedIndex)
+
+      return
+    }
+
+    if (isBoundary && pendingToolParts.length === 0) {
+      insertToolCarrierBoundary()
+    }
+
+    queueTools(message, [storedToolMessagePart(message, index)])
+  }
+
   // Keep the original index for tool parts and legacy rows with no durable identity.
   const painted = messages.flatMap((message, index) =>
     isPainted(message) && !isHiddenToolRow(message) ? [{ index, message }] : []
   )
+
+  const messageRowIds = new Set<number>()
+
+  for (const { message } of painted) {
+    const id = storedRowId(message)
+
+    if (message.row_kind !== 'compaction' && id !== undefined) {
+      messageRowIds.add(id)
+    }
+  }
 
   painted.forEach(({ message, index }) => {
     if (message.role === 'assistant') {
@@ -928,27 +1171,15 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
 
     if (message.role === 'tool') {
-      if (isTodoToolName(message.tool_name) && !pairedTodoResult(message)) {
-        queueTools(message, [storedToolMessagePart(message, index)])
+      handleToolRow(message, index)
 
-        return
-      }
+      return
+    }
 
-      const updatedPendingToolParts = applyStoredToolResultToParts(pendingToolParts, message)
+    const isCompactionBoundary = isCompactionBoundaryRow(message)
+    const rowId = storedRowId(message)
 
-      if (updatedPendingToolParts) {
-        pendingToolParts = updatedPendingToolParts
-        pendingToolRows += 1
-
-        return
-      }
-
-      if (applyStoredToolResult(result, message)) {
-        return
-      }
-
-      queueTools(message, [storedToolMessagePart(message, index)])
-
+    if (emitStandaloneCompactionBoundary(message, index, isCompactionBoundary, rowId, messageRowIds)) {
       return
     }
 
@@ -983,7 +1214,6 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const extractedAttachmentRefs = userRefs?.refs
 
     const parts: ChatMessagePart[] = []
-    const rowId = storedRowId(message)
     const sourceHasTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
     const durableComplete = sourceHasTools ? false : rowId !== undefined ? true : undefined
 
@@ -1041,17 +1271,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     stampSourceRow(parts, message, rowId)
 
     if (!parts.length && !extractedAttachmentRefs?.length) {
-      if (message.role === 'assistant') {
-        lendStoppedMark(message, index)
-      } else {
-        flushPendingTools(index)
-        activeAssistantIndex = null
-        undrawnPrompt(rawDisplayContent, content)
-        emptyRow(message)
-      }
+      handleEmptyRow(message, index, isCompactionBoundary, rowId, rawDisplayContent, content)
 
       return
     }
+
+    emitInlineCompactionBoundary(message, index, isCompactionBoundary)
 
     const isToolOnlyAssistant =
       message.role === 'assistant' && parts.length > 0 && parts.every(part => part.type === 'tool-call')
@@ -1149,14 +1374,5 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       : message
   )
 
-  return withUniqueToolCallIds(
-    withoutGeneratedImageEchoes.filter(
-      m =>
-        chatMessageText(m).trim() ||
-        m.parts.some(part => part.type !== 'text') ||
-        m.attachmentRefs?.length ||
-        m.error ||
-        m.contentRefused
-    )
-  )
+  return withUniqueToolCallIds(withoutGeneratedImageEchoes.filter(isVisibleHydratedMessage))
 }

@@ -4091,7 +4091,8 @@ button[data-slot='aui_msg-reactions'] svg {
    answer out of view and read as junk pinned over the app below. */
 [data-hud-shell] [data-slot='tool-block'],
 [data-hud-shell] [data-slot='file-diff-panel'],
-[data-hud-shell] [data-slot='aui_system-message-root'] {
+[data-hud-shell] [data-slot='aui_system-message-root'],
+[data-hud-shell] [data-slot='aui_compaction-boundary'] {
   display: none !important;
 }
 

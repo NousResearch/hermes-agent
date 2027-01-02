@@ -150,8 +150,12 @@ async def test_desktop_resume_carries_the_display_fields_of_its_history_page(tmp
                   {'role': 'assistant', 'content': 'done'})
     [shown, reply] = (await _resume(authority, actor, ref, source='desktop'))['messages']
     [stored, _] = (await _resume(authority, actor, ref))['messages']
-    assert stored['content'] == carrier and 'display_content' not in stored
-    assert shown == {**stored, 'display_content': 'make the chart'} and reply['content'] == 'done'
+    assert stored['content'] == carrier and 'display_content' not in stored and 'display_metadata' not in stored
+    assert shown == {
+        **stored,
+        'display_content': 'make the chart',
+        'display_metadata': {'compaction_boundary': True},
+    } and reply['content'] == 'done'
 
 
 @pytest.mark.asyncio

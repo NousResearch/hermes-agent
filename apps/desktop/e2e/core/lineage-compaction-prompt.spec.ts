@@ -26,6 +26,7 @@
  * built) crosses threshold exactly at the two tool rounds regardless of how big
  * the system prompt / tool schemas are on this commit.
  */
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -39,6 +40,7 @@ import {
   launchCoreApp,
   recordWebSockets,
   renderedTranscript,
+  REPO_ROOT,
   send,
   waitForInteractive,
   writeProviderHome
@@ -164,12 +166,60 @@ async function samplerHits(page: Page, marker: string): Promise<{ bubbles: strin
   )
 }
 
+const PAGED_SID = `e2e-paged-handoff-${nonce}`
+const PAGED_OPENING = `PAGED_OPENING-${nonce}`
+const PAGED_RAW = `DO-NOT-SHOW-RAW-${nonce}`
+
+function seedPagedCompactionSession(hermesHome: string, env: Record<string, string>) {
+  // 2 opening rows + 1 pure handoff + 239 post-compaction rows = 242 total so the
+  // handoff lands as the FIRST user row on the preceding 120-row older page (B1/P08).
+  const script = `
+import sys, time
+from pathlib import Path
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence, profile_scope
+
+home, sid, opening, raw_secret = Path(sys.argv[1]), SessionId(sys.argv[2]), sys.argv[3], sys.argv[4]
+base_ts = time.time() - 600
+rows = [
+    NewMessage.from_live({"role": "user", "content": opening, "timestamp": base_ts}),
+    NewMessage.from_live({"role": "assistant", "content": "opening reply", "timestamp": base_ts + 1}),
+    NewMessage.from_live({
+        "role": "user",
+        "content": f"[CONTEXT COMPACTION — REFERENCE ONLY]\\n{raw_secret}",
+        "display_kind": "hidden",
+        "_compressed_summary": True,
+        "timestamp": base_ts + 2,
+    }),
+]
+for i in range(239):
+    rows.append(NewMessage.from_live({
+        "role": "user" if i % 2 == 0 else "assistant",
+        "content": f"paged turn {i:03d}",
+        "timestamp": base_ts + 3 + i,
+    }))
+with open_persistence(profile_scope(home=home)) as db:
+    db.sessions.create(NewSession(session_id=sid, source="desktop", model="mock-model"))
+    db.sessions.set_title(sid, "Paged compaction handoff")
+    db.messages.append_batch(sid, rows)
+`
+  execFileSync(process.env.HERMES_E2E_PYTHON || 'python3', ['-c', script, hermesHome, PAGED_SID, PAGED_OPENING, PAGED_RAW], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, ...env },
+    timeout: 60_000
+  })
+}
+
 test('an acknowledged redirect prompt renders once after in-place compaction inside its turn (#121088)', async () => {
   test.setTimeout(180_000)
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox('lcp')
   writeProviderHome(sandbox.hermesHome, provider.url, compressionYaml(250_000))
-  const { app, page } = await launchCoreApp(coreAppEnv(sandbox))
+  const appEnv = coreAppEnv(sandbox)
+  seedPagedCompactionSession(sandbox.hermesHome, appEnv)
+  const { app, page } = await launchCoreApp(appEnv)
   const ws = recordWebSockets(page)
 
   try {
@@ -181,6 +231,7 @@ test('an acknowledged redirect prompt renders once after in-place compaction ins
     await send(page, `${U(0)} calibrate`, 'Enter', ws)
     await expect(viewport(page)).toContainText(A(0), { timeout: 60_000 })
     await settled(page)
+    await expect(viewport(page).locator('[data-slot="aui_compaction-boundary"]')).toHaveCount(0)
     const calibration = provider.completions.find(c => c.marker === U(0))
     expect(calibration, 'calibration request reached the provider').toBeTruthy()
     const base = Math.ceil(JSON.stringify({ m: calibration!.body.messages, t: calibration!.body.tools }).length / 4)
@@ -304,12 +355,20 @@ test('an acknowledged redirect prompt renders once after in-place compaction ins
     })
     await expect(viewport(page)).toContainText(A(6))
 
+    const boundaryLabel =
+      'Context summarized. This is a continuation summary, not a request to restore an earlier chat.'
+    await expect(viewport(page)).toContainText(U(1))
+    await expect(viewport(page)).toContainText(U(4))
+    await expect(viewport(page)).not.toContainText('[CONTEXT COMPACTION')
+    await expect(viewport(page).locator('[data-slot="aui_compaction-boundary"]').first()).toContainText(boundaryLabel)
+
     // Observation 2: the switch-back view; observation 3: every sampled frame
     // since the redirect (the in-page sampler records transient duplicates).
     const switched = dupShape((await renderedTranscript(page)).bubbles)
     const hits = await samplerHits(page, U(4))
     const symptom = live.dup || switched.dup || hits.some(h => h.bubbles.length > 1)
     // ── Reload (no local optimistic state): stored history alone renders U4 once.
+    fs.appendFileSync(path.join(sandbox.hermesHome, 'config.yaml'), '\ndisplay:\n  timestamps: true\n')
     await page.reload()
     await waitForInteractive(app, page)
     await expect(viewport(page)).toContainText(A(6), { timeout: 60_000 })
@@ -324,6 +383,87 @@ test('an acknowledged redirect prompt renders once after in-place compaction ins
         .some(b => b.role === 'user'),
       'after reload, no user bubble after the final reply'
     ).toBe(false)
+
+    await expect(viewport(page)).toContainText(U(1))
+    await expect(viewport(page)).toContainText(U(4))
+    await expect(viewport(page)).not.toContainText('[CONTEXT COMPACTION')
+    const boundary = viewport(page).locator('[data-slot="aui_compaction-boundary"]').first()
+    await expect(boundary.locator('[data-slot="aui_compaction-boundary-label"]')).toHaveText(boundaryLabel)
+    await expect(boundary.locator('[data-slot="timeline-timestamp"]')).toBeVisible()
+
+    // Narrow-pane check: localized boundary text wraps cleanly alongside its timestamp.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 640, height: 860 })
+    )
+    await expect.poll(() => page.evaluate(() => window.innerWidth), { message: 'narrow window resized' }).toBeLessThanOrEqual(645)
+    await boundary.scrollIntoViewIfNeeded()
+    const geometry = await boundary.evaluate(el => {
+      const labelEl = el.querySelector('[data-slot="aui_compaction-boundary-label"]')
+      const stampEl = el.querySelector('[data-slot="timeline-timestamp"]')
+      const rootBox = el.getBoundingClientRect()
+      const labelBox = labelEl?.getBoundingClientRect()
+      const stampBox = stampEl?.getBoundingClientRect()
+
+      return {
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        labelRects: labelEl?.getClientRects().length ?? 0,
+        rootRight: rootBox.right,
+        labelRight: labelBox?.right ?? 0,
+        stampRight: stampBox?.right ?? 0
+      }
+    })
+    expect(geometry.labelRects, 'boundary label wraps in narrow pane').toBeGreaterThanOrEqual(2)
+    expect(geometry.scrollWidth, 'boundary divider does not overflow horizontally').toBeLessThanOrEqual(
+      geometry.clientWidth + 1
+    )
+    expect(geometry.labelRight, 'boundary label stays inside divider').toBeLessThanOrEqual(geometry.rootRight + 1)
+    expect(geometry.stampRight, 'boundary timestamp stays inside divider').toBeLessThanOrEqual(geometry.rootRight + 1)
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1280, height: 860 })
+    )
+    await expect.poll(() => page.evaluate(() => window.innerWidth), { message: 'window width restored' }).toBeGreaterThanOrEqual(1270)
+
+    // ── Paginated older-page backfill (B1/P08): a pure handoff opening the older
+    // 120-row page must stay a divider and never surface as an editable user bubble.
+    // Wheel up like a reader (webapp-chat-cursor-paging.spec.ts) to disengage data-following.
+    const vp = viewport(page)
+    await openSession(page, PAGED_SID)
+    await expect(vp).toContainText('paged turn 238', { timeout: 60_000 })
+    const showEarlier = page.getByRole('button', { name: 'Show earlier messages' })
+
+    for (let step = 0; step < 12; step += 1) {
+      await expect(vp).not.toContainText('[CONTEXT COMPACTION')
+      await expect(vp).not.toContainText(PAGED_RAW)
+      await vp.hover()
+
+      for (let notch = 0; notch < 80; notch += 1) {
+        if ((await vp.evaluate(el => el.scrollTop)) === 0) {
+          break
+        }
+
+        await page.mouse.wheel(0, -1200)
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      }
+
+      await expect(vp).not.toContainText('[CONTEXT COMPACTION')
+      await expect(vp).not.toContainText(PAGED_RAW)
+
+      if (await vp.getByText(PAGED_OPENING).isVisible().catch(() => false)) {
+        break
+      }
+
+      if (await showEarlier.isVisible().catch(() => false)) {
+        await showEarlier.click({ timeout: 3_000 }).catch(() => undefined)
+      }
+
+      await page.waitForTimeout(300)
+    }
+
+    await expect(vp).toContainText(PAGED_OPENING, { timeout: 30_000 })
+    await expect(vp.locator('[data-slot="aui_compaction-boundary"]').first()).toContainText(boundaryLabel)
+    await expect(vp).not.toContainText('[CONTEXT COMPACTION')
+    await expect(vp).not.toContainText(PAGED_RAW)
 
     // Last: the KNOWN symptom (an expected failure while #121088 is open, a pass once fixed).
     expectNoSymptom(

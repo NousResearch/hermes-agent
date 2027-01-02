@@ -774,6 +774,14 @@
   color: var(--ui-text-tertiary);
 }
 
+:root[data-shell='portal'] [data-slot='aui_compaction-boundary'] {
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-conversation-meta-size);
+  line-height: 1.4;
+  letter-spacing: var(--portal-tracking-ui);
+}
+
 /* ── Reply prose (491:40664) ───────────────────────────────────────────── */
 
 :root[data-shell='portal'] :is([data-slot='aui_assistant-message-content'], [data-room-transcript]) {

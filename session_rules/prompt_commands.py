@@ -36,6 +36,13 @@ _TRAILING_ATTACHMENTS = re.compile(
     r"(?:\n+(?:@(?:image|file):|\[(?:Image|Audio|Video) attached(?: at)?: |\[Video frames from |\[screenshot)[^\n]+)+\s*\Z")
 
 
+def slugify_skill_name(name: str) -> str:
+    """Normalize a skill/bundle name to a ``/command`` slug (``Foo Bar`` -> ``foo-bar``);
+    strips chars (``+``, ``/``) that would make invalid Telegram command names."""
+    cmd = re.sub(r"[^\w-]", "", name.lower().replace(" ", "-").replace("_", "-"))
+    return re.sub(r"-{2,}", "-", cmd).strip("-")
+
+
 def _between(prompt: str, before: str, after: str) -> str:
     """The text from the first *before* to the last *after* (the typed text may quote either), else ``""``."""
     return prompt.partition(before)[2].rpartition(after)[0].strip()

@@ -18,7 +18,7 @@ from uuid import uuid4
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
-from session_rules.prompt_commands import typed_prompt_command
+from session_rules.prompt_commands import slugify_skill_name, typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -1859,7 +1859,7 @@ def extract_user_instruction_from_skill_message(content: Any) -> Optional[str]:
     return None
 
 
-def _describe_auto_loaded_skill_turn(content: str) -> Optional[str]:
+def _describe_auto_loaded_skill_turn(content: str, *, one_line: bool) -> Optional[str]:
     """``[IMPORTANT: The "X" skill is auto-loaded. …]`` + payload(s) + typed text
     -> the typed text.
 
@@ -1877,7 +1877,7 @@ def _describe_auto_loaded_skill_turn(content: str) -> Optional[str]:
     tail = _auto_load_typed_text(content)
     if not tail:
         return f"/{name}" if name else None
-    return " ".join(tail.split())
+    return " ".join(tail.split()) if one_line else tail
 
 
 _AUTO_LOAD_SCAFFOLDS: OrderedDict[str, None] = OrderedDict()
@@ -1922,11 +1922,11 @@ def _auto_load_typed_text(content: str) -> str:
     return tail.strip()
 
 
-def describe_skill_invocation(content: Any, separator: str = " — ") -> Optional[str]:
+def describe_skill_invocation(content: Any, separator: str = " — ", *, one_line: bool = True) -> Optional[str]:
     """Render a slash-skill-expanded turn the way the user typed it:
     ``"/work — fix the title leak"``, ``"/work"`` for a bare invocation, or
     ``None`` when *content* is not scaffolding. ``separator=" "`` gives the
-    literal invocation as typed (chat transcripts).
+    literal invocation as typed (chat transcripts); ``one_line=False`` keeps its line breaks.
 
     A gateway auto-load scaffold (channel-bound skill on a new session) is also
     scaffolding: the typed request follows the skill payload, so it renders as
@@ -1935,18 +1935,18 @@ def describe_skill_invocation(content: Any, separator: str = " — ") -> Optiona
     if not isinstance(content, str):
         return None
     if content.startswith(_AUTO_LOAD_PREFIX):
-        return _describe_auto_loaded_skill_turn(content)
+        return _describe_auto_loaded_skill_turn(content, one_line=one_line)
     if not content.startswith(_SKILL_INVOCATION_PREFIX):
         return typed_prompt_command(content)  # /plan, /learn, /init, /blueprint
     match = _SKILL_NAME_RE.match(content)
     name = (match.group(1) if match else "").strip()
-    # Bundle headers already carry their typed "/a /b" keys; a single skill is a bare name.
-    label = name if name.startswith("/") else f"/{name}"
+    # A stacked call carries its typed "/a /b" keys, a plugin skill its "plugin:skill" name; others are slugged.
+    label = name if name.startswith("/") else f"/{name if ':' in name else slugify_skill_name(name) or name}"
     instruction = extract_user_instruction_from_skill_message(content)
     if instruction and instruction is not content:
-        # An excerpt (head + tail joined by SKILL_EXCERPT_JOINT) can put the
-        # joint inside the span — keep only the side the marker was found on.
-        instruction = " ".join(instruction.split(SKILL_EXCERPT_JOINT)[0].split())
+        # An excerpt's SKILL_EXCERPT_JOINT can fall inside the span: keep the side the marker was found on.
+        instruction = instruction.split(SKILL_EXCERPT_JOINT)[0].strip()
+        instruction = " ".join(instruction.split()) if one_line else instruction
         if instruction:
             return f"{label}{separator}{instruction}" if name else instruction
     return label if name else None

@@ -822,6 +822,7 @@ class CLISessionMixin:
         from session_rules.turns import (
             history_before_user_originated_turn, retryable_user_text, sanitize_context,
         )
+        from session_rules.typed_ask import typed_text
 
         warm_history = list(self.conversation_history)
         user_indices = _user_turn_indices(warm_history)
@@ -855,7 +856,8 @@ class CLISessionMixin:
                 return None
 
         self._publish_truncated_history(truncated, invalidate_prompt=False)
-        print(t("cli.session.retrying", preview=f"{last_message[:60]}{'...' if len(last_message) > 60 else ''}"))
+        shown = typed_text(last_message)
+        print(t("cli.session.retrying", preview=f"{shown[:60]}{'...' if len(shown) > 60 else ''}"))
         return last_message
 
     def undo_last(self, n: int = 1, prefill: bool = True):
@@ -901,6 +903,7 @@ class CLISessionMixin:
         """
         from cli import logger
         from session_rules.turns import history_before_user_originated_turn
+        from session_rules.typed_ask import typed_text
 
         warm_history = list(self.conversation_history)
         cut_idx = _user_turn_indices(warm_history)[target_ordinal]
@@ -928,7 +931,7 @@ class CLISessionMixin:
         if _mm is not None and self.session_id:
             with contextlib.suppress(Exception):
                 _mm.on_session_switch(self.session_id, parent_session_id="", reset=False, rewound=True)
-        return removed_text, removed_count
+        return typed_text(removed_text), removed_count
 
     @staticmethod
     def _undo_content_to_text(content) -> str:

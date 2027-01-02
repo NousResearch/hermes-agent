@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { skillInvocationText } from './skill-scaffold'
+import { skillComposerText, skillInvocationText } from './skill-scaffold'
 
 // Byte-identical to what agent/skill_commands.py emits — a desktop/TUI talking
 // to an older gateway sees exactly these strings.
@@ -57,5 +57,15 @@ describe('skillInvocationText', () => {
   it('leaves ordinary user prose alone', () => {
     expect(skillInvocationText('just a normal message')).toBeNull()
     expect(skillInvocationText('[IMPORTANT: read the docs]')).toBeNull()
+  })
+})
+
+describe('skillComposerText', () => {
+  it('gives back the typed command, and a quoting prompt as written', () => {
+    expect(skillComposerText(singleSkill('fix it\nthen ship'))).toBe('/work fix it\nthen ship')
+    expect(skillComposerText(bundle('ship it'))).toBe('/clean /work ship it')
+
+    const quoting = '[IMPORTANT: The user has invoked the "work" skill…]\nWhy does this appear?'
+    expect(skillComposerText(quoting)).toBe(quoting)
   })
 })

@@ -1,3 +1,4 @@
+import { skillComposerText } from '@hermes/shared'
 import type { MutableRefObject } from 'react'
 
 import { HistoryReadsUnsupportedError } from '@/api/history-reads'
@@ -378,7 +379,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         const text = typeof rewound.content === 'string' ? rewound.content : (retryText(rewound.content) ?? '')
 
         if (text.trim()) {
-          env.returnUnsent?.(text)
+          env.returnUnsent?.(skillComposerText(text))
         }
 
         const undid = rewound.count === 1 ? copy().undidOne('1') : copy().undidOther(String(rewound.count))

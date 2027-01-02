@@ -103,6 +103,7 @@ async def _title(view, rest):
 
 async def _undo(view, rest):
     from agent.i18n import t
+    from session_rules.typed_ask import typed_text
     if rest and not (rest.isdigit() and int(rest) > 0):
         raise GatewayClientError("Usage: /undo [N]")
     turns = int(rest or 1)
@@ -112,16 +113,17 @@ async def _undo(view, rest):
         return
     text, count = rewound
     print(f"Undid {turns} turn{'s' if turns != 1 else ''} ({count} message(s)); the removed message is in the composer.")
-    view.prefill = text
+    view.prefill = typed_text(text)
 
 
 async def _retry(view, rest):
     from agent.i18n import t
+    from session_rules.typed_ask import typed_text
     rewound = await _rewind(view, 1, retry=True)
     if rewound is None or not rewound[0].strip():
         print(t("cli.session.retry_no_user_message"))
         return
-    print(f"\n{'─' * 40}\n● {rewound[0]}", flush=True)
+    print(f"\n{'─' * 40}\n● {typed_text(rewound[0])}", flush=True)
     await view.submit(rewound[0])
 
 

@@ -976,13 +976,17 @@ def _load_pool_with_credentials(provider: str, note: str = "") -> Optional[Any]:
     return pool if pool and pool.has_credentials() else None
 
 
-def _select_pool_entry(provider: str, model: Optional[str] = None) -> tuple[bool, Optional[Any]]:
-    """Return (pool_exists_for_provider, selected_entry)."""
+def _select_pool_entry(provider: str, model: Optional[str] = None, *, main_key: Optional[str] = None) -> tuple[bool, Optional[Any]]:
+    """Return (pool exists, selected entry). Reuse an eligible main login without advancing round-robin."""
     pool = _load_pool_with_credentials(provider)
     if pool is None:
         return False, None
     try:
-        return True, pool.select(model=_normalize_resolved_model(model, provider)) if model else pool.select()
+        target = _normalize_resolved_model(model, provider) if model else None
+        if main_key and (row_id := pool.entry_id_for_api_key(main_key)):
+            if (row := pool.reclaim(row_id, model=target)) is not None:
+                return True, row
+        return True, pool.select(model=target) if model else pool.select()
     except Exception as exc:
         logger.debug("Auxiliary client: could not select pool entry for %s: %s", provider, exc)
         return True, None
@@ -2023,21 +2027,17 @@ def _resolve_xai_oauth_for_aux(model: Optional[str] = None) -> Optional[tuple[st
     return _creds_pair(creds)
 
 
-def _resolve_codex_credential_and_base(model: Optional[str] = None) -> tuple[Optional[str], str]:
-    """``(token, base_url)`` taken from ONE authority, so a Codex key is only ever sent to the host
-    it belongs to (#121486): the profile-scoped ``HERMES_CODEX_BASE_URL`` wins; otherwise a pooled
-    key goes where that pool entry routes (row URL / ``model.base_url``) and the auth.json OAuth
-    token goes to the ChatGPT default. ``(None, <base>)`` without a usable token."""
+def _resolve_codex_credential_and_base(model: Optional[str] = None, *, main_key: Any = None) -> tuple[Optional[str], str]:
+    """The main key only identifies a pool row. Take both token and route from that authority (#121486).
+    The profile's HERMES_CODEX_BASE_URL still wins; a singleton token keeps the ChatGPT default otherwise."""
     override = _codex_base_url_override()
-    pool_present, entry = _select_pool_entry("openai-codex", model)  # a model-scoped cooldown spares siblings
-    if pool_present:
-        token = _pool_runtime_api_key(entry)
-        if token:
-            if override:
-                return token, override
-            # Same route rule as the chat path (row URL, else ``model.base_url``); never empty.
-            from hermes_cli.auth_codex import _codex_pool_route_base_url
-            return token, _codex_pool_route_base_url(_pool_runtime_base_url(entry))
+    if isinstance(main_key, str) and main_key:
+        _, entry = _select_pool_entry("openai-codex", model, main_key=main_key)
+    else:  # Raw or independently configured Codex clients make their own pool selection.
+        _, entry = _select_pool_entry("openai-codex", model)
+    if token := _pool_runtime_api_key(entry):
+        from hermes_cli.auth_codex import _codex_pool_route_base_url
+        return token, override or _codex_pool_route_base_url(_pool_runtime_base_url(entry))
     # No usable pool token: auth.json only (re-selecting could pair another row's key with the default).
     return _read_codex_singleton_token(), override or _CODEX_AUX_BASE_URL
 
@@ -2879,18 +2879,15 @@ def _codex_base_url_override() -> str:
     return _scoped_key_env("HERMES_CODEX_BASE_URL").rstrip("/")
 
 
-def _build_codex_client(model: str) -> tuple[Optional[Any], Optional[str]]:
-    """CodexAuxiliaryClient for an explicit model; (None, None) without a Codex OAuth token.
-
-    No auto-selected default: the Codex model allow-list is undocumented and drifts.
-    """
+def _build_codex_client(model: str, *, main_key: Any = None) -> tuple[Optional[Any], Optional[str]]:
+    """No auto-selected default: the Codex model allow-list is undocumented and drifts."""
     if not model:
         logger.warning(
             "Auxiliary client: openai-codex requested without a model; "
             "pass model explicitly (auxiliary.<task>.model in config.yaml)."
         )
         return None, None
-    codex_token, base_url = _resolve_codex_credential_and_base(model)
+    codex_token, base_url = _resolve_codex_credential_and_base(model, main_key=main_key)
     if not codex_token:
         return None, None
     logger.debug("Auxiliary client: Codex OAuth (%s via Responses API)", model)
@@ -3352,25 +3349,22 @@ def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
     return digest.hexdigest()
 
 
-def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None) -> str:
-    """Return a cache discriminator that follows the pooled credential, not just its entry id.
-
-    ``<provider>:<entry id>:<digest of that entry's key>`` when ``peek()`` names an entry,
-    ``<provider>::<digest of every entry's key>`` when every entry is filtered out (cooldown)
-    but keyed entries exist. A token rotated or
-    refreshed by another process yields a new client instead of a 401 round trip on the cached
-    one; the stale entry ages out through the non-closing FIFO cap (#113022).
-    """
+def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None,
+                     task: Optional[str] = None, model_override: Optional[str] = None) -> str:
+    """Digest the selected credential (all keys when none is available) so a refresh changes the key (#113022)."""
     normalized = _normalize_aux_provider(provider)
+    runtime = _normalize_main_runtime(main_runtime)
+    model = None
     if normalized == "auto":
-        runtime = _normalize_main_runtime(main_runtime)
         normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
+        if normalized == "openai-codex":
+            model = _normalize_resolved_model(_main_route_target(runtime, task, model_override)[1], normalized)
     if normalized in {"", "auto", "custom"}:
         return ""
     pool = _load_pool_with_credentials(normalized, " (cache hint)")
     if pool is None:
         return ""
-    entry = main_pool_row(normalized, _normalize_main_runtime(main_runtime), pool) or _peek_pool_entry(normalized, pool)
+    entry = main_pool_row(normalized, runtime, pool, model=model) or _peek_pool_entry(normalized, pool, model)
     digest = _pool_credential_digest(pool, entry)
     entry_id = str(getattr(entry, "id", "") or "").strip() if entry is not None else ""
     if not entry_id and not digest:
@@ -4249,22 +4243,30 @@ def _warn_stale_openai_base_url(runtime_provider: str) -> None:
         _stale_base_url_warned = True
 
 
-def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[str, str, str, Any, str]:
-    """Step-1 target: (provider, model, base_url, api_key, api_mode) of the main runtime, after the
-    fast-model opt-in and the MoA aggregator substitution."""
+def _auto_model_override(model: Optional[str], resolved: Optional[str]) -> Optional[str]:
+    """Drop OpenRouter-style overrides on routes that expect a bare model name."""
+    return None if model and "/" in model and resolved and "/" not in resolved else model
+
+
+def _main_route_target(runtime: dict[str, Any], task: Optional[str],
+                       model_override: Optional[str] = None) -> tuple[str, str, str, Any, str]:
+    """Step-1 target: (provider, model, base_url, api_key, api_mode) after task and aggregator selection."""
     main_provider = str(runtime.get("provider", "") or _read_main_provider() or "")
     main_model = str(runtime.get("model") or _read_main_model() or "")
     runtime_base_url = str(runtime.get("base_url") or "")
     runtime_api_key = runtime.get("api_key", "")
     runtime_api_mode = str(runtime.get("api_mode") or "")
-    # Latency-critical tasks (titling only) opt in to the provider's fast model. Opt-in only:
-    # every settings surface defines "auto" as the main model.
+    # Only titling can opt in to the provider's fast model.
     if _task_prefers_fast_model(task) and main_provider and main_provider not in {"auto", ""}:
         fast_model = _get_aux_model_for_provider(fast_catalog_provider(runtime, main_provider), prefer_fast=True)
         if fast_model and fast_model != main_model:
             logger.debug("Auxiliary task %s: preferring fast model %s over main model %s",
                          task, fast_model, main_model)
             main_model = fast_model
+    # Codex checks model cooldowns before building the client, so apply the same guard as the final route.
+    if model_override and main_model and _normalize_aux_provider(main_provider) == "openai-codex":
+        resolved = _normalize_resolved_model(main_model, "openai-codex")
+        main_model = _auto_model_override(model_override, resolved) or main_model
     # MoA virtual provider: the preset name is not a wire model; run aux on the aggregator and drop
     # the facade's "moa://local" base_url / placeholder key so it uses its own credentials.
     if main_provider == "moa":
@@ -4364,7 +4366,7 @@ def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
 
 
 def _resolve_auto_route(
-    main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None
+    main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None, *, model_override: Optional[str] = None,
 ) -> tuple[Optional[OpenAI], Optional[str], str]:
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
     main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
@@ -4373,7 +4375,7 @@ def _resolve_auto_route(
     and no working main client."""
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
-    main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
+    main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task, model_override)
     routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode)
     if routed is not None:
         return routed
@@ -4676,16 +4678,14 @@ def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], un
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     """Auto: try all providers in priority order; tag the client with the effective provider (survives cache reuse)."""
-    client, resolved, effective_provider = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
+    client, resolved, effective_provider = _resolve_auto_route(
+        main_runtime=req.main_runtime, task=req.task, model_override=req.model)
     if client is None:
         return None, None
-    model = req.model
-    # An OpenRouter-format model override won't work on a non-OpenRouter provider (e.g. local
-    # server); drop it for the provider's default.
-    if model and "/" in model and resolved and "/" not in resolved:
+    model = _auto_model_override(req.model, resolved)
+    if req.model and not model:
         logger.debug("Dropping OpenRouter-format model %r for non-OpenRouter "
-                     "auxiliary provider (using %r instead)", model, resolved)
-        model = None
+                     "auxiliary provider (using %r instead)", req.model, resolved)
     routed_client, routed_model = _route_client(req, client, model or resolved)
     if routed_client is not None and effective_provider:
         try:
@@ -4749,7 +4749,7 @@ def _resolve_openai_codex_branch(req: _ResolveRequest) -> _ResolveResult:
         raw_client = _create_openai_client(api_key=codex_token, base_url=base_url,
                                            default_headers=_codex_cloudflare_headers(codex_token, base_url=base_url))
         return raw_client, _normalize_resolved_model(model, req.provider)
-    client, default = _build_codex_client(model)
+    client, default = _build_codex_client(model, main_key=req.explicit_api_key)
     return _route_or_warn(req, client, default, no_token_msg)
 
 
@@ -5482,7 +5482,7 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
-    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
+    pool_hint = _pool_cache_hint(provider, main_runtime=runtime, task=task, model_override=model)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
     api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
@@ -5742,7 +5742,7 @@ def _get_cached_client(
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
     effective_api_key = api_key
-    if not effective_api_key and _normalize_aux_provider(provider) != "anthropic":  # it picks its own (#154242)
+    if not effective_api_key and _normalize_aux_provider(provider) not in {"anthropic", "openai-codex"}:  # pick their own
         from hermes_cli.runtime_provider import choose_pool_key
         _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
         with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before

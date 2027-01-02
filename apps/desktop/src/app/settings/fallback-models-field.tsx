@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,7 @@ import { ModelSelect } from './model-select'
 import { useSettingsRequestScope } from './profile-scope'
 import { endpointKey, providerSelectOptions, resolveCatalogProvider } from './provider-identity'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
+import { useRefreshModels } from './use-refresh-models'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
 // (`base_url`, `api_key`, `key_env`, `api_mode`, ...). Preserve that routing
@@ -136,10 +137,10 @@ export function FallbackModelsField({
   const m = t.settings.model
   const scope = useSettingsRequestScope(undefined) ?? requestedScope
 
-  const modelOptions = useQuery({
-    queryKey: scope ? ['model-options', 'global', profileScopeKey(scope)] : ['model-options', 'global'],
-    queryFn: () => getGlobalModelOptions(undefined, scope)
-  })
+  const queryKey = scope ? ['model-options', 'global', profileScopeKey(scope)] : ['model-options', 'global']
+  const modelOptions = useQuery({ queryKey, queryFn: () => getGlobalModelOptions(undefined, scope) })
+  const queryClient = useQueryClient()
+  const refreshModels = useRefreshModels(scope, options => queryClient.setQueryData(queryKey, options), { ownKey: queryKey })
 
   const customModels = useStore($customModels)
 
@@ -325,6 +326,7 @@ export function FallbackModelsField({
           aria-label={`Fallback ${index + 1} ${m.model}`}
           className={layout.model}
           models={providerRow?.models ?? []}
+          onRefresh={refreshModels}
           onValueChange={model => updateRow(index, { model })}
           provider={providerRow}
           providerSlug={entry.provider}

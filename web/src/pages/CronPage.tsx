@@ -361,7 +361,7 @@ function CronJobFormFields({
     onChange({ ...form, [key]: next });
   };
   const onlyLocalAvailable =
-    deliveryTargets.filter((target) => target.id !== "local").length === 0;
+    deliveryTargets.every((target) => target.id === "local" || target.id === "inbox");
 
   const deliveryOptions = selectOptions(
     form.deliver,

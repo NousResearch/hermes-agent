@@ -6,9 +6,10 @@
 import { Codicon, host } from '@hermes/plugin-sdk'
 
 import { ensureBotMetadata } from './canonical-chat'
-import { botSelectionKey, saveBotMeta } from './data'
+import { $botMeta, botSelectionKey, saveBotMeta } from './data'
 import { botsText } from './i18n'
 import { displayName } from './labels'
+import { botRosterMeta } from './routing'
 import { noteScreenTabClosed, noteScreenTabOpened } from './screen-autoraise'
 import { displayRequest, type DisplayStatus } from './screen-connection'
 import { BotScreenPane } from './screen-pane'
@@ -38,7 +39,7 @@ export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
   }
 
   const close = host.openWorkspace(`${ID}:screen:${key}`, {
-    title: `${displayName(bot, meta ?? null)} · ${botsText().screen.title}`,
+    title: `${displayName(bot, meta ?? botRosterMeta(bot, $botMeta.get()))} · ${botsText().screen.title}`,
     // On a phone the chat beside it keeps its 80px floor: a wider pane would put Take over off the screen.
     minWidth: 'min(22rem, 100vw - 80px)',
     surface: 'tool-panel',

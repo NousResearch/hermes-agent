@@ -59,6 +59,7 @@ import {
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { openForTyping } from '@/lib/open-for-typing'
+import { $appQuestion } from '@/store/app-question'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import {
@@ -171,6 +172,9 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
   // same way, so its dismissal never also answers a pending approval.
   return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
 }
+
+/** An IME composition; or Tab in the question whether to quit, which the gate for that question lets through. */
+const keysBelongElsewhere = (event: KeyboardEvent) => event.isComposing || $appQuestion.get() !== null
 
 function handlePreComboKey(event: KeyboardEvent): boolean {
   if (heldFromOldChats(event)) {
@@ -753,7 +757,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // navigated away mid-word — unmounting the composer and destroying the
       // unsent draft (#41079). The draft stash below makes navigation safe;
       // this makes the IME keystroke not navigate at all.
-      if (event.isComposing) {
+      if (keysBelongElsewhere(event)) {
         return
       }
 

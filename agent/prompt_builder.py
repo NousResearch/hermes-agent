@@ -1750,7 +1750,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         # with no `distribution_owned` list owns the whole payload) a scanner hit keeps BLOCKING.
         from hermes_cli.profile_distribution import read_manifest
         try:
-            manifest = read_manifest(soul_path.parent)
+            manifest = read_manifest(soul_path.parent, installed=True)
             user_authored = manifest is None or (bool(manifest.distribution_owned)
                                                  and "SOUL.md" not in manifest.distribution_owned)
         except Exception as e:  # unparseable manifest is still a distribution: fail closed

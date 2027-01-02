@@ -80,7 +80,8 @@ export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
  *  declare (it has no server→client prompt frames; controls ride the event stream). */
 export interface CanonicalGatewayEventMap {
   'approval.request': CanonicalApprovalPrompt
-  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
+  /** `reason` names how the wait ended (`timeout`, `resolved`, ...); older gateways send none. */
+  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & { reason?: string }
   'clarify.request': CanonicalClarifyPrompt
   'clarify.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
 }

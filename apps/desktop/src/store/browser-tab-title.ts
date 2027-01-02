@@ -259,7 +259,7 @@ export function installBrowserTabTitle(): () => void {
     return () => {}
   }
 
-  // A background attention flash alternates its text with the status title.
+  // While the tab is in the background, attention text stands in for the status title.
   const $shown = computed([$browserTabTitle, $tabFlashText], (status, flash) => flash ?? status)
 
   return $shown.subscribe(title => {

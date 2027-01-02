@@ -162,11 +162,11 @@ export function registerTerminalIpc({
     return posixShellSpec(shellPath || '/bin/sh')
   }
 
-  function safeTerminalCwd(cwd) {
+  async function safeTerminalCwd(cwd) {
     const candidate = path.resolve(String(cwd || app.getPath('home')))
 
     try {
-      const stat = fs.statSync(candidate)
+      const stat = await fs.promises.stat(candidate)
 
       return stat.isDirectory() ? candidate : path.dirname(candidate)
     } catch {
@@ -396,7 +396,7 @@ export function registerTerminalIpc({
 
     const id = crypto.randomUUID()
     const { args, command, name } = terminalShellCommand()
-    const cwd = safeTerminalCwd(payload?.cwd)
+    const cwd = await safeTerminalCwd(payload?.cwd)
     const cols = Math.max(2, Number.parseInt(String(payload?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
 

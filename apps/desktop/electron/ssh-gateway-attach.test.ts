@@ -17,6 +17,7 @@ import {
   remoteTicketProfile
 } from './local-gateway'
 import {
+  allowSshGatewayStart,
   ATTACH_FOLLOW_UP_RESERVE_MS,
   ATTACH_TIMEOUT_MS,
   attachCommand,
@@ -422,6 +423,95 @@ describe('connectSshGateway', () => {
     }
   })
 
+  test('a reconnect leaves a gateway stopped on purpose alone until the user starts it; a crashed one is started', async () => {
+    let absent: null | string = null
+
+    const ssh = Object.assign(
+      fakeSsh(command => {
+        if (command.includes('--probe')) {
+          return PROBE
+        }
+
+        if (absent && !command.includes('--start')) {
+          return attachReply({ state: 'absent', reason_code: absent }, 5)
+        }
+
+        absent = null
+
+        return attachReply({ state: 'ready', endpoint: ENDPOINT })
+      }),
+      { host: 'stopped-host' }
+    )
+
+    const connect = () => connectSshGateway(deps(ssh, { connectionId: 'box' }).deps)
+    const started = () => ssh.execs.filter(command => command.includes('--start')).length
+
+    await connect()
+    expect(started()).toBe(1)
+
+    absent = 'not_running'
+    await connect()
+    expect(started()).toBe(2)
+
+    absent = 'stopped'
+    await expect(connect()).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    // The paused redial keeps saying so.
+    await expect(connect()).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    expect(started()).toBe(2)
+
+    allowSshGatewayStart('box')
+    await connect()
+    expect(started()).toBe(3)
+  })
+
+  test('Start on one saved connection leaves another gateway stopped on the same SSH login alone', async () => {
+    const running = new Set(['alpha', 'beta'])
+
+    const ssh = Object.assign(
+      fakeSsh(command => {
+        if (command.includes('--probe')) {
+          return PROBE
+        }
+
+        const profile = ['alpha', 'beta', 'gamma'].find(name => command.includes(name)) ?? ''
+
+        if (command.includes('--start')) {
+          running.add(profile)
+        }
+
+        return running.has(profile)
+          ? attachReply({ state: 'ready', endpoint: ENDPOINT })
+          : attachReply({ state: 'absent', reason_code: 'stopped' }, 5)
+      }),
+      { host: 'two-gateways' }
+    )
+
+    let time = 0
+    const connect = (profile: string) =>
+      connectSshGateway(deps(ssh, { connectionId: `row-${profile}`, now: () => time, profile }).deps)
+
+    await connect('alpha')
+    await connect('beta')
+    running.clear()
+    await expect(connect('alpha')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    await expect(connect('beta')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+
+    // beta's background redial comes first.
+    time = 60_000
+    allowSshGatewayStart('row-alpha')
+    await expect(connect('beta')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    await connect('alpha')
+    expect([...running]).toEqual(['alpha'])
+
+    // Asked once: stopped again, it stays stopped.
+    running.clear()
+    await expect(connect('alpha')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+
+    // A connection added to the same login later still starts Hermes on its first connect.
+    await connect('gamma')
+    expect(running.size).toBe(1)
+  })
+
   test('an old host returns null without attaching or forwarding', async () => {
     const ssh = fakeSsh(command => (command.includes('--probe') ? '__HERMES_DESKTOP_EXIT=2\n' : 'unexpected'))
     const { deps: d, forwards } = deps(ssh)
@@ -597,6 +687,17 @@ describe('the remote branch of the native helpers', () => {
     expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles/work`, undefined, 'DELETE')).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-profile-registry:work' })
     await expect(nativeGatewayHttpHeaders(descriptor, 'http://127.0.0.1:47001/api/config')).rejects.toThrow('origin mismatch')
     expect(mint).toHaveBeenCalledTimes(5)
+  })
+
+  test('agent setup and updates use the reviewed remote copy, not the launch profile or the catalog path', async () => {
+    const mint = register()
+    const descriptor = sshGatewayConnectionDescriptor({ baseUrl, endpoint: remote, source: 'registry:x', hostLabel: 'me@box', ownershipId: 'o1' })
+    const catalog = `${baseUrl}/api/profiles/catalog`
+
+    await nativeGatewayHttpHeaders(descriptor, `${catalog}/setup?id=studio&name=current`)
+    await nativeGatewayHttpHeaders(descriptor, `${catalog}/setup`, undefined, 'POST', { name: 'work' })
+    await nativeGatewayHttpHeaders(descriptor, `${catalog}/update`, undefined, 'POST', { name: 'current' })
+    expect(mint.mock.calls).toEqual([['native-http', 'current'], ['native-http', 'work'], ['native-http', 'current']])
   })
 
   test('a linked profile (profiles/work -> /data/work) still asks the host for the default profile by name', async () => {

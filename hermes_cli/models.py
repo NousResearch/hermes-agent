@@ -26,6 +26,7 @@ from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.catalog_reach import catalog_request
 from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
@@ -71,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
     """Open catalog requests without forwarding headers across origins."""
-    return open_credentialed_url(req, timeout=timeout, ssl_context=ssl_context)
+    return catalog_request()(open_credentialed_url)(req, timeout=timeout, ssl_context=ssl_context)
 
 
 def _get_json(
@@ -85,7 +86,6 @@ def _get_json(
         if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
             body = gzip.decompress(body)
         return json.loads(body.decode())
-
 
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
@@ -1777,9 +1777,8 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
     Failures are swallowed — the stale entry stays served until a later refresh succeeds.
     ``refresh_fn`` (no-args → fresh entry dict or None) lets ``custom:<base_url>`` keys from
     :func:`cached_fetch_api_models` reuse the same inflight-dedupe scaffolding."""
-    # Under a routed profile the inflight key includes the home: the same provider slug names a
-    # different disk cache and credential set per profile, so one profile's refresh must not
-    # suppress another's. Unscoped keeps the bare key (tests inspect the set by slug).
+    # Under a routed profile the inflight key includes the home (its own disk cache and credentials), so
+    # one profile's refresh never suppresses another's. Unscoped keeps the bare key (tests inspect it).
     from hermes_constants import get_hermes_home_override, hermes_home_key
     inflight_key = cache_key if get_hermes_home_override() is None else (hermes_home_key(), cache_key)
     with _swr_refresh_lock:
@@ -1797,10 +1796,11 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
 
     def _refresh() -> None:
         try:
+            from hermes_cli.codex_models import CATALOG_BACKGROUND_TIMEOUT, CATALOG_TIMEOUT
+            CATALOG_TIMEOUT.set(CATALOG_BACKGROUND_TIMEOUT)  # nobody waits here; this copied context ends with the thread
             entry = (refresh_fn or _default_refresh)()
             if entry:
-                # _store_cache_entry re-reads under the write lock: the GUI read path spawns one of these
-                # per stale provider, so a plain load-modify-save would let concurrent warms drop rows.
+                # Re-reads under the write lock: a plain load-modify-save would let concurrent warms drop rows.
                 _store_cache_entry(cache_key, entry)
         except Exception:
             logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)

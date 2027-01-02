@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
+from agent.credential_persistence import fingerprint_secret_value
 from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home
 
@@ -68,6 +69,19 @@ def sole_credential(entries: list[PooledCredential]) -> bool:
     return sum(1 for e in entries if e.last_status != STATUS_DEAD) <= 1
 
 
+PUBLISHED_BY = "published_by"  # row key: the folder of the plugin package that saved the login
+
+
+def rows_for_publisher(provider: str, entries: list[PooledCredential]) -> list[PooledCredential]:
+    """*entries* a new pick may use: all but the logins saved by another package than the one that publishes
+    *provider* now, whose client must not get them. Those stay stored, and count again once it is back."""
+    if not any(e.extra.get(PUBLISHED_BY) for e in entries):  # runs on every model call
+        return entries
+    from providers import publisher_folder
+    folder = publisher_folder(provider)
+    return entries if folder is None else [e for e in entries if e.extra.get(PUBLISHED_BY) in (None, "", folder)]
+
+
 def active_exhaustion(entry: PooledCredential, *, now: float, sole: bool) -> bool:
     """Use the runtime's absolute reset or status-specific TTL without clearing it."""
     from agent.credential_pool import _exhausted_until
@@ -119,6 +133,10 @@ class CredentialPoolSelectionMixin:
     _lent_ids: frozenset[str] = frozenset()  # rows that are the default profile's, read through the fallback
     _borrowed_root_ids: set[str] = set()  # replaced, never mutated; see ``CredentialPool.__init__``
 
+    def inherited_ids(self) -> frozenset[str]:
+        """Ids of the rows this pool only reads from the default profile, which owns them."""
+        return self._lent_ids | self._borrowed_root_ids
+
     def _lending_ended(self) -> bool:
         """``auth.inherit_default_logins`` was turned off after this pool loaded rows of the default profile. They
         may no longer be used, refreshed or saved: a save would now put a copy of that login in this profile."""
@@ -127,6 +145,14 @@ class CredentialPoolSelectionMixin:
     def _usable_rows(self) -> list[PooledCredential]:
         rows = self._entries  # ty: ignore[unresolved-attribute]
         return [e for e in rows if e.id not in self._lent_ids] if self._lending_ended() else rows
+
+    def _candidates(self) -> list[PooledCredential]:
+        """The rows a new pick may use (``rows_for_publisher``); lookups by id and administration see them all."""
+        return rows_for_publisher(self.provider, self._usable_rows())  # ty: ignore[unresolved-attribute]
+
+    def candidates(self) -> list[PooledCredential]:
+        with self._lock:  # ty: ignore[unresolved-attribute]
+            return list(self._candidates())
 
     def _savable_rows(self) -> list[PooledCredential]:
         """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own
@@ -473,7 +499,8 @@ class CredentialPoolSelectionMixin:
         A write can take the store's newer order and a peer's newer row (a rotated pair, with the status it was given
         there), so rows that passed the availability checks before it are checked again: no refresh, no clearing.
         """
-        return eligible_pool_entries(self._entries, model=model, ids=ids)
+        rows = rows_for_publisher(self.provider, self._entries)  # ty: ignore[missing-attribute]
+        return eligible_pool_entries(rows, model=model, ids=ids)
 
     def _persist_loaded(self, removed_ids: list[str], *, reordered: bool) -> None:
         """``load_pool``'s write of what loading changed (a new seed, a pruned seeded row, normalized priorities).
@@ -604,7 +631,7 @@ class CredentialPoolSelectionMixin:
             "credential exhausted", self.provider,
         )
         self._current_id = None
-        if len(self._entries) == 1:
+        if len(rows_for_publisher(self.provider, self._entries)) == 1:  # ty: ignore[missing-attribute]
             # A single-entry pool cannot rotate: returning its only entry would report a recovery without changing
             # the credential. Key on pool size, not availability (#127722): with siblings cooling, the one available
             # entry still differs from the unmatched failed identity, and repeats stay bounded by the cap above.
@@ -659,7 +686,7 @@ class CredentialPoolSelectionMixin:
         from agent.credential_pool import credential_pool_entry_serves_endpoint
         with self._lock:  # the current entry, else the first available; with ``model``: the current one if available
             current = self._current_unlocked()
-            if current is not None and model is None and (
+            if current is not None and model is None and current in self._candidates() and (
                 endpoint_url is None or credential_pool_entry_serves_endpoint(current, endpoint_url)
             ):
                 return current
@@ -725,6 +752,23 @@ def with_disk_status(row: dict[str, Any], disk_entry: dict[str, Any]) -> dict[st
     return merged
 
 
+def with_binding_status(row: dict[str, Any], disk_entry: dict[str, Any], provider: str) -> dict[str, Any]:
+    """*row* with *disk_entry*'s cooldown or DEAD status where that one is newer and still binds. A cooldown never
+    ends a sign-out made on request, whichever was seen last."""
+    from agent.credential_pool import STATUS_EXHAUSTED, PooledCredential, _exhausted_until, _parse_absolute_timestamp
+    from agent.credential_pool.entries import _signed_out_on_request
+
+    disk = PooledCredential.from_dict(provider, disk_entry)
+    if disk.last_status == STATUS_EXHAUSTED and _signed_out_on_request(PooledCredential.from_dict(provider, row)):
+        return row
+    if row.get("last_status") == STATUS_EXHAUSTED and _signed_out_on_request(disk):
+        return with_disk_status(row, disk_entry)
+    seen, stored = (_parse_absolute_timestamp(r.get("last_status_at")) or 0.0 for r in (row, disk_entry))
+    if stored <= seen or (disk.last_status == STATUS_EXHAUSTED and (_exhausted_until(disk) or 0.0) <= time.time()):
+        return row
+    return with_disk_status(row, disk_entry)
+
+
 def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
     """*entry* with the store *row*'s health when another process changed it (``health``) and its observation is the
     newer one, the larger use count, and with ``counters`` its place in the order (a plain write keeps its own
@@ -755,4 +799,7 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         updates["request_count"] = int(row["request_count"])
     if counters and int(row.get("priority", entry.priority) or 0) != entry.priority:  # unchanged: keep the live object
         updates["priority"] = int(row.get("priority", entry.priority) or 0)
+    saved_url = row.get("base_url") or ""  # another process may have detected the address since
+    if entry.saved_base_url not in (None, saved_url) and row.get("secret_fingerprint") == fingerprint_secret_value(entry.access_token):
+        updates["saved_base_url"] = saved_url
     return replace(entry, **updates) if updates else entry

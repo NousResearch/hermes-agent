@@ -67,6 +67,11 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: 'Repositorio',
   lowDiskCreateAnyway: 'Crear de todos modos',
   lowDiskCreating: 'Creando…',
+  gitInitTitle: '¿Inicializar Git en esta carpeta?',
+  gitInitBody:
+    'Esta carpeta aún no es un repositorio Git. Hermes puede inicializar uno aquí con un primer commit vacío para crear el worktree. Tus archivos quedan como están y no se incluyen en ningún commit. El nuevo worktree estará vacío al principio: no contendrá los archivos que hay ahora en esta carpeta.',
+  gitInitFolder: 'Carpeta',
+  gitInitConfirm: 'Inicializar Git',
   worktreeProjectLabel: 'Proyecto',
   worktreeProjectPlaceholder: 'Buscar proyectos…',
   worktreeProjectNone: 'Ningún proyecto con carpeta',

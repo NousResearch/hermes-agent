@@ -67,6 +67,16 @@ def _local_completion_card(evt: dict) -> dict[str, str | bool]:
     return {}
 
 
+def receiving_profile(runner, source):
+    """``(pinned, profile)`` of the bot that received *source*: a trusted pinned identity names it (a
+    ``bot_profile`` route runs the chat in another profile), else the source's own profile."""
+    from gateway.session_identity import identity_of
+    identity = identity_of(source)
+    pinned = (identity is not None and identity.multiplexed and not identity.transport_inferred
+              and runner._restored_transport_trusted(source, identity))
+    return pinned, identity.transport_profile if pinned else getattr(source, "profile", None)
+
+
 class GatewayNotificationOwnershipMixin:
     """Ownership proof and route resolution for pinned async and process completions."""
 

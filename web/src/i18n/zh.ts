@@ -807,6 +807,8 @@ export const zh: Translations = {
     badgeVerified: "已验证",
     disclosure: "披露：",
     lazyInstallsOff: "自动安装插件已关闭（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `此插件需要 Python 包 ${module}，但尚未安装。请更新或重新安装插件，然后重启网关。`,
+    pluginNotLoaded: "无法加载此插件。原因请查看网关日志。",
     run: "运行：",
     install: "安装",
     installing: "正在安装…",

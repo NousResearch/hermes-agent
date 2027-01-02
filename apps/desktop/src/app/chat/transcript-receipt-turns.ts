@@ -25,6 +25,7 @@ import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
+import { pageReplacesReply } from '@/app/session/hooks/use-session-actions/replaced-reply'
 import { type ChatMessage, isLocalSystemNotice, isTurnPrompt } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
@@ -120,21 +121,39 @@ function pageHoldsTheReply(message: ChatMessage, last: number, replyRows: Set<nu
 function receiptTurnIndices(
   window: ChatMessage[],
   end: number,
+  page: ChatMessage[],
   pageRows: Set<number>,
   replyRows: Set<number>
 ): number[] {
   const bounds = receiptBounds(window[end])
 
+  // After a compaction the prompt can be on the page under a new id while older ids of its turn are gone.
+  const wholeTurn = bounds !== null && pageRows.has(bounds.first)
+
   if (
     !bounds ||
-    !pageRows.has(bounds.first) ||
-    Math.max(...pageRows) < bounds.last ||
-    !pageHoldsTheReply(window[end], bounds.last, replyRows)
+    !(wholeTurn || pageRows.has(bounds.receipt.user_row_id ?? -1)) ||
+    Math.max(...pageRows) < bounds.last
   ) {
     return []
   }
 
-  return windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt)
+  const indices = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt)
+
+  if (wholeTurn && pageHoldsTheReply(window[end], bounds.last, replyRows)) {
+    return indices
+  }
+
+  // A compaction can save the end of the turn again under new ids. The page then has to show all of it.
+  const turn = indices.map(index => window[index])
+  const replies = turn.filter(message => message.role === 'assistant')
+  const prompts = turn.slice(1).filter(message => message.role !== 'assistant')
+
+  return !window[end].error &&
+    prompts.every(message => message.rowId !== undefined && pageRows.has(message.rowId)) &&
+    pageReplacesReply(replies, bounds.receipt, page)
+    ? indices
+    : []
 }
 
 /** The window without the turns the page holds whole, and where their notices go. */
@@ -206,7 +225,7 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
       return
     }
 
-    const indices = receiptTurnIndices(window, index, pageRows, replyRows)
+    const indices = receiptTurnIndices(window, index, page, pageRows, replyRows)
 
     indices.forEach(at => dropped.add(at))
 
@@ -306,11 +325,17 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     // Without a notice the page folds the final answer into the last tool
     // run. Only that answer may already be bound, never a standalone reply.
     const final = message.rowId === bounds.receipt.final_assistant_row_id ? message.rowId : undefined
+    // A compaction can give the turn newer ids than the turns below it, so its place ends it too.
+    const own = new Set(bounds.receipt.row_ids)
+    const ends = swapped.page.findLastIndex(row => transcriptRowIds(row).some(id => own.has(id)))
+    const below = new Set(ends < 0 ? [] : swapped.page.slice(ends + 1))
+
     const partial = (row: ChatMessage) => {
       const rows = transcriptRowIds(row)
 
       return (
         row.role === 'assistant' &&
+        !below.has(row) &&
         rows.some(id => !bound.has(id)) &&
         rows.every(id => id >= bounds.first && id <= bounds.last && (id === final || !bound.has(id))) &&
         [...toolCallIds([row])].every(id => turnTools.has(id))

@@ -8,6 +8,7 @@ import {
   LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
+  type LiveCredentialKind,
   type LiveEngineMode,
   type LiveEngineStatus
 } from '@/lib/voice-live'
@@ -15,7 +16,14 @@ import { engineShortName } from '@/lib/voice-live-copy'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { getNested } from './helpers'
-import { callButtonSummary, ENGINE_ACCESS, EngineAccount, useLiveVoiceStatus } from './live-voice-access'
+import {
+  callButtonSummary,
+  ENGINE_ACCESS,
+  EngineAccount,
+  liveAuthMode,
+  nextLiveCredential,
+  useLiveVoiceStatus
+} from './live-voice-access'
 import { useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
@@ -113,6 +121,8 @@ interface PortalVoiceCardsProps {
   fields: Field[]
   onAuthChange: (key: string, value: LiveAuthMode) => void
   profile?: string
+  /** `route`: what the engine's next call runs on; undefined until the backend says what the agent holds. */
+  renderEngineField: (field: Field, route?: LiveCredentialKind | null) => ReactNode
   renderField: (field: Field) => ReactNode
   renderPicker: (field: Field, summary?: string) => ReactNode
   /** The saved `voice` section: a save re-reads what the call button starts. */
@@ -128,6 +138,7 @@ export function PortalVoiceCards({
   fields,
   onAuthChange,
   profile,
+  renderEngineField,
   renderField,
   renderPicker,
   saved
@@ -150,6 +161,12 @@ export function PortalVoiceCards({
   const changed = ([key]: Field) =>
     defaults !== undefined && authFor(key) !== undefined && authFor(key) !== getNested(defaults, key)
   const summary = status ? callButtonSummary(status, kinds, mode => engineShortName(t.composer, mode)) : undefined
+  const routeOf = (mode: LiveEngineMode) => {
+    const held = status?.engines[mode]?.credentials
+    const signIn = LIVE_ENGINE_SIGN_IN[mode]
+
+    return held && signIn ? nextLiveCredential(liveAuthMode(authFor(signIn.authKey)), held) : undefined
+  }
   const rest = fields.filter(field => !isPicker(field))
 
   return (
@@ -193,7 +210,7 @@ export function PortalVoiceCards({
                   status={status}
                 />
               )}
-              {own.map(renderField)}
+              {own.map(field => renderEngineField(field, routeOf(mode)))}
             </EngineRow>
           )
         })}
@@ -236,8 +253,7 @@ function EngineRow({ authFor, changed, children, engine, mode, picked, suggested
   const held = engine?.credentials
   const setUp = Boolean(engine?.available || held?.apiKey || held?.subscription || held?.nous)
   const authKey = LIVE_ENGINE_SIGN_IN[mode]?.authKey
-  const auth = authKey && authFor(authKey)
-  const pinned = Boolean(auth) && auth !== 'auto'
+  const pinned = authKey !== undefined && liveAuthMode(authFor(authKey)) !== 'auto'
   const [open, setOpen] = useRowOpen(picked, setUp, changed || pinned)
   const state = engine?.available ? kinds.ready : held && !setUp ? t.messaging.setUp : null
 

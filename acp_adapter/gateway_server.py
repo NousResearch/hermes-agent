@@ -1055,11 +1055,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         if outcome == "unknown":
             # Our own lost turn: the same refusal whether session.info or this completion woke us.
             raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
-        if outcome == "failed":
+        limit = terminal.get("stop_reason") if outcome in {"completed", "failed"} else None
+        if outcome == "failed" and limit is None:
             raise _turn_failed(terminal)
         from acp_adapter.gateway_session_meta import turn_usage
         # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
-        return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
+        return PromptResponse(stop_reason=limit or ("cancelled" if outcome == "cancelled" else "end_turn"),
                               usage=turn_usage(self._usage.get(session_id)))
 
     async def _admission_from_receipt(self, client, held_id, session_id, receipt):
@@ -1480,11 +1481,25 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             from acp_adapter.gateway_session_meta import title_update
             await self._conn.session_update(session_id=editor_id, update=title_update(title))
 
-    async def _ask_card(self, editor_id, tool_call, options):
-        """Raise a permission card and close it once it settles. A prompt answered elsewhere (another
-        viewer, the approval or clarify timeout) cancels this wait; the card then closes as ``failed``
-        too, or the editor keeps a pending card whose buttons answer a request already gone."""
+    async def _announce_card(self, editor_id, tool_call):
+        """Create a permission card's ``tool_call`` before the request that refers to it."""
         try:
+            await self._conn.session_update(session_id=editor_id, update=acp.start_tool_call(
+                tool_call.tool_call_id, tool_call.title or "", kind=tool_call.kind, status="pending",
+                content=tool_call.content, locations=tool_call.locations, raw_input=tool_call.raw_input))
+        except Exception:
+            # Boundary: display only; the request itself still asks the user.
+            logger.debug("ACP permission card %s not announced", tool_call.tool_call_id, exc_info=True)
+
+    async def _ask_card(self, editor_id, tool_call, options):
+        """Announce a permission card, raise it and close it once it settles. The announcement is the
+        protocol's order (``tool_call`` pending, request, ``tool_call_update``): an editor that only
+        tracks calls it saw created has nothing to attach the request or its close to without it.
+        A prompt answered elsewhere (another viewer, the approval or clarify timeout) cancels this wait;
+        the card then closes as ``failed`` too, or the editor keeps a pending card whose buttons answer
+        a request already gone."""
+        try:
+            await self._announce_card(editor_id, tool_call)
             response = await self._conn.request_permission(session_id=editor_id, tool_call=tool_call, options=options)
         except asyncio.CancelledError:
             await self._close_card(editor_id, tool_call, options, None)

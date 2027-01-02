@@ -15,6 +15,8 @@ import logging
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
+from agent.i18n_styles import styled
+from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
@@ -121,7 +123,8 @@ class _ModelSwitchContext:
         """A session /model override supersedes the configured route."""
         if override:
             self.current_model = override.get("model", self.current_model)
-            self.current_provider = override.get("provider", self.current_provider)
+            from hermes_cli.runtime_provider_custom import configured_custom
+            self.current_provider = configured_custom(override.get("provider", self.current_provider), override.get("route_origin"))
             self.route_provider = override.get("provider", self.route_provider)
             self.current_base_url = override.get("base_url", self.current_base_url)
             # A key belongs to the address it came with: never the previous route's key on this one's.
@@ -255,6 +258,7 @@ class GatewayModelCommandsMixin:
         cleanup failed (the switch then stays a session override), else ``None``.
         """
         from hermes_cli.model_switch import format_model_for_display
+        from hermes_cli.runtime_provider_custom import route_origin
 
         # Persist the new model to the session DB so the dashboard shows the updated model (#34850).
         _store = getattr(self, "persistence", None)
@@ -286,6 +290,7 @@ class GatewayModelCommandsMixin:
         self._session_model_overrides[ctx.session_key] = {
             "model": result.new_model, "provider": result.target_provider, "api_key": result.api_key,
             "base_url": result.base_url, "api_mode": result.api_mode,
+            "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url),
             # Catalog alias names carry no credential authority; only a direct alias endpoint does.
             "owns_credentials": result.alias_endpoint_applied,
             "request_overrides": dict(result.request_overrides or {}),
@@ -487,6 +492,7 @@ class GatewayModelCommandsMixin:
             self._record_switch_metrics(result, ctx, source)
             global_error = await self._record_model_switch(
                 result, ctx, source=source, one_turn=one_turn, picker=picker)
+            await asyncio.to_thread(mark_switch, self, ctx.session_key, source)
         reply = await self._model_switch_confirmation(
             result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
         )
@@ -566,7 +572,7 @@ class GatewayModelCommandsMixin:
                 saved = store.get_model_override(session_key) if store is not None else None
                 if not isinstance(saved, dict):
                     return {}
-                pick = {key: saved.get(key) or "" for key in ("model", "provider", "base_url")}
+                pick = {key: saved.get(key) or "" for key in ("model", "provider", "base_url", "route_origin")}
                 if is_foreign_provider_endpoint(pick["provider"], pick["base_url"]):
                     pick["base_url"] = ""  # as ``_rehydrate_session_model_override`` drops it
             if pick.get("api_key"):
@@ -827,6 +833,7 @@ class GatewayModelCommandsMixin:
             f"{format_model_for_display(previous.get('model') or '')} back to the default "
             f"{format_model_for_display(default_model)}. Adjust your self-identification accordingly.]")
         self._evict_cached_agent(session_key)  # next turn builds from the default route
+        await asyncio.to_thread(mark_switch, self, session_key, source)
         return t("gateway.model.reset_done", model=format_model_for_display(shown))
 
     # -------------------------------------------------- usage-window limit: one-tap switch
@@ -999,7 +1006,7 @@ class GatewayModelCommandsMixin:
         try:
             name, _new_prompt = resolve_personality(args, config)
         except ValueError:
-            available = "`none`, " + ", ".join(f"`{n}`" for n in personalities)
+            available = ", ".join(styled(n, "code") for n in ("none", *personalities))
             return t("gateway.personality.unknown", name=args.lower(), available=available)
         # Persists the selection only (never agent.system_prompt, a user-owned overlay) into the
         # routed profile's config.yaml; the next turn re-resolves the prompt — no process-global state.

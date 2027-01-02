@@ -741,6 +741,8 @@ export const ar = defineLocale({
     badgeVerified: "موثّق",
     disclosure: "إفصاح:",
     lazyInstallsOff: "التثبيت التلقائي للإضافات متوقف (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل البوابة.`,
+    pluginNotLoaded: "تعذّر تحميل هذه الإضافة. راجع سجل البوابة لمعرفة السبب.",
     run: "شغّل:",
     install: "تثبيت",
     installing: "جارٍ التثبيت…",

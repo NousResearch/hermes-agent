@@ -812,6 +812,8 @@ export const ru: Translations = {
     badgeVerified: "Проверенный",
     disclosure: "Раскрытие:",
     lazyInstallsOff: "Автоматическая установка плагинов отключена (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Этому плагину нужен пакет Python ${module}, но он не установлен. Обновите или переустановите плагин, затем перезапустите шлюз.`,
+    pluginNotLoaded: "Не удалось загрузить этот плагин. Причину смотрите в журнале шлюза.",
     run: "Выполните:",
     install: "Установить",
     installing: "Установка…",

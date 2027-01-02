@@ -811,6 +811,8 @@ export const ko: Translations = {
     badgeVerified: "검증됨",
     disclosure: "고지:",
     lazyInstallsOff: "자동 플러그인 설치가 꺼져 있습니다(security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `이 플러그인에는 Python 패키지 ${module}이(가) 필요하지만 설치되어 있지 않습니다. 플러그인을 업데이트하거나 다시 설치한 다음 게이트웨이를 다시 시작하세요.`,
+    pluginNotLoaded: "이 플러그인을 불러올 수 없습니다. 원인은 게이트웨이 로그에서 확인하세요.",
     run: "실행:",
     install: "설치",
     installing: "설치 중…",

@@ -110,7 +110,7 @@ def format_voice_record_key_for_status(raw: Any) -> str:
 
 
 from speech.voice_mode_transcript import is_voice_stop_phrase
-from speech.voice.mode import create_audio_recorder, play_audio_file, transcribe_recording
+from speech.voice.mode import create_audio_recorder, discard_recording, play_audio_file, transcribe_recording
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +507,9 @@ def _continuous_on_silence() -> None:
     _debug(f"_continuous_on_silence: rec.stop -> {wav_path!r} (peak_rms={getattr(rec, '_peak_rms', -1)})")
     # CLI parity: double beep after the stream stops (safe from the CoreAudio conflict).
     _play_beep(frequency=660, count=2)
+    if not is_continuous_active():  # voice went off meanwhile: this take is not uploaded
+        discard_recording(wav_path)
+        return
 
     transcript, stop_phrase, stop_text = _turn_transcript(
         wav_path, "continuous transcription failed: %s", "_continuous_on_silence", "ending loop", trace=True,

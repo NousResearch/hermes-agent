@@ -154,6 +154,10 @@ _WS_CHANGES = object()
 # chat itself (#178416). Read and changes keep arrival order, so no reply repaints a loop paused after it.
 _WS_CONTROLS = object()
 _WS_AUTOMATION_COMMANDS = frozenset({"goal", "loop"})
+# The key in ``last`` of the newest ``groups.list_all``. It reads the store of every agent this gateway serves,
+# so it grows with their number and with the slowest of them. It waits for the changes before it and for the
+# list before it (a client asking again while one runs never runs two), and nothing waits for it (#171133).
+_WS_ROOM_LISTS = object()
 # How long a request started on an idle socket holds the frames behind it. Quick requests finish within it,
 # so the chats a reconnect reopens still run one at a time and the first (the one on screen) is not
 # slowed by the rest; once something slow runs, nothing pays it.
@@ -716,7 +720,8 @@ class _WSDispatchLanes:
         self.held_waiting: dict[str, asyncio.Event] = {}
         self.held_dropped: set[str] = set()
         # The unfinished ordered frames, oldest first. ``last``: the newest one of each chat, by session id,
-        # of its controls (``_WS_CONTROLS``), the chain (None) and what may change a setting (``_WS_CHANGES``).
+        # of its controls (``_WS_CONTROLS``), the chain (None), what may change a setting (``_WS_CHANGES``) and
+        # the lists of every agent's rooms (``_WS_ROOM_LISTS``).
         # ``compressing``: per chat, its newest unfinished manual compress, and what a read and an open of the
         # chat wait for meanwhile: never for a summary, a repeated compress included. All three also sit in
         # ``held_lanes``.
@@ -823,6 +828,8 @@ class _WSDispatchLanes:
         controls = (_WS_CONTROLS, sid)
         if sid and method == "session.control.read" and self._owned(req, params):
             return {self.last[controls]} if controls in self.last else set(), {controls}
+        if method == "groups.list_all" and not sid and self.authority_connection is not None:
+            return {self.last[key] for key in (_WS_CHANGES, _WS_ROOM_LISTS) if key in self.last}, {_WS_ROOM_LISTS}
         harmless = sid and _harmless(req, method, params) and self._owned(req, params)
         # A session list writes nothing; one by title may restore the chat it finds.
         reads = "title" not in params if method == "session.list" else (

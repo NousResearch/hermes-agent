@@ -890,7 +890,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     canStop: visible && canStopRoom && roomWorking && !stopping,
     dictating: dictation.status === 'recording',
     needsYou: !!driver?.pending_actions?.length,
-    onStop: () => void stop()
+    onStop: () => void stop(),
+    takeBackSend: dictation.takeBackSend
   })
 
   const roomBusy = [busy, roomWorking, driver?.pending_actions?.length].some(Boolean)

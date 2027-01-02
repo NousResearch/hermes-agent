@@ -992,19 +992,6 @@ def has_known_pricing(
     return get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key) is not None
 
 
-def format_duration_compact(seconds: float) -> str:
-    if seconds < 60:
-        return f"{seconds:.0f}s"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"{minutes:.0f}m"
-    hours = minutes / 60
-    if hours < 24:
-        remaining_min = int(minutes % 60)
-        return f"{int(hours)}h {remaining_min}m" if remaining_min else f"{int(hours)}h"
-    return f"{hours / 24:.1f}d"
-
-
 def format_token_count_compact(value: int) -> str:
     abs_value = abs(int(value))
     if abs_value < 1_000:

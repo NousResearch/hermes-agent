@@ -80,6 +80,8 @@ import {
   $groupChatWorkspace,
   $groupClarify,
   $groupNeedsYou,
+  groupChatEdited,
+  groupChatRoomKey,
   groupThreadOf,
   persistGroupChatRooms,
   rememberGroupChatTombstone,
@@ -89,6 +91,7 @@ import {
   updateGroupChat
 } from './group-chat'
 import type { GroupChatRoom } from './group-chat'
+import { oldCopyOf, renamedInGroups, sharedGroupName } from './group-chat-identity'
 import { LegacyRoomTitle, LegacyWorkingRow } from './group-chat-legacy-parts'
 import { focusComposerEnd, GroupClarifyCard, GroupImageControls, GroupMentionInput } from './group-chat-parts'
 import type { GroupRoomPrompt } from './group-chat-parts'
@@ -103,7 +106,8 @@ import {
   groupDisbandMetadataPlan,
   groupMemberKey,
   groupWorkspaceOwnerKey,
-  liveGroupChatNames
+  liveGroupChatNames,
+  seatedInNamesake
 } from './group-membership'
 import { groupMentionComponents, groupMentionText } from './group-mention-text'
 import {
@@ -122,6 +126,7 @@ import {
 import type { GroupComposerDraft, GroupDraftSetter } from './group-panes'
 import { ROOM_AVATAR_SIZE, ROOM_COMPOSER_AREAS, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomHeader, RoomMessage } from './group-room-ui'
 import { groupReplyMentionTag, sendToGroupChat, stopGroupThread } from './group-rounds'
+import { useSeatQuestion } from './group-seat-question'
 import { clearGroupClarify, renameGroupClarify } from './group-turns'
 import { botsText, useBots } from './i18n'
 import { displayName, slugifyProfileName } from './labels'
@@ -190,7 +195,7 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
   // pending sync job alone forgets it once the retry ladder gives up or the
   // window closes, and a gateway mirror that missed the tombstone push would
   // resurrect the room on every later pull (#105275).
-  await rememberGroupChatTombstone(group, prior.roomId, prior.syncRevision)
+  await rememberGroupChatTombstone(sharedGroupName(group, prior), prior.roomId, prior.syncRevision)
 
   // Keep a runtime-only tombstone while a drive may still be mid-turn; it
   // carries no log and is flagged so persistence and name-dedup skip it —
@@ -203,6 +208,8 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
       watermarks: {},
       sessions: {},
       epoch: (prior.epoch || 0) + 1,
+      roomId: prior.roomId,
+      sharedName: prior.sharedName,
       running: false,
       tombstone: true
     }
@@ -231,18 +238,18 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
 
   scheduleGroupChatServerSync($groupChats.get(), {
     allowEmpty: true,
-    deletedRooms: [group]
+    deletedRooms: [groupChatRoomKey(group, prior), oldCopyOf(group, prior)]
   })
   await metadataPersistence
 
-  // Persist the cleanup to every exact owner we can prove. saveBotMeta never
-  // throws (local storage + best-effort profiles.configure per owner), so a
-  // flaky gateway cannot strand the local disband halfway.
+  // Persist the cleanup to every exact owner we can prove. saveBotMeta
+  // throws only for a member stored without a connection; neither that nor a
+  // flaky gateway may strand the local disband halfway.
   for (const [key, owner] of cleanup.owners) {
     const patch = cleanup.patches.get(key)
 
     if (patch) {
-      await saveBotMeta(owner, patch)
+      await saveBotMeta(owner, patch).catch(() => undefined)
     }
   }
 
@@ -305,9 +312,16 @@ export async function renameGroupChat(oldName: string, newName: string, members:
   }
 
   const room = all[oldName]
+  const oldShared = sharedGroupName(oldName, room)
+  const oldCopy = oldCopyOf(oldName, room)
+  const seats = members || []
+  const inNamesake = new Set(seats.filter(member => seatedInNamesake(oldName, member)))
 
   if (room) {
-    migrateGroupComposerDraft(groupComposerDraftKey(oldName, room), groupComposerDraftKey(next, room))
+    const draftKey = groupComposerDraftKey(oldName, room)
+    // On the record itself: a running reply follows a room without an id by its record.
+    room.sharedName = undefined
+    migrateGroupComposerDraft(draftKey, groupComposerDraftKey(next, room))
   }
 
   delete all[oldName]
@@ -337,21 +351,23 @@ export async function renameGroupChat(oldName: string, newName: string, members:
   // Local memberships: swap the name inside each member's canonical groups
   // list (syncs cross-machine via ui_meta). Remote members' seating lives in
   // the room record we just moved.
-  for (const member of members || []) {
+  // One that is not certain stays by its stored descriptor: the agent there may be in another group chat of that name.
+  for (const member of seats.filter(seat => !seat?.unproven?.seat)) {
     if (!member?.name) {
       continue
     }
 
     const meta = botRosterMeta(member, $botMeta.get()) || {}
-    const groups = [...new Set(botGroups(meta).map(g => (g === oldName ? next : g)))]
+    const groups = renamedInGroups(botGroups(meta), oldShared, next, inNamesake.has(member))
+    // A member stored without a connection throws here; the rename still finishes for the others.
     await saveBotMeta(member, {
       groups,
       group: groups[0] || null
-    })
+    }).catch(() => undefined)
   }
 
   // Persist the re-keyed map (updateGroupChat writes the whole durable map).
-  updateGroupChat(next, (r: GroupChatRoom) => r, {
+  updateGroupChat(next, (r: GroupChatRoom) => ({ ...r, syncRevision: groupChatEdited(r) }), {
     sync: false
   })
   // A rename is one revisioned state transition: the new identity is updated
@@ -359,7 +375,7 @@ export async function renameGroupChat(oldName: string, newName: string, members:
   // merge the pre-rename room back into the roster.
   scheduleGroupChatServerSync($groupChats.get(), {
     changedRooms: [next],
-    deletedRooms: [oldName]
+    deletedRooms: [oldCopy]
   })
 
   // Follow the open views to the new identity.
@@ -1029,6 +1045,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
   const [confirmDisband, setConfirmDisband] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [memberPickerOpen, setMemberPickerOpen] = useState(false)
+  const seatQuestion = useSeatQuestion(() => setMemberPickerOpen(true))
   // Click-to-disambiguate: which log entry is showing its speaker's full
   // @handle (the roster's name-device form when names collide across
   // connections). Naturally every speaker just shows its display name.
@@ -1319,7 +1336,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
     const text = draft.trim()
     const images = imagesFor(null)
 
-    if (!text && !images.length) {
+    if ((!text && !images.length) || seatQuestion.holds(memberDescriptors(), text, submit)) {
       return
     }
 
@@ -1352,7 +1369,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
     const text = (replyDrafts[thread] || '').trim()
     const images = imagesFor(thread)
 
-    if (!text && !images.length) {
+    if ((!text && !images.length) || seatQuestion.holds(memberDescriptors(), text, () => submitReply(thread), { group, thread })) {
       return
     }
 
@@ -1771,12 +1788,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
         onManageMembers={() => setMemberPickerOpen(true)}
         open={settingsOpen}
       />
-      <GroupMemberPicker
-        group={group}
-        members={members}
-        onClose={() => setMemberPickerOpen(false)}
-        open={memberPickerOpen}
-      />
+      <GroupMemberPicker group={group} members={members} onClose={() => setMemberPickerOpen(false)} open={memberPickerOpen} />
+      {seatQuestion.dialog}
       <ConfirmDialog
         busyLabel={b.group.disbanding}
         confirmLabel={b.group.disbandAction}
@@ -1841,9 +1854,9 @@ interface GroupChatMainViewProps {
 function GroupChatMainView({ group, origin, roomId }: GroupChatMainViewProps) {
   const allMeta = useValue($botMeta)
   // Subscribe: membership changes ride bot meta AND the room record.
-  useValue($groupChats)
+  const rooms = useValue($groupChats)
   const roster = useValue($lastRoster)
-  const members = groupChatMemberBots(group, roster, allMeta)
+  const members = groupChatMemberBots(group, roster, allMeta, rooms)
 
   const paneId = `plugin-workspace:${ID}:group:${slugifyProfileName(group)}`
 

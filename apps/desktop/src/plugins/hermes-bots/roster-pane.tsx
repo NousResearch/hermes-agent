@@ -523,7 +523,7 @@ export function BotsPane() {
         (gatewayUp ? '' : ' Waiting for the gateway to reconnect…')
       : null
 
-  const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta) : []
+  const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta, groupRooms) : []
 
   if (shouldRenderGroupChatInPane(groupChatName) && groupChatMembers.length) {
     return <GroupChatWorkspace group={groupChatName} members={groupChatMembers} origin={groupOpenOrigin(groupChatName)} />

@@ -8,6 +8,7 @@
 
 import { type FocusEvent, type KeyboardEvent, memo, type PointerEvent, type ReactNode } from 'react'
 
+import { Codicon } from '@/components/ui/codicon'
 import { PaneTab, PaneTabLabel } from '@/components/ui/pane-tab'
 import type { Contribution } from '@/contrib/types'
 import { proseLanguage } from '@/lib/prose-language'
@@ -17,6 +18,13 @@ import { TabKeyHint } from '../tab-key-hints'
 
 import { paneChrome } from './track-model'
 import { useTabClipped } from './use-tab-clipped'
+
+/** The built-in tools: each has an icon of its own (app/contrib/controller.tsx). */
+const TOOL_TABS = new Set(['files', 'review', 'terminal'])
+
+/** A plugin's own tab: a pane it registers, or a workspace it opens (sdk/open-workspace.ts). */
+const isPluginTab = (paneId: string, pane: Contribution | undefined) =>
+  paneId.startsWith('plugin-workspace:') || !!pane?.source?.startsWith('plugin:')
 
 export interface StripTabHandlers {
   onActivate: (paneId: string) => void
@@ -71,6 +79,12 @@ export const StripTab = memo(
   }: StripTabProps) {
     const chrome = paneChrome(pane)
     const [clipped, tabRef] = useTabClipped(portal)
+    const plugin = isPluginTab(paneId, pane) && !chrome.conversation
+    // A tool or plugin tab's × takes the place of its leading icon (portal-shell.css), so it sits at one spot
+    // whichever tab is in front and never covers the name. Chats, pages and Logs keep theirs at the end.
+    const iconLane = portal && closeable && (plugin || (TOOL_TABS.has(paneId) && !!chrome.tabLead))
+    // A plugin pane that names no icon gets a stand-in, so it has the lane too.
+    const icon = chrome.tabLead ? lead : iconLane ? <Codicon name="extensions" size="0.8125rem" /> : null
 
     const tab = (
       <PaneTab
@@ -79,6 +93,7 @@ export const StripTab = memo(
         aria-label={title}
         aria-selected={chosen}
         data-clipped={clipped || undefined}
+        data-icon-lane={iconLane || undefined}
         data-pane-tab-id={paneId}
         data-pinned-tab={pinned || undefined}
         data-tree-tab={paneId}
@@ -95,12 +110,12 @@ export const StripTab = memo(
         style={{ cursor: pinned ? 'pointer' : 'grab' }}
         tabIndex={tabStop ? 0 : -1}
       >
-        {chrome.tabLead ? (
+        {icon || chrome.tabLead ? (
           <TabKeyHint groupId={groupId} slot={slot}>
             {/* An idle chat's lead renders nothing; `empty:` drops
               the spacing wrapper so its margins don't widen the
               tab or clip the label sooner. */}
-            <span className="ml-2 -mr-1 flex shrink-0 items-center empty:hidden">{lead}</span>
+            <span className="ml-2 -mr-1 flex shrink-0 items-center empty:hidden">{icon}</span>
           </TabKeyHint>
         ) : null}
         <PaneTabLabel>{label}</PaneTabLabel>

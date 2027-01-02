@@ -1,7 +1,9 @@
 import { useStore } from '@nanostores/react'
+import { atom, computed } from 'nanostores'
 import { Fragment, useCallback, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { $apiRequestScope } from '@/api/client'
 import { setEnvVar } from '@/api/config'
 import { Button } from '@/components/ui/button'
 import { Codicon, codiconIcon } from '@/components/ui/codicon'
@@ -33,11 +35,12 @@ import {
   loadAgentPlugins,
   saveAgentPluginSettings
 } from '@/store/agent-plugins'
+import { $pluginAgent } from '@/store/focused-agent'
 import { notify, notifyError } from '@/store/notifications'
 import { $settingsRequestProfile, setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { desktopPackageName } from '../capabilities/plugins/plugin-packages'
+import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import type { OverlayNavLink } from '../overlays/overlay-split-layout'
 import { CAPABILITIES_ROUTE } from '../routes'
 
@@ -94,6 +97,18 @@ export const PAGE_SCOPED_PARAMS = [
 /** The profile the Settings plugin pages edit, as `plugins.manage` and the
  *  agent-plugin store key it (`null` = the backend's launch profile). */
 const ownerKey = (scope: string | undefined): null | string => scope ?? null
+
+/** Generated forms on screen. */
+const $openForms = atom(0)
+let reached = false
+
+/** Whether `ctx.rest` reaches the agent and machine the generated form saves to; false while the machine is unknown.
+ *  It holds still while a form is open: moving the form would drop its unsaved edits. */
+const $ownPagesReachTarget = computed(
+  [$pluginAgent, $settingsRequestProfile, $apiRequestScope, $openForms],
+  (own, chosen, { connectionId }, open) =>
+    (reached = open ? reached : !!connectionId && own.connectionId === connectionId && own.profile === chosen)
+)
 
 /** The agent plugin rows loaded for `owner`, or none while the shared list
  *  still holds another profile's rows (a switch in flight, or Capabilities
@@ -184,6 +199,7 @@ export function usePluginSettingsEntries(): PluginSettingsEntry[] {
   const requestGateway = useSettingsGatewayRequest()
   const contributions = useContributions(SETTINGS_PLUGINS_AREA)
   const records = useStore($pluginRecords)
+  const ownPagesReachTarget = useStore($ownPagesReachTarget)
   const selectedProfile = useStore($settingsRequestProfile)
   const pinnedOwner = useSettingsOwner()
   const owner = settingsScopeProfile(useSettingsRequestScope(ownerKey(selectedProfile)))
@@ -209,6 +225,7 @@ export function usePluginSettingsEntries(): PluginSettingsEntry[] {
       pluginSettingsEntries({
         configTitle,
         contributions: pinnedOwner ? [] : contributions,
+        keepForms: !ownPagesReachTarget,
         packageOf: pluginId => {
           if (pinnedOwner) {
             return null
@@ -218,9 +235,10 @@ export function usePluginSettingsEntries(): PluginSettingsEntry[] {
 
           return record ? desktopPackageName(record) : null
         },
+        packageOfRow: agentPackageName,
         rows: rows.filter(isDesktopRelevantPlugin)
       }),
-    [configTitle, contributions, records, rows, pinnedOwner]
+    [configTitle, contributions, ownPagesReachTarget, records, rows, pinnedOwner]
   )
 }
 
@@ -415,6 +433,12 @@ function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner
   const row = rows.find(candidate => candidate.key === agentKey)
   const busy = useStore($agentPluginBusy) === agentKey
 
+  useEffect(() => {
+    $openForms.set($openForms.get() + 1)
+
+    return () => $openForms.set($openForms.get() - 1)
+  }, [])
+
   if (!row?.settings_schema?.length) {
     return <PluginSettingsLoading />
   }
@@ -511,6 +535,8 @@ export function PluginSettingsPane({
 
   const { child, entry } = target
   const { agentKey, render } = child ?? entry
+  // The form a crashed landing page falls back to, when that page is what hides it.
+  const replacedKey = child ? undefined : entry.replacesAgentKey
 
   if (!agentKey && !render) {
     return <PluginSettingsOverview entries={entries} missing onOpen={onOpen} />
@@ -526,7 +552,14 @@ export function PluginSettingsPane({
         <PluginSchemaSettingsPage agentKey={agentKey} key={JSON.stringify([owner, agentKey])} owner={owner} />
       ) : (
         <Fragment key={JSON.stringify([entry.uid, child?.id ?? null])}>
-          <ContribBoundary id={entry.key}>
+          <ContribBoundary
+            id={entry.key}
+            instead={
+              replacedKey && (
+                <PluginSchemaSettingsPage agentKey={replacedKey} key={JSON.stringify([owner, replacedKey])} owner={owner} />
+              )
+            }
+          >
             <ContribRender render={render!} />
           </ContribBoundary>
         </Fragment>

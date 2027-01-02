@@ -28,6 +28,7 @@ export const WEBHOOKS_ROUTE = '/webhooks'
 export const ARTIFACTS_ROUTE = '/artifacts'
 export const CRON_ROUTE = '/cron'
 export const INBOX_ROUTE = '/inbox'
+export const MAIL_ROUTE = '/mail'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
 export const STARMAP_ROUTE = '/starmap'
@@ -49,6 +50,7 @@ export type AppView =
   // session-title dropdown while a plugin page was showing.
   | 'extension'
   | 'inbox'
+  | 'mail'
   | 'messaging'
   | 'profiles'
   | 'settings'
@@ -65,6 +67,7 @@ export type AppRouteId =
   | 'cron'
   | 'design-system'
   | 'inbox'
+  | 'mail'
   | 'messaging'
   | 'new'
   | 'profiles'
@@ -90,6 +93,7 @@ export const APP_ROUTES = [
   { id: 'artifacts', path: ARTIFACTS_ROUTE, view: 'artifacts' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'inbox', path: INBOX_ROUTE, view: 'inbox' },
+  { id: 'mail', path: MAIL_ROUTE, view: 'mail' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
   { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' },

@@ -366,7 +366,8 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
     """Chat ``live`` runs a slow command; then any gateway method, a reopen and a Send in another chat, New
     chat and a session list. While the method is unfinished, none of them starts: a turn never runs under
     settings older than the user's last choice. Listed reads let the reopen and the Send pass (and the rest
-    once they started); listed harmless requests naming the chat let everything pass."""
+    once they started); listed harmless requests naming the chat, and the list of every agent's rooms, let
+    everything pass."""
     sock, _gates, log = rig
     turn, chain = {"open", "send"}, {"new", "list"}
     for method in contract_methods():
@@ -377,7 +378,8 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
             sock.inbound, sock.sent, sock.received = asyncio.Queue(), [], 0
             shell, slow = held("shell"), held("x")
             shell.clear(), slow.clear()
-            free, read = named and method in LEAVES_THE_CHAIN, method in READS
+            free = method in LEAVES_THE_CHAIN if named else method == "groups.list_all"
+            read = method in READS
             passes = turn | chain if free else turn if read or method == "session.list" else set()
             task = asyncio.create_task(ws_mod.handle_ws(sock))
             for frame in (rpc("shell", "shell.exec", session_id="live"),
@@ -525,6 +527,33 @@ async def test_a_turn_waits_for_a_setting_queued_behind_a_slow_list_but_not_for_
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, 30)
     assert log.index("done:set") < log.index("start:after")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_list_of_every_agents_rooms_holds_only_the_next_one(rig, held):
+    """#171133: with many agents the list takes seconds, and a window asks again while one runs. It shows the
+    room made just before it, runs once at a time, and the rest of the window goes on."""
+    sock, _gates, log = rig
+    made, slow = held("made"), held("list")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("made", "groups.create"), rpc("list", "groups.list_all"), rpc("again", "groups.list_all")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: sock.received == 3 and "start:made" in log), log
+        assert started(log) == ["made"]
+        made.set()
+        assert await settle(lambda: "start:list" in log), log
+        rest = (rpc("new", "session.create"), rpc("send", "prompt.submit", session_id="other"),
+                rpc("read", "session.transcript", session_id="other"), rpc("made2", "groups.create"))
+        for frame in rest:
+            sock.inbound.put_nowait(frame)
+        assert await settle(lambda: {f"done:{frame['id']}" for frame in rest} <= set(log)), log
+        assert "start:again" not in log
+    finally:
+        made.set(), slow.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:list") < log.index("start:again")
 
 
 @pytest.mark.asyncio

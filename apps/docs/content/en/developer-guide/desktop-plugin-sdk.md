@@ -298,7 +298,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Kanban card badges | `KANBAN_CARD_AREAS.badges` | `data: KanbanCardBadgeContribution` — short text labels per card, painted by the board |
 | Appearance settings | `APPEARANCE_AREAS.extra` | `render` — controls appended to Settings → Appearance |
 | Tool media | `TOOL_MEDIA_RENDERER_AREA` (`'transcript.toolMedia'`) | `data: { tools, render }` — draw the `MEDIA:` files your package's own tools produced ([Tool media renderers](#tool-media-renderers)) |
-| Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children? })` — your own entry (with sub-pages) under Settings → Plugins |
+| Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children?, hideAgentSettings? })` — your own entry (with sub-pages) under Settings → Plugins |
 
 ### Panes
 
@@ -333,6 +333,11 @@ data: {
 `terminal`, `files`, `review`, `logs`); `dock.pos` is
 `'top' | 'bottom' | 'left' | 'right' | 'center'`. Declare a `width`/`height` so
 the pane doesn't claim half the zone.
+
+`data.tabLead` draws an icon in front of the tab's name (for example
+`tabLead: () => jsx(Codicon, { name: 'note', size: '0.8125rem' })`). On hover the close
+button takes the icon's place, as it does on Files and Terminal. A pane without
+`tabLead` gets a generic plugin icon in the redesigned app.
 
 Closing the only pane contributed by a plugin disables that plugin, which can
 be re-enabled from **Capabilities → Plugins**. When a plugin contributes multiple
@@ -813,6 +818,8 @@ conversations, submits, ref chips, the model menu, screenshots, approval keys an
 to that chat.
 `holds()` tells whether the user's last click or focus was inside the surface. Work that settles later, such as a transcript, should move focus back only while it holds. `useSurfaceDictation` runs the composer's own recorder and transcription. Without `onTranscriptAndSend`, the strip's ↑ lands the words through `onTranscript`. Render `DictationStrip`
 whenever its `status` is not `idle` so the open mic stays visible.
+Call its `takeBackSend()` from your Escape handler: after ↑, words still being written down then go to
+`onTranscript` instead of being sent. It returns false when there was nothing to take back.
 
 For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
 while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
@@ -1185,7 +1192,7 @@ ctx.registerSettingsPage?.({
   core Settings. Each page renders inside its own error boundary.
 - `registerSettingsPage` is new; the `?.` keeps the plugin loading on older
   hosts. On those hosts, `ctx.register({ area: SETTINGS_PLUGINS_AREA, id, title,
-  render, data: { icon, children } })` is the same thing spelled out.
+  render, data: { icon, children, hideAgentSettings } })` is the same thing spelled out.
 - Deep link: `host.navigate(pluginSettingsHref('<your-plugin-id>', 'units'))`
   (`/settings?tab=plugins&plugin=<id>&ppage=<sub-page>`). Sub-page ids are
   yours: none is reserved.
@@ -1197,6 +1204,18 @@ ctx.registerSettingsPage?.({
   selected. In a unified package (agent half plus `desktop/plugin.js`), when
   the desktop half also registers a page, the schema form shows up as that
   entry's **Agent settings** sub-page, so the package has one entry.
+- **One page instead of two: `hideAgentSettings: true`.** When your landing page
+  already edits everything in the `config_schema`, pass this option to
+  `registerSettingsPage` and the generated **Agent settings** sub-page is not
+  listed. Your own sub-pages stay. Links to the generated form (`&agent=<key>`)
+  open your landing page. This holds only while Settings edits the agent and
+  machine your `ctx.rest` reaches (those of the chat in front); for any other
+  agent the generated form is listed, opened and saved as without the option.
+  The form also appears when your page cannot be shown: under the error if the
+  landing page crashes, and as the package's entry if `desktop/plugin.js` is
+  turned off or does not load. Keep the `config_schema` either way, because
+  `hermes plugins config <name>` and validation read it. Hosts without the
+  option ignore it and list both pages.
 
 `src/plugins/hello-runtime/plugin.runtime.js` is a complete runtime example: one
 page and two sub-pages, backed by `ctx.storage`.
@@ -1368,9 +1387,10 @@ persists (typed `hidden`) so resume and the session DB keep the full record.
 Prompts are trimmed, capped at 500 chars (`window.hermes.maxLength`), and
 throttled to one per second per frame. Nothing is truncated or dropped
 silently: `send()` returns a Promise that resolves `{ ok: true }` once the
-prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
+chat has taken the prompt, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
-`no_user_activity`, or `undelivered` (no visible composer took it). Check it
+`no_user_activity`, or `undelivered` (the chat did not take it: it is still loading, read-only, or a
+scheduled job that is still running). Check it
 before showing a widget as saved. A prompt is taken only within a few seconds
 of a click or key press by the person using the app, and resolves
 `no_user_activity` otherwise. Send from the handler of the click itself: a

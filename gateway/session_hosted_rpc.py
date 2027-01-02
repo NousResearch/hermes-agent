@@ -16,6 +16,7 @@ import uuid
 from gateway.owner_identity import same_owner
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
+from persistence.authority.bindings import hosted_creation_id, local_session_id
 from persistence.core.errors import AuthorityRefusal
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 
@@ -27,6 +28,17 @@ _RESULTS_BUDGET_BYTES = 384 * 1024
 def _request_id(task, generation):
     """The admission request id of attempt *generation* of the room task *task* (its identity as a dict)."""
     return 'hosted:' + json.dumps([task, generation], sort_keys=True, separators=(',', ':'))
+
+
+def member_session(authority, principal, creation_id):
+    """``(principal, session id)`` of a group member: what its names derive, or the session and the
+    principal it already had when its profile, or the room owner's, was renamed since."""
+    session_id = local_session_id(authority.profile_id, principal.subject, creation_id)
+    store = authority_persistence(authority)
+    kept = store.hosted_rooms.moved_session(session_id)
+    if kept is None or store.sessions.get(kept[0]) is None:
+        return principal, session_id
+    return replace(principal, subject=kept[1]), kept[0]
 
 
 class RoomWorkspaceUnavailable(AuthorityRefusal):
@@ -52,15 +64,13 @@ class HostedRoomAuthorityRPC:
                  authorize, hosted_guard=None, workspace_for_task=None, timeout=30):
         self.authority, self.loop = authority, loop
         self.room_id, self.member_id, self.profile = room_id, member_id, profile
-        self.principal, self.authorizer, self.timeout = principal, authorize, timeout
+        self.authorizer, self.timeout = authorize, timeout
         self.hosted_guard = hosted_guard  # (task, generation) -> the admission's hosted member check
         self.workspace_for_task = workspace_for_task
         self.callbacks = {}
-        binding = json.dumps([room_id, member_id, profile], separators=(',', ':'))
-        self.creation_id = 'hosted:' + hashlib.sha256(binding.encode()).hexdigest()
-        from persistence.authority.bindings import local_session_id
-        self.ref = SessionRef(authority.profile_id, local_session_id(
-            authority.profile_id, principal.subject, self.creation_id))
+        self.creation_id = hosted_creation_id(room_id, member_id, profile)
+        self.principal, session_id = member_session(authority, principal, self.creation_id)
+        self.ref = SessionRef(authority.profile_id, session_id)
 
     def _call(self, operation, **params):
         try:

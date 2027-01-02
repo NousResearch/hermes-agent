@@ -10,7 +10,9 @@ it has served nobody and has nothing to do for ``gateway.unmanaged_idle_exit_sec
 - no messaging adapter configured, connected or reconnecting (any profile);
 - no runnable cron job and no kanban task the dispatcher must act on;
 - no queued/started admission, live managed worker, in-flight agent/cron/API run, background
-  process or async delegation, active heartbeat/loop, pending handoff or hosted-room task;
+  process or async delegation, active heartbeat/loop, a goal parked on a wait barrier (its wake is
+  due here, not on the next start), pending handoff or hosted-room task;
+- no trigger on a connected app that this gateway receives events for;
 - no stopped subagent still owed an automatic resume or its give-up report (``delegation.auto_resume``).
 
 Every probe fails CLOSED: an unreadable source counts as work, so the gateway stays up. A gateway with
@@ -178,10 +180,13 @@ def _profile_start_busy(runner) -> str | None:
 
 def _store_gates_busy(homes) -> str | None:
     from gateway.run_idle_gates import (
-        profile_has_active_heartbeat, profile_has_active_loop, profile_has_pending_handoff)
+        profile_has_active_heartbeat, profile_has_active_loop, profile_has_live_parked_goal,
+        profile_has_pending_handoff)
+    # A parked goal holds this process only while its session is open: an ended chat's saved goal waits for a
+    # manual /goal resume, which a fresh gateway does not owe it.
     for home in homes:
         for label, gate in (("heartbeat", profile_has_active_heartbeat), ("loop", profile_has_active_loop),
-                            ("handoff", profile_has_pending_handoff)):
+                            ("goal", profile_has_live_parked_goal), ("handoff", profile_has_pending_handoff)):
             if gate(home):
                 return f"active {label} in {home}"
     return None
@@ -215,6 +220,8 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
     try:
         if count_clients and (reason := _client_busy(runner, window)):
             return reason
+        if count_clients and getattr(runner, "_app_triggers_wanted", False):  # events wait out a restart
+            return "an app trigger needs this gateway"
         if not count_clients and _attaching(runner):
             return "client attaching"
         if runner._draining or not runner._running:

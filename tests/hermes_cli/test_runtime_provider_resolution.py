@@ -868,7 +868,7 @@ def test_named_custom_provider_uses_saved_credentials(monkeypatch):
     assert resolved["api_mode"] == "chat_completions"
     assert resolved["base_url"] == "http://1.2.3.4:1234/v1"
     assert resolved["api_key"] == "local-provider-key"
-    assert resolved["requested_provider"] == "local"
+    assert resolved["requested_provider"] == "custom:local"  # the entry's own name: its address is config's
     assert resolved["capabilities"] == {"openai_native_compaction": True}
     assert resolved["source"] == "custom_provider:Local"
 
@@ -945,7 +945,7 @@ def test_bare_custom_resolves_providers_dict_entry_named_custom(monkeypatch):
     assert resolved["provider"] == "custom"
     assert resolved["base_url"] == "https://cliproxy.example.com/v1"
     assert resolved["api_key"] == "cliproxy-key"
-    assert resolved["requested_provider"] == "custom"
+    assert resolved["requested_provider"] == "custom:custom"  # a bare ``custom`` route is one with a typed address
 
 
 def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypatch):

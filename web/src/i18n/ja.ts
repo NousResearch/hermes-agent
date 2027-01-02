@@ -811,6 +811,8 @@ export const ja: Translations = {
     badgeVerified: "検証済み",
     disclosure: "開示:",
     lazyInstallsOff: "プラグインの自動インストールはオフです（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、ゲートウェイを再起動してください。`,
+    pluginNotLoaded: "このプラグインを読み込めませんでした。原因はゲートウェイのログを確認してください。",
     run: "実行:",
     install: "インストール",
     installing: "インストール中…",

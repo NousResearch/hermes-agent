@@ -221,6 +221,16 @@ describe('settings helpers', () => {
       expect(enumOptionsFor('stt.provider', 'nous', config)).toContain('nous')
     })
 
+    it('suggests the GPT-Live voices of the route the auth policy can use', () => {
+      const voices = (auth: string) => enumOptionsFor('voice.gpt_live.voice', '', { voice: { gpt_live: { auth } } })
+
+      expect(voices('subscription')).toContain('spruce')
+      expect(voices('subscription')).not.toContain('delta')
+      expect(voices('api_key')).toContain('delta')
+      expect(voices('api_key')).not.toContain('spruce')
+      expect(voices('auto')).toEqual(expect.arrayContaining(['cove', 'delta']))
+    })
+
     it('narrows OpenAI TTS voice suggestions to what the selected model supports', () => {
       // gpt-4o-mini-tts (and unset/unknown models): full 13-voice set.
       const full = enumOptionsFor('tts.openai.voice', 'alloy', { tts: { openai: { model: 'gpt-4o-mini-tts' } } })

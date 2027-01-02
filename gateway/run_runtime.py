@@ -20,6 +20,7 @@ import sys
 import threading
 import uuid
 
+from gateway.runtime_status import masked_error_text
 from hermes_cli.gateway_start_refusal import record_start_refusal
 from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
 from hermes_cli.update_downgrade_guard import saved_state_way_back
@@ -208,7 +209,7 @@ def park_profile(runner, name, reason):
     root's ``gateway_state.json``: a client of that profile then gets a terminal ``profile_parked``
     verdict from ``ensure`` instead of waiting its whole deadline for a service that never comes."""
     parked = parked_profile_map(runner)
-    parked[name] = str(reason)[:500]
+    parked[name] = masked_error_text(str(reason))[:500]  # masked first: the cut can split a secret past recognition
     _record_parked_profiles(parked)
 
 

@@ -718,6 +718,98 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
     return tool_calls
 
 
+# --------------------------------------------------- outbound call_id length cap (single owner) --
+# OpenAI models (direct, Azure, and relayed through OpenRouter or the Nous Portal) reject a REPLAYED
+# tool-call id longer than 64 chars with a non-retryable 400 ("string too long. Expected a string with
+# maximum length 64"). One oversized row fails every later turn, and it usually sits inside
+# ``compression.protect_first_n``, so compaction never drops it. Ids at or under the cap are returned
+# untouched: they feed prompt-cache prefixes. WHICH routes get the cap is the transport's call
+# (``chat_completions._route_caps_tool_call_ids``): a LiteLLM-style proxy packs Gemini's required
+# thought signature into the id, so a Gemini route must receive it whole.
+MAX_TOOL_CALL_ID_LENGTH = 64
+
+
+def clamp_tool_call_id(call_id: Any) -> Any:
+    """Cap a tool-call id at ``MAX_TOOL_CALL_ID_LENGTH`` chars via a deterministic hash surrogate.
+
+    An oversized composite id (``call_x|fc_y``) is reduced to its call half, the pairing key
+    (``coalesce_tool_call_id``), so it still matches a result that names the bare call id. Pure
+    function of the input: both sides of a pair, on every turn, get the same bytes.
+    """
+    if not isinstance(call_id, str) or len(call_id) <= MAX_TOOL_CALL_ID_LENGTH:
+        return call_id
+    head = call_id.partition("|")[0].strip() or call_id
+    if len(head) <= MAX_TOOL_CALL_ID_LENGTH:
+        return head
+    return f"call_{hashlib.sha256(head.encode('utf-8', errors='replace')).hexdigest()[:32]}"
+
+
+def _clamp_tool_call_entry(tc: dict) -> tuple[dict, bool]:
+    """Copy-on-write clamp of one ``tool_calls`` entry: returns ``(entry, changed)``. The input is
+    never mutated — it may alias the live transcript."""
+    out, changed = tc, False
+    for key in ("id", "call_id"):
+        if key not in out:
+            continue
+        clamped = clamp_tool_call_id(out[key])
+        if clamped == out[key]:
+            continue
+        if out is tc:
+            out = dict(tc)
+        out[key] = clamped
+        changed = True
+    return out, changed
+
+
+def clamp_outbound_tool_call_ids(messages: Any) -> Any:
+    """Wire-safe view of ``messages`` with every tool-call id capped (``MAX_TOOL_CALL_ID_LENGTH``).
+
+    Copy-on-write ON PURPOSE: ``messages`` may alias the LIVE transcript dicts, and
+    rows already flushed to state.db carry the ORIGINAL ids — rewriting those dicts in memory would
+    diverge the live/DB pair that the ``_DB_PERSISTED_MARKER`` contract guards. The input is never
+    mutated: unchanged messages are shared as-is, only messages holding an oversized id are replaced
+    by copies in the returned list. Deterministic clamps keep the wire prefix byte-stable across
+    turns, and a later replay of the unclamped DB rows re-clamps to the same surrogates. Returns the
+    SAME list object when nothing needs clamping (the hot path allocates nothing).
+    """
+    if not isinstance(messages, list):
+        return messages
+    result = messages
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        msg_out = msg
+        changed_msg = False
+        tcs = msg.get("tool_calls")
+        if isinstance(tcs, list):
+            new_tcs = None
+            for j, tc in enumerate(tcs):
+                if not isinstance(tc, dict):
+                    continue
+                tc_out, changed = _clamp_tool_call_entry(tc)
+                if not changed:
+                    continue
+                changed_msg = True
+                if new_tcs is None:
+                    new_tcs = list(tcs)
+                new_tcs[j] = tc_out
+            if new_tcs is not None:
+                msg_out = dict(msg)
+                msg_out["tool_calls"] = new_tcs
+        if "tool_call_id" in msg:
+            clamped = clamp_tool_call_id(msg["tool_call_id"])
+            if clamped != msg["tool_call_id"]:
+                changed_msg = True
+                if msg_out is msg:
+                    msg_out = dict(msg)
+                msg_out["tool_call_id"] = clamped
+        if changed_msg:
+            if result is messages:
+                result = list(messages)
+            result[i] = msg_out
+    return result
+
+
 _PROVIDER_TOOL_ID_PREFIXES = ("chatcmpl-tool-",)
 
 def normalize_provider_tool_call_ids(tool_calls: list) -> list:

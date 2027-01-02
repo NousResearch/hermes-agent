@@ -7,14 +7,17 @@ the owner functions' behavior (including byte-exact hash outputs — they feed
 prompt-cache keys) and verify the legacy entry points still delegate here.
 """
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from agent.codex_responses_adapter import _preflight_codex_input_items
 from agent.message_sanitization import (
     apply_reasoning_content_policy, deterministic_call_id, matches_reasoning_echo_family,
     needs_reasoning_echo, reapply_reasoning_echo, reasoning_echo_family, uniquify_tool_call_ids,
 )
+from agent.transports.chat_completions import ChatCompletionsTransport
 from session_rules.turns import coalesce_tool_call_id
 
 # ---------------------------------------------------------------------------
@@ -421,3 +424,45 @@ def test_normalize_provider_ids_leaves_single_and_mixed_batches_unchanged():
         before = [c.copy() for c in calls]
         normalize_provider_tool_call_ids(calls)
         assert calls == before
+
+
+# ---------------------------------------------------------------------------
+# outbound tool-call id length cap
+# ---------------------------------------------------------------------------
+
+class TestOutboundToolCallIdCap:
+    """OpenAI models reject a REPLAYED tool-call id longer than 64 chars with a non-retryable 400,
+    which bricks the chat for every later turn."""
+
+    @staticmethod
+    def _replay(call_id, result_id, model="openai/gpt-5.4-mini"):
+        messages = [
+            {"role": "assistant", "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": result_id, "content": "ok"},
+        ]
+        snapshot = json.loads(json.dumps(messages))
+        wire = ChatCompletionsTransport().build_kwargs(model=model, messages=messages)["messages"]
+        assert messages == snapshot, "stored history must stay untouched"
+        return wire[0]["tool_calls"][0]["id"], wire[1]["tool_call_id"]
+
+    @pytest.mark.parametrize("call_id, result_id", [
+        ("call_546764__thought__" + "A" * 2000, "call_546764__thought__" + "A" * 2000),
+        ("call_" + "B" * 70 + "|fc_0abc123", "call_" + "B" * 70),  # composite call, bare result
+        ("call_ok|fc_" + "Z" * 200, "call_ok"),
+    ], ids=["signature-blob", "long-call-half", "long-item-half"])
+    def test_oversized_pair_clamps_to_one_matching_id(self, call_id, result_id):
+        wire_call, wire_result = self._replay(call_id, result_id)
+        assert wire_call == wire_result and len(wire_call) <= 64
+        # Already-formed Responses items pass the same cap in preflight.
+        items = _preflight_codex_input_items([
+            {"type": "function_call", "name": "terminal", "arguments": "{}", "call_id": result_id},
+            {"type": "function_call_output", "output": "ok", "call_id": result_id}])
+        assert items[0]["call_id"] == items[1]["call_id"] == wire_call
+
+    def test_ids_within_the_cap_and_routes_without_one_are_untouched(self):
+        at_cap, signed = "x" * 64, "call_1__thought__" + "A" * 2000
+        assert self._replay(at_cap, at_cap) == (at_cap, at_cap)
+        # A LiteLLM-style proxy carries Gemini's required thought signature inside the id.
+        for model in ("gemini/gemini-3.8-flash", "my-proxy-alias", "anthropic/claude-haiku-5.5"):
+            assert self._replay(signed, signed, model) == (signed, signed)

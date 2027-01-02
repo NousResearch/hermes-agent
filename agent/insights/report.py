@@ -459,7 +459,7 @@ class InsightsEngine:
             lines += ["  Reach: share of the sessions with tool calls that used the tool.", ""]
             context = report["tool_context"]
             if len(set().union(*context["tool_sessions"].values())) >= _MIN_ADVICE_SESSIONS:
-                from agent.insights_tool_context import tool_context_lines  # health: allow PLC0415 -- loads every tool module (2 s), which only this section needs
+                from agent.insights.tool_context import tool_context_lines  # health: allow PLC0415 -- loads every tool module (2 s), which only this section needs
                 lines += tool_context_lines(**context, header=self._section("🧰 Tool Descriptions"))
         skills = report.get("skills", {})
         top_skills = skills.get("top_skills", [])

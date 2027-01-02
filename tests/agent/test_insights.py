@@ -1,4 +1,4 @@
-"""Tests for agent/insights.py — InsightsEngine analytics and reporting."""
+"""Tests for agent/insights/report.py — InsightsEngine analytics and reporting."""
 
 import json
 import time
@@ -6,8 +6,8 @@ import time
 import hermes_yaml as yaml
 import pytest
 
-from agent import insights_tool_context
-from agent.insights import (
+from agent.insights import tool_context as insights_tool_context
+from agent.insights.report import (
     InsightsEngine,
     _estimate_cost,
     _bar_chart,

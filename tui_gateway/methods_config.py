@@ -278,7 +278,7 @@ def _cfg_get_thinking_mode(params):
 def _cfg_get_mtime(params):
     from hermes_cli.config_backend import config_version_or_none, version_token
     try:
-        mtime = version_token(config_version_or_none(_hermes_home / "config.yaml"))
+        mtime = version_token(config_version_or_none(_active_config_path()))  # ty: ignore[unresolved-reference]  # server.py
     except Exception:
         return {"mtime": 0}
     # mcp_rev: hash of the MCP-relevant sections so the poller reloads MCP servers only when
@@ -289,7 +289,7 @@ def _cfg_get_mtime(params):
 # key -> getter(params); bind_module rebinds the table's functions onto server.py's globals.
 _CONFIG_GETTERS = {
     "provider": _cfg_get_provider,
-    "profile": lambda params: {"home": str(_hermes_home), "display": _display_hermes_home()},
+    "profile": lambda params: {"home": str(_active_config_path().parent), "display": _display_hermes_home()},  # ty: ignore[unresolved-reference]  # server.py
     "project": _cfg_get_project,
     "full": lambda params: {"config": _load_cfg()},
     "prompt": lambda params: {"prompt": _load_cfg().get("custom_prompt", "")},

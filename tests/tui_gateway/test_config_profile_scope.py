@@ -8,6 +8,7 @@ launch profile's config.yaml for every focused profile.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import hermes_yaml as yaml
@@ -200,3 +201,19 @@ def test_launch_profile_cwd_write_updates_non_local_terminal_task(tmp_path, monk
     assert _read_yaml(launch)["terminal"]["cwd"] == str(new_cwd)
     assert server.os.environ["TERMINAL_CWD"] == str(new_cwd)
     assert server._terminal_task_cwd(None) == str(new_cwd)
+
+
+def test_config_get_profile_and_mtime_answer_for_the_named_profile(tmp_path, monkeypatch):
+    """Both getters read the launch home whatever profile the call named, so a client of another profile
+    was told the wrong home and never saw its own config.yaml change."""
+    launch, worker = _homes(tmp_path)
+    _bind_homes(monkeypatch, launch, worker)
+    os.utime(launch / "config.yaml", (1_700_000_001, 1_700_000_001))
+    os.utime(worker / "config.yaml", (1_700_000_002, 1_700_000_002))
+    monkeypatch.setitem(server._sessions, "worker-sid", {"session_key": "k", "profile_home": str(worker)})
+
+    launch_mtime = _get({"key": "mtime"})["result"]["mtime"]
+    for scope in ({"profile": "code"}, {"session_id": "worker-sid"}):
+        assert _get({"key": "profile", **scope})["result"]["home"] == str(worker)
+        assert _get({"key": "mtime", **scope})["result"]["mtime"] not in (0, launch_mtime)
+    assert _get({"key": "profile"})["result"]["home"] == str(launch)

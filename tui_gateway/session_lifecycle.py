@@ -86,10 +86,14 @@ def _claim_active_session_slot(
 ) -> tuple[Any, str | None]:
     try:
         from hermes_cli.active_sessions import try_acquire_active_session
-        return try_acquire_active_session(
-            session_id=session_key, surface=surface, config=_load_cfg(), registry_home=profile_home,
-            metadata=_lease_metadata(live_session_id),
-            track_liveness=str(surface or "").strip().lower() == "desktop")
+        # Admission runs before the turn binds its profile: the cap and the registry are the session
+        # owner's, also when a launch session is claimed inside another profile's request.
+        with _session_profile_runtime_scope(  # ty: ignore[unresolved-reference]  # rebound from server.py
+                {"profile_home": profile_home}, hydrate_secrets=False):
+            return try_acquire_active_session(
+                session_id=session_key, surface=surface, config=_load_cfg(), registry_home=profile_home,
+                metadata=_lease_metadata(live_session_id),
+                track_liveness=str(surface or "").strip().lower() == "desktop")
     except Exception as exc:
         logger.warning("Failed to claim active session slot: %s", exc)
         # Fail CLOSED: an errored claim has NOT proven the session unowned; lease-less = silent double-writer hole.

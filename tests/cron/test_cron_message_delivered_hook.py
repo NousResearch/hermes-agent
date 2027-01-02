@@ -69,6 +69,8 @@ def _run(job, content, send_result, standalone_result=None):
 
     async def _fake_send_to_platform(platform, pconfig, chat_id, text, **kwargs):
         standalone_calls.append(text)
+        if callable(standalone_result):
+            return await standalone_result(platform, pconfig, chat_id, text, **kwargs)
         return standalone_result if standalone_result is not None else {"success": True, "message_id": "s-1"}
 
     with patch("gateway.config.load_gateway_config", return_value=config), \
@@ -113,6 +115,43 @@ def test_standalone_error_does_not_fire(fired):
     filtered = {"success": True, "filtered": "silence_narration", "delivered": False}
     _run(_job(), "report", filtered, standalone_result={"error": "chat not found"})
     assert fired == []
+
+
+def test_live_thread_fallback_reports_effective_destination(fired):
+    result = _SendResult(message_id="100", raw_response={
+        "message_ids": ["100"], "thread_fallback": True, "requested_thread_id": "5"})
+    error, standalone = _run(_job(thread_id="5"), "report", result)
+    assert standalone == [] and "delivered without thread_id" in error
+    (_, payload), = fired
+    assert payload["thread_id"] is None
+    assert payload["chat_id"] == CHAT_ID and payload["last_message_id"] == "100"
+
+
+def test_standalone_thread_fallback_reports_effective_destination(fired):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from plugins.platforms.telegram import standalone as telegram
+
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=[
+        RuntimeError("message thread not found"), SimpleNamespace(message_id=321)]))
+    captured = []
+
+    async def actual_sender(platform, pconfig, chat_id, text, **kwargs):
+        result = await telegram._send_telegram("test", chat_id, text, thread_id=kwargs.get("thread_id"))
+        captured.append(result)
+        return result
+
+    filtered = {"success": True, "filtered": "silence_narration", "delivered": False}
+    with patch.object(telegram, "_telegram_bot", return_value=bot), \
+         patch("plugins.platforms.telegram.telegram_outbound.send_rich_standalone", AsyncMock(return_value=None)):
+        _run(_job(thread_id="5"), "report", filtered, standalone_result=actual_sender)
+    (_, payload), = fired
+    assert payload["thread_id"] is None
+    assert payload["last_message_id"] == "321"
+    assert bot.send_message.await_args_list[0].kwargs["message_thread_id"] == 5
+    assert "message_thread_id" not in bot.send_message.await_args_list[1].kwargs
+    assert captured[0]["thread_id"] is None
 
 
 def test_hook_failure_never_changes_the_delivery_outcome():

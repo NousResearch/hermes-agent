@@ -1179,6 +1179,7 @@ class _TargetDelivery:
     completes_run: bool = False  # the run's only destination, nothing else lost: its text is the whole delivery
     # Every message id the live text send produced (send order) — for gateway_message_delivered.
     delivered_message_ids: list = field(default_factory=list)
+    delivered_thread_id: Optional[str] = None  # effective text destination, including fallback to no topic
 
     @property
     def is_relay(self) -> bool:
@@ -1439,6 +1440,7 @@ def _live_send_text(
         _warn_live_lane_failure(job, msg, t.is_relay)
         target_errors.append(msg)
         return False, False, None
+    t.delivered_thread_id = _effective_delivered_thread(send_result, route_thread_id)
     # An SDK response object (Feishu) has no .get(): raising here, after the send, would resend standalone.
     if t.thread_id and isinstance(send_raw_response, dict) and send_raw_response.get("thread_fallback"):
         requested_thread_id = send_raw_response.get("requested_thread_id") or t.thread_id
@@ -1601,13 +1603,23 @@ def _deliver_via_live_adapter(
             delivered = True
             _seed_live_delivery_sessions(t, delivered_message_id)
             if text_to_send and not timed_out:  # an in-flight timeout is assumed, not confirmed
-                _fire_cron_delivered(t, text_to_send, route_thread_id, t.delivered_message_ids)
+                _fire_cron_delivered(t, text_to_send, t.delivered_thread_id, t.delivered_message_ids)
     except Exception as e:
         err_msg = f"live adapter delivery to {t.where} failed: {e}"
         if not any(err_msg in err for err in target_errors):
             target_errors.append(err_msg)
         _warn_live_lane_failure(job, err_msg, t.is_relay)
     return delivered
+
+
+def _effective_delivered_thread(result: Any, requested_thread_id: Any) -> Any:
+    """Use explicit destination evidence, preserving an explicit no-topic fallback."""
+    raw = _result_field(result, "raw_response")
+    if isinstance(raw, dict) and raw.get("thread_fallback"):
+        return None
+    if isinstance(result, dict) and "thread_id" in result:
+        return result["thread_id"]
+    return requested_thread_id
 
 
 def _fire_cron_delivered(t: _TargetDelivery, text: str, thread_id: Any, message_ids: list) -> None:
@@ -1679,7 +1691,8 @@ def _deliver_standalone(
     record_cron_delivery(t.platform_name, t.chat_id, content.strip(), result)  # replies to ANY chunk framed
     if content:
         _fire_cron_delivered(
-            t, content, t.thread_id, [result.get("message_id")] if isinstance(result, dict) else [])
+            t, content, _effective_delivered_thread(result, t.thread_id),
+            [result.get("message_id")] if isinstance(result, dict) else [])
     # Thread seeding only happens on the live lane, so no thread_seeded gate applies here.
     _maybe_mirror_cron_delivery(
         job, t.platform_name, t.chat_id, t.mirror_text, thread_id=t.thread_id,

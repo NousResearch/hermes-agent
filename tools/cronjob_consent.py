@@ -20,6 +20,7 @@ card (cron runs, ``-q``, kanban workers, unattended platforms) jobs save as they
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import hashlib
 import logging
@@ -29,6 +30,7 @@ from typing import Any, Optional
 
 from pathlib import Path
 
+from agent.i18n import get_language, t
 from agent.subagent_lifecycle import get_active_subagent_parent
 from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
@@ -67,24 +69,65 @@ def _declined(message: str, **extra) -> ScheduleDeclined:
 
 # ---- what the card says -------------------------------------------------------------------------
 
+_english: contextvars.ContextVar[bool] = contextvars.ContextVar("cron_card_english", default=False)
+
+
+@contextlib.contextmanager
+def _in_english():
+    """Word the job in English whatever the display language: for the review's prompt, and for the edit
+    card, whose own labels are English."""
+    token = _english.set(True)
+    try:
+        yield
+    finally:
+        _english.reset(token)
+
+
+def _say(key: str, **values: Any) -> str:
+    """A ``schedule_card.*`` catalog string in the person's display language."""
+    return t(f"schedule_card.{key}", lang="en" if _english.get() else None, **values)
+
+
+def _list(parts) -> str:
+    return _say("comma").join(parts)
+
+
 def _local(iso: str, fmt: str = "%a %b %d %H:%M %Z") -> str:
     return datetime.fromisoformat(iso).astimezone(hermes_now().tzinfo).strftime(fmt)
 
 
-_WEEKDAYS = {"*": "day", "1-5": "weekday", **dict(zip("01234567", ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
-                                                                    "Friday", "Saturday", "Sunday")))}
+def _time(iso: str) -> str:
+    return _local(iso, _say("time_format"))
+
+
+# The day field of a cron line -> the ``schedule_card.every_*`` string (whole phrases: day names inflect).
+_WEEKDAYS = {"*": "day", "1-5": "weekday", **dict(zip("01234567", ("sunday", "monday", "tuesday", "wednesday", "thursday",
+                                                                    "friday", "saturday", "sunday")))}
+
+
+def _duration(seconds: int) -> str:
+    """Exact, never rounded: 61 s and 119 s must read differently, or an edit between them shows no change."""
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m"), (secs, "s")) if n)
 
 
 def _schedule_words(job: dict[str, Any]) -> str:
-    """The schedule as the card says it: a cron line that is one plain cadence in words, any other as written."""
+    """The schedule as the card says it: a cron line that is one plain cadence in words, any other as written.
+    What was written is English ("every day at 8am"), so another language words the parsed schedule instead."""
     shown = str(job.get("schedule_display") or "")
+    if not _english.get() and get_language() != "en":
+        schedule = job.get("schedule") or {}
+        if schedule.get("kind") == "interval" and schedule.get("minutes"):
+            return _say("every_interval", amount=_duration(int(schedule["minutes"]) * 60))
+        shown = str(schedule.get("expr") or shown)
     minute, hour, *days = parts if len(parts := shown.split()) == 5 else ("", "")
     if days[:2] != ["*", "*"] or days[2] not in _WEEKDAYS:
         return shown
     if (minute, hour, days[2]) == ("*", "*", "*"):
-        return "every minute"
+        return _say("every_minute")
     if minute.isdigit() and hour.isdigit():
-        return f"every {_WEEKDAYS[days[2]]} at {int(hour):02d}:{int(minute):02d}"
+        return _say(f"every_{_WEEKDAYS[days[2]]}", time=f"{int(hour):02d}:{int(minute):02d}")
     return shown
 
 
@@ -93,11 +136,11 @@ def approval_when(job: dict[str, Any]) -> str:
     its pinned zone) plus the first run, both in the profile's clock with the zone named."""
     schedule = job.get("schedule") or {}
     if not job.get("enabled", True):
-        return f"{_schedule_words(job)}, created paused: it will not run until resumed"
+        return _say("paused", schedule=_schedule_words(job))
     if schedule.get("kind") == "once" and job.get("next_run_at"):
-        return f"once, {_local(job['next_run_at'])}"
+        return _say("once", time=_time(job["next_run_at"]))
     zone = f" {job['timezone']}" if job.get("timezone") else ""
-    first = f", first run {_local(job['next_run_at'])}" if job.get("next_run_at") else ""
+    first = _say("comma") + _say("first_run", time=_time(job["next_run_at"])) if job.get("next_run_at") else ""
     return f"{_schedule_words(job)}{zone}{first}{approval_jitter(job)}{approval_ends(job)}"
 
 
@@ -107,11 +150,7 @@ def approval_jitter(job: dict[str, Any]) -> str:
     seconds = int(job.get("jitter_seconds") or 0)
     if seconds <= 0:
         return ""
-    # Exact, never rounded: 61 s and 119 s must read differently, or an edit between them shows no change.
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    amount = " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m"), (secs, "s")) if n)
-    return f", each run starts up to {amount} late"
+    return _say("comma") + _say("late", amount=_duration(seconds))
 
 
 _ENDS_WALK_LIMIT = 1000
@@ -122,15 +161,16 @@ def approval_ends(job: dict[str, Any]) -> str:
     8am, first run ..." read the same for one run, three runs and forever (patch by @balabommablock-cpu)."""
     times = (job.get("repeat") or {}).get("times")
     if not times:
-        return ", runs until you stop it"
+        return _say("comma") + _say("no_end")
     if times == 1:
-        return ", 1 run only"
+        return _say("comma") + _say("one_run")
     if times > _ENDS_WALK_LIMIT:  # walking a model-chosen count would pin a CPU; the count alone is honest
-        return f", {times} runs"
+        return _say("comma") + _say("run_count", count=times)
     last = job.get("next_run_at")
     for _ in range(times - 1):
         last = cron_jobs.compute_next_run(job["schedule"], last, timezone=job.get("timezone")) if last else None
-    return f", {times} runs, last {_local(last)}" if last else f", {times} runs"
+    return _say("comma") + (_say("run_count_last", count=times, time=_time(last)) if last
+                            else _say("run_count", count=times))
 
 
 _PREVIEW_BYTES = 16 * 1024
@@ -196,11 +236,11 @@ def _script_shown(job: dict[str, Any], key: str = "script") -> str:
         with _script_path(script).open("rb") as handle:
             head = handle.read(_PREVIEW_BYTES + 1)
     except (OSError, ValueError):
-        return f"script {script}"
+        return _say("script", path=script)
     lines = head[:_PREVIEW_BYTES].decode("utf-8-sig", errors="replace").splitlines()
     more = len(lines) > 40 or len(head) > _PREVIEW_BYTES
-    body = "\n".join(lines[:40]) + ("\n... (the file continues; read it before allowing)" if more else "")
-    return f"script {script}:\n{body}"
+    body = "\n".join(lines[:40]) + (f"\n{_say('script_more')}" if more else "")
+    return f"{_say('script', path=script)}:\n{body}"
 
 
 _MODEL_WORDS = {"gpt": "GPT", "glm": "GLM", "ai": "AI", "llama": "Llama", "qwen": "Qwen", "oss": "OSS"}
@@ -219,48 +259,46 @@ def _runs_on(job: dict[str, Any]) -> str:
     cfg = load_config_readonly()
     cron_model = (cfg.get("cron") or {}).get("model") if isinstance(cfg.get("cron"), dict) else ""
     if cron_model:
-        return f"{model_words(cron_model)}, the model set for scheduled jobs"
+        return _say("cron_model", model=model_words(cron_model))
     main = cfg.get("model")
     main = main.get("default") if isinstance(main, dict) else main
-    return f"your main model, {model_words(main)}" if main else "your main model"
+    return _say("main_model", model=model_words(main)) if main else _say("main_model_unnamed")
 
 
 def approval_task(job: dict[str, Any]) -> str:
     """What the saved job will actually run and where it goes, so the card never hides work."""
     if job.get("no_agent"):
-        task = f"runs {_script_shown(job)}"
+        task = _say("runs", script=_script_shown(job))
     else:
-        skills = ", ".join(job.get("skills") or [])
+        skills = _say("skills", skills=_list(job["skills"])) if job.get("skills") else ""
         task = job.get("prompt") or ""  # whole: it is what the user consents to; surfaces page it
-        task = f"{task} (skills: {skills})" if task and skills else task or f"skills: {skills}"
-        task = f"{task} (after running {_script_shown(job)})" if job.get("script") else task
-    extras = [f"checks {_script_shown(job, 'monitor_script')} first each run"] if job.get("monitor_script") else []
-    extras += [f"checks URL {job['monitor_url']} first each run"] if job.get("monitor_url") else []
+        task = f"{task} ({skills})" if task and skills else task or skills or _say("skills", skills="")
+        task = f"{task} ({_say('after_script', script=_script_shown(job))})" if job.get("script") else task
+    extras = [_say("checks_script", script=_script_shown(job, "monitor_script"))] if job.get("monitor_script") else []
+    extras += [_say("checks_url", url=job["monitor_url"])] if job.get("monitor_url") else []
     extras += [text for text in (
-        job.get("workdir") and f"runs in {job['workdir']}",
-        job.get("context_from") and f"reads output of {', '.join(job['context_from'])}",
+        job.get("workdir") and _say("runs_in", path=job["workdir"]),
+        job.get("context_from") and _say("reads_output", jobs=_list(job["context_from"])),
         job.get("enabled_toolsets") is not None and _toolsets_shown(job),
-        job.get("attach_to_session") and "copied into the chat's history") if text]
+        job.get("attach_to_session") and _say("copied_to_chat")) if text]
     if not job.get("no_agent"):
-        extras.append(f"runs on {_runs_on(job)}")
-    extras.append(f"results go to {audience(job, job.get('deliver'))}")
+        extras.append(_say("runs_on", model=_runs_on(job)))
+    extras.append(_say("results_to", audience=audience(job, job.get("deliver"))))
     if job.get("failure_deliver") and job["failure_deliver"] != job.get("deliver"):
-        extras.append(f"failure notices go to {audience(job, job['failure_deliver'])}")
-    return "; ".join([task, *extras])
+        extras.append(_say("failures_to", audience=audience(job, job["failure_deliver"])))
+    return _say("semicolon").join([task, *extras])
 
 
 def _toolsets_shown(job: dict[str, Any]) -> str:
     """The job's tools in words, from the same ``tool_reach`` as its "Asks every time" reasons."""
     reach = tool_reach(job)
     if reach.every:
-        return "tools: every toolset cron jobs get"
-    mcp = " and your MCP servers" if reach.mcp_all else ""
-    if reach.names and not reach.acting and not reach.mcp_aliased and not mcp:
-        return "only looks things up, never acts"
-    return f"tools: {', '.join(reach.names) or 'none'}{mcp}" if reach.names else f"tools: {'your MCP servers' if mcp else 'none'}"
-
-
-_NOWHERE = "nowhere (saved to the job's history only)"
+        return _say("tools_all")
+    if not reach.names:
+        return _say("tools_mcp" if reach.mcp_all else "tools_none")
+    if not reach.acting and not reach.mcp_aliased and not reach.mcp_all:
+        return _say("tools_read_only")
+    return _say("tools_and_mcp" if reach.mcp_all else "tools", names=_list(reach.names))
 
 
 def _same_chat(origin: Optional[dict[str, Any]], target: dict[str, Any]) -> bool:
@@ -272,9 +310,9 @@ def _same_chat(origin: Optional[dict[str, Any]], target: dict[str, Any]) -> bool
 def _target_label(job: dict[str, Any], part: str, target: dict[str, Any]) -> str:
     origin = job.get("origin") if isinstance(job.get("origin"), dict) else {}
     if target.get("_resolved_from") == "origin" or _same_chat(origin, target):
-        return "this chat"
+        return _say("this_chat")
     if target.get("_resolved_from") in ("origin_fallback", "home") or part.lower() == "all":
-        return f"the {target['platform']} home channel"
+        return _say("home_channel", platform=target["platform"])
     return part
 
 
@@ -286,12 +324,11 @@ def _token_targets(job: dict[str, Any], part: str) -> list[dict[str, Any]]:
 def _token_audience(job: dict[str, Any], part: str) -> str:
     """Where one deliver token lands for this job, by the scheduler's own resolver (the one a run uses)."""
     if part.lower() == "local":
-        return _NOWHERE
+        return _say("nowhere")
     targets = _token_targets(job, part)
     if not targets:
-        return _NOWHERE if part.lower() == "origin" else (
-            f"nowhere ({part} has no destination configured; saved to the job's history only)")
-    return ", ".join(_target_label(job, part, target) for target in targets)
+        return _say("nowhere") if part.lower() == "origin" else _say("no_destination", target=part)
+    return _list(_target_label(job, part, target) for target in targets)
 
 
 def _tokens(deliver: Any) -> list[str]:
@@ -300,7 +337,7 @@ def _tokens(deliver: Any) -> list[str]:
 
 def audience(job: dict[str, Any], deliver: Any) -> str:
     """The card's plain answer to "who sees this", resolved the way a run resolves it."""
-    return ", ".join(_token_audience(job, p) for p in _tokens(deliver))
+    return _list(_token_audience(job, p) for p in _tokens(deliver))
 
 
 def delivery_shown(job: dict[str, Any], key: str) -> str:
@@ -356,18 +393,18 @@ def outward_reasons(job: dict[str, Any]) -> list[str]:
     reasons = []
     reach = tool_reach(job)
     if reach.every:
-        reasons.append("it can use every toolset cron jobs get")
+        reasons.append(_say("can_use_all"))
     elif reach.acting:
-        reasons.append(f"it can use {', '.join(reach.acting)}")
+        reasons.append(_say("can_use", names=_list(reach.acting)))
     elif reach.mcp_aliased:
-        reasons.append(f"it can use the MCP server {', '.join(reach.mcp_aliased)}")
+        reasons.append(_say("can_use_mcp_named", names=_list(reach.mcp_aliased)))
     elif reach.mcp_all:
-        reasons.append("it can use your MCP servers")
+        reasons.append(_say("can_use_mcp"))
     if _runs_code(job):  # code on this machine is beyond a message: own card, and a grant never covers it
-        reasons.append("it runs a script on this machine")
+        reasons.append(_say("runs_code"))
     for key in ("deliver", "failure_deliver"):
         if job.get(key) and not _reaches_only_the_user(job, job[key]):
-            reasons.append(f"it posts to {audience(job, job[key])}")
+            reasons.append(_say("posts_to", audience=audience(job, job[key])))
     return reasons
 
 
@@ -413,14 +450,14 @@ def turn_user_steered() -> bool:
 
 def why_offered(reach: list[str]) -> str:
     """The card lines of a job Hermes offers after a finished task: why, and what it can do beyond messaging."""
-    return "Why: you just had this done once; Hermes can repeat it for you" + (f"\nNote: {'; '.join(reach)}" if reach else "")
+    return _say("why_offered") + (f"\n{_say('note', reasons=_say('semicolon').join(reach))}" if reach else "")
 
 
 def _why(request: Optional[str]) -> str:
     if not request:
-        return "Why: Hermes suggested it; you did not ask for a job this turn"
+        return _say("why_suggested")
     quoted = " ".join(request.split())
-    return f"Why: you said \"{quoted[:157] + '...' if len(quoted) > 160 else quoted}\""
+    return _say("why_asked", request=quoted[:157] + "..." if len(quoted) > 160 else quoted)
 
 
 def proactive_enabled() -> bool:
@@ -500,15 +537,14 @@ def _answer_by(*whens: Optional[str], names: Optional[list[str]] = None) -> str:
     2.6). With *names* (a card listing several jobs) each such job gets its own line: a late answer drops
     only the jobs whose first run passed, and keeps the rest."""
     window = approval_context._get_approval_timeout()
-    due = [(i, t) for i, t in enumerate(cron_jobs._parse_aware(w) if w else None for w in whens)
-           if t is not None and (t - cron_jobs._hermes_now()).total_seconds() < window]
+    due = [(i, at) for i, at in enumerate(cron_jobs._parse_aware(w) if w else None for w in whens)
+           if at is not None and (at - cron_jobs._hermes_now()).total_seconds() < window]
     if not due:
         return ""
     if names is None:
-        first = min(t for _i, t in due)
-        return f"\nAnswer before {_local(first.isoformat())}: after that first run this card saves nothing"
-    return "".join(f"\nAnswer before {_local(t.isoformat())} to keep \"{names[i]}\": after its first run it is "
-                   f"not saved" for i, t in due)
+        first = min(at for _i, at in due)
+        return "\n" + _say("answer_before", time=_time(first.isoformat()))
+    return "".join("\n" + _say("answer_before_job", time=_time(at.isoformat()), name=names[i]) for i, at in due)
 
 
 def _stale() -> ScheduleDeclined:
@@ -526,12 +562,12 @@ def undo_button_shown() -> bool:
 
 
 def undo_line(job: dict[str, Any]) -> str:
-    line = f"Scheduled \"{job['name']}\" ({approval_when(job)})."
+    line = _say("saved", name=job["name"], when=approval_when(job))
     if undo_button_shown():
         return line
     from cron.session_notes import remember_undo  # health: allow PLC0415 -- cron.jobs loads at first use
     remember_undo(job["id"], str(getattr(get_active_subagent_parent(), "session_id", "") or ""))
-    return f"{line} Undo: /cron remove {job['id']}"
+    return f"{line} {_say('undo', command='/cron remove ' + job['id'])}"
 
 
 class ScheduleDeferred(ScheduleDeclined):
@@ -567,8 +603,11 @@ class NewJobConsent:
             if _skip_reason(CREATE_KEY) or not turn_proposals.defer(self.args, job):
                 raise _declined("Nobody could answer the card; nothing was saved.")
             raise ScheduleDeferred(turn_proposals.proposed_result(job))
-        if shown is not None and shown.get(turn_proposals.OFFER) and outward == shown.get(turn_proposals.REACH):
-            return None  # its card already said what it can reach
+        if shown is not None and shown.get(turn_proposals.OFFER):
+            with _in_english():
+                same_reach = outward_reasons(job) == shown.get(turn_proposals.REACH)
+            if same_reach:
+                return None  # its card already said what it can reach
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
             self.tier = "outward"
@@ -577,7 +616,9 @@ class NewJobConsent:
             return None
         if request and not job.get("model") and not turn_user_steered() and not _skip_reason(CREATE_KEY):
             # Read again after the review: the user can write while it runs.
-            if smart.smart_job_review(request, _summary(job)) == "approve" and not turn_user_steered():
+            with _in_english():
+                reviewed = _summary(job)
+            if smart.smart_job_review(request, reviewed) == "approve" and not turn_user_steered():
                 self.tier, self.notice = "asked", undo_line(job)
                 return None
         self.tier = "proposed"
@@ -590,7 +631,8 @@ class NewJobConsent:
     def _own_card(self, job: dict[str, Any], request: Optional[str], outward: list[str]) -> None:
         seen = scripts_seen(job)
         shown = ask_card(action="create", name=job["name"], once_only=True, pattern_key=_OUTWARD_KEY,
-                         description=f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}"
+                         description=f"{_say('schedule', job=_summary(job))}\n{_why(request)}\n"
+                                     f"{_say('asks_every_time', reasons=_say('semicolon').join(outward))}"
                                      f"{_answer_by(job.get('next_run_at'))}",
                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if shown is not None and _passed_while_waiting(job.get("next_run_at")):
@@ -607,7 +649,8 @@ class NewJobConsent:
             return
         seen = scripts_seen(job)
         result = ask_card(action="create", name=job["name"],
-                          description=f"Schedule {_summary(job)}\n{_why(request)}{_answer_by(job.get('next_run_at'))}",
+                          description=f"{_say('schedule', job=_summary(job))}\n{_why(request)}"
+                                      f"{_answer_by(job.get('next_run_at'))}",
                           display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if result is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
@@ -756,6 +799,7 @@ def preview_resume(job: dict[str, Any]) -> ResumePreview:
                                 f"{_local(last, '%H:%M:%S %Z')})")
 
 
+@_in_english()
 def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any], *,
                      resume: Optional[ResumePreview] = None) -> tuple:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each

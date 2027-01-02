@@ -700,10 +700,15 @@ def _command_line_belongs_to_profile(command: str, profile_home: Path) -> bool:
     command_lc = command.lower().replace("\\", "/")
     profile_name = _profile_name_for_home(profile_home)
     home_lc = str(profile_home).lower().replace("\\", "/").rstrip("/")
+    # A profile home may be a symlink to a home outside the profiles tree; the gateway was
+    # launched with the resolved HERMES_HOME, so the given spelling alone never matches (#160648).
+    home_spellings = {home_lc}
+    with contextlib.suppress(OSError, RuntimeError):
+        home_spellings.add(str(_canonical_hermes_home(profile_home)).lower().replace("\\", "/").rstrip("/"))
     if profile_name is not None and profile_name != "default":
         if profile_flag_value(command) == profile_name.lower():
             return True
-        return command_line_names_hermes_home(command_lc, home_lc)
+        return any(command_line_names_hermes_home(command_lc, spelling) for spelling in home_spellings)
     # Default profile: accept unless argv names ANOTHER profile (any spelling the CLI pre-parser
     # accepts, ``--profile=ops`` included -- a substring test let that gateway pass as the default's)
     # or a conflicting explicit HERMES_HOME= (its absence is not disqualifying -- HERMES_HOME usually
@@ -712,7 +717,8 @@ def _command_line_belongs_to_profile(command: str, profile_home: Path) -> bool:
     # as stopped (#100817).
     if profile_flag_value(command) not in (None, "default"):
         return False
-    return not hermes_home_assignments(command_lc) or command_line_names_hermes_home(command_lc, home_lc)
+    return not hermes_home_assignments(command_lc) or any(
+        command_line_names_hermes_home(command_lc, spelling) for spelling in home_spellings)
 
 
 def _host_gateway_serves_home(pid: int, profile_home: Path) -> bool:

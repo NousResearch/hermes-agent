@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agent.compaction.context_compressor import ContextCompressor, _summarize_tool_result
 from agent.compaction.stubs import tool_output_text
 
@@ -198,3 +200,116 @@ def test_execute_code_stub_counts_lines_in_the_output():
 def test_output_text_falls_back_when_the_envelope_is_malformed():
     broken = '{"output": "unterminated'
     assert tool_output_text("terminal", broken) == broken
+
+
+def test_duplicate_in_an_unread_round_points_to_the_result_that_survived():
+    """A,B,A and B,B,A used to give the model the very same three results after pruning."""
+    a, b = "A" * 300, "B" * 300
+    second, third = _result(21, body=b), _result(22, body=a)
+
+    def first_pointer(first: str) -> str:
+        msgs = _wide_round(_result(20, body=first), second, third)
+        msgs.append({"role": "user", "content": "[background task finished]"})
+        pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+        assert pruned[-3:-1] == [second, third]
+        return pruned[-4]["content"]
+
+    assert "call #3" in first_pointer(a)
+    assert "call #2" in first_pointer(b)
+
+
+def test_unread_duplicates_point_directly_to_the_newest_copy_within_the_round():
+    msgs = _wide_round(_result(20, 500), _result(21, 500), _result(22, 500))
+    msgs[1]["content"] = msgs[-1]["content"]  # The first, already answered round saw the same output.
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "more recent call" in pruned[1]["content"]
+    assert "call #3" in pruned[-3]["content"]
+    assert pruned[-3]["content"] == pruned[-2]["content"]
+    assert pruned[-1] == msgs[-1]
+
+
+def test_reordering_completed_results_cannot_change_which_call_a_duplicate_names():
+    from session_rules.tool_result_order import order_tool_results_by_call
+
+    # The third call finished before the second. A replay can reorder these rows after compaction.
+    msgs = _wide_round(_result(20, 500), _result(21, 600), _result(22, 500))
+    msgs[-2], msgs[-1] = msgs[-1], msgs[-2]
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    replay, _ = order_tool_results_by_call(pruned)
+    assert "call #3" in replay[-3]["content"]
+    assert replay[-1]["content"] == msgs[-3]["content"]
+
+
+def test_no_call_number_when_a_provider_may_drop_an_intervening_pair():
+    # Responses can match the short alias, but Anthropic drops this pair and renumbers the third call.
+    msgs = _wide_round(_result(20, 500), _result(21, 600), _result(22, 500))
+    msgs[-4]["tool_calls"][1]["id"] = "c21|fc_21"
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "more recent call" in pruned[-3]["content"]
+
+
+def test_no_call_number_when_folded_batches_replay_in_different_orders():
+    # Each Responses turn numbered its own calls 0, 1. After folding, Responses sorts them as
+    # c0, c2, c1, c3 but a provider without those positions sees c0, c1, c2, c3.
+    msgs = _wide_round(*[_result(i, body=letter * 300) for i, letter in enumerate("ABAC")])[-5:]
+    for call, index in zip(msgs[0]["tool_calls"], (0, 1, 0, 1)):
+        call["_codex_output_index"] = index
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=5)
+    assert "more recent call" in pruned[1]["content"]
+
+
+def test_no_call_number_when_native_video_can_move_a_call_to_the_front():
+    video = {"role": "tool", "tool_call_id": "c3", "content": json.dumps({"duration_seconds": 3})}
+    msgs = _wide_round(_result(0, 500), _result(1, 600), _result(2, 500), video)[-5:]
+    msgs[0]["tool_calls"][-1]["function"] = {
+        "name": "video_read", "arguments": json.dumps({"type": "video_metadata_call", "video_id": "v-1"}),
+    }
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=5)
+    assert "more recent call" in pruned[1]["content"]
+
+
+@pytest.mark.parametrize("key, blocks", [
+    ("anthropic_content_blocks", [{"type": "tool_use", "id": f"c{i}", "name": "terminal", "input": {}} for i in range(3)]),
+    ("bedrock_content_blocks", [{"toolUse": {"toolUseId": f"c{i}", "name": "terminal", "input": {}}} for i in range(3)]),
+])
+def test_native_replay_must_include_the_call_named_by_a_duplicate(key, blocks):
+    # Folded turns can keep the first turn's native blocks but append both turns' tool_calls.
+    msgs = _wide_round(_result(0, 500), _result(1, 600), _result(2, 500))[-4:]
+    msgs[0][key] = blocks[:2]
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "more recent call" in pruned[1]["content"]
+
+    msgs[0][key] = blocks
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "call #3" in pruned[1]["content"]
+
+
+def test_no_call_number_when_replay_drops_a_conflicting_result():
+    from session_rules.turns import repair_message_sequence
+
+    # The intervening receipt says read_file but the assistant called terminal.
+    # Once replay removes that pair, call #3 would name C instead of A.
+    msgs = _wide_round(*[_result(i, body=letter * 300) for i, letter in enumerate("ABAC")])[-5:]
+    msgs[2]["tool_name"] = "read_file"
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=5)
+    repair_message_sequence(None, pruned)
+    assert [row["tool_call_id"] for row in pruned[1:]] == ["c0", "c2", "c3"]
+    assert "more recent call" in pruned[1]["content"]
+
+
+def test_numbered_duplicates_keep_each_calls_own_effect_status():
+    # The same lost reply can be harmless for a read and leave a write unconfirmed.
+    lost = json.dumps({"error": "connection closed " * 40, "outcome_uncertain": True})
+    results = [{"role": "tool", "tool_call_id": f"c{i}", "content": lost} for i in range(3)]
+    msgs = _wide_round(*results)[-4:]
+    for call, name in zip(msgs[0]["tool_calls"], ("mcp_db_insert", "web_extract", "read_file")):
+        call["function"]["name"] = name
+
+    pruned, count = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert count == 2
+    assert "call #3" in pruned[1]["content"]
+    assert pruned[2]["content"] == pruned[1]["content"]
+    assert pruned[1]["effect_disposition"] == "unknown"
+    assert "effect_disposition" not in pruned[2]
+    assert pruned[3] == results[2]
+    assert all(row["content"] == lost for row in results)

@@ -3,7 +3,6 @@ tail are protected (iterative summaries, token-budget tail, tool-output pruning 
 
 import contextlib
 import contextvars
-import hashlib
 import logging
 import sqlite3
 import sys
@@ -20,6 +19,7 @@ from agent.compaction.stubs import (
     tool_calls_by_result_index,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.deduplication import dedupe_tool_results
 from agent.auxiliary_client import call_llm
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.protocols import CooldownReader, class_provides
@@ -1227,25 +1227,6 @@ class ContextCompressor(
         return min(boundary, len(result) - min_protect)
 
     @staticmethod
-    def _dedupe_tool_results(result: list[dict[str, Any]], calls: dict[int, tuple[str, str]]) -> int:
-        """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
-        pruned = 0
-        content_hashes: set = set()
-        for i in range(len(result) - 1, -1, -1):
-            msg = result[i]
-            content = msg.get("content") or ""
-            # Non-string/multimodal-envelope shapes can't be hashed by text.
-            if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
-                continue
-            h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
-            if h in content_hashes:
-                result[i] = shortened_result(
-                    msg, "[Duplicate tool output — same content as a more recent call]", calls.get(i, ("unknown", ""))[0])
-                pruned += 1
-            content_hashes.add(h)
-        return pruned
-
-    @staticmethod
     def _demote_tool_result_at(
         result: list[dict[str, Any]], idx: int, calls: dict[int, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
@@ -1295,7 +1276,7 @@ class ContextCompressor(
         # is not room the round can keep) — the #61932 single-200KB-read case, which must still give way.
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
-        pruned = self._dedupe_tool_results(result, calls)
+        pruned = dedupe_tool_results(result, calls, spared)
         # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes: the
         # model still believes their instructions are in context (#32106).
         protected_skills = _collect_protected_skill_names(result, prune_boundary)

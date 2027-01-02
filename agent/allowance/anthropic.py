@@ -1,4 +1,4 @@
-"""Anthropic catalog selection: preview the inference route, never choose another login for usage."""
+"""Preview the inference login for inventory. Only a manual account display may try another login."""
 
 from __future__ import annotations
 
@@ -79,3 +79,27 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
 
 def resolve_anthropic_usage_token() -> str | None:
     return anthropic_usage_token(refresh=True)
+
+
+def alternate_usage_token(rejected: str, base_url: str | None, *, explicit: bool) -> str | None:
+    """Read a different eligible native grant without selecting or refreshing a pool entry."""
+    from agent import anthropic_credentials as auth
+    from agent.allowance.route import endpoint_id
+    from agent.credential_pool import AUTH_TYPE_OAUTH
+    from agent.credential_pool_plugin import plugin_row_is_expiring
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    if endpoint_id("anthropic", base_url):
+        return None
+    rows = anthropic_usage_rows()
+    if explicit and rejected != anthropic_usage_token(rows):
+        return None
+    for entry in eligible_pool_entries(rows):
+        if entry.auth_type != AUTH_TYPE_OAUTH or entry.source == "claude_code":
+            continue
+        token = (entry.access_token or "").strip()
+        if token == rejected or not auth._is_oauth_token(token) or endpoint_id("anthropic", entry.runtime_base_url):
+            continue
+        if not auth.entry_rotation_is_spent(entry) and not plugin_row_is_expiring(entry, unreadable=True):
+            return token
+    return None

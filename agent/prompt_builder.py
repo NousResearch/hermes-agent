@@ -36,7 +36,7 @@ from agent.skill_utils import (
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list, still_regular,
+    skill_matches_platform, skill_matches_platform_list, still_regular, warn_no_description,
 )
 from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
@@ -1364,6 +1364,8 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
     used_fallback = False
     for entry in (e for e in visible_entries if e["load_name"]):
         desc = entry.get("description", "")
+        if not desc:
+            warn_no_description(entry["path"])
         if entry["tier"] == TIER_PROJECT:
             desc = f"[project] {desc}".strip()
         category = _index_label(entry.get("category")) or "general"

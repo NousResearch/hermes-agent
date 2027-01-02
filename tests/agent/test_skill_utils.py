@@ -7,6 +7,7 @@ import os
 import pytest
 
 from agent.skill_utils import (
+    _ENV_DETECT_CACHE,
     get_disabled_skill_names,
     get_external_skills_dirs,
     is_excluded_skill_path,
@@ -637,3 +638,42 @@ def test_parse_frontmatter_keeps_yaml_aliases_shared():
     fm, _ = parse_frontmatter(f"---\nname: demo\na0: &a0 [2025-12-01]\n{levels}---\nbody\n")
     assert fm["a39"][0] is fm["a39"][1]  # one copy per node; copying per use would never finish
     assert fm["a0"] == ["2025-12-01"]
+
+
+# Broken frontmatter: fail open, but never fail silent
+
+
+def _index_warnings(caplog, skills):
+    from agent import prompt_builder as pb
+
+    with caplog.at_level("WARNING"):
+        pb._build_skills_system_prompt_inner(skills, [], None, None, None)
+    return [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.parametrize("content", [
+    "---\nname: x\ndescription: y\n\n# Body, no closing fence\n",
+    "---\n- just\n- a list\n---\nbody",
+])
+def test_listed_skill_with_broken_frontmatter_warns_with_its_path(caplog, tmp_path, monkeypatch, content):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    skill = tmp_path / "skills" / "broken" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(content, encoding="utf-8")
+    assert any(str(skill) in m and "no usable description" in m for m in _index_warnings(caplog, tmp_path / "skills"))
+
+
+def test_no_warning_for_valid_cut_or_unlisted_skills(caplog, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("skills:\n  disabled: [off]\n", encoding="utf-8")
+    for name, header in {"ok": "description: fine", "off": "category: x",
+                         "other-os": "platforms: [no-such-os]", "other-env": "environments: [s6]"}.items():
+        skill = tmp_path / "skills" / name / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: {name}\n{header}\n---\nBody\n", encoding="utf-8")
+    monkeypatch.setitem(_ENV_DETECT_CACHE, "s6", False)
+    with caplog.at_level("WARNING"):
+        assert parse_frontmatter("# Just a heading\n\nBody.\n")[0] == {}
+        # skills_list and others pass the first 4000 chars, which can end inside a long valid header.
+        parse_frontmatter(("---\nname: ok\nnotes: " + "x" * 5000 + "\n---\nBody\n")[:4000])
+    assert _index_warnings(caplog, tmp_path / "skills") == []

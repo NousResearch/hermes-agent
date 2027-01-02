@@ -12,6 +12,7 @@ import stat
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -193,6 +194,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     content = content.removeprefix("\ufeff")
     end_match = _frontmatter_end(content)
     if not end_match:
+        # No warning here: callers pass text cut at 4000 chars. The skills index warns, with the path.
         return {}, content
     yaml_content = content[3 : end_match.start() + 3]
     body = content[end_match.end() + 3 :]
@@ -201,7 +203,12 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         parsed = yaml_load(yaml_content)
         if isinstance(parsed, dict):
             frontmatter = _stringify_temporal(parsed)
-    except Exception:
+        else:
+            logger.warning(
+                "frontmatter: parsed to %s, not a mapping; ignoring", type(parsed).__name__
+            )
+    except Exception as exc:  # health: allow BLE001 -- deliberate fail-open: any parse failure falls back to line splitting, now logged
+        logger.warning("frontmatter: YAML parse failed (%s); falling back to line splitting", exc)
         for line in yaml_content.strip().split("\n"):
             if ":" in line:
                 key, value = line.split(":", 1)
@@ -1045,6 +1052,12 @@ def clip_skill_description(desc: str, limit: int | None = None) -> str:
 def extract_skill_description(frontmatter: dict[str, Any], limit: int | None = None) -> str:
     """Extract a system-prompt-length description from parsed frontmatter."""
     return clip_skill_description(_normalize_skill_description(frontmatter), limit=limit)
+
+
+@lru_cache(maxsize=4096)  # an index with app-gated rows is rebuilt every turn; one warning per file is enough
+def warn_no_description(path: Path) -> None:
+    logger.warning("Skill %s has no usable description, so the skills index lists it with no trigger text; "
+                   "check its frontmatter (closing '---', YAML mapping, description)", path)
 
 
 def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any], limit: int | None = None) -> bool:

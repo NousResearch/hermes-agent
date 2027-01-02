@@ -1,0 +1,30 @@
+name: obsidian-note-link
+title: Obsidian Note Link
+repo: https://github.com/Cossackx/obsidian-note-link
+sha: f8e582bb35671eb949011a63212c43aaa07fc5f1
+version: "1.1.0"
+maintainer: Cossackx
+tier: community
+category: desktop
+platforms: [windows]
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/Cossackx/obsidian-note-link#readme
+readme: true
+description: >-
+  Open existing Markdown notes in Obsidian from Hermes Desktop. Choose which registered vaults to allow,
+  then click a note card or find references in the focused chat. Reads local vault registration, file metadata
+  and, on request, chat history. Stores vault fingerprints locally. Runs the Obsidian CLI and can start
+  Obsidian on a click. No telemetry or external network calls by the plugin.
+known_issues:
+  - Requires the local Windows default profile, in-process plugin backend and an enabled Obsidian CLI.
+  - Only uniquely named vaults on local fixed drives are supported. See the README for path restrictions.
+  - OneDrive placeholders may be excluded. If Hermes force-stops its own backend during an update, an Obsidian instance it launched may also close.
+screenshots:
+  - https://raw.githubusercontent.com/Cossackx/obsidian-note-link/f8e582bb35671eb949011a63212c43aaa07fc5f1/docs/inline.png
+  - https://raw.githubusercontent.com/Cossackx/obsidian-note-link/f8e582bb35671eb949011a63212c43aaa07fc5f1/docs/chat.png
+  - https://raw.githubusercontent.com/Cossackx/obsidian-note-link/f8e582bb35671eb949011a63212c43aaa07fc5f1/docs/vaults.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

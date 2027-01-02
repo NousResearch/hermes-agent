@@ -509,6 +509,25 @@ import {
   console.log('  ✓ captioned failed download keeps caption and appends note');
 }
 
+{
+  // A name near the 255-byte file-name limit is shortened, not lost, and keeps its type.
+  const event = await extractBridgeEvent({
+    msg: {
+      key: { id: 'doc-long-1', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 123,
+      message: { documentMessage: { fileName: `${'q'.repeat(246)}.pdf`, mimetype: 'application/pdf' } },
+    },
+    chatId: '15551234567@s.whatsapp.net',
+    senderId: '15551234567@s.whatsapp.net',
+    senderNumber: '15551234567',
+    downloadMedia: async () => Buffer.from('%PDF'),
+    cacheDirs: { document: mkdtempSync(path.join(tmpdir(), 'wa-media-')) },
+  });
+  assert.equal(event.mediaUrls.length, 1);
+  assert.equal(path.extname(event.mediaUrls[0]), '.pdf');
+  console.log('  ✓ document with a very long file name is saved');
+}
+
 // -- quoted message envelopes --------------------------------------------
 {
   // WhatsApp wraps disappearing (ephemeral), view-once and re-shared

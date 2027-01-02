@@ -331,6 +331,11 @@ function defaultWriteMediaFile({ buffer, dir, prefix, ext, fileName }) {
   if (safeName && ext && !path.extname(safeName)) {
     safeName = `${safeName}${ext}`;
   }
+  // A file name is capped at 255 bytes (ASCII here); past that the write fails and the file is lost.
+  if (safeName.length > 200) {
+    const suffix = path.extname(safeName).slice(0, 20);
+    safeName = `${safeName.slice(0, 200 - suffix.length)}${suffix}`;
+  }
   const filePath = path.join(dir, `${prefix}_${randomBytes(6).toString('hex')}${safeName || ext}`);
   writeFileSync(filePath, buffer);
   return filePath;

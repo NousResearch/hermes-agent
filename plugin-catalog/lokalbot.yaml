@@ -1,0 +1,28 @@
+{
+  "name": "lokalbot",
+  "title": "LokalBot · Search meeting decisions in Hermes",
+  "repo": "https://github.com/stevyhacker/LokalBot",
+  "subdir": "Distribution/hermes-plugin",
+  "sha": "d4de9bd1aeedae9f50ff23e3821ab458c4b1271b",
+  "version": "0.1.0",
+  "requires_hermes": ">=1.1.0",
+  "description": "Find decisions in local meeting notes, cite the moment, and check your open commitments.",
+  "maintainer": "stevyhacker",
+  "tier": "community",
+  "category": "tools",
+  "platforms": [
+    "linux"
+  ],
+  "readme": true,
+  "docs_url": "https://www.lokalbot.com/hermes?utm_source=hermes&utm_medium=plugin&utm_campaign=meeting_recall&utm_content=catalog",
+  "capabilities": {
+    "provides_tools": [
+      "lokalbot_meeting_summary",
+      "lokalbot_my_actions",
+      "lokalbot_search_meetings"
+    ],
+    "provides_hooks": [],
+    "provides_middleware": [],
+    "requires_env": []
+  }
+}

@@ -175,8 +175,21 @@ def _flatten_keys(d: dict, prefix: str = "") -> set:
 
 
 def managed_config_keys() -> set:
-    """Dotted leaf keys pinned by the managed config (e.g. {'model.default'})."""
-    return _flatten_keys(load_managed_config())
+    """Dotted leaf keys pinned by the managed config (e.g. {'model.default'}).
+
+    A bare ``model: <string>`` is promoted to ``model.default`` first, mirroring
+    ``apply_managed_overlay`` and the config load path, so ``is_key_managed("model.default")``
+    catches a bare pinned model instead of only the ``model`` leaf. Without this a keyed
+    refusal (``config.set model.default``, a managed model switch) misses a bare pinned
+    model: the write appears to succeed, then the managed overlay reinstates its value.
+    """
+    managed = load_managed_config()
+    if not managed:
+        return set()
+    if isinstance(managed.get("model"), str):
+        managed = dict(managed)
+        managed["model"] = {"default": managed["model"]}
+    return _flatten_keys(managed)
 
 
 def is_key_managed(dotted_key: str) -> bool:

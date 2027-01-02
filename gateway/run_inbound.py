@@ -22,6 +22,7 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.bot_peer_notices import mark_public_followup, public_failure_notice
 from gateway.config import Platform
+from gateway.run_busy_photos import steer_priority_photos
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
@@ -638,9 +639,8 @@ class GatewayInboundMixin(
         if adapter:
             merge_pending_message_event(adapter._pending_messages, _quick_key, event, merge_text=merge_text)
 
-    async def _hm_busy_slash_or_photo(
-        self, event: MessageEvent, source: SessionSource, _quick_key: str
-    ) -> tuple[bool, Optional[str]]:
+    async def _hm_busy_slash_or_photo(self, event: MessageEvent, source: SessionSource,
+                                      _quick_key: str) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
         from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
@@ -671,6 +671,8 @@ class GatewayInboundMixin(
         _handled, _result = await self._hm_busy_plugin_command(event, source, _evt_cmd)
         if _handled:  # a plugin command registered to run mid-turn (register_command busy_policy)
             return True, _result
+        if await steer_priority_photos(self, event, source, _quick_key):
+            return True, None
         # Telegram photo bursts arrive near-simultaneously: never interrupt, adapter batching absorbs them.
         if event.message_type == MessageType.PHOTO:
             logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
@@ -791,9 +793,8 @@ class GatewayInboundMixin(
         logger.debug("PRIORITY steer-fallback-to-queue for session %s", _quick_key)
         self._queue_or_replace_pending_event(_quick_key, event)
 
-    async def _hm_busy_interrupt(
-        self, event: MessageEvent, source: SessionSource, running_agent: Any, _quick_key: str
-    ) -> None:
+    async def _hm_busy_interrupt(self, event: MessageEvent, source: SessionSource, running_agent: Any,
+                                 _quick_key: str) -> None:
         """Interrupt path: redirect text-only corrections when supported, else ``agent.interrupt()``."""
         # Text-only corrections redirect the live turn (preserving displayed context) when the
         # runtime supports it; media/voice and older runtimes use the interrupt path below.
@@ -839,9 +840,8 @@ class GatewayInboundMixin(
         await self._busy_interrupt_and_ack(event, _quick_key, adapter, state, running_agent, outcome)
         return bool(outcome.steered or outcome.redirected)
 
-    async def _hm_handle_running_session_message(
-        self, event: MessageEvent, source: SessionSource, _quick_key: str
-    ) -> Optional[str]:
+    async def _hm_handle_running_session_message(self, event: MessageEvent, source: SessionSource,
+                                                 _quick_key: str) -> Optional[str]:
         """Fast-path while this session's agent is running: interrupt by default (minimal latency);
         busy_input_mode queue/steer, subagent and compression protection demote to queue."""
         from gateway.run import _AGENT_PENDING_SENTINEL

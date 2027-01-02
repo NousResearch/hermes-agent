@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from persistence.sqlite._state.keys import prefix_range
-from session_rules.media import hosted_document_references
+from session_rules.media import hosted_document_references, names_hosted_document
 
 __all__ = [
     "drop_retired_candidates",
@@ -62,8 +62,19 @@ def _loop_file_paths(conn):
 
 def _history_mentions(conn, references, after_id=0):
     """Candidate paths any transcript row (id > after_id) mentions raw or JSON-escaped, in ONE
-    messages pass. Rows are prefiltered in SQL on the literal text before each candidate's digest
-    directory, so only rows that could name a candidate reach Python's exact substring test."""
+    messages pass."""
+    return {raw for _, _, raw in _mentions(conn, references, after_id)}
+
+
+def _hosted_mentions(conn, references):
+    """``_history_mentions``, counting only a hosted room's document line."""
+    return {raw for text, needle, raw in _mentions(conn, references) if names_hosted_document(text, needle)}
+
+
+def _mentions(conn, references, after_id=0):
+    """``(row text, matched tail, candidate path)`` per mention. Rows are prefiltered in SQL on the literal
+    text before each candidate's digest directory, so only rows that could name a candidate reach Python's
+    exact substring test."""
     # Matched by the content-addressed tail ``<sha256>/<name>`` with either separator, so every
     # spelling a note can carry (the host path, a sandbox backend's ``to_agent_visible_cache_path``)
     # counts as a mention.
@@ -77,20 +88,19 @@ def _history_mentions(conn, references, after_id=0):
     # must not grow with the candidate count (SQLite's expression-depth limit fails at ~1000 terms).
     query = ('WITH digests(value) AS MATERIALIZED (SELECT value FROM json_each(?)) SELECT content FROM messages '
              'WHERE EXISTS (SELECT 1 FROM digests WHERE instr(content, digests.value))' + (' AND id>?' if after_id else ''))
-    mentioned = set()
     for (content,) in conn.execute(query, (json.dumps(prefixes), *((after_id,) if after_id else ()))):
         text = content.decode('utf-8', 'replace') if isinstance(content, bytes) else str(content)
-        mentioned.update(raw for needle, raw in needles.items() if needle in text)
-    return mentioned
+        yield from ((text, needle, raw) for needle, raw in needles.items() if needle in text)
 
 
-def history_mentions(holder, references):
-    """``(watermark, mentioned)``: the highest ``messages.id`` and the mentioned paths, from one read snapshot."""
+def history_mentions(holder, references, *, hosted_only=False):
+    """``(watermark, mentioned)``: the highest ``messages.id`` and the mentioned paths (with *hosted_only*, those a
+    hosted room's document line names), from one read snapshot."""
     with holder._read_ctx() as conn:
         conn.execute('BEGIN')  # one snapshot: the id watermark and the scan agree
         try:
             last_id = conn.execute('SELECT coalesce(max(id), 0) FROM messages').fetchone()[0]
-            seen = _history_mentions(conn, references)
+            seen = (_hosted_mentions if hosted_only else _history_mentions)(conn, references)
         finally:
             if conn.in_transaction:
                 conn.execute('ROLLBACK')

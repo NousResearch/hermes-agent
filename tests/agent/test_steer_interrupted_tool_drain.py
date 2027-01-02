@@ -127,6 +127,40 @@ def test_correction_drained_after_the_interrupt_but_never_dispatched_stays_unrea
     assert not any(TRANSFER in text for text in transcript), transcript
 
 
+def _gateway_stop(agent):
+    """``/stop``: the hard interrupt, then the soft one that releases the running turn."""
+    agent.hard_interrupt()
+    agent.interrupt()
+
+
+@pytest.mark.parametrize("stopped_by_user", [True, False])
+def test_a_plain_steer_nobody_read_is_cancelled_by_the_users_stop_only(tmp_path, stopped_by_user):
+    """A chat steer (text, or a photo's note) lands during a tool and the turn ends before the next model
+    call. The user's Stop cancels it: no later request carries it. Any other interrupt keeps it."""
+    db = SessionDB(tmp_path / "state.db")
+    agent, requests = _agent(db), []
+
+    def model_call(api_kwargs):
+        requests.append(str(api_kwargs["messages"]))
+        if len(requests) == 1:
+            call = SimpleNamespace(id="c1", type="function", function=SimpleNamespace(name=_PROBE, arguments="{}"))
+            return _mock_response(content=None, finish_reason="tool_calls", tool_calls=[call])
+        return _mock_response(content="4", finish_reason="stop")
+
+    _DURING_TOOL.append(lambda: agent.steer("PLAIN_STEER"))
+    _DURING_TOOL.append(lambda: _gateway_stop(agent) if stopped_by_user else _watchdog_abort(agent, []))
+    agent._interruptible_api_call = model_call
+    try:
+        result = agent.run_conversation("do the task")
+        assert result["interrupted"] is True and len(requests) == 1 and "pending_steer" not in result
+        agent.run_conversation("What is 2 plus 2?", conversation_history=result["messages"])
+        stored = [m.get("content") or "" for m in db.get_messages(SESSION)]
+    finally:
+        db.close()
+    assert requests[1].count("PLAIN_STEER") == (0 if stopped_by_user else 1)
+    assert any("PLAIN_STEER" in text for text in stored) is not stopped_by_user
+
+
 def test_correction_dispatched_before_the_interrupt_is_never_handed_back(tmp_path):
     agent, result, calls, promises, _transcript = _run(tmp_path, interrupt_during_second_call=True)
     assert result["interrupted"] is True and len(calls) == 2

@@ -12,7 +12,7 @@ from typing import Any, Mapping, Sequence
 
 from persistence.authority.admissions import UnheldMedia
 from persistence.core.errors import PermanentStoreError
-from session_rules.media import hosted_document_references
+from session_rules.media import hosted_document_references, names_hosted_document
 
 from . import admissions_rows as rows
 
@@ -44,7 +44,7 @@ def _paths(references: Sequence[Any]) -> set[str]:
 class AdmissionMediaMixin:
     """Media holds, transcript mentions and the durable retirement candidates; mixed into ``InMemoryAdmissionRepository``."""
 
-    def _mentions(self, references: Sequence[Mapping[str, Any]], after_id: int = 0) -> tuple[int, set[str]]:
+    def _mentions(self, references: Sequence[Mapping[str, Any]], after_id: int = 0, hosted_only: bool = False) -> tuple[int, set[str]]:
         needles: dict[str, str] = {}
         for reference in references:
             raw = reference["path"]
@@ -58,11 +58,12 @@ class AdmissionMediaMixin:
                 if row.id <= after_id or not needles:
                     continue
                 text = _content_text(row.message.content)
-                mentioned.update(raw for needle, raw in needles.items() if needle in text)
+                mentioned.update(raw for needle, raw in needles.items()
+                                 if needle in text and (not hosted_only or names_hosted_document(text, needle)))
         return watermark, mentioned
 
-    def history_mentions(self, references: Sequence[Mapping[str, Any]]) -> tuple[int, frozenset[str]]:
-        watermark, mentioned = self._mentions(references)
+    def history_mentions(self, references: Sequence[Mapping[str, Any]], *, hosted_only: bool = False) -> tuple[int, frozenset[str]]:
+        watermark, mentioned = self._mentions(references, hosted_only=hosted_only)
         return watermark, frozenset(mentioned)
 
     def _held_paths(self, media_root: str) -> set[str]:

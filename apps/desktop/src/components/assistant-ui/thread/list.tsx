@@ -292,7 +292,8 @@ export function buildGroups(signature: string): MessageGroup[] {
   }
 
   const messages = signature.split('\n').map(row => {
-    const [index, id, role, weight] = row.split(':')
+    // An id may itself hold ':' (a question's row is `live-tool:clarify-message:<n>`, #179668).
+    const [, index, id, role, weight] = /^(\d+):(.*):([a-z]+)(?::(\d+))?$/.exec(row) ?? []
 
     return { id, index: Number(index), role, weight: Number(weight) || 1 }
   })

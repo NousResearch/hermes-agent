@@ -352,6 +352,126 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   return false
 }
 
+// Match the first unused part of each kind and value. The common aligned
+// prefix needs no index. Stack the remainder in reverse order on divergence,
+// so repeated reasoning, text and tool ids retain their original order. Kinds
+// that cannot match are left out, which spares their text the normalization.
+function indexTimelineParts(parts: ChatMessagePart[], start: number, canMatch: (part: ChatMessagePart) => boolean) {
+  const byType = {
+    'tool-call': new Map<string | undefined, ChatMessagePart[]>(),
+    reasoning: new Map<string | undefined, ChatMessagePart[]>(),
+    text: new Map<string | undefined, ChatMessagePart[]>()
+  }
+
+  function bucket(part: ChatMessagePart) {
+    if (part.type !== 'tool-call' && part.type !== 'text' && part.type !== 'reasoning') {
+      return undefined
+    }
+
+    const index = byType[part.type]
+    const key = part.type === 'tool-call' ? part.toolCallId : normalizedPartText(part)
+    let matches = index.get(key)
+
+    if (!matches) {
+      matches = []
+      index.set(key, matches)
+    }
+
+    return matches
+  }
+
+  for (let i = parts.length - 1; i >= start; i -= 1) {
+    if (canMatch(parts[i])) {
+      bucket(parts[i])?.push(parts[i])
+    }
+  }
+
+  return (part: ChatMessagePart) => bucket(part)?.pop()
+}
+
+function timelinePartMatcher(parts: ChatMessagePart[], canMatch: (part: ChatMessagePart) => boolean) {
+  let lookup: ReturnType<typeof indexTimelineParts> | undefined
+
+  return (part: ChatMessagePart, index: number) => {
+    const aligned = parts[index]
+
+    if (!canMatch(part)) {
+      // A part of another kind at this position stays available to a later one.
+      if (aligned && aligned.type !== part.type) {
+        lookup ??= indexTimelineParts(parts, index, canMatch)
+      }
+
+      return undefined
+    }
+
+    if (!lookup && aligned && timelinePartMatch(part, aligned)) {
+      return aligned
+    }
+
+    lookup ??= indexTimelineParts(parts, index, canMatch)
+
+    return lookup(part)
+  }
+}
+
+// A refresh can bring several pages of new replies. None advances the local
+// cursor, so scanning the local transcript again for each one is quadratic.
+// Index on the first mismatch only. Each list is ordered oldest to newest,
+// and a row passed by the backwards cursor can never become eligible again.
+function indexAssistantTimeline(messages: ChatMessage[], end: number) {
+  const ids = new Map<string, number[]>()
+  const calls = new Map<string | undefined, number[]>()
+  const texts = new Map<string, number[]>()
+
+  function add<K>(index: Map<K, number[]>, key: K, position: number) {
+    const positions = index.get(key)
+
+    if (positions) {
+      positions.push(position)
+    } else {
+      index.set(key, [position])
+    }
+  }
+
+  for (let i = 0; i <= end; i += 1) {
+    const message = messages[i]
+    add(ids, message.id, i)
+
+    for (const part of message.parts) {
+      if (part.type === 'tool-call') {
+        add(calls, part.toolCallId, i)
+      }
+    }
+
+    const text = normalizedTimelineText(message)
+
+    if (text) {
+      add(texts, text, i)
+    }
+  }
+
+  return (message: ChatMessage, cursor: number) => {
+    function latest(positions: number[] | undefined) {
+      while (positions?.length && positions[positions.length - 1] > cursor) {
+        positions.pop()
+      }
+
+      return positions?.at(-1) ?? -1
+    }
+
+    // Newest wins across all three predicates, even when an older id is exact.
+    let best = Math.max(latest(ids.get(message.id)), latest(texts.get(normalizedTimelineText(message))))
+
+    for (const part of message.parts) {
+      if (part.type === 'tool-call') {
+        best = Math.max(best, latest(calls.get(part.toolCallId)))
+      }
+    }
+
+    return best
+  }
+}
+
 // Last merge per (stored row, view row). The live path reconciles every flush;
 // a row whose stored object and view counterpart are unchanged (or whose view
 // row is our own previous merge — the merge is idempotent) must come back as
@@ -389,6 +509,7 @@ export function reconcileLocalAssistantTimeline(
   const localAssistants = currentMessages.filter(message => message.role === 'assistant' && !message.hidden)
   const matches = new Map<number, ChatMessage>()
   let localCursor = localAssistants.length - 1
+  let lookup: ReturnType<typeof indexAssistantTimeline> | undefined
 
   for (let nextIndex = nextMessages.length - 1; nextIndex >= 0; nextIndex -= 1) {
     const message = nextMessages[nextIndex]
@@ -397,16 +518,25 @@ export function reconcileLocalAssistantTimeline(
       continue
     }
 
-    for (let localIndex = localCursor; localIndex >= 0; localIndex -= 1) {
-      const local = localAssistants[localIndex]
-
-      if (assistantTimelineMatch(message, local)) {
-        matches.set(nextIndex, local)
-        localCursor = localIndex - 1
-
-        break
-      }
+    if (localCursor < 0) {
+      break
     }
+
+    const local = localAssistants[localCursor]
+
+    if (message.id !== local.id && (lookup || !assistantTimelineMatch(message, local))) {
+      lookup ??= indexAssistantTimeline(localAssistants, localCursor)
+      const match = lookup(message, localCursor)
+
+      if (match < 0) {
+        continue
+      }
+
+      localCursor = match
+    }
+
+    matches.set(nextIndex, localAssistants[localCursor])
+    localCursor -= 1
   }
 
   return nextMessages.map((message, messageIndex) => {
@@ -425,32 +555,22 @@ export function reconcileLocalAssistantTimeline(
       return memo
     }
 
-    const unusedLocalParts = new Set(local.parts.map((_, index) => index))
+    // Text/reasoning parts only receive timing stamps from `local`. When no
+    // local part of the same kind can improve any stored part's timing (the
+    // steady state on every live streaming delta), skip the regex-backed text
+    // comparison against the growing tail.
+    const takePart = timelinePartMatcher(local.parts, createTimingImproveChecker(message.parts, local.parts))
     let parts: ChatMessagePart[] | null = null
     let sameOccurrence: boolean | undefined
-    const canImproveTiming = createTimingImproveChecker(message.parts, local.parts)
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
+      const localPart = takePart(part, partIndex)
 
-      // Text/reasoning parts only receive timing stamps from `local`. When no
-      // local part of the same kind can improve any stored part's timing (the
-      // steady state on every live streaming delta), skip the regex-backed text
-      // comparison against the growing tail.
-      if (!canImproveTiming(part)) {
+      if (!localPart) {
         continue
       }
 
-      const localIndex = local.parts.findIndex(
-        (candidate, index) => unusedLocalParts.has(index) && timelinePartMatch(part, candidate)
-      )
-
-      if (localIndex === -1) {
-        continue
-      }
-
-      unusedLocalParts.delete(localIndex)
-      const localPart = local.parts[localIndex]
       const completedAt = latestBoundary(part.completedAt, localPart.completedAt)
       const timestamp = earliestBoundary(part.timestamp, localPart.timestamp)
       // A background REST refresh sends 2 KB previews for long tool outputs;

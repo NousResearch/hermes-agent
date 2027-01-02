@@ -93,10 +93,9 @@ def _env_expand_match(m: re.Match) -> str:
     val = _env_ref_lookup(name)
     if val is not None:
         return val
-    if inner.startswith("env:"):
-        logger.warning(
-            "Config ref %r: %s is not set (check ~/.hermes/.env); "
-            "keeping the literal placeholder", raw, name)
+    logger.warning(
+        "Config ref %r: %s is not set (check the active profile's .env); "
+        "keeping the literal placeholder", raw, name)
     return raw
 
 

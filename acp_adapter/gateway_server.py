@@ -750,11 +750,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def set_session_model(self, model_id, session_id, **kwargs):
         from acp.schema import SetSessionModelResponse
+        from acp_adapter.model_catalog import parse_acp_model_choice
         session_id = self._aliases.get(session_id, session_id)
         client = await self._client()
-        from hermes_cli.models import parse_model_input
-        # Picker IDs include the provider, as on the in-process ACP switch path.
-        provider, model = await asyncio.to_thread(parse_model_input, model_id, '')
+        provider, model = await asyncio.to_thread(parse_acp_model_choice, model_id)
         payload = {'model': model, **({'provider': provider} if provider else {})}
         self._unacked.pop(session_id, None)  # a control between a lost submit and its repeat retires it
         result = await self._mutations.apply(client, session_id, 'model', payload,

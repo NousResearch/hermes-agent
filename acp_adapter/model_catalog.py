@@ -199,7 +199,9 @@ class _ModelCatalog:
         self.seen_ids.add(choice_id)
         self.seen_semantic_ids.add(semantic_id)
 
-    def add_inventory_rows(self, rows: list, provider_label: Callable[[str], str]) -> None:
+    def add_inventory_rows(
+        self, rows: list, provider_label: Callable[[str], str], choice_provider: Callable[[str], str]
+    ) -> None:
         for row in rows:
             raw_row_provider = str(row.get("slug") or "").strip().lower()
             row_provider = self.normalize_provider(raw_row_provider)
@@ -215,11 +217,7 @@ class _ModelCatalog:
             if not row_provider or not isinstance(row_models, (list, tuple)):
                 continue
             provider_name = str(row.get("name") or "").strip() or provider_label(row_provider)
-            encoded_provider = (
-                "custom:ollama" if raw_row_provider == "ollama"
-                else raw_row_provider if raw_row_provider.startswith("custom:")
-                else row_provider
-            )
+            encoded_provider = choice_provider(raw_row_provider)
             for model_entry in row_models:
                 if isinstance(model_entry, dict):
                     model_entry = model_entry.get("id") or model_entry.get("model") or model_entry.get("name")
@@ -243,9 +241,30 @@ class _ModelCatalog:
                 self.empty_authoritative.add(str(named_slug).strip().lower())
                 continue
             for named_model, named_desc in named_catalog:
-                is_current = named_slug.lower() == current_choice_provider and named_model == self.current_model
+                is_current = self.semantic(named_slug) == self.semantic(current_choice_provider) and named_model == self.current_model
                 parts = [f"Provider: {named_label}", str(named_desc or "").strip(), "current" if is_current else ""]
                 self.add(named_slug, named_model, named_model, " • ".join(part for part in parts if part))
+
+
+def parse_acp_model_choice(model_id: str) -> tuple[str, str]:
+    """Accept legacy ACP IDs that used a named provider's config key as the prefix."""
+    from hermes_cli.config import load_config
+    from hermes_cli.models import parse_model_input
+    from hermes_cli.providers import custom_provider_slug
+
+    provider, model = parse_model_input(model_id, "")
+    if provider or ":" not in model:
+        return provider, model
+    providers = load_config().get("providers")
+    if isinstance(providers, dict):
+        for key, entry in sorted(providers.items(), key=lambda item: len(str(item[0])), reverse=True):
+            prefix = str(key).strip()
+            if not prefix or not isinstance(entry, dict) or not model.lower().startswith(prefix.lower() + ":"):
+                continue
+            name = model[len(prefix) + 1:].strip()
+            if name:
+                return parse_model_input(f"{custom_provider_slug(prefix)}:{name}", "")
+    return provider, model
 
 
 def build_model_state(model: str, provider: str, base_url: str) -> SessionModelState | None:
@@ -253,7 +272,8 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     (caller falls back to a single current-model row). Raises on inventory failure."""
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     from hermes_cli.inventory import build_models_payload, load_picker_context
-    from hermes_cli.models import normalize_provider, provider_label
+    from hermes_cli.models import CANONICAL_PROVIDERS, normalize_provider, provider_label
+    from hermes_cli.runtime_provider import canonical_custom_identity
 
     normalized_provider = normalize_provider(provider)
     context = load_picker_context().with_overrides(
@@ -267,7 +287,20 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
 
     named_catalogs = _named_custom_provider_catalogs()
     named_slugs = {str(slug).strip().lower() for slug, _label, _models in named_catalogs}
-    current_choice_provider = str(provider or "").strip().lower()
+    canonical_provider_ids = {entry.slug for entry in CANONICAL_PROVIDERS}
+
+    def canonical_choice_provider(provider_id: str) -> str:
+        raw = str(provider_id or "").strip().lower()
+        if raw == "ollama":
+            return "custom:ollama"
+        if not raw or raw == "custom" or raw.startswith("custom:"):
+            return raw
+        normalized = normalize_provider(raw)
+        if normalized in canonical_provider_ids:
+            return normalized
+        return canonical_custom_identity(config_provider=raw) or normalized
+
+    current_choice_provider = canonical_choice_provider(provider)
     current_base = base_url.strip().rstrip("/").lower()
     # ``build_models_payload`` represents configured ``providers:`` entries by their raw
     # config key. ACP ids must instead use the durable ``custom:<key>`` identity so the
@@ -296,7 +329,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
         current_choice_provider=current_choice_provider,
         current_base_url=current_base,
     )
-    cat.add_inventory_rows(inventory_rows, provider_label)
+    cat.add_inventory_rows(inventory_rows, provider_label, canonical_choice_provider)
     cat.add_named_catalogs(named_catalogs, current_choice_provider)
     available_models = cat.models
     if cat.semantic(cat.current_choice_provider) == "openai-codex":

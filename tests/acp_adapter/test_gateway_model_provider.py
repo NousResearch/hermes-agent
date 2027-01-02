@@ -14,12 +14,14 @@ from acp_adapter.gateway_server import GatewayACPAgent
         ("plain-model", {"model": "plain-model"}),
         ("", {"model": ""}),
         ("custom:fixture:local-model:tag", {"provider": "custom:fixture", "model": "local-model:tag"}),
+        ("ReLaY:vendor/model:tag", {"provider": "custom:relay", "model": "vendor/model:tag"}),
     ],
 )
 async def test_picker_identity_reaches_prepared_mutation(model_id, expected, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text(
-        'custom_providers:\n  - name: fixture\n    base_url: http://127.0.0.1:9/v1\n',
+        "custom_providers:\n  - name: fixture\n    base_url: http://127.0.0.1:9/v1\n"
+        "providers:\n  relay:\n    name: Named endpoint\n    base_url: http://127.0.0.1:9/v1\n",
         encoding="utf-8",
     )
     agent = GatewayACPAgent()

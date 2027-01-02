@@ -343,3 +343,26 @@ class TestModelStateIncludesNamedProviders:
 
         assert models.current_model_id == "openrouter:model-c"
         assert [m.model_id for m in models.available_models] == ["openrouter:model-c", "custom:openrouter:model-a"]
+
+
+def test_named_inventory_slug_round_trips_and_keeps_inventory_only_models():
+    from hermes_cli.models import parse_model_input
+
+    model = "vendor/model:tag"
+    config = _cfg(providers={"9router": {
+        "name": "Named endpoint", "base_url": "https://router.example/v1",
+        "default_model": model, "discover_models": False,
+    }})
+    inventory = {"providers": [{
+        "slug": "9router", "name": "Named endpoint", "models": [model, "vendor/extra"],
+    }]}
+    with patch("hermes_cli.config.load_config", return_value=config), patch(
+        "hermes_cli.inventory.build_models_payload", return_value=inventory,
+    ):
+        picker = model_state({"provider": "9router", "model": model})
+        assert picker is not None
+        assert picker.current_model_id == f"custom:9router:{model}"
+        assert [choice.model_id for choice in picker.available_models] == [
+            f"custom:9router:{model}", "custom:9router:vendor/extra",
+        ]
+        assert parse_model_input(picker.current_model_id, "") == ("custom:9router", model)

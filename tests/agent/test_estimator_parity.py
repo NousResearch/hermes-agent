@@ -21,11 +21,17 @@ now charge it in the walk too — one policy per session shape, chosen by
 ``message_sanitization.stale_thinking_reaches_wire``.
 """
 
+import gc
+from unittest.mock import patch
+
+import pytest
+
 from agent.compaction.context_compressor import (
     ContextCompressor,
     _estimate_msg_budget_tokens,
 )
-from agent.message_sanitization import stale_thinking_reaches_wire
+from agent.context_engine import ContextEngine
+from agent.message_sanitization import record_reasoning_field_rejection, stale_thinking_reaches_wire
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
 )
@@ -71,6 +77,11 @@ class TestWireTruthPredicate:
         assert stale_thinking_reaches_wire(
             "", "mistral", "mistral-large", "https://api.mistral.ai"
         ) is False
+
+    def test_a_rejection_leaves_the_carriers_it_does_not_name(self):
+        assert stale_thinking_reaches_wire(
+            "chat_completions", "openrouter", "m", "https://openrouter.ai/api/v1", rejected={"reasoning_content"}
+        ) is True
 
 class TestEstimatorParity:
     """Trigger-fires must imply the walk finds a compactable middle."""
@@ -144,6 +155,117 @@ class TestEstimatorParity:
         assert walk_codex <= trigger_codex * 2 and trigger_codex <= walk_codex * 2
         # And the echo route genuinely charges the stale thinking bulk.
         assert walk_echo > 3 * walk_codex
+
+
+class _HostedEngine(ContextEngine):
+    """A plugin engine that asks its host for a stock compressor after the agent is built."""
+
+    name = "hosted"
+    host = None
+
+    def bind_host(self, host):
+        self.host = host
+
+    def update_from_response(self, usage):
+        pass
+
+    def should_compress(self, prompt_tokens=None):
+        return False
+
+    def compress(self, messages, current_tokens=None, **kwargs):
+        return messages
+
+
+def _agent_and_stock_compressor(engine=None):
+    """A real agent on a route with one text carrier, and the stock compressor the host built for it."""
+    from run_agent import AIAgent
+
+    cfg = {"model": {"context_length": 204_800}, "context": {"engine": "hosted" if engine else "compressor"}}
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg),
+        patch("hermes_cli.config.load_config_readonly", return_value=cfg),
+        patch("plugins.context_engine.load_context_engine", return_value=engine),
+    ):
+        agent = AIAgent(
+            api_key="test-key", provider="fireworks", base_url="https://api.fireworks.ai/inference/v1",
+            api_mode="chat_completions", model="test/model", quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+        )
+        return agent, engine.host.stock_compressor() if engine else agent.context_compressor
+
+
+_REJECTION = "Extra inputs are not permitted, field: 'messages[2].reasoning_content'"
+
+
+@pytest.mark.parametrize("hosted", [False, True], ids=["selected", "engine_factory"])
+def test_a_rejected_carrier_leaves_both_estimates(hosted):
+    """The endpoint refuses the only text carrier mid-session: preflight and tail both stop charging the stale
+    text it no longer receives, on the compressor picked at init and on one an engine asks its host for later."""
+    from agent.turn_context import _preflight_request_tokens
+
+    agent, compressor = _agent_and_stock_compressor(_HostedEngine() if hosted else None)
+    msgs = _reasoning_heavy_session()
+    newest_only = [
+        m if i == len(msgs) - 2 else {k: v for k, v in m.items() if k != "reasoning_content"}
+        for i, m in enumerate(msgs)
+    ]
+
+    def charges(rows):
+        tail = compressor._walk_tail_budget(rows, 0, 10**9, 0, cut_at_break=False)[1]
+        return _preflight_request_tokens(agent, rows, ""), tail
+
+    before = charges(msgs)
+    assert record_reasoning_field_rejection(agent, _REJECTION, msgs) == {"reasoning_content"}
+    after = charges(msgs)
+
+    assert after == charges(newest_only)
+    assert all(b > 3 * a for b, a in zip(before, after))
+
+    # The must-echo opt-in does not bring a rejected carrier back.
+    agent._reasoning_echo_flag = True
+    assert agent._reasoning_replay_route() == (False, frozenset())
+    assert charges(msgs) == after
+
+
+class _RouteOwner:
+    """A route owner no other code holds a strong reference to, so the reader's
+    weakref really dies when the test drops it."""
+
+    def __init__(self):
+        self.api_mode = "chat_completions"
+        self.provider = "fireworks"
+        self.model = "test/model"
+        self.base_url = "https://api.fireworks.ai/inference/v1"
+        self.session_id = None
+
+
+def test_a_stock_compressor_charges_in_full_once_its_agent_is_gone():
+    from agent.context_engine.host import stale_thinking_reader
+
+    owner = _RouteOwner()
+    compressor = ContextCompressor(
+        model="m", provider="fireworks", api_mode="chat_completions",
+        quiet_mode=True, config_context_length=200_000)
+    compressor.bind_stale_thinking_reader(stale_thinking_reader(owner))
+    assert compressor._stale_thinking_on_wire() is True
+    record_reasoning_field_rejection(owner, _REJECTION, _reasoning_heavy_session())
+    assert compressor._stale_thinking_on_wire() is False
+    del owner
+    gc.collect()
+    assert compressor._stale_thinking_on_wire() is True
+
+
+def test_a_failing_reader_charges_in_full():
+    compressor = ContextCompressor(
+        model="m", provider="mistral", api_mode="codex_responses", quiet_mode=True, config_context_length=200_000)
+    assert compressor._stale_thinking_on_wire() is False
+
+    def broken():
+        raise RuntimeError("no route facts")
+
+    compressor.bind_stale_thinking_reader(broken)
+    assert compressor._stale_thinking_on_wire() is True
+
 
 class TestReasoningDoubleCount:
     """``reasoning`` and ``reasoning_content`` carrying the same text must be

@@ -89,7 +89,22 @@ def build_stock_compressor(
         tail_mode=cs.tail_mode, custom_providers=custom_providers,
     )
     compressor.bind_tool_names(callable_tool_names_reader(agent))
+    compressor.bind_stale_thinking_reader(stale_thinking_reader(agent))
     return compressor
+
+
+def stale_thinking_reader(agent: EngineOwner) -> Callable[[], bool]:
+    """A reader of whether *agent*'s route replays stale thinking now, holding the agent weakly. ``True`` (full
+    charge) once the agent is gone."""
+    agent_ref = weakref.ref(agent)
+
+    def read() -> bool:
+        from agent.message_sanitization import agent_stale_thinking_reaches_wire
+
+        owner = agent_ref()
+        return owner is None or agent_stale_thinking_reaches_wire(owner)
+
+    return read
 
 
 def callable_tool_names_reader(agent: object) -> Callable[[], frozenset[str] | None]:

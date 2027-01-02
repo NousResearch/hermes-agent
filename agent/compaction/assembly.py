@@ -27,7 +27,7 @@ import re
 import time
 import dataclasses
 from dataclasses import dataclass
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.confirmation_quotes import expire_quoted_confirmations, is_dangerous_confirmation
@@ -914,15 +914,25 @@ class HandoffAndInflightMixin:
         mark_inflight_restatement(replay)
         return replay
 
+    # Reads whether the owning agent's route replays stale thinking now; the host binds it. Read at each
+    # compaction, not copied: a rejection recorded mid-session changes the answer.
+    _stale_thinking_reader: Optional[Callable[[], bool]] = None
+
+    def bind_stale_thinking_reader(self, reader: Optional[Callable[[], bool]]) -> None:
+        """Bind the host's live stale-thinking reader; ``None`` unbinds (the compressor's own route facts decide)."""
+        self._stale_thinking_reader = reader
+
     def _stale_thinking_on_wire(self) -> bool:
         """Whether the route replays stale thinking every turn; tail walks and preflight MUST agree or compaction loops."""
         try:
+            if self._stale_thinking_reader is not None:
+                return self._stale_thinking_reader()
             from agent.message_sanitization import stale_thinking_reaches_wire
             return stale_thinking_reaches_wire(
                 self.api_mode or "", self.provider or "", self.model or "", self.base_url or "",
             )
         except Exception:
-            return False
+            return True  # as preflight does: over-charging only compacts sooner
 
     def _native_anthropic_budget(self):
         """Tail prices on a preserved-thinking native Anthropic route, else None (``agent.compaction.attempt``)."""

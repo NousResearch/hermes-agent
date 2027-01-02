@@ -22,6 +22,9 @@ class _StubStartupCompressor:
     def bind_tool_names(self, reader):
         self.tool_names_reader = reader
 
+    def bind_stale_thinking_reader(self, reader):
+        self.stale_thinking_reader = reader
+
     def get_tool_schemas(self):
         return []
 

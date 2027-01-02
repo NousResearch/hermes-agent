@@ -1,0 +1,19 @@
+name: typewhisper
+title: TypeWhisper
+repo: https://github.com/TypeWhisper/typewhisper-mcp
+sha: 51366153fab64621abdb0466e24d0456669c575e
+subdir: hermes-plugin
+version: "0.1.2"
+description: "Transcribe audio and video files with the TypeWhisper app for macOS and Windows, search its transcription history, and read or edit its dictionary. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: runs the npm package @typewhisper/mcp@0.1.2 locally over stdio through npx (Node.js 20+ required); the package and its dependencies are downloaded from npm on first start. The server reads the API port and token from TypeWhisper's own app data folder, or from TYPEWHISPER_API_BASE_URL and TYPEWHISPER_API_TOKEN when TypeWhisper runs on another computer, and sends requests only to the TypeWhisper API. If a cloud engine is selected in TypeWhisper, the app sends the audio to that provider. Four tools change or delete dictionary entries. The package marks the server untrusted, so Hermes asks before each tool call by default and refuses calls in unattended runs. The tools come from the pinned npm version."
+maintainer: TypeWhisper
+tier: community
+category: voice
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/TypeWhisper/typewhisper-mcp/blob/51366153fab64621abdb0466e24d0456669c575e/hermes-plugin/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

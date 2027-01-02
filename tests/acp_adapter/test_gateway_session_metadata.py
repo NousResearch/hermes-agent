@@ -39,7 +39,7 @@ async def test_new_session_carries_picker_modes_provenance_and_commands(daemon, 
         await async_wait_until(lambda: _updates(acp, sid, 'available_commands_update'))
         advertised = {c['name'] for c in _updates(acp, sid, 'available_commands_update')[0]['availableCommands']}
         assert {'help', 'model', 'tools', 'context', 'reset', 'compress', 'steer', 'queue', 'version',
-                'usage', 'status'} <= advertised
+                'usage', 'status', 'goal'} <= advertised
 
         # Selecting the advertised mode / the owner's own edit policy never fails the editor.
         assert 'result' in await acp.rpc('session/set_mode', sessionId=sid, modeId='default')

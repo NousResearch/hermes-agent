@@ -115,6 +115,10 @@ prompt(..., session_id)
   -> return the admission's terminal outcome as stopReason
 ```
 
+Editors can discover `/goal` in the command list and `/help`. When `slash.exec` returns a
+`goal_resume` token, ACP passes it with that turn to `prompt.submit`. This lets the gateway
+reject a queued continuation if the goal was cleared or replaced before the turn starts.
+
 A turn that ends in a terminal failure (provider refusal, non-retryable error, exhausted
 retries, interrupt before any reply) is closed by the core loop with a Hermes-authored
 assistant row ("Your request was not processed…" / "This turn did not complete…") so the

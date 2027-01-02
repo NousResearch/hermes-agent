@@ -32,6 +32,7 @@ COMMANDS: dict[str, tuple[str, str | None]] = {
     "compress": ("Compress conversation context", None),
     "steer": ("Inject guidance into the currently running agent turn", "guidance for the active turn"),
     "queue": ("Queue a prompt to run after the current turn finishes", "prompt to run next"),
+    "goal": ("Set or manage a standing goal across turns", "text | status | pause | resume [N] | clear"),
     "usage": ("Show token usage and rate limits", None),
     "status": ("Show session, model, token, and context info", None),
     "version": ("Show Hermes version", None),

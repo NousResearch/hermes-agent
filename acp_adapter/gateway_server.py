@@ -997,14 +997,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             return PromptResponse(stop_reason='cancelled')
         retry_key, input_id, staged = prepared
         text, attachments = staged
-        answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
-        if answered:
+        submit = ({'text': text, 'attachments': attachments} if attachments else
+                  await self._run_slash(held_id, session_id, text))
+        if submit is None:
             return PromptResponse(stop_reason='end_turn')
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
         self._mutations.retire(session_id)
-        submit = {'text': text}
-        if attachments:
-            submit['attachments'] = attachments
         await self._reject_if_closed(session_id)
         client, link, resumes, receipt = await self._submit_prompt(
             session_id, retry_key, input_id, staged, submit,
@@ -1085,22 +1083,22 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         return admission_id
 
     async def _run_slash(self, held_id, session_id, text):
-        """Run a slash command's local half: ``(answered, text to submit)``; answered ends the prompt."""
+        """Return prompt fields, or None if the command already answered the editor."""
         command = _slash_command(text)
         if command is None:
-            return False, text
+            return {'text': text}
         from acp_adapter.gateway_commands import CommandRefused, run_command
         parts = text.strip().split(None, 1)
         try:
-            reply, text = await run_command(self, session_id, command, parts[1].strip() if len(parts) > 1 else '')
+            reply, submit = await run_command(self, session_id, command, parts[1].strip() if len(parts) > 1 else '')
+            if reply is None:
+                return submit
         except CommandRefused as exc:
             # A named refusal is the command's answer, shown to the user; never a failed prompt.
             reply = str(exc)
-        if reply is None:
-            return False, text
         if self._conn:
             await self._conn.session_update(session_id=held_id, update=acp.update_agent_message_text(reply + '\n'))
-        return True, None
+        return None
 
     async def _prepare_submit(self, session_id, prompt):
         """``(retry_key, input_id, (text, attachments))`` for one ACP prompt, or None when the editor's Stop

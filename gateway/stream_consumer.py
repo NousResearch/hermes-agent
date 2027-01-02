@@ -31,6 +31,7 @@ from gateway.config import (
 from gateway.response_filters import (
     is_intentional_silence_response as _is_intentional_silence_response,
     is_partial_silence_marker as _is_partial_silence_marker,
+    is_json_silence_envelope as _is_json_silence_envelope,
     ends_with_partial_silence_marker as _ends_with_partial_silence_marker,
     strip_trailing_silence_marker as _strip_trailing_silence_marker)
 from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display, strip_media_in_place
@@ -690,7 +691,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
                     # gateway's whole-response filter runs too late for a streamed
                     # preview, so retract it here instead of finalizing.
-                    if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
+                    if _is_intentional_silence_response(
+                        self._clean_for_display(self._accumulated), split_tail=self._turn_split_delivery
+                    ):
                         await self._suppress_silence_marker()
                         return
                     # Drop a closing marker before any overflow split: cut off on its own, it
@@ -930,6 +933,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # The frame is the settled prefix: it can end inside a directive the buffer has completed.
         settled = self._redact_settled_text(done=False)
         frame = self._display_text(self._accumulated[:settled])
+        # A cumulative transport keeps the prior answer across tool calls. Hold
+        # the new segment while it could still be a standalone control.
+        start = self._native_segments[-1]
+        if start and _is_json_silence_envelope(self._accumulated[start:], partial=True):
+            return False
         return (should_edit and not _is_partial_silence_marker(cleaned)
                 # Raw buffer: the cleaner already drops a COMPLETE trailing marker, but an interim
                 # frame carries the cursor after it, which hides the marker from the cleaner.

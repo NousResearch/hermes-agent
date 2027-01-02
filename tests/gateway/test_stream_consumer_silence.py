@@ -19,6 +19,7 @@ These tests pin the two halves of the fix:
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,11 +30,34 @@ from gateway.response_filters import (
     is_partial_silence_marker,
 )
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+from tests.waiting import async_wait_until
 
 
 # --------------------------------------------------------------------------
 # is_partial_silence_marker — mid-stream hold-back predicate
 # --------------------------------------------------------------------------
+
+def test_json_silence_holds_only_viable_prefixes():
+    for text in (
+        '{',
+        '{"action"',
+        '{"action": "NO_',
+        r'{"action":"\u004e\u004f_',
+        '{\n  "action": "NO_REPLY"\n}',
+    ):
+        assert is_partial_silence_marker(text)
+    for text in (
+        '{"message"',
+        '{"action":"NO_REPLY","reason"',
+        '{"action":"NOPE',
+        '{"action":null',
+        r'{"action":"\u004a',
+        '\u00a0{"action":"NO_REPLY"}',
+        '{"action":"NO_REPLY"}\u2028',
+        ' ' * 257 + '{"action":"NO_REPLY"}',
+    ):
+        assert not is_partial_silence_marker(text)
+
 
 def test_partial_predicate_agrees_with_exact_on_full_markers():
     """Every exact silence marker is also a (trivial) partial of itself."""
@@ -77,6 +101,33 @@ def _sent_and_edited(adapter):
 
 
 class TestStreamedSilenceSuppression:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tail", ['REPLY"}', 'REPLY","reason":"visible"}', ''])
+    async def test_json_envelope_across_preview_ticks(self, tail):
+        adapter = _make_adapter()
+        consumer = GatewayStreamConsumer(
+            adapter, "chat_1",
+            StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1),
+        )
+        prefix = r'{"action":"\u004e\u004f_'
+        frames = []
+
+        # Deliver the rest only after the consumer had a chance to send a preview.
+        async def finish_after_preview():
+            frames.append(_sent_and_edited(adapter))
+            consumer.on_delta(tail)
+            consumer.finish()
+
+        consumer._tick = finish_after_preview
+        consumer.on_delta(prefix)
+        await consumer.run()
+        assert frames == [[]]
+        if tail == 'REPLY"}':
+            assert _sent_and_edited(adapter) == []
+            assert not consumer.final_content_delivered
+        else:
+            assert prefix + tail in "".join(_sent_and_edited(adapter))
+
     @pytest.mark.asyncio
     async def test_no_reply_only_stream_is_fully_suppressed(self):
         """A stream whose entire content is NO_REPLY sends nothing visible."""
@@ -232,3 +283,51 @@ async def test_marker_after_reply_on_draft_and_native_transports(make_adapter, f
         assert consumer.has_durably_delivered_text(ANSWER) is True
     else:
         assert consumer.final_content_delivered is False
+
+
+@pytest.mark.asyncio
+async def test_native_holds_json_after_tool_boundary():
+    adapter = _native_adapter()
+    consumer = GatewayStreamConsumer(
+        adapter, "chat_1",
+        StreamConsumerConfig(transport="auto", chat_type="dm", cursor="",
+                             edit_interval=0.01, buffer_threshold=1),
+    )
+    task = asyncio.create_task(consumer.run())
+    try:
+        consumer.on_delta(ANSWER)
+        consumer.on_delta(None)
+        await async_wait_until(lambda: len(consumer._native_segments) == 2, timeout=5)
+        consumer.on_delta('{"action":"NO_')
+        await async_wait_until(lambda: consumer._accumulated.endswith("NO_"), timeout=5)
+        consumer.on_delta('REPLY"}')
+    finally:
+        consumer.finish(ANSWER)
+        await asyncio.wait_for(task, 5)
+
+    assert adapter.answer_copies() == 1
+    assert not any('{"action"' in f["text"] for f in adapter.frames)
+
+
+@pytest.mark.asyncio
+async def test_sealed_reply_keeps_json_example_in_the_last_chunk():
+    adapter = _numbered_adapter()
+    adapter.MAX_MESSAGE_LENGTH = 200
+    consumer = GatewayStreamConsumer(
+        adapter, "chat_1", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1, cursor=""),
+    )
+    task = asyncio.create_task(consumer.run())
+    example = '{"action":"NO_REPLY"}'
+    try:
+        consumer.on_delta("Example:\n")
+        await async_wait_until(lambda: adapter.send.called, timeout=5)
+        body = "y" * (consumer._safe_limit - len("Example:\n") - 2)
+        consumer.on_delta(body + "\n\n" + example)
+        await async_wait_until(lambda: consumer._turn_split_delivery, timeout=5)
+    finally:
+        consumer.finish()
+        await asyncio.wait_for(task, 5)
+
+    assert any(body in f for f in _visible(adapter))
+    assert any(example in f for f in _visible(adapter))
+    assert consumer.final_content_delivered

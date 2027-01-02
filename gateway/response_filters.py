@@ -59,6 +59,8 @@ PRODUCER_CARD_KINDS = frozenset({INTERNAL_NOTIFICATION_DISPLAY_KIND, *PRODUCER_N
 
 # Longer than any marker could plausibly be, even with stray punctuation.
 _MARKER_LENGTH_CAP = 64
+_JSON_SILENCE_CAP = 256
+_JSON_SPACE = " \t\r\n"
 
 
 def storage_failure_reply(result: dict, reason: str, error: str) -> str:
@@ -130,13 +132,49 @@ def _canonical_silence_candidates(text: Any) -> tuple[str, ...]:
     return tuple(_canonical_silence_candidate(f) for f in forms)
 
 
-def is_intentional_silence_response(response: Any) -> bool:
+def is_json_silence_envelope(text: Any, *, partial: bool = False) -> bool:
+    """Match only {"action":"NO_REPLY"} or, while streaming, a viable prefix.
+
+    This fixed grammar needs no general JSON parser. Sharing the match between
+    previews and final replies keeps escaped keys and values consistent. Only
+    letters and the underscore can be escaped here, all via JSON Unicode escapes.
+    """
+    if not isinstance(text, str) or len(text) > _JSON_SILENCE_CAP:
+        return False
+    pos = 0
+    for token in ("{", '"action"', ":", '"NO_REPLY"', "}"):
+        while pos < len(text) and text[pos] in _JSON_SPACE:
+            pos += 1
+        for char in token:
+            if pos == len(text):
+                return partial and bool(text.strip(_JSON_SPACE))
+            if text[pos] == char:
+                pos += 1
+            elif text[pos] == "\\" and char not in '{}":':
+                escape = f"\\u{ord(char):04x}"
+                chunk = text[pos:pos + 6]
+                if chunk.startswith("\\U") or not escape.startswith(chunk.lower()):
+                    return False
+                if len(chunk) < 6:
+                    return partial
+                pos += 6
+            else:
+                return False
+    return not text[pos:].strip(_JSON_SPACE)
+
+
+def _is_text_silence(response: Any) -> bool:
+    return any(c in LIVE_GATEWAY_SILENT_MARKERS for c in _canonical_silence_candidates(response))
+
+
+def is_intentional_silence_response(response: Any, *, split_tail: bool = False) -> bool:
     """True only when ``response`` is exactly a silence marker.
 
     Prose that merely mentions ``NO_REPLY`` must be delivered normally. A blank
     response is not silence either — that is the empty-response failure path.
     """
-    return any(c in LIVE_GATEWAY_SILENT_MARKERS for c in _canonical_silence_candidates(response))
+    # An overflow tail is part of a larger reply, never a standalone JSON control.
+    return _is_text_silence(response) or (not split_tail and is_json_silence_envelope(response))
 
 
 def _split_trailing_line(text: str) -> tuple[str, str]:
@@ -157,7 +195,7 @@ def strip_trailing_silence_marker(response: Any) -> Any:
     if not isinstance(response, str):
         return response
     head, tail = _split_trailing_line(response)
-    return head if head.strip() and is_intentional_silence_response(tail) else response
+    return head if head.strip() and _is_text_silence(tail) else response
 
 
 def ends_with_partial_silence_marker(text: Any) -> bool:
@@ -166,7 +204,7 @@ def ends_with_partial_silence_marker(text: Any) -> bool:
     if not isinstance(text, str):
         return False
     head, tail = _split_trailing_line(text)
-    return bool(head.strip()) and is_partial_silence_marker(tail)
+    return bool(head.strip()) and _is_partial_text_silence(tail)
 
 
 class SilenceMarkerStreamHold:
@@ -291,6 +329,9 @@ def is_autonomous_silence_response(response: Any) -> bool:
     ``[SILENT]`` (:func:`_is_damaged_silent_marker`) is silence.
     Shares :data:`LIVE_GATEWAY_SILENT_MARKERS` so the two sets cannot drift.
     """
+    # A JSON control must stand alone, before any code or whitespace cleanup.
+    if is_json_silence_envelope(response):
+        return True
     stripped = _strip_format_characters(response).strip() if isinstance(response, str) else ""
     if not stripped:
         return False
@@ -305,7 +346,7 @@ def is_autonomous_silence_response(response: Any) -> bool:
         _canonical_silence_candidate(_strip_leading_code_span(stripped)).startswith(_BRACKETED_SILENCE_MARKERS)
         or _is_damaged_silent_marker(stripped)
         or any(
-            is_intentional_silence_response(c) or is_intentional_silence_response(_strip_code_wrap(c))
+            _is_text_silence(c) or _is_text_silence(_strip_code_wrap(c))
             for c in candidates
         )
     )
@@ -430,6 +471,10 @@ def is_partial_silence_marker(text: Any) -> bool:
     is held back so a raw marker is never shown and then retracted.  Divergence
     from every marker, or exceeding the cap, resumes normal streaming.
     """
+    return _is_partial_text_silence(text) or is_json_silence_envelope(text, partial=True)
+
+
+def _is_partial_text_silence(text: Any) -> bool:
     return any(
         c and any(marker.startswith(c) for marker in LIVE_GATEWAY_SILENT_MARKERS)
         for c in _canonical_silence_candidates(text)

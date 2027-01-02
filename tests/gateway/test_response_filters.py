@@ -1,4 +1,6 @@
 from gateway.response_filters import (
+    SilenceMarkerStreamHold,
+    strip_trailing_silence_marker,
     is_autonomous_silence_response,
     is_intentional_silence_agent_result,
     is_intentional_silence_response,
@@ -9,6 +11,56 @@ from gateway.response_filters import (
 def test_exact_silence_tokens_are_intentional_silence():
     for token in ("[SILENT]", " SILENT ", "NO_REPLY", "no reply"):
         assert is_intentional_silence_response(token)
+
+
+def test_json_silence_is_one_exact_decoded_action():
+    for envelope in (
+        '{"action":"NO_REPLY"}',
+        ' \r{\n  "action"\t: "NO_REPLY"\n}\t',
+        r'{"\u0061ction":"\u004eO_REPL\u0059"}',
+    ):
+        assert is_intentional_silence_response(envelope)
+        assert is_autonomous_silence_response(envelope)
+
+
+def test_json_silence_is_not_a_line_marker_or_a_code_example():
+    envelope = '{"action":"NO_REPLY"}'
+    for text in (
+        '{"action":"NO_REPLY","reason":"duplicate"}',
+        '{"Action":"NO_REPLY"}',
+        '{"action":"SILENT"}',
+        '{"action":" NO_REPLY "}',
+        '{"action":"NO_REPLY","action":"NO_REPLY"}',
+        '["NO_REPLY"]',
+        '{"action":',
+        '\u00a0' + envelope,
+        envelope + '\u2028',
+        '\u200b' + envelope,
+        'Answer\n' + envelope,
+        envelope + '\nExample',
+        '`' + envelope + '`',
+        ' ' * 257 + envelope,
+    ):
+        assert not is_intentional_silence_response(text)
+        assert not is_autonomous_silence_response(text)
+        assert strip_trailing_silence_marker(text) == text
+
+
+def test_json_silence_stream_hold_finishes_or_releases_the_whole_reply():
+    envelope = r'{"act\u0069on" : "\u004e\u004F_REPLY"}'
+    hold = SilenceMarkerStreamHold()
+    for char in envelope:
+        assert hold.feed(char) == ""
+    assert hold.finish() == ""
+
+    for tail in ('', 'PE"}', 'REPLY","reason":"visible"}'):
+        hold = SilenceMarkerStreamHold()
+        prefix = '{"action":"NO_'
+        assert hold.feed(prefix) == ""
+        assert hold.feed(tail) + hold.finish() == prefix + tail
+
+    hold = SilenceMarkerStreamHold()
+    assert hold.feed('Example\n' + envelope) == 'Example\n' + envelope
 
 
 def test_autonomous_silence_accepts_marker_with_own_line_note():

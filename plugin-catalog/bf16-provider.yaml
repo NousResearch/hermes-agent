@@ -1,14 +1,14 @@
 name: bf16-provider
 repo: https://github.com/BF16-AI/bf16-hermes-plugin
-sha: bd734ac6bb35f19f932430ccd3f1372bef3d41fa
+sha: c2abbc870e5f391d0f4bcc003f7c7cd6c3478495
 title: "bf16.ai"
-description: "bf16.ai serves uncensored open-weight models (DeepSeek V4.1 Flash, GLM-5.3, Kimi K3.1 Pro, and bf16 Auto routers) with 1M context, vision, structured tool calling, and low refusal rates for autonomous agents over an OpenAI-compatible API, prepaid per token. Live model list from the public /v1/models endpoint. Disclosure — registers one model provider and nothing else (no tools, hooks, middleware or shell commands); prompts, tool schemas and BF16_API_KEY go to https://api.bf16.ai/v1 (or BF16_BASE_URL if set) through Hermes's own client."
+description: "bf16.ai serves uncensored open-weight models (DeepSeek V4.1 Flash 1214, Qwen4 35B-A3B, GLM-5.3, GLM-5.4 [slower output than GLM-5.3], Kimi K3.1 Pro, and bf16 Auto routers) with 1M context, vision, structured tool calling, and low refusal rates for autonomous agents over an OpenAI-compatible API, prepaid per token. Model names and specs come from the public /v1/cli-manifest.json (GET without the key, cached, offline fallback); nothing in it can change where requests go. Disclosure — registers one model provider and nothing else (no tools, hooks, middleware or shell commands); prompts, tool schemas, model list requests and BF16_API_KEY go to https://api.bf16.ai/v1 (or the profile's BF16_BASE_URL if set) through Hermes's own client."
 maintainer: FiendSaws
 tier: community
 category: models
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/BF16-AI/bf16-hermes-plugin#readme
-version: "1.0.0"
+version: "1.3.0"
 platforms: []
 capabilities:
   provides_tools: []

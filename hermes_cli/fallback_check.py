@@ -285,9 +285,15 @@ def run_checks(chain: list[dict[str, Any]], *, live: bool) -> list[EntryCheck]:
         # Not one fixed route, so one request proves nothing: ``auto`` picks its backend per call (and can
         # walk the chain); ``moa`` is a fan-out preset whose facade only an agent binds. Both stay static.
         # IMDS stays on: an EC2 instance role is a real Bedrock credential for an inference request.
-        run_probes([(r.provider, functools.partial(check_entry_live, entry, r))
-                    for entry, r in zip(chain, results) if r.ready and r.provider not in _NOT_PROBED],
-                   aws_imds=True)
+        probes = [(r.provider, functools.partial(check_entry_live, entry, r))
+                  for entry, r in zip(chain, results) if r.ready and r.provider not in _NOT_PROBED]
+        if probes:
+            # External-process adapters and _without_sdk_retries import different
+            # OpenAI SDK subtrees. Warm them on this thread before workers can
+            # contend for their module locks and falsely report provider failure.
+            from agent.process_bootstrap import prewarm_openai_resource_modules
+            prewarm_openai_resource_modules()
+        run_probes(probes, aws_imds=True)
     return results
 
 

@@ -37,6 +37,10 @@ _MAX_XLSX_COLS = 16_384  # Excel's own last column, XFD
 # workbook into gigabytes of tabs. A dense sheet cannot reach this many cells inside
 # MAX_DOCUMENT_BYTES; a sparse one over it keeps its first columns (at least 256) and says so.
 _MAX_XLSX_GRID_CELLS = 20_000_000
+# MAX_DOCUMENT_BYTES bounds the package on disk, not what its parts inflate to: repetitive XML packs
+# about 1000:1 and its parsed tree costs several times the inflated size again. A full 1,048,576-row
+# sheet of three short columns is about 145 MiB.
+MAX_PART_BYTES = 256 * 1024 * 1024
 
 _NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _NS_S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -455,6 +459,22 @@ def _open_zip(path: str, kind: str) -> Generator[zipfile.ZipFile, None, None]:
         raise ExtractionError(f"Not a valid {kind}: {exc}" if bad_zip else str(exc)) from exc
 
 
+def _read_part(zf: zipfile.ZipFile, name: str) -> bytes:
+    """One package part, refused past MAX_PART_BYTES; KeyError when the package has no such part."""
+    info = zf.getinfo(name)
+    # OOXML parts are stored or deflated; the other methods cannot all be inflated a bounded piece at a time.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ExtractionError(f"{name} is packed with a method other than stored or deflate")
+    if info.file_size > MAX_PART_BYTES:
+        raise ExtractionError(
+            f"{name} unpacks to {info.file_size:,} bytes (limit is {MAX_PART_BYTES:,} per part)")
+    with zf.open(name) as part:
+        # Sized read: ZipFile.read() inflates the whole stream before cutting it to the declared size, so
+        # an entry that understates its size would be inflated in full first. Never read(0): that returns
+        # without the checksum test, and a declared size of 0 over real data would pass as an empty part.
+        return part.read(max(info.file_size, 1))
+
+
 def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
     """Parse a package part; ``optional`` parts yield an empty element when absent or malformed."""
     # Call-time: read_file imports this module for every file, and a session left running across an update
@@ -465,7 +485,7 @@ def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
     from defusedxml.common import DefusedXmlException
 
     try:
-        return SafeET.fromstring(zf.read(name))
+        return SafeET.fromstring(_read_part(zf, name))
     except (KeyError, ET.ParseError, DefusedXmlException) as exc:
         if optional:
             return ET.Element("missing")
@@ -517,7 +537,7 @@ def _extract_xlsx(path: str) -> str:
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
             with contextlib.suppress(ET.ParseError, DefusedXmlException):
-                lines = _sheet_lines(zf.read(part), shared)
+                lines = _sheet_lines(_read_part(zf, part), shared)
                 out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──", *(lines or ["(empty)"]), ""]
     return _joined(out, "XLSX has no visible sheets with content")
 

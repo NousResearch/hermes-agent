@@ -21,6 +21,8 @@ from telegram.ext import Application, ApplicationHandlerStop, ConversationHandle
 
 from gateway.platforms._shared import coerce_port
 from gateway.platforms.helpers import bounded_put
+from gateway.telegram_identity import known_chat_ids
+from plugins.platforms.telegram.telegram_chat_migration import learn_chat_migration
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -178,13 +180,17 @@ class PerChatUpdateProcessor(SimpleUpdateProcessor):
         adopted = self._adopt(message) if self._adopt is not None and message is not None else None
         if adopted is not None:
             return ((chat.id, None), (chat.id, adopted))
-        return ((chat.id, None if lane is None else str(lane)),)
+        # A group that became a supergroup is one conversation: its messages also wait for those that
+        # arrived before the pair was known, whichever id those came with.
+        others = [int(known) for known in known_chat_ids("telegram", str(chat.id)) if known != str(chat.id)]
+        return tuple((chat_id, None if lane is None else str(lane)) for chat_id in (chat.id, *others))
 
     async def do_process_update(self, update, coroutine) -> None:
         chat = getattr(update, "effective_chat", None)
         if chat is None:
             await coroutine
             return
+        learn_chat_migration(update)  # on arrival: the next message must already find the lane
         keys = self._lane_keys(chat, getattr(update, "effective_message", None))
         prevs = [prev for prev in (self._tails.get(key) for key in keys) if prev is not None]
         done = asyncio.get_running_loop().create_future()

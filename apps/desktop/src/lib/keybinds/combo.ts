@@ -294,7 +294,9 @@ function isClosing(overlay: HTMLElement): boolean {
 /** A dropdown menu fading out: the one overlay that leaves focus in a text field when it is gone
  *  (DropdownMenuContent). Any other would take it back to its opener in the middle of a word. */
 function isClosingMenu(overlay: HTMLElement): boolean {
-  return isClosing(overlay) && Boolean(overlay.firstElementChild?.getAttribute('data-slot')?.startsWith('dropdown-menu-'))
+  return (
+    isClosing(overlay) && Boolean(overlay.firstElementChild?.getAttribute('data-slot')?.startsWith('dropdown-menu-'))
+  )
 }
 
 /** True while any overlay keeps letters from the message: not a dropdown menu fading out, and not a
@@ -333,6 +335,20 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
+// Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
+// the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
+const CODE_EDITOR_COMBOS = new Set(['mod+/'])
+
+export function codeEditorClaimsCombo(target: EventTarget | null, combo: string): boolean {
+  return CODE_EDITOR_COMBOS.has(combo) && target instanceof Element && target.closest('.cm-editor') != null
+}
+
+/** `combo` spelled with the character it types, as CodeMirror reads it. Several layouts type "/"
+ *  with Shift (Czech Shift+ú arrives as `mod+shift+[`, the previous-agent chord): here it is `mod+/`. */
+export function typedCombo(event: KeyboardEvent, combo: string): string {
+  return event.shiftKey && PUNCTUATION_KEYS.has(event.key) ? combo.replace(/shift\+[^+]+$/, event.key) : combo
+}
+
 const INPUT_SAFE_ACTIONS = new Set([
   'composer.modelPicker',
   'composer.voice',
@@ -353,7 +369,7 @@ const TEXT_NAVIGATION_KEYS = new Set(['up', 'down', 'left', 'right', 'home', 'en
 // as Ctrl+Arrow/PageUp must stay with the input even if a user rebinds them to
 // a global navigation action, and bare/Shift-only combos (typed letters) are
 // gated by the allowlist so they never hijack normal typing.
-export function actionAllowedInInput(actionId: string, combo: string): boolean {
+export function actionAllowedInInput(actionId: string, combo: string, inMessageBox = false): boolean {
   const parts = combo.split('+')
   const base = parts.pop()
 
@@ -366,6 +382,18 @@ export function actionAllowedInInput(actionId: string, combo: string): boolean {
 
   if (keybindActionYieldsToEditableTarget(actionId)) {
     return false
+  }
+
+  // The main chat composer deliberately prevents the browser's bare page-key
+  // default; its focused conversation owns that navigation. Other editors,
+  // modified page keys and unrelated rebindings remain with the input.
+  if (
+    inMessageBox &&
+    parts.length === 0 &&
+    (base === 'pageup' || base === 'pagedown') &&
+    (actionId === 'conversation.scrollPageUp' || actionId === 'conversation.scrollPageDown')
+  ) {
+    return true
   }
 
   // Navigation keys stay with the focused input only for chords that can BE
@@ -388,7 +416,7 @@ export function actionAllowedInInput(actionId: string, combo: string): boolean {
   // on any modified combo — including Alt/Numpad chords without a primary
   // modifier (#71627). Bare/shift-only combos never qualify, so typing is
   // never hijacked.
-  if (keybindActionAllowedInEditableTarget(actionId, combo)) {
+  if (keybindActionAllowedInEditableTarget(actionId, combo, inMessageBox)) {
     return true
   }
 

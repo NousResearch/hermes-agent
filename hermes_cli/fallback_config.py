@@ -6,8 +6,6 @@ import hashlib
 import logging
 from typing import Any
 
-import hermes_time
-
 logger = logging.getLogger(__name__)
 
 # Fingerprints (sha256 of the dropped-entry descriptions) of configs already warned
@@ -212,19 +210,24 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
 
     ``fallback_providers`` remains the primary source of truth and keeps its order. Legacy
     ``fallback_model`` entries are appended afterwards unless they target the same
-    provider/model/base_url route as an earlier entry. The returned list always contains fresh dict
-    copies.
+    provider/model/base_url route as an earlier entry; a repeat of a route is kept only when it and
+    every earlier one name different accounts. The returned list always contains fresh dict copies.
     """
     config = config or {}
     chain: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for key in ("fallback_providers", "fallback_model"):
         for entry in _iter_fallback_entries(key, config.get(key)):
-            identity = _entry_identity(entry)
-            if identity not in seen:
-                seen.add(identity)
+            same_route = seen.setdefault(_entry_identity(entry), [])
+            if all(_different_accounts(entry, earlier) for earlier in same_route):
+                same_route.append(entry)
                 chain.append(entry)
     return chain
+
+
+def _different_accounts(entry: dict[str, Any], earlier: dict[str, Any]) -> bool:
+    from agent.backend_identity import different_accounts, entry_credential
+    return different_accounts(entry_credential(entry), entry_credential(earlier))
 
 
 def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
@@ -243,9 +246,11 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     if agent is None:
         return
     new_chain = list(chain or [])
-    rate_limited_until = getattr(agent, "_rate_limited_until", 0) or 0
-    if getattr(agent, "_fallback_activated", False) and rate_limited_until > hermes_time.deadline_clock():
-        return
+    if getattr(agent, "_fallback_activated", False):
+        # Lazy: the CLI imports this module at startup, and the owner pulls in the error classifier.
+        from agent.fallback_cooldown import is_rate_limit_cooldown_active
+        if is_rate_limit_cooldown_active(agent):
+            return
     old_chain = list(getattr(agent, "_fallback_chain", []) or [])
     agent._fallback_chain = new_chain
     agent._fallback_model = new_chain[0] if new_chain else None

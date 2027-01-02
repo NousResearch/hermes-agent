@@ -2,7 +2,7 @@
 import type { KeyboardEvent } from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
 
 /**
@@ -53,6 +53,42 @@ describe('pathifyRefs', () => {
   it('leaves an email alone', () => {
     expect(pathifyRefs('mail me at brooklyn@nous.dev/x')).toBe('mail me at brooklyn@nous.dev/x')
   })
+
+  it('leaves paths inside an inline code span literal', () => {
+    const text = 'run `ansible-playbook -e @vault/secrets.yml` now'
+
+    expect(pathifyRefs(text)).toBe(text)
+  })
+
+  it('leaves paths inside a fenced code block literal', () => {
+    const text = '```\ncd ~/dev && ansible-playbook -e @vault/secrets.yml\n```'
+
+    expect(pathifyRefs(text)).toBe(text)
+  })
+
+  it('still promotes a bare path next to a code span', () => {
+    expect(pathifyRefs('`@scope/name` then @src/main.ts')).toBe('`@scope/name` then @file:`src/main.ts`')
+  })
+})
+
+it('attaches the picked path in a sent message holding a stray backtick', () => {
+  expect(pathifyRefs('don`t skip @src/main.ts')).toBe('don`t skip @file:`src/main.ts`')
+  expect(pathifyRefs('don`t skip @src/a.ts or @file:`b c.ts`')).toBe('don`t skip @file:`src/a.ts` or @file:`b c.ts`')
+})
+
+it.each([
+  'Type `@file:` then run `ansible -e @vault/x.yml`',
+  'Type `@file:` then run ``ansible -e @vault/x.yml``',
+  'Type `@file:"` then run `ansible -e @vault/x.yml`'
+])('sends code behind a half-written reference as typed: %s', text => {
+  expect(pathifyRefs(text)).toBe(text)
+})
+
+it('leaves a paste literal behind a code span the draft has already opened', () => {
+  const { editor } = spaceOn('install `')
+
+  expect(chipPastedRefs('@types/node', editor)).toBe('@types/node')
+  expect(chipPastedRefs('@types/node` and @src/main.ts', editor)).toBe('@types/node` and @file:`src/main.ts`')
 })
 
 describe('chipTypedPathOnSpace', () => {
@@ -88,5 +124,12 @@ describe('chipTypedPathOnSpace', () => {
     const { event } = spaceOn('look at @folder:`apps/desktop`')
 
     expect(chipTypedPathOnSpace(event)).toBe(false)
+  })
+
+  it('does not chip a path typed inside a code span', () => {
+    const { editor, event } = spaceOn('run `ansible -e @vault/secrets.yml')
+
+    expect(chipTypedPathOnSpace(event)).toBe(false)
+    expect(editor.querySelector('[data-ref-text]')).toBeNull()
   })
 })

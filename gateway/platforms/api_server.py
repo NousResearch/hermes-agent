@@ -248,10 +248,11 @@ def _clean_request_string(value: Any) -> Optional[str]:
     return (value.strip() or None) if isinstance(value, str) else None
 
 
-# model_options decoding lives in the topical sibling (line-cap offset);
-# re-exported here so importers are unaffected.
+# model decoding (incl. provider::model splitting) lives in the topical sibling
+# (line-cap offset); re-exported here so importers are unaffected.
 from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+    _request_agent_overrides, _request_reasoning_config, _request_service_tier,
+    split_provider_prefixed_model)
 
 
 def _apply_runtime_agent_overrides(
@@ -484,7 +485,7 @@ def _reap_disconnected_agent_processes(
     from gateway.run import _reap_gateway_turn_processes
     threading.Thread(
         target=copy_context().run, args=(_reap_gateway_turn_processes, process_task_id, process_baseline),
-        kwargs={"source": source, "is_still_current": is_still_current},
+        kwargs={"source": source, "is_still_current": is_still_current, "home": getattr(agent, "_process_owner_home", "")},
         name=f"api-turn-reaper-{process_task_id[:12]}", daemon=True).start()
 
 
@@ -498,11 +499,12 @@ _TURN_PROCESS_EPOCH_COUNTER = itertools.count(1)
 def _publish_turn_process_ownership(agent: Any, task_id: str) -> None:
     """Snapshot the process baseline and claim the task_id's epoch — the single place every
     API-server agent lifecycle records turn ownership (marker names cannot drift)."""
+    from terminal_backends.process_owner import conversation_home
     from terminal_backends.process_registry import process_registry
     with _TURN_PROCESS_EPOCH_LOCK:
         epoch = next(_TURN_PROCESS_EPOCH_COUNTER)
         _TURN_PROCESS_EPOCHS[task_id] = epoch
-    agent._gateway_turn_process_task_id = task_id
+    agent._process_owner_home, agent._gateway_turn_process_task_id = conversation_home(), task_id
     agent._gateway_turn_process_baseline = process_registry.snapshot_running_ids(task_id)
     agent._gateway_turn_process_epoch = epoch
 
@@ -518,8 +520,7 @@ def _clear_turn_process_ownership(agent: Any) -> None:
             # newer concurrent run owns the entry otherwise.
             if _TURN_PROCESS_EPOCHS.get(task_id) == epoch:
                 del _TURN_PROCESS_EPOCHS[task_id]
-    agent._gateway_turn_process_task_id = ""
-    agent._gateway_turn_process_baseline = frozenset()
+    agent._gateway_turn_process_task_id, agent._gateway_turn_process_baseline = "", frozenset()
     agent._gateway_turn_process_epoch = None
 
 
@@ -831,18 +832,18 @@ def _names_launch_profile(profile: str) -> bool:
 
 
 def _derive_chat_session_id(system_prompt: Optional[str], first_user_message: str,
-                            profile: Optional[str] = None) -> str:
+                            profile: Optional[str] = None, session_key: Optional[str] = None) -> str:
     """Stable session id from the system prompt + first user message (constant across all
     turns of an Open WebUI-style conversation), so one Hermes session/sandbox is reused.
     A routed ``/p/<profile>/`` prefix namespaces the seed: the id keys process-wide state
     (session store, per-session sandbox), so two profiles opening with identical text must not
-    collide (#123989). Default/standalone ids are unchanged so live conversations survive, and
+    collide (#123989). Default/standalone ids without a key are unchanged so live chats survive, and
     the launch profile addressed through its own ``/p/<launch>/`` prefix keeps the un-prefixed id."""
     seed = f"{system_prompt or ''}\n{first_user_message}"
     if profile and profile != "default" and not _names_launch_profile(profile):
         seed = f"{profile}\0{seed}"
-    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
-    return f"api-{digest}"
+    prefix = f"key\0{session_key}\0".encode("utf-8", "surrogateescape") if session_key else b""  # raw header bytes
+    return f"api-{hashlib.sha256(prefix + seed.encode('utf-8')).hexdigest()[:16]}"
 
 
 _CRON_AVAILABLE = False
@@ -1753,12 +1754,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return self._model_routes.get(model_alias) if isinstance(model_alias, str) else None
 
     def _stored_session_model(self, session: Any) -> Optional[str]:
-        """The model persisted on a session row, minus the virtual alias (replaying
-        "hermes-agent" upstream as a provider model id 400s)."""
-        stored = session.get("model") if isinstance(session, dict) else None
-        if not stored or stored == self._model_name:
-            return None
-        return stored
+        """The model persisted on a session row (``api_server_request_options.stored_session_model``)."""
+        from gateway.platforms.api_server_request_options import stored_session_model
+        return stored_session_model(self, session)
 
     @staticmethod
     def _clean_runtime_id(value: Any, *, max_len: int = 200) -> str:
@@ -1767,12 +1765,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     @classmethod
     def _split_provider_prefixed_model(cls, model: str) -> tuple[str, str]:
-        text = cls._clean_runtime_id(model)
-        if "::" in text:
-            provider, raw = text.split("::", 1)
-            if re.match(r"^[a-zA-Z0-9_.-]{2,64}$", provider) and raw.strip():
-                return provider, raw.strip()
-        return "", text
+        return split_provider_prefixed_model(cls._clean_runtime_id(model))
 
     @classmethod
     def _runtime_options_from_model_options(cls, model_options: Any) -> dict[str, Any]:
@@ -2162,7 +2155,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "max_iterations": max_iterations, "quiet_mode": True, "verbose_logging": False,
             "ephemeral_system_prompt": ephemeral_system_prompt or None,
             "enabled_toolsets": enabled_toolsets, "session_id": session_id,
-            "platform": "api_server",
+            "platform": "api_server", "openrouter_min_coding_score": (user_config.get("openrouter") or {}).get("min_coding_score"),
             "stream_delta_callback": stream_delta_callback,
             "tool_progress_callback": tool_progress_callback,
             "tool_start_callback": tool_start_callback,
@@ -2456,16 +2449,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # Exact-title lookup (`hermes peer dm` -> canonical "Bot Chat"). include_hidden is honored
         # ONLY with a title filter: a blanket hidden listing stays off this client surface.
         title_filter = (request.query.get("title") or "").strip() or None
-        include_hidden = bool(title_filter) and _coerce_request_bool(
-            request.query.get("include_hidden"), default=False)
+        include_hidden = bool(title_filter) and _coerce_request_bool(request.query.get("include_hidden"), default=False)
+        hide_runs = not (source or title_filter or _coerce_request_bool(request.query.get("include_internal"), default=False))
 
         async def _list() -> list:
             # include_pinned back-fills pins past the recency window; search_query pushes the
             # title needle into SQL (substring) so a hidden/old row is found, exact match below.
             entries = await store.aio.sessions.list_sessions(SessionQuery(
-                sources=(source,) if source else None, include_children=include_children,
-                order=SessionOrder.LAST_ACTIVE, include_pinned=True, search_text=title_filter,
-                include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
+                sources=(source,) if source else None, include_children=include_children, order=SessionOrder.LAST_ACTIVE,
+                exclude_sources=("kanban", "tool") if hide_runs else (), exclude_oneshot_runs=hide_runs,
+                include_pinned=True, search_text=title_filter, include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
             if title_filter:
                 entries = [e for e in entries if (e.session.title or "").strip() == title_filter]
             return [_session_row(e.session, e) for e in entries]
@@ -3525,7 +3518,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         confirmed_runtime_lock: bool = False, bind_declared_conversation: bool = False,
         request_id: Optional[str] = None, history_from_session: bool = False, run_owner_scope=None,
         session_history_delivery: str = "", turn_author: Optional[dict[str, Any]] = None,
-        relay_metadata: Optional[dict[str, Any]] = None, notification_category: str = "result",
+        relay_metadata: Optional[dict[str, Any]] = None, notification_category: str = "result", wake: bool = False,
         resume_unanswered_turn: bool = False, approval_notify_callback=None,
         approval_session_key: Optional[str] = None, walked_from: Optional[str] = None, stop_on_cancel=False) -> tuple:
         """Create an agent and run one turn in a thread executor -> ``(result, usage)``.
@@ -3557,7 +3550,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 bind_declared_conversation=bind_declared_conversation, request_id=request_id, run_owner_scope=run_owner_scope,
                 history_from_session=history_from_session, session_history_delivery=session_history_delivery,
                 turn_author=turn_author, resume_unanswered_turn=resume_unanswered_turn, relay_metadata=relay_metadata,
-                approval_notify_callback=approval_notify_callback, approval_session_key=approval_session_key, stop_on_cancel=stop_on_cancel)
+                approval_notify_callback=approval_notify_callback, approval_session_key=approval_session_key, stop_on_cancel=stop_on_cancel, wake=wake)
         loop = asyncio.get_running_loop()
         # ContextVars do not follow run_in_executor threads: capture here, re-enter in _run().
         request_profile = _api_request_profile.get()

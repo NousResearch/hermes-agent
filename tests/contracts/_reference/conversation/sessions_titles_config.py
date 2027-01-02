@@ -331,7 +331,8 @@ class SessionTitlesConfigMixin:
             return ()
         rows = [row for row in self._table(scope).values()
                 if row["model_config"].get(key) is not None
-                and (row.get("end_reason") or "") != "compression"]
+                and (row.get("end_reason") or "") != "compression"
+                and not (row["archived"] and not row["auto_archived"])]
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows[:limit])
 

@@ -14,7 +14,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND, format_process_notification
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     MAX_ITERATIONS_SUMMARY_REQUEST,
     _build_verbatim_user_section,

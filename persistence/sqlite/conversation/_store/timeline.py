@@ -25,8 +25,9 @@ from persistence.sqlite.conversation._store.messages_sql import (
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, USER, rare_ids_query, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import (
-    UID_INDEX, has_uid_index, shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
+    shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
 )
+from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.tool_preview import (
     fetch_rows_by_ids_with_preview,
 )
@@ -54,6 +55,12 @@ _PLAIN_UNBRACKETED_PREFIXES = (
     # The unbracketed runtime notices too (``Cronjob Response: ``): a bracketed one needs no entry,
     # since a row opening with ``[`` already fails the plain fast path.
 ) + tuple(prefix.lower().strip() for prefix in EXTRA_RUNTIME_USER_PREFIXES if not prefix.startswith("["))
+_PLAIN_UNBRACKETED_PREFIX_RE = re.compile(
+    r"^(?:"
+    + "|".join(r"\s+".join(re.escape(w) for w in p.split()) for p in _PLAIN_UNBRACKETED_PREFIXES)
+    + r")(?:\s|$)",
+    re.IGNORECASE,
+)
 _ASCII_WS_CHARS = " \t\n\r\x0b\x0c"
 _SQL_WS = "char(9,10,11,12,13,32)"
 _SQL_LEAD = f"LTRIM(m.content, {_SQL_WS})"
@@ -98,8 +105,7 @@ def _is_plain_eligible_user_row(row) -> bool:
     first = ord(lead[0])
     if first < 33 or first > 126 or lead[0] == "[":
         return False
-    folded = " ".join(lead.split(None, 5)[:5]).lower()
-    if any(folded == p or folded.startswith(p + " ") for p in _PLAIN_UNBRACKETED_PREFIXES):
+    if _PLAIN_UNBRACKETED_PREFIX_RE.match(lead):
         return False
     return _MERGED_SUMMARY_DELIMITER not in content
 
@@ -253,10 +259,13 @@ def _lineage_read(db, session_id, read):
     snapshot). With a pooled reader every statement shares ONE read snapshot. Without one (the web routes'
     read-only store) nothing can be pinned, since a nested read takes the store's lock again, so each read
     is its own: the display list is still one transaction, and the jump page checks its own rows."""
-    if len(_resume_lineage_ids(db, session_id, display=True)) < 2:
+    initial = _resume_lineage_ids(db, session_id, display=True)
+    if len(initial) < 2:
         return None
-    with db.transcript_read_snapshot():
-        lineage = _resume_lineage_ids(db, session_id, display=True)
+    with db.transcript_read_snapshot() as snap:
+        # Only re-walk inside a pinned snapshot so every statement shares that generation;
+        # an unpinned read-only holder already did its own single-hop walk.
+        lineage = _resume_lineage_ids(db, session_id, display=True) if snap.pinned else initial
         return (read(lineage),) if len(lineage) > 1 else None
 
 
@@ -474,12 +483,13 @@ def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
 def get_later_prompts(db, session_id, message_id, *, limit):
     """The next *limit* prompts sent after *message_id*'s message, as row dicts holding the user's words. Order and
     position come from each message's first stored row, which a compaction that stores it again does not move."""
-    copies = (f"FROM messages AS c INDEXED BY {UID_INDEX} WHERE c.session_id = o.session_id "
-              "AND c.message_uid IS NOT NULL AND c.message_uid = o.message_uid AND o.message_uid != ''")
     found = []
     with _snapshot(db) as conn:
-        # Without the index every copy lookup would scan the session.
-        after = has_uid_index(conn) and conn.execute(
+        if (by_uid := uid_source(conn)) is None:  # every copy lookup would scan the session
+            return found
+        copies = (f"FROM {by_uid.format('c')} WHERE c.session_id = o.session_id "
+                  "AND c.message_uid IS NOT NULL AND c.message_uid = o.message_uid AND o.message_uid != ''")
+        after = conn.execute(
             f"SELECT COALESCE((SELECT MIN(c.id) {copies}), o.id) FROM messages AS o WHERE o.id = ? AND o.session_id = ?",
             (message_id, session_id)).fetchone()
         if not after:

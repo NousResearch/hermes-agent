@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { capitalize } from '@/lib/text'
@@ -28,7 +29,6 @@ export interface SubagentProgress {
   startedAt: number
   updatedAt: number
   durationSeconds?: number
-  costUsd?: number
   inputTokens?: number
   outputTokens?: number
   toolCount?: number
@@ -292,7 +292,7 @@ const compact = (text: string, max = PREVIEW_MAX) => {
     return ''
   }
 
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return line.length > max ? `${clipUnits(line, max - 1)}…` : line
 }
 
 const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name
@@ -391,14 +391,13 @@ function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undef
 
 type ProgressUsage = Pick<
   SubagentProgress,
-  'costUsd' | 'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
+  'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
 >
 
 /** Usage counters: a frame's value when it carries one, else the previous frame's. */
 function progressUsage(payload: SubagentPayload, prev: SubagentProgress | undefined): ProgressUsage {
   return {
     durationSeconds: num(payload.duration_seconds) ?? prev?.durationSeconds,
-    costUsd: num(payload.cost_usd) ?? prev?.costUsd,
     inputTokens: num(payload.input_tokens) ?? prev?.inputTokens,
     outputTokens: num(payload.output_tokens) ?? prev?.outputTokens,
     toolCount: num(payload.tool_count) ?? prev?.toolCount

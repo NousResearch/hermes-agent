@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
@@ -71,13 +73,18 @@ const SAVE_FILTERS: Record<string, { extensions: string[]; name: string }> = {
   md: { extensions: ['md'], name: 'Markdown' }
 }
 
-/** `/save` words → format, optional filename and redact flag (main's `/save` grammar); null = usage. */
+/** `/save` words → format, optional filename and redact flag (main's `/save` grammar); null = usage.
+ *  A trailing `overwrite` is accepted and ignored: the Save dialog already confirms a replace. */
 export function saveRequest(
   arg: string
 ): { filename?: string; format: 'html' | 'json' | 'md'; redact: boolean } | null {
-  const words = arg.trim().split(/\s+/).filter(Boolean)
-  const redact = words.length > 0 && ['redact', '--redact'].includes(words[words.length - 1].toLowerCase())
-  const rest = redact ? words.slice(0, -1) : words
+  const rest = arg.trim().split(/\s+/).filter(Boolean)
+  let redact = false
+
+  while (rest.length && /^-{0,2}(redact|overwrite)$/i.test(rest[rest.length - 1])) {
+    redact = /redact$/i.test(rest.pop() ?? '') || redact
+  }
+
   const format = rest.length ? SAVE_FORMATS[rest[0].toLowerCase()] : 'json'
 
   if (!format || rest.length > 2) {
@@ -291,7 +298,7 @@ export function formatHistory(rows: SessionMessage[]): string {
       return []
     }
 
-    const clipped = text.length > HISTORY_PREVIEW ? `${text.slice(0, HISTORY_PREVIEW)}…` : text
+    const clipped = text.length > HISTORY_PREVIEW ? `${clipUnits(text, HISTORY_PREVIEW)}…` : text
 
     return [`${message.role === 'user' ? t.historyYou : t.historyHermes}: ${clipped}`]
   })

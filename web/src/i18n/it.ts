@@ -149,6 +149,7 @@ export const it: Translations = {
     noMatch: "Nessuna sessione corrisponde alla ricerca",
     startConversation: "Avvia una conversazione per vederla qui",
     noMessages: "Nessun messaggio",
+    showEarlier: "Mostra messaggi precedenti",
     untitledSession: "Sessione senza titolo",
     deleteSession: "Elimina sessione",
     confirmDeleteTitle: "Eliminare la sessione?",
@@ -217,7 +218,6 @@ export const it: Translations = {
 
   models: {
     modelsUsed: "Modelli utilizzati",
-    estimatedCost: "Costo stim.",
     tokens: "token",
     sessions: "sessioni",
     avgPerSession: "media/sessione",
@@ -811,6 +811,8 @@ export const it: Translations = {
     badgeVerified: "Verificato",
     disclosure: "Avvertenza:",
     lazyInstallsOff: "Le installazioni automatiche dei plugin sono disattivate (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Questo plugin richiede il pacchetto Python ${module}, che non è installato. Aggiorna o reinstalla il plugin, poi riavvia il gateway.`,
+    pluginNotLoaded: "Impossibile caricare questo plugin. Consulta il log del gateway per la causa.",
     run: "Esegui:",
     install: "Installa",
     installing: "Installazione…",

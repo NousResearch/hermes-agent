@@ -118,7 +118,12 @@ export function useHistoryLayout({ enabled, sessionKey, page, viewport, content,
     }
     pending.current = null
     let frame = 0
+    let active = true
     const restore = () => {
+      if (!active) {
+        return
+      }
+
       if (node.dataset.timelineJumping === 'true') {
         release()
         return
@@ -127,7 +132,7 @@ export function useHistoryLayout({ enabled, sessionKey, page, viewport, content,
       restoreHistoryAnchors(node, anchors)
     }
     const schedule = () => {
-      if (!frame) {
+      if (active && !frame) {
         frame = requestAnimationFrame(() => {
           frame = 0
           restore()
@@ -148,6 +153,7 @@ export function useHistoryLayout({ enabled, sessionKey, page, viewport, content,
       node.addEventListener(event, release, { passive: true })
     }
     releaseRef.current = () => {
+      active = false
       cancelAnimationFrame(frame)
       resize.disconnect()
       mutations.disconnect()

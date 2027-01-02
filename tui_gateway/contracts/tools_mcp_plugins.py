@@ -211,12 +211,14 @@ class SkillInspectInfo(OpenModel):
 
 class SkillsManageResult(Result):
     """Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``;
-    ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``."""
+    ``install`` → ``installed`` + ``name`` + ``log`` (the scan report and source, as text);
+    ``browse`` → ``items`` + paging; ``inspect`` → ``info``."""
 
     skills: dict[str, list[str]] | None = None
     results: list[SkillHubHit] | None = None
     installed: bool | None = None
     name: str | None = None
+    log: str | None = None
     items: list[SkillBrowseItem] | None = None
     page: int | None = None
     total_pages: int | None = None
@@ -436,6 +438,11 @@ class McpServerRuntimeRow(Result):
     plugin: str | None = None
     # Parked on a rejected OAuth credential (older backends omit it).
     needs_auth: bool = False
+    # Sanitized inline raster ``data:image/...`` URIs from MCP serverInfo.icons on initialize.
+    # Remote URLs (including same-origin HTTPS) are never accepted, so an <img> can neither
+    # follow an off-origin redirect nor parse untrusted SVG XML.
+    icon_url: str | None = None
+    icon_url_dark: str | None = None
 
 
 class McpServersStatusResult(Result):

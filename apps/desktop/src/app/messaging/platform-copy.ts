@@ -76,3 +76,12 @@ const PLATFORM_INTRO: Record<string, string> = {
 export const introCopy = (platform: MessagingPlatformInfo, m: Translations['messaging']) =>
   m.platformIntro[platform.id] || PLATFORM_INTRO[platform.id] || platform.description
 
+/** What the platform's error banner says. A plugin that did not load has a fixed sentence per cause, in the user's
+ *  language; every other error is the gateway's own message. */
+export function platformError(platform: MessagingPlatformInfo, m: Translations['messaging']): string {
+  if (platform.error_code === 'plugin_load_failed') {
+    return platform.missing_module ? m.catalog.pluginNeedsPackage(platform.missing_module) : m.catalog.pluginNotLoaded
+  }
+
+  return platform.error_message ?? ''
+}

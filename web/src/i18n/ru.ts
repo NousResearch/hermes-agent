@@ -149,6 +149,7 @@ export const ru: Translations = {
     noMatch: "Нет сессий, соответствующих запросу",
     startConversation: "Начните разговор, чтобы увидеть его здесь",
     noMessages: "Нет сообщений",
+    showEarlier: "Показать предыдущие сообщения",
     untitledSession: "Сессия без названия",
     deleteSession: "Удалить сессию",
     confirmDeleteTitle: "Удалить сессию?",
@@ -217,7 +218,6 @@ export const ru: Translations = {
 
   models: {
     modelsUsed: "Использовано моделей",
-    estimatedCost: "Оценка стоимости",
     tokens: "токены",
     sessions: "сессии",
     avgPerSession: "ср./сессию",
@@ -812,6 +812,8 @@ export const ru: Translations = {
     badgeVerified: "Проверенный",
     disclosure: "Раскрытие:",
     lazyInstallsOff: "Автоматическая установка плагинов отключена (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Этому плагину нужен пакет Python ${module}, но он не установлен. Обновите или переустановите плагин, затем перезапустите шлюз.`,
+    pluginNotLoaded: "Не удалось загрузить этот плагин. Причину смотрите в журнале шлюза.",
     run: "Выполните:",
     install: "Установить",
     installing: "Установка…",

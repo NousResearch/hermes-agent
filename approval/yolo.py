@@ -29,6 +29,19 @@ def _persist(persist: Persist, enabled: bool, session_key: str) -> None:
         logger.warning("failed to persist session yolo=%s for %s", enabled, session_key, exc_info=True)
 
 
+YOLO_USAGE = "Usage: /yolo [on|off]"
+_YOLO_CHOICES = {"": None, "on": True, "off": False}
+
+
+def parse_yolo_arg(arg: str) -> Optional[bool]:
+    """What follows a typed ``/yolo``: nothing toggles (None), on/off sets. Any other word raises ValueError
+    with the usage, so a mistyped "off" never turns approvals off."""
+    word = arg.strip().lower()
+    if word not in _YOLO_CHOICES:
+        raise ValueError(YOLO_USAGE)
+    return _YOLO_CHOICES[word]
+
+
 def toggle_session_yolo(session_key: str, enabled: Optional[bool] = None, *, persisted: bool = False,
                         persist: Persist = None) -> bool:
     """Flip (``enabled=None``) or set the bypass for *session_key*; returns the new state.
@@ -57,19 +70,33 @@ def restore_session_yolo(session_key: str, persisted: bool) -> bool:
     return True
 
 
+def _pending_seed(session_key: str, persisted: Optional[bool], launch: bool) -> Optional[bool]:
+    """What the route's next turn sets its bypass to before running, or None when the live flag already
+    decides: the stored toggle first, OFF included, else the launch ``--yolo``, each once per session
+    boundary. The launch is skipped under the frozen process ``--yolo``. Call with ``approval._lock`` held."""
+    if session_key in approval._launch_yolo_applied:
+        return None  # after restoration, the live toggle remains authoritative in this process
+    if persisted is not None:
+        return persisted
+    return True if launch and not approval._YOLO_MODE_FROZEN else None
+
+
+def gateway_yolo_enabled(session_key: str, persisted: Optional[bool], *, launch: bool = False) -> bool:
+    """The bypass the route's next turn runs under, for a status read: arms nothing."""
+    if not session_key:
+        return False
+    with approval._lock:
+        seed = _pending_seed(session_key, persisted, launch)
+        return session_key in approval._session_yolo if seed is None else seed
+
+
 def apply_launch_yolo(session_key: str) -> None:
     """Seed a gateway-owned session's launch ``--yolo`` policy once per session boundary.
 
     Called every turn of such a route; only the first call (or the first after ``clear_session``) arms it,
-    so a later ``/yolo`` off sticks instead of lasting one turn. Skipped under the frozen process ``--yolo``.
+    so a later ``/yolo`` off sticks instead of lasting one turn.
     """
-    if not session_key or approval._YOLO_MODE_FROZEN:
-        return
-    with approval._lock:
-        if session_key in approval._launch_yolo_applied:
-            return
-        approval._launch_yolo_applied.add(session_key)
-    approval.enable_session_yolo(session_key)
+    restore_gateway_yolo(session_key, None, launch=True)
 
 
 def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False) -> None:
@@ -80,15 +107,12 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
     """
     if not session_key:
         return
-    if persisted is None:
-        if launch:
-            apply_launch_yolo(session_key)
-        return
     with approval._lock:
-        if session_key in approval._launch_yolo_applied:
-            return  # after restoration, the live toggle remains authoritative in this process
+        seed = _pending_seed(session_key, persisted, launch)
+        if seed is None:
+            return
         approval._launch_yolo_applied.add(session_key)
-        (approval._session_yolo.add if persisted else approval._session_yolo.discard)(session_key)
+        (approval._session_yolo.add if seed else approval._session_yolo.discard)(session_key)
 
 
 def transfer_session_yolo(old_key: str, new_key: str) -> None:

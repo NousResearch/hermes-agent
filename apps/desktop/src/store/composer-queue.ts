@@ -71,6 +71,8 @@ export interface QueuedPromptEntry {
    *  A user gesture — manual send, redirect, queueing a fresh prompt — clears
    *  it, exactly like the composer's in-process counter. */
   drainFailures?: number
+  /** Its last send may have arrived on a machine too old to recognise a repeat: only the user sends it again. */
+  deliveryUnknown?: boolean
   /** The submission id a local entry drains under once its words or attachments were edited (else
    *  `id`). The first drain may already be admitted with its ack lost: under that id the edit would
    *  read as the original's retry and settle as delivered without ever running. */
@@ -230,6 +232,10 @@ const drainsAlone = (entry: QueuedPromptEntry) =>
   Boolean(entry.interruptTurn || entry.displayKind || entry.goalResume || entry.replyTo) ||
   [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
 
+// Rows that end a run: an owner's, one that may already have run, and one that drains alone.
+const neverFollows = (entry: QueuedPromptEntry) =>
+  Boolean(entry.serverStatus || entry.deliveryUnknown) || drainsAlone(entry)
+
 // 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
 const hashIds = (ids: string[]) => {
   let h1 = 0xdeadbeef
@@ -250,7 +256,7 @@ const hashIds = (ids: string[]) => {
 /**
  * Compile one pop of a local queue: the head and every local entry waiting behind it, FIFO, joined
  * into one message (`\n\n`, the gateway's batch shape) with all their attachments. The run ends at
- * an owner's row (it runs in its own FIFO slot), at `stopAt` (the row being edited), at a command or
+ * an owner's row (it runs in its own FIFO slot), at a row that may already have run, at `stopAt` (the row being edited), at a command or
  * hidden note, and before a follower whose `@terminal` payload is gone (it fails on its own as a
  * head). A run of one is that entry's send, unchanged. A head whose earlier send of a batch may have
  * been admitted (`drainBatch`) resends exactly that batch while its members still lead the queue.
@@ -278,7 +284,7 @@ export function compileQueuedDrainBatch(
   const followPin = Boolean(pinnedRun && pinnedRun.length === pinned!.length && pinnedRun.every((id, i) => id === pinned![i]))
 
   for (const entry of drainsAlone(head) ? [] : queue.slice(start + 1, followPin ? start + pinned!.length : undefined)) {
-    if (entry.serverStatus || entry.id === stopAt || drainsAlone(entry)) {
+    if (neverFollows(entry) || entry.id === stopAt) {
       break
     }
 
@@ -695,18 +701,20 @@ export const removeQueuedPrompt = (
 }
 
 /**
- * Remove an entry its send has delivered. A new chat's queue (a fresh draft key) moves to the chat's
- * stored id the moment `session.create` assigns it (use-composer-draft's announced handoff), while the
- * send that creates the session is still in flight. When that send is the queue's own entry, the
- * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
+ * The queues a send's own rows may be in when it settles. A new chat's queue (a fresh draft key) moves to the
+ * chat's stored id the moment `session.create` assigns it (use-composer-draft's announced handoff), while the
+ * send that creates the session is still in flight. Rows looked for only where they started would be sent again.
  */
+const queuesAfterSend = (drainedFrom: string): string[] =>
+  isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
+
+/** Remove an entry its send has delivered, from whichever queue holds it now. */
 export const removeSentQueuedPrompt = (drainedFrom: string, sent: QueuedPromptEntry[]): void => {
   // Remove the accepted snapshot in one write. A concurrent edit retains its entry id but
   // gets a new submission id, so it must survive the acknowledgement of the previous text.
   const submissions = new Set(sent.map(queuedSubmissionId))
-  const sessions = isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
 
-  for (const sid of sessions) {
+  for (const sid of queuesAfterSend(drainedFrom)) {
     mutateSession(sid, queue => {
       const next = queue.filter(entry => entry.serverStatus || !submissions.has(queuedSubmissionId(entry)))
 
@@ -747,12 +755,27 @@ export const clearQueuedPromptDrainFailures = (key: string | null | undefined, i
   }
 
   mutateSession(sid, queue => {
-    if (!queue.some(e => e.id === id && e.drainFailures)) {
+    if (!queue.some(e => e.id === id && (e.drainFailures || e.deliveryUnknown))) {
       return null
     }
 
-    return queue.map(e => (e.id === id ? { ...e, drainFailures: undefined } : e))
+    return queue.map(e => (e.id === id ? { ...e, deliveryUnknown: undefined, drainFailures: undefined } : e))
   })
+}
+
+/** Hold the entries of a send that may have arrived (`QueuedPromptEntry.deliveryUnknown`). */
+export const holdUnconfirmedQueuedPrompts = (key: string | null | undefined, entries: QueuedPromptEntry[]): void => {
+  const drainedFrom = sidOf(key)
+  // By submission: words edited since were never sent.
+  const sent = new Set(entries.map(queuedSubmissionId))
+
+  for (const sid of drainedFrom ? queuesAfterSend(drainedFrom) : []) {
+    mutateSession(sid, queue =>
+      queue.some(e => sent.has(queuedSubmissionId(e)))
+        ? queue.map(e => (sent.has(queuedSubmissionId(e)) ? { ...e, deliveryUnknown: true } : e))
+        : null
+    )
+  }
 }
 
 /** Record a batch on its head before its first send (`QueuedPromptEntry.drainBatch`). */
@@ -883,6 +906,19 @@ export const clearQueuedPrompts = (key: string | null | undefined) => {
   })
 }
 
+// Sessions whose owner reports `queue_held` in its pending snapshots: it holds its own FIFO on a
+// Stop (`session.interrupt` `hold_queue`), so a server row can be shown paused. Sessions it holds now
+// are also in `ownerHeld`, so the owner's release (another window's Resume, or submit-now) unparks here.
+const ownerHoldsQueue = new Set<string>()
+const ownerHeld = new Set<string>()
+// Sessions whose current park this window made from the owner's hold. Only those are the owner's to
+// lift: a park the user asked for (a Stop of local entries) outlives the owner's release (#181251).
+const ownerParks = new Set<string>()
+// The newest snapshot fence each queue's hold was read from: the hold has no per-row fence, so a
+// delayed older snapshot must not lift (or set) the pause a newer one reported.
+type QueueHoldFence = { epoch: string; sequence: number }
+const holdFences = new Map<string, QueueHoldFence>()
+
 /**
  * Move pending entries from a dead session key onto a live one, preserving FIFO
  * (existing target entries first, migrated entries appended). A backend bounce /
@@ -917,22 +953,84 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
 
   commit(next, from, to)
 
-  // The park is a property of the entries the user halted — it re-homes with
-  // them. Without this, a backend bounce right after Stop would shed the park
-  // and auto-send the exact prompts the user just held back.
-  if ($parkedQueueSessions.get()[from]) {
-    setParked(from, false)
-    setParked(to, true)
-  }
+  // The park is a property of the entries the user halted — it re-homes with them, and so does the
+  // bookkeeping that lets the owner lift it. Without this, a backend bounce right after a Stop would
+  // shed the park and auto-send the exact prompts the user just held back (#181251).
+  rekeyOwnerHold(from, to)
 
   return true
 }
 
-// Sessions whose owner reports `queue_held` in its pending snapshots: it holds its own FIFO on a
-// Stop (`session.interrupt` `hold_queue`), so a server row can be shown paused. Sessions it holds now
-// are also in `ownerHeld`, so the owner's release (Resume or new input from any window) unparks here.
-const ownerHoldsQueue = new Set<string>()
-const ownerHeld = new Set<string>()
+/** Which of two keys' hold fences a merged queue keeps, and whether either side is the later word. */
+interface FenceOrder {
+  keep: QueueHoldFence | undefined
+  sourceNewer: boolean
+  targetNewer: boolean
+}
+
+/** The later sequence of one numbering wins; across numberings they cannot be compared, so the fence
+ *  `to` already observed stands. */
+function orderHoldFences(source: QueueHoldFence | undefined, target: QueueHoldFence | undefined): FenceOrder {
+  if (!source) {
+    return { keep: target, sourceNewer: false, targetNewer: false }
+  }
+
+  if (!target || source.epoch !== target.epoch) {
+    return { keep: target ?? source, sourceNewer: false, targetNewer: false }
+  }
+
+  if (source.sequence > target.sequence) {
+    return { keep: source, sourceNewer: true, targetNewer: false }
+  }
+
+  return { keep: target, sourceNewer: false, targetNewer: source.sequence < target.sequence }
+}
+
+/** Re-key a migrated queue's park, the owner hold that may lift it, and the fence ordering both. The
+ *  two keys can hold snapshots of one numbering: the later one is what `to` keeps, and its hold, its
+ *  owner-made park and its fence travel together. A park the user made on either key stays theirs. */
+function rekeyOwnerHold(from: string, to: string): void {
+  const fences = orderHoldFences(holdFences.get(from), holdFences.get(to))
+  const parked = $parkedQueueSessions.get()
+  const localStop = Boolean((parked[from] && !ownerParks.has(from)) || (parked[to] && !ownerParks.has(to)))
+  // Only an owner-confirmed hold (`ownerHeld`) is superseded by the other key's later fence: a Stop
+  // still waiting for its `session.interrupt` answer outranks news the queue has not confirmed yet.
+  const ownerPark = Boolean(
+    ((!fences.targetNewer || !ownerHeld.has(from)) && parked[from]) ||
+    ((!fences.sourceNewer || !ownerHeld.has(to)) && parked[to])
+  )
+
+  if (ownerHoldsQueue.delete(from)) {
+    ownerHoldsQueue.add(to)
+  }
+
+  const held = ownerHeld.delete(from)
+
+  if (fences.sourceNewer) {
+    ownerHeld.delete(to)
+  }
+
+  if (held && !fences.targetNewer) {
+    ownerHeld.add(to)
+  }
+
+  holdFences.delete(from)
+
+  if (fences.keep) {
+    holdFences.set(to, fences.keep)
+  }
+
+  ownerParks.delete(from)
+  ownerParks.delete(to)
+
+  // The owner may only lift the park it made: a Stop the user took outlives its release.
+  if (ownerPark && !localStop) {
+    ownerParks.add(to)
+  }
+
+  setParked(from, false)
+  setParked(to, localStop || ownerPark)
+}
 
 /** Whether the session's owner holds its queue on a Stop (it has said so in a pending snapshot). */
 export const ownerHoldsQueueOf = (key: string | null | undefined): boolean => {
@@ -957,26 +1055,59 @@ export const parkQueuedPrompts = (key: string | null | undefined): boolean => {
     return false
   }
 
+  const alreadyParked = Boolean($parkedQueueSessions.get()[sid])
+
   setParked(sid, true)
+
+  // A park already standing keeps its owner (an independent Stop stays local). A fresh one is the
+  // owner's to lift when the queue it holds back carries the owner's own rows: only the owner can
+  // run those, so its release is what lets this window flow again.
+  if (!alreadyParked) {
+    if (ownerHoldsQueue.has(sid) && queue.some(entry => entry.serverStatus === 'queued')) {
+      ownerParks.add(sid)
+    } else {
+      ownerParks.delete(sid)
+    }
+  }
 
   return true
 }
 
 /** Mirror the owner's `queue_held` (pending snapshots): its hold parks the panel, its release
- *  lifts a park it made. A park this window made for local entries is left alone. */
-export const reconcileOwnerQueueHold = (key: string | null | undefined, held: unknown): void => {
+ *  lifts a park it made. A park this window made for local entries is left alone. `fence` orders
+ *  snapshots so a delayed older one cannot lift (or set) the pause a newer one reported. */
+export const reconcileOwnerQueueHold = (
+  key: string | null | undefined,
+  held: unknown,
+  fence?: QueueHoldFence
+): void => {
   const sid = sidOf(key)
+  const reported = sid ? holdFences.get(sid) : undefined
 
-  if (!sid || typeof held !== 'boolean') {
+  // Within one numbering only a later sequence is newer; across epochs they cannot be compared.
+  if (!sid || typeof held !== 'boolean' ||
+      (fence && reported && fence.epoch === reported.epoch && fence.sequence < reported.sequence)) {
     return
+  }
+
+  if (fence) {
+    holdFences.set(sid, fence)
   }
 
   ownerHoldsQueue.add(sid)
 
   if (held) {
     ownerHeld.add(sid)
+
+    // Only the park this hold creates is the owner's to lift later.
+    if (!$parkedQueueSessions.get()[sid]) {
+      ownerParks.add(sid)
+    }
+
     setParked(sid, true)
-  } else if (ownerHeld.delete(sid)) {
+  } else if (ownerHeld.delete(sid) && ownerParks.delete(sid)) {
+    // A snapshot read before this queue's Stop never answered its hold: leave the park, and the
+    // record of who owns it, untouched.
     setParked(sid, false)
   }
 }

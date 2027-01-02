@@ -24,7 +24,8 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-from hermes_constants import get_hermes_home
+from hermes_cli.profile_env import is_process_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from hermes_platform.resolver import locate_command
 from utils import atomic_json_write
 
@@ -42,6 +43,10 @@ _TRUTHY = {"1", "true", "yes", "on"}
 _allowlist_write_lock = threading.Lock()
 
 _process_accept = False
+
+# Homes this process registered hooks for itself (the profiles a gateway serves). Its own opt-ins speak for these
+# and for its own home, never for a routed home that is only armed on delivery (``arm_routed_home``).
+_process_consent_homes: set[str] = set()
 
 # (allowlist path, event, command, reason) of changed scripts already warned about in this process.
 _change_logged: set[tuple[str, str, str, str]] = set()
@@ -214,6 +219,10 @@ def _resolve_effective_accept(cfg: dict[str, Any], accept_hooks_arg: bool) -> bo
     from utils import env_var_enabled
     if accept_hooks_arg or _process_accept or env_var_enabled("HERMES_ACCEPT_HOOKS"):
         return True
+    return _config_accept(cfg)
+
+
+def _config_accept(cfg: dict[str, Any]) -> bool:
     cfg_val = cfg.get("hooks_auto_accept", False)
     return cfg_val if isinstance(cfg_val, bool) else isinstance(cfg_val, str) and cfg_val.strip().lower() in _TRUTHY
 
@@ -355,7 +364,16 @@ def _pin_hash(event: str, command: str) -> None:
 def _opt_in_in_force() -> bool:
     from hermes_cli.config import load_config  # lazy: avoids import cycle
     cfg = load_config()
-    return _resolve_effective_accept(cfg if isinstance(cfg, dict) else {}, False)
+    return _accept_in_force(cfg if isinstance(cfg, dict) else {})
+
+
+def _accept_in_force(cfg: dict[str, Any]) -> bool:
+    """The opt-ins that count for the active home: ``--accept-hooks`` / ``HERMES_ACCEPT_HOOKS`` of a process
+    started for another profile are not this profile's consent; its own ``hooks_auto_accept`` is."""
+    home = get_hermes_home()
+    if is_process_home(home) or hermes_home_key(home) in _process_consent_homes:
+        return _resolve_effective_accept(cfg, False)
+    return _config_accept(cfg)
 
 
 def script_is_executable(command: str) -> bool:

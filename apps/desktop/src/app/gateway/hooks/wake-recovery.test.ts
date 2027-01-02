@@ -1,4 +1,4 @@
-import { JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
+import { JsonRpcGatewayError, LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred } from '../../../test/deferred'
@@ -219,6 +219,28 @@ describe('createWakeRecovery', () => {
     expect(oNew.status).toBe('stale')
     expect(oCoalesced.status).toBe('stale')
     expect(recovery.isRouteCurrent(oNew.token)).toBe(false)
+  })
+
+  it('lets a waiting reconnect go on past a stuck gateway, and still closes on a later dead verdict', async () => {
+    const probe = deferred<unknown>()
+    const onReprobeForceClose = vi.fn()
+
+    const recovery = createWakeRecovery({
+      canProbe: () => true,
+      canReconnect: () => false,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose,
+      probe: () => probe.promise
+    })
+
+    const waiting = recovery.probeLiveness()
+    await vi.advanceTimersByTimeAsync(LIVENESS_PROBE_TIMEOUT_MS * 2)
+    expect((await waiting).status).toBe('deferred')
+    expect(onReprobeForceClose).not.toHaveBeenCalled()
+
+    probe.reject(new Error('dead'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onReprobeForceClose).toHaveBeenCalledOnce()
   })
 
   it('consumes a dead verdict force-close at most once across coalesced callers', async () => {

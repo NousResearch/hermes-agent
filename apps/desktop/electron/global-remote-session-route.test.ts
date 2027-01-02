@@ -70,6 +70,26 @@ test('the aggregate owner is the global remote it was read from, not the overrid
   assert.equal(await primaryAggregateConnectionId(plain.aggregateBackend), 'conn-override')
 })
 
+test('a list names the backend that answered it and a failed read never dials again to find out', async () => {
+  const { sessions } = route()
+  const read = sessions.fetchOptions()
+  await read.fetchJsonForGlobalRemote?.('default', '/api/profiles/sessions?profile=all')
+  assert.equal(await primaryAggregateConnectionId(read.servedBy), 'conn-global')
+
+  let dials = 0
+
+  const failed = route({
+    waitReady: async () => {
+      dials += 1
+      throw new Error('connect ECONNREFUSED')
+    }
+  }).sessions.fetchOptions()
+
+  await assert.rejects(async () => failed.fetchJsonForGlobalRemote?.('default', '/api/profiles/sessions?profile=all'))
+  assert.equal(await failed.servedBy(), null)
+  assert.equal(dials, 1)
+})
+
 // --- probeRemoteAuthMode ---------------------------------------------------
 
 // #167625: a gated gateway whose only registered provider is a provisioned

@@ -12,7 +12,13 @@ export interface HermesQuestion {
   /** The agent the row named when it was chosen. */
   owner: AskOwner
   text: string
+  /** Leave the text unsent in the new chat's message box: the person reads it first. */
+  unsent?: true
 }
+
+/** The one agent this app reaches, so anything that fails is its own. Null with several, while that is not known
+ *  yet, and in a window without chats. Kept by app/contrib/error-toasts.tsx. */
+export const $onlyAgent = atom<AskOwner | null>(null)
 
 /** Questions waiting for the connection, in the order they were asked. In memory on purpose: one left
  *  over from an earlier run of the app must not be sent on its own later. */
@@ -26,4 +32,9 @@ export function askHermes(text: string, owner: AskOwner): void {
   if (trimmed) {
     $hermesQuestions.set([...$hermesQuestions.get(), { owner, text: trimmed }])
   }
+}
+
+/** Open a new chat with `owner` that holds `text` in its message box. Nothing is sent. */
+export function draftForHermes(text: string, owner: AskOwner): void {
+  $hermesQuestions.set([...$hermesQuestions.get(), { owner, text, unsent: true }])
 }

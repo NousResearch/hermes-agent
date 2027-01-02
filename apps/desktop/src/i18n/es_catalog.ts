@@ -2,6 +2,12 @@ import type { TranslationOverrides } from './define-locale'
 
 // Provider-source copy for Capabilities > Skills, wired into es.ts as `catalog`.
 export const esCatalog = {
+  about: 'Acerca de',
+  added: 'Añadido',
+  documentation: 'Documentación',
+  repository: 'Repositorio',
+  requires: 'Requiere',
+  tierLabels: { official: 'Oficial', verified: 'Verificado', community: 'Comunidad' },
   provider: {
     review: (action: string) => `Revisar ${action}`,
     confirm: (action: string) => `Confirmar ${action}`,

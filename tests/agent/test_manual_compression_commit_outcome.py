@@ -72,7 +72,7 @@ def _sql(chat, statement):
 @pytest.mark.parametrize("summarizer", [_good_summary, _no_summary], ids=["summary", "static_fallback"])
 def test_report_follows_the_store(chat, summarizer):
     stored = conversation(chat.store, SID)
-    with patch("agent.context_compressor.call_llm", summarizer):
+    with patch("agent.compaction.context_compressor.call_llm", summarizer):
         # Seeding is done, so every message insert is the compaction's own: its transaction really rolls back.
         _sql(chat, "CREATE TRIGGER fault BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'injected'); END")
         failed = _compress(chat)
@@ -107,7 +107,7 @@ def test_a_discarded_fallback_is_not_reported_as_used(chat):
         return real(agent, *a, attempt=attempt, **kw)
 
     real, stored = cc._candidate_rejected, conversation(chat.store, SID)
-    with patch("agent.context_compressor.call_llm", _no_summary), \
+    with patch("agent.compaction.context_compressor.call_llm", _no_summary), \
             patch.object(cc, "_candidate_rejected", newer_attempt_began):
         result = _compress(chat)
     assert chat.agent.context_compressor._last_summary_fallback_used is True  # the stale flag the report must ignore
@@ -180,7 +180,7 @@ def test_switched_session_reports_the_store_outcome(chat, route, rollback):
         _sql(chat, "CREATE TRIGGER fault BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'injected'); END")
     with patch.dict(server._sessions, {"sid": session}), patch.object(server, "_emit", lambda *_a, **_k: None), \
             patch.object(server, "_restart_slash_worker", lambda *_a, **_k: None), \
-            patch("agent.context_compressor.call_llm", switch_then_summarize):
+            patch("agent.compaction.context_compressor.call_llm", switch_then_summarize):
         if route == "rpc":
             summary = server._compress_live(1, "sid", session, "")["result"]["summary"]
             assert summary["aborted"] is rollback and summary["noop"] is rollback

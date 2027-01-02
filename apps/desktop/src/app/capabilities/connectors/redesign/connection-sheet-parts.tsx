@@ -143,11 +143,14 @@ export function useLocalTools(
     [entry, pluginToolsFilter]
   )
 
+  // Reading a turned-off server's tools would start it, so opening its sheet asks nothing.
+  const readable = enabled && card.ways.local?.serverEnabled !== false
+
   useEffect(() => {
-    if (enabled && probe === undefined) {
+    if (readable && probe === undefined) {
       void controller.runProbe(name)
     }
-  }, [controller, enabled, name, probe])
+  }, [controller, name, probe, readable])
 
   const discovered = useMemo(() => okProbe(probe)?.tools.map(tool => tool.name) ?? [], [probe])
   const inputs = useMemo<ToolInput[]>(
@@ -977,7 +980,8 @@ export function LocalServerCard({
         <h3 className={CARD_TITLE}>
           {plugin ? t.connectorsPage.dialog.providedByPlugin(plugin) : t.connectorsPage.residencyLocal}
         </h3>
-        <p className="mt-1 truncate font-mono text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
+        {/* The whole command: it is what the switch above starts. */}
+        <p className="mt-1 wrap-anywhere font-mono text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
           {local.target ?? card.slug}
         </p>
         <p className="mt-1 text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)">

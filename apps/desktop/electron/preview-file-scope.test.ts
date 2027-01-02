@@ -59,6 +59,8 @@ function fakeSession() {
   const session = {
     setPermissionCheckHandler: vi.fn(),
     setPermissionRequestHandler: vi.fn(),
+    getUserAgent: () => 'Chrome/152.0.0.0 Safari/537.36',
+    setUserAgent: vi.fn(),
     webRequest: { onBeforeRequest, onHeadersReceived }
   } as unknown as Session
 

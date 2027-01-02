@@ -17,8 +17,12 @@ import inspect
 import json
 import logging
 import os
+import re
+import shlex
 import socket
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,6 +42,8 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
+# The client checks who listens before it sends; the server waits only the time above for a request.
+_LISTENER_CHECK_SECONDS = _DEFAULT_CLIENT_TIMEOUT - 0.2
 # Store allows the handler's loop wait plus a round trip. Other updaters have shorter
 # whole-helper deadlines for their sequential calls and retain the usual client timeout.
 UPDATE_PAUSE_HANDLER_WAIT_SECONDS = 5.0
@@ -535,7 +541,8 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")
         if (not isinstance(params, dict) or not {"profile_id", "instance_id", "purpose"} <= set(params)
-                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via"}
+                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via",
+                                  "browser_base"}
                 or params.get("restart_wait", "refuse") != "refuse"
                 or params.get("via", DASHBOARD_LOGIN) != DASHBOARD_LOGIN):
             raise PermissionError("invalid bootstrap parameters")
@@ -554,7 +561,8 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap subject")
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
-                                       refuse_restart_wait="restart_wait" in params, via=params.get("via"))
+                                       refuse_restart_wait="restart_wait" in params, via=params.get("via"),
+                                       browser_base=params.get("browser_base", ""))
         return {"ticket": ticket, "expires_in_seconds": 30,
                 "instance_id": self.ticket_store.instance_id,
                 "profile_id": params["profile_id"], "runtime_protocol": 1}
@@ -705,6 +713,86 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
+def _system_unit_runs_home_as(home: Path, uid: int) -> bool:
+    """Whether a system unit file pins exactly ``home`` and runs as the account ``uid``. Only root writes
+    that directory, so unlike a file in the home it can vouch for an account that does not own the home.
+    Every unit counts, not only the name derived from this process's home: the updater asks about several
+    homes, and an operator's own unit has its own name. The home is the one systemd sets (the last
+    ``Environment=`` assignment). A home or account that cannot be read or found is no match."""
+    # Kept here, on names older releases have too: an updater still holds its old ``hermes_cli`` modules.
+    from hermes_cli import gateway as gw
+    from hermes_cli.gateway_systemd_unit_text import _unit_lines, account_ids, installed_unit_account
+    for unit_path in gw._SYSTEM_UNIT_DIR.glob("*.service"):
+        with contextlib.suppress(OSError, RuntimeError, ValueError):  # this unit only: another may match
+            section, pinned = "", ""
+            for line, _ in _unit_lines(unit_path.read_text(encoding="utf-8-sig")):
+                section = line if line.startswith("[") else section
+                key, _, value = line.partition("=")
+                if section == "[Service]" and key.strip() == "Environment":
+                    assignments = dict(token.partition("=")[::2] for token in shlex.split(value))
+                    pinned = assignments.get("HERMES_HOME", pinned if assignments else "")  # an empty line resets
+            # A specifier (``%h``) stays as written, so it matches no home.
+            if not pinned or Path(pinned.replace("%%", "%")).resolve() != home.resolve():
+                continue
+            # Last, for this home's units only: a network directory can take long to look up an account.
+            account = installed_unit_account(unit_path)
+            ids = account_ids(account) if account is not None else None
+            if ids is not None and ids[1] == uid:
+                return True
+    return False
+
+
+def _system_service_serves_home(sock: socket.socket, home: Path, path: Path, uid: int, deadline: float) -> bool:
+    """Whether the listener is a process of a system service that systemd started as the account ``uid``,
+    and that account published the socket in ``home``. This covers what the unit file alone does not show:
+    drop-ins, ``EnvironmentFile=``, specifiers, a ``--profile`` in ``ExecStart``. Two facts, because either
+    alone is too weak: root's configuration vouches for the account (other accounts may be able to write
+    in a shared home), and the entry in the home, which a gateway creates itself on every start, says
+    which home it serves (the account may run any service). Neither is taken from the process's own claims."""
+    entry = home / (_SOCKET_FILENAME if path.name == _SOCKET_FILENAME else _POINTER_FILENAME)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        if not hasattr(socket, "SO_PEERCRED") or entry.lstat().st_uid != uid:
+            return False
+        # A pid reused since the listener started cannot help another account: ``uid`` is the kernel's too.
+        pid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        # The outermost service, below slices only: a service or container names the groups inside its own.
+        # ``user@<uid>.service`` is the account's own service manager, so it vouches for nothing. Bytes, because
+        # a group name may hold any line end but "\n", and text mode would let it start a line of its own.
+        groups = Path(f"/proc/{pid}/cgroup").read_bytes().decode("utf-8", "replace")
+        unit = re.search(r"^(?:0:|\d+:name=systemd):(?:/[^/\n]+\.slice)*/_?(?!user@)([^/\n]+\.service)(?:/|$)",
+                         groups, re.MULTILINE)  # systemd puts "_" before a name the kernel reserves (memory.service)
+        if unit is None:
+            return False
+        # ``UID`` is what the running service was started as.
+        shown = subprocess.run(["systemctl", "show", "--property=UID", "--value", "--", unit[1]], check=False,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=min(deadline - time.monotonic(), sock.gettimeout() or _LISTENER_CHECK_SECONDS))
+        return shown.returncode == 0 and shown.stdout.strip() == str(uid)
+    return False
+
+
+def _listener_account_trusted(sock: socket.socket, home: Path, path: Path, deadline: float) -> bool:
+    """Whether the process listening on the connected ``sock`` runs as this user, as the owner of
+    ``home`` (a root CLI asking a service account's gateway) or as root. A root caller also accepts
+    the account a system service runs on ``home``, which need not own it. The pointer can outlive
+    the directory it names (a shared temp dir is emptied at boot), where any local account can then
+    bind that path; the kernel names who listens (``socket_peer_uid``). Platforms it cannot ask
+    keep the path alone, as before."""
+    from hermes_cli.gateway_runtime_discovery import socket_peer_uid
+    try:
+        uid = socket_peer_uid(sock)
+        trusted = uid is None or uid in {0, os.getuid()} or uid == home.stat().st_uid  # windows-footgun: ok — POSIX socket peer only
+    except OSError:
+        return False
+    if not trusted and os.getuid() == 0:  # windows-footgun: ok — POSIX socket peer only
+        with contextlib.suppress(AttributeError, ImportError, OSError):  # an updater's older modules lack some names
+            trusted = _system_unit_runs_home_as(home, uid)
+        trusted = trusted or _system_service_serves_home(sock, home, path, uid, deadline)
+    if not trusted:
+        logger.warning("Ignoring control socket %s: its listener runs as uid %s", path, uid)
+    return trusted
+
+
 def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     path = resolve_client_socket_path(home)
     if path is None:
@@ -717,6 +805,12 @@ def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -
         try:
             sock.connect(str(path))
         except OSError:
+            return None, False
+        deadline = time.monotonic() + _LISTENER_CHECK_SECONDS
+        if not _listener_account_trusted(sock, home, path, deadline):
+            return None, False  # nothing was sent: the same answer as no listener
+        if time.monotonic() >= deadline:  # the server may have hung up: sending now could lose the request
+            logger.warning("Control socket %s: checking its listener took too long, nothing was sent", path)
             return None, False
         with contextlib.suppress(OSError):
             sock.sendall(request)

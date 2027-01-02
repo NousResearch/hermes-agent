@@ -74,6 +74,14 @@
         else
           "${pkgs.podman}/bin/podman";
 
+      # Fetched when the system is built, so the hash is checked before the
+      # container can run it. The script carries the SHA-256 of each uv archive
+      # and checks its download if the image has sha256sum.
+      uvInstaller = pkgs.fetchurl {
+        url = "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-installer.sh";
+        hash = "sha256-HG5/AlSZZkYzrC3OQ6IQgAUQ6e8GJcUuA0qK/fi/F3o=";
+      };
+
       # Runs as root inside the container on every start. Provisions the
       # hermes user + sudo on first boot (writable layer persists), then
       # drops privileges. Supports arbitrary base images (Debian, Alpine, etc).
@@ -152,7 +160,7 @@
 
         # uv (Python manager) — not in Ubuntu repos, retry-safe outside the sentinel
         if ! command -v uv >/dev/null 2>&1 && [ ! -x "$TARGET_HOME/.local/bin/uv" ] && command -v curl >/dev/null 2>&1; then
-          su -s /bin/sh "$TARGET_USER" -c 'curl -LsSf https://astral.sh/uv/install.sh | sh' || true
+          su -s /bin/sh "$TARGET_USER" -c 'sh ${uvInstaller}' || true
         fi
 
         # Python 3.12 venv — gives the agent a writable Python with pip.

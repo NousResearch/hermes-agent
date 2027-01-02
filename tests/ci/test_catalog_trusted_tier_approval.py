@@ -444,6 +444,48 @@ def test_a_catalog_path_in_another_letter_case_needs_a_named_approval(monkeypatc
     assert _status(monkeypatch, fetch, posted) == expected
 
 
+def test_an_agents_source_and_removal_list_follow_the_plugin_rules(monkeypatch):
+    removed, agent = "agent-catalog/removed.yaml", "agent-catalog/desk.yaml"
+    entry = ENTRY.format(name="desk", sha="a" * 40)
+    row = "- name: worse\n  repo: https://github.com/o/worse\n"
+    repo_only = "- repo: https://github.com/o/bad\n"
+    base = {removed: "removed:\n" + row + repo_only, agent: entry + "tier: verified\n"}
+    cases = [
+        (removed, "removed:\n" + row, True),  # Hermes refuses an agent by its repo alone
+        (removed, "removed:\n- name: worse\n" + repo_only, True),
+        (removed, "removed:\n- name: worse\n- name: x\n  repo: git@github.com:O/worse.git\n" + repo_only, False),
+        (removed, base[removed] + "- name: third\n", False),
+        (removed, "removed: [\n", True),
+        (agent, entry + "tier: verified\nsubdir: agents/other\n", True),
+        (agent, entry + "tier: community\nsubdir: agents/other\n", True),
+        (agent, entry + "tier: community\n", True),
+        (agent, base[agent].replace("a" * 40, "b" * 40), False),
+    ]
+    for path, head, gated in cases:
+        fetch, posted = _github(base, {**base, path: head}, [_pr(7, [{"filename": path, "status": "modified"}], [])])
+        assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success"), (path, head)
+    # Unreadable on either side, even when the other side blocks nothing.
+    for before, after in (("removed: [\n", base[removed]), ("removed: []\n", "removed: [\n")):
+        fetch, posted = _github({removed: before}, {removed: after},
+                                [_pr(7, [{"filename": removed, "status": "modified"}], [])])
+        assert _status(monkeypatch, fetch, posted) == "failure", (before, after)
+
+
+@pytest.mark.parametrize("path", ["agent-catalog/p.YAML", "Agent-Catalog/p.yaml", "agent-catalog/Removed.yaml",
+                                  "Agent-Catalog/removed.yaml", "agent-catalog/.YAML"])
+def test_an_agent_catalog_path_in_another_letter_case_needs_a_named_approval(monkeypatch, path):
+    fetch, posted = _github({}, {path: "removed: []\n"}, [_pr(7, [{"filename": path, "status": "added"}], [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+@pytest.mark.parametrize("path", ["agent-catalog/BUNDLED/desk/SOUL.md", "Agent-Catalog/bundled/desk/SOUL.md"])
+def test_an_official_agents_package_is_matched_without_letter_case(monkeypatch, path):
+    pr = _pr(7, [{"filename": path, "status": "added"}], [])
+    fetch, posted = _github({}, {}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == ["agent-catalog/bundled/desk: bundled agent package changed"]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
 @pytest.mark.parametrize("method,error", [
     ("GET", http.client.RemoteDisconnected("Remote end closed connection without response")),
     ("POST", urllib.error.HTTPError("url", 502, "Bad Gateway", Message(), None)),
@@ -484,3 +526,189 @@ def test_a_failed_first_lookup_still_blocks_the_head_before_dying(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         gate.main(["--sha", "h", "--base", "main", "--relay-title", "Relay PR 7"], fetch=fetch)
     assert [p["state"] for p in posted] == ["pending"]
+
+
+def test_a_used_up_rate_limit_is_waited_out_only_when_it_ends_inside_the_job(monkeypatch, capsys):
+    clock = [1000.0]
+    monkeypatch.setattr(gate.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(gate.time, "time", lambda: clock[0])
+    monkeypatch.setattr(gate.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    class Created(io.BytesIO):
+        status = 201
+
+    def refused_until(reset: int):
+        def urlopen(request, timeout):
+            if clock[0] >= reset:
+                return Created(b"{}")
+            headers = Message()
+            headers["X-RateLimit-Remaining"], headers["X-RateLimit-Reset"] = "0", str(reset)
+            body = io.BytesIO(b'{"message": "API rate limit exceeded for installation."}')
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", headers, body)
+        return urlopen
+
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refused_until(1120))
+    assert gate.github_fetch("test")("POST", "/repos/o/r/statuses/sha", {}) == (201, {})
+
+    started = clock[0]
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refused_until(int(started) + 1800))
+    with pytest.raises(urllib.error.HTTPError, match="403"):
+        gate.github_fetch("test")("POST", "/repos/o/r/statuses/sha", {})
+    assert clock[0] == started  # no idle runner for a wait the job cannot outlast
+    assert "API rate limit exceeded for installation" in capsys.readouterr().out
+
+
+def test_only_open_heads_without_a_verdict_since_their_failed_run_are_judged_again():
+    failed_at, before, after = "2026-12-31T01:00:00Z", "2026-12-31T00:50:00Z", "2026-12-31T01:10:00Z"
+    sha = {number: str(number) * 40 for number in range(1, 8)}
+
+    def pr(number, status, state="OPEN", base="main", head=None):
+        context = {"context": {"state": status[0], "createdAt": status[1]}} if status else None
+        return {"state": state, "baseRefName": base, "headRefOid": head or sha[number],
+                "commits": {"nodes": [{"commit": {"status": context}}]}}
+
+    prs = [pr(1, None), pr(2, ("PENDING", after)),
+           pr(3, ("SUCCESS", before)),  # the review that woke the failed run was never judged
+           pr(4, ("SUCCESS", after)), pr(5, None, state="MERGED"), pr(6, None, base="side"), pr(7, None, head="f" * 40)]
+
+    def fetch(method, path, body):
+        if path == "/graphql":
+            return 200, {"data": {"repository": {f"p{i}": found for i, found in enumerate(prs)}}}
+        assert "status=failure" in path
+        return 200, {"workflow_runs": [{"display_title": f"{sha[n]} Relay PR {n}", "created_at": failed_at} for n in sha]
+                     + [{"display_title": "Missed heads", "created_at": failed_at}]}
+
+    assert gate.missed_heads(fetch, "o/r", "main", before) == [
+        {"sha": sha[n], "title": f"Relay PR {n}"} for n in (1, 2, 3)]
+
+
+AGENT = 'name: {name}\nrepo: https://github.com/o/{name}\nsha: "{sha}"\ntier: {tier}\n'
+DESK = "agent-catalog/desk.yaml"
+SOUL = "agent-catalog/bundled/desk/SOUL.md"
+
+
+@pytest.mark.parametrize(("base", "head", "files", "gated"), [
+    ({}, {"agent-catalog/a.yaml": AGENT.format(name="a", sha="a" * 40, tier="community")}, None, []),
+    ({}, {"agent-catalog/a.yaml": AGENT.format(name="a", sha="a" * 40, tier="verified")}, None,
+     ["agent-catalog/a.yaml: new entry -> verified"]),
+    ({}, {"agent-catalog/a.yaml": AGENT.format(name="a", sha="a" * 40, tier="official")}, None,
+     ["agent-catalog/a.yaml: new entry -> official"]),
+    ({"agent-catalog/a.yaml": AGENT.format(name="a", sha="a" * 40, tier="community")},
+     {"agent-catalog/a.yaml": AGENT.format(name="a", sha="a" * 40, tier="verified")}, None,
+     ["agent-catalog/a.yaml: community -> verified"]),
+    # As for plugins, a new pin of an agent already at its tier needs an ordinary review only.
+    ({"agent-catalog/a.yaml": AGENT.format(name="a", sha="a" * 40, tier="verified")},
+     {"agent-catalog/a.yaml": AGENT.format(name="a", sha="b" * 40, tier="verified")}, None, []),
+    ({}, {"agent-catalog/a.yaml": "tier: [official\n"}, None, ["agent-catalog/a.yaml: <unreadable> entry"]),
+    ({"agent-catalog/removed.yaml": "removed: []\n"}, {"agent-catalog/removed.yaml": "removed: [{name: a}]\n"},
+     None, []),
+    # Official content that is not an entry file.
+    ({}, {}, [{"filename": SOUL, "status": "modified"}],
+     ["agent-catalog/bundled/desk: bundled agent package changed"]),
+    ({}, {}, [{"filename": SOUL, "status": "removed"}],
+     ["agent-catalog/bundled/desk: bundled agent package changed"]),
+    ({}, {}, [{"filename": "docs/SOUL.md", "previous_filename": SOUL, "status": "renamed"}],
+     ["agent-catalog/bundled/desk: bundled agent package changed"]),
+    # An official listing pointed at somebody's repository keeps its tier, not its content.
+    ({DESK: "name: desk\ntier: official\nbundled: true\n"},
+     {DESK: AGENT.format(name="desk", sha="a" * 40, tier="official")}, None,
+     [f"{DESK}: official agent no longer uses its bundled package"]),
+], ids=["community", "verified", "official", "promotion", "pin-bump", "unreadable", "removed-list",
+        "bundle-edit", "bundle-delete", "bundle-rename", "bundle-to-repo"])
+def test_agent_entries_and_bundled_packages_follow_the_same_gate(monkeypatch, base, head, files, gated):
+    def review(user, commit="h"):
+        return {"user": user, "state": "APPROVED", "commit_id": commit}
+
+    files = files or [{"filename": name, "status": "modified"} for name in head]
+    pr = _pr(7, files, [])
+    fetch, posted = _github(base, head, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == gated
+    blocked = "failure" if gated else "success"
+    # No review, a review by somebody else, and an approval of an earlier head all leave it blocked.
+    for reviews, expected in (([], blocked), ([review(OTHER)], blocked), ([review(MARK, "old")], blocked),
+                              ([review(MARK)], "success"), ([review(TEKNIUM)], "success")):
+        fetch, posted = _github(base, head, [_pr(7, files, reviews)])
+        assert _status(monkeypatch, fetch, posted) == expected
+        assert posted[-1]["context"] == "Plugin catalog trusted-tier approval"  # the ruleset's name for it
+
+
+A, B = "agent-catalog/a.yaml", "agent-catalog/b.yaml"
+
+
+@pytest.mark.parametrize("tier", ["official", "verified"])
+@pytest.mark.parametrize(("path", "content", "gated"), [
+    (None, None, [f"{A}: {{tier}} {GONE}"]),  # deleted
+    (A, AGENT.format(name="a", sha="a" * 40, tier="community"), [f"{A}: {{tier}} -> community"]),
+    (A, AGENT.format(name="a", sha="b" * 40, tier=""), [f"{A}: {{tier}} -> community"]),
+    (B, "same", [f"{B}: new entry -> {{tier}}", f"{A}: {{tier}} {GONE}"]),
+    (B, AGENT.format(name="b", sha="a" * 40, tier="community"), [f"{A}: {{tier}} {GONE}"]),
+    ("docs/a.yaml", "same", [f"{A}: {{tier}} {GONE}"]),
+    ("plugin-catalog/a.yaml", "same", ["plugin-catalog/a.yaml: new entry -> {tier}", f"{A}: {{tier}} {GONE}"]),
+], ids=["deleted", "demoted", "tier-emptied", "renamed", "renamed-and-demoted", "moved-out", "moved-to-plugins"])
+def test_giving_up_a_trusted_agent_needs_a_named_approval(monkeypatch, tier, path, content, gated):
+    """A copy follows its agent by name, so a trusted name is not given up on an ordinary review."""
+    old = AGENT.format(name="a", sha="a" * 40, tier=tier)
+    head = {path: old if content == "same" else content} if path else {}
+    change = ({"filename": A, "status": "modified" if path else "removed"} if path in (None, A) else
+              {"filename": path, "previous_filename": A, "status": "renamed"})
+    pr = _pr(7, [change], [])
+    fetch, posted = _github({A: old}, head, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [line.format(tier=tier) for line in gated]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+@pytest.mark.parametrize("change", [{"filename": A, "status": "removed"},
+                                    {"filename": B, "previous_filename": A, "status": "renamed"}])
+def test_a_community_agent_is_deleted_or_renamed_on_an_ordinary_review(monkeypatch, change):
+    old = AGENT.format(name="a", sha="a" * 40, tier="community")
+    fetch, posted = _github({A: old}, {B: old} if change["filename"] == B else {}, [_pr(7, [change], [])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+
+
+BUNDLED = "name: {name}\ntier: official\nbundled: true\n"
+PACKAGE = "agent-catalog/bundled/{}: bundled agent package changed"
+
+
+@pytest.mark.parametrize(("head", "files", "gated"), [
+    ({}, [{"filename": DESK, "status": "removed"}], [f"{DESK}: official {GONE}"]),
+    ({}, [{"filename": DESK, "status": "removed"}, {"filename": SOUL, "status": "removed"}],
+     [PACKAGE.format("desk"), f"{DESK}: official {GONE}"]),
+    # The folder goes and the listing stays, so the listing would name a package that is not there.
+    ({DESK: BUNDLED.format(name="desk")}, [{"filename": SOUL, "status": "removed"}], [PACKAGE.format("desk")]),
+    ({B: BUNDLED.format(name="b")},
+     [{"filename": B, "previous_filename": DESK, "status": "renamed"},
+      {"filename": "agent-catalog/bundled/b/SOUL.md", "previous_filename": SOUL, "status": "renamed"}],
+     [PACKAGE.format("b"), PACKAGE.format("desk"), f"{B}: new entry -> official", f"{DESK}: official {GONE}"]),
+    ({DESK: AGENT.format(name="desk", sha="a" * 40, tier="community")}, [{"filename": DESK, "status": "modified"}],
+     [f"{DESK}: official -> community"]),
+], ids=["listing", "listing-and-folder", "folder", "both-renamed", "handed-to-a-repo"])
+def test_giving_up_a_bundled_agent_needs_a_named_approval(monkeypatch, head, files, gated):
+    def reviewed(*reviews):
+        return _github({DESK: BUNDLED.format(name="desk")}, head, [_pr(7, files, list(reviews))])
+
+    assert gate.gated_entries(reviewed()[0], "o/r", _pr(7, files, [])) == gated
+    assert _status(monkeypatch, *reviewed()) == "failure"
+    assert _status(monkeypatch, *reviewed({"user": MARK, "state": "APPROVED", "commit_id": "h"})) == "success"
+
+
+HOSTED = "name: desk\ntier: community\nbundled: true\n"
+OUTSIDE = AGENT.format(name="desk", sha="a" * 40, tier="community")
+
+
+@pytest.mark.parametrize(("base", "head", "files", "gated"), [
+    ({}, {DESK: HOSTED}, [{"filename": DESK, "status": "added"}, {"filename": SOUL, "status": "added"}],
+     [PACKAGE.format("desk"), f"{DESK}: community agent now uses a bundled package"]),
+    ({DESK: HOSTED}, {DESK: HOSTED}, [{"filename": SOUL, "status": "modified"}], [PACKAGE.format("desk")]),
+    ({DESK: OUTSIDE}, {DESK: HOSTED}, [{"filename": DESK, "status": "modified"}],
+     [f"{DESK}: community agent now uses a bundled package"]),
+    ({DESK: HOSTED}, {DESK: OUTSIDE}, [{"filename": DESK, "status": "modified"}],
+     [f"{DESK}: community agent no longer uses its bundled package"]),
+    ({DESK: HOSTED}, {}, [{"filename": DESK, "status": "removed"}], [f"{DESK}: bundled {GONE}"]),
+], ids=["added", "package-edited", "from-a-repo", "to-a-repo", "listing-deleted"])
+def test_a_community_package_that_nous_hosts_needs_a_named_approval(monkeypatch, base, head, files, gated):
+    def reviewed(*reviews):
+        return _github(base, head, [_pr(7, files, list(reviews))])
+
+    assert gate.gated_entries(reviewed()[0], "o/r", _pr(7, files, [])) == gated
+    assert _status(monkeypatch, *reviewed()) == "failure"
+    assert _status(monkeypatch, *reviewed({"user": MARK, "state": "APPROVED", "commit_id": "h"})) == "success"

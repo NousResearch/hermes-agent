@@ -102,6 +102,15 @@ function Remove-OutsideTask([string]$Name, [switch]$Stop) {
   } catch {}
 }
 
+# Stopping the task ends only its conhost.exe; the PowerShell inside it keeps running and would swap a
+# second time. Its command line names the copy, whose stage dir is unique to this attempt. Best effort.
+function Stop-SwapCopy([string]$Copy) {
+  try {
+    $left = @(Get-CimInstance -ClassName Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ([string]$_.CommandLine).Contains($Copy) })
+    foreach ($process in $left) { Stop-CapturedProcess $process 'the copy outside the package did not take over the swap' }
+  } catch { Write-WaiterLog ('could not stop the copy outside the package: ' + ($_ | Out-String).Trim()) }
+}
+
 # Hand the swap and the relaunch to a copy outside the package. $true once that copy reported ready;
 # $false (after stopping it) when it cannot be started, so this waiter finishes the swap as before.
 function Start-SwapOutsidePackage {
@@ -116,7 +125,10 @@ function Start-SwapOutsidePackage {
     $ready = Join-Path $dir 'ready.txt'
     $self = [Diagnostics.Process]::GetCurrentProcess()
     $remaining = [math]::Max(120, [int]($deadline - (Get-Date)).TotalSeconds)
+    # -WindowStyle Hidden applies only after PowerShell's console window is on screen, so the task
+    # starts it under a headless console host, which never opens one.
     $argv = @(
+      '--headless', $self.MainModule.FileName,
       '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $copy, '-Swap',
       '-ProcessId', $PID, '-ProcessStartTimeMs', ([DateTimeOffset]$self.StartTime).ToUnixTimeMilliseconds(),
       '-IdentityName', $IdentityName, '-ReadyFile', $ready, '-TimeoutSeconds', $remaining, '-PollMillis', $PollMillis
@@ -125,7 +137,7 @@ function Start-SwapOutsidePackage {
     if ($FallbackInstallerFile) { $argv += @('-FallbackInstallerFile', $FallbackInstallerFile) }
     $line = ($argv | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' '
     $started = $true
-    Start-OutsideTask $taskName $self.MainModule.FileName $line $remaining
+    Start-OutsideTask $taskName (Join-Path ([Environment]::SystemDirectory) 'conhost.exe') $line $remaining
     $handshakeEnd = (Get-Date).AddSeconds($SwapHandshakeSeconds)
     while (-not (Test-Path -LiteralPath $ready)) {
       if ((Get-Date) -ge $handshakeEnd) { throw "the copy did not report ready within ${SwapHandshakeSeconds}s" }
@@ -135,7 +147,10 @@ function Start-SwapOutsidePackage {
     return $true
   } catch {
     Write-WaiterLog ('could not hand the swap to a process outside the package; finishing it here: ' + ($_ | Out-String).Trim())
-    if ($started) { Remove-OutsideTask $taskName -Stop }
+    if ($started) {
+      Remove-OutsideTask $taskName -Stop
+      Stop-SwapCopy $copy
+    }
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     return $false
   }

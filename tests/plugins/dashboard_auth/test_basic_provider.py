@@ -9,6 +9,8 @@ import path as a package) and exercises the provider behaviour + the
 from __future__ import annotations
 
 import base64
+import hashlib
+import logging
 import secrets
 import sys
 from types import SimpleNamespace
@@ -185,6 +187,16 @@ class TestRegister:
         ctx.register_dashboard_auth_provider.assert_not_called()
         assert "username" in basic.LAST_SKIP_REASON
 
+
+    def test_registration_log_names_the_user_by_fingerprint_only(self, basic, monkeypatch, caplog):
+        monkeypatch.setattr(basic, "_load_config_basic_auth_section", dict)
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "sensitive-identity")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        with caplog.at_level(logging.INFO, logger=basic.logger.name):
+            basic.register(MagicMock())
+        assert "registered password provider" in caplog.text
+        assert hashlib.sha256(b"sensitive-identity").hexdigest()[:12] + ")" in caplog.text
+        assert "sensitive-identity" not in caplog.text
 
     def test_registers_with_env_plaintext_password(self, basic, monkeypatch):
         monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")

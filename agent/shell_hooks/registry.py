@@ -5,13 +5,21 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Callable, Optional
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
+from home_retirement import on_retire
 
+from hermes_cli.managed_scope import get_managed_dir
+from hermes_cli.profile_env import is_process_home
+from utils import file_cache_version
+
+from agent.secret_scope import current_secret_scope
 from agent.shell_hooks import consent, rewake
 from agent.shell_hooks.consent import (
-    _approved_pairs, _consented, _read_allowlist, _resolve_effective_accept, allowlist_path, allowlisted_pairs,
+    _accept_in_force, _approved_pairs, _consented, _read_allowlist, _resolve_effective_accept, allowlist_path,
+    allowlisted_pairs,
 )
 from agent.shell_hooks.runner import _make_callback
 from agent.shell_hooks.spec import ShellHookSpec, _parse_hooks
@@ -34,6 +42,9 @@ _launch_consent: set[tuple[str, str, str]] = set()
 
 _skip_logged: set[tuple[str, str, str]] = set()
 
+# Routed homes (never the process's own) -> the (allowlist, config.yaml) state last synced on delivery.
+_armed_homes: dict[str, tuple] = {}
+
 
 def _home_key() -> str:
     return str(get_hermes_home().expanduser().resolve())
@@ -47,7 +58,7 @@ def _forget_home_registrations(registry: set[tuple], lock: threading.Lock) -> No
 
 
 def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False,
-                         interactive: bool = False) -> list[ShellHookSpec]:
+                         interactive: bool = False, serves_home: bool = True) -> list[ShellHookSpec]:
     """Register every configured shell hook (idempotent); returns the newly wired specs. Skipped
     entries (unknown, malformed, not allowlisted, already registered) are logged only.
 
@@ -55,7 +66,12 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     foreground CLI command passes it. Every other caller (gateway startup and profile loads, cron
     and managed workers, tui_gateway, force-reload re-registration) never prompts: ``isatty()``
     cannot tell a hidden console or ``NUL`` from a person, and a prompt there blocks the event loop
-    until the liveness watchdog kills the gateway (#120356, #127822)."""
+    until the liveness watchdog kills the gateway (#120356, #127822).
+
+    ``serves_home=False`` (tui_gateway's agent build) does not extend this process's own opt-ins to a
+    home that is not its own."""
+    if serves_home:
+        consent._process_consent_homes.add(hermes_home_key())
     specs, _complete = _hook_specs(cfg)
     if not specs:
         return []
@@ -63,7 +79,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     manager, home_key = get_plugin_manager(), _home_key()
     with _registered_lock:  # an already-wired hook is never re-asked for (main checked this first)
         specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
-    accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_pairs()
+    accept, allowed = accept_hooks or _accept_in_force(cfg or {}), allowlisted_pairs()
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
     consented = []
     for spec in specs:
@@ -77,7 +93,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
         return _wire(manager, home_key, consented)
 
 
-def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
+def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = True) -> bool:
     """Bring this home's registered shell hooks in step with its config (``load_cfg()``) and
     consent, for a long-lived process (the gateway) that must behave as a new process would: hooks
     configured and consented since start register, hooks removed from config or revoked are
@@ -86,20 +102,24 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
     whose allowlist write failed (``accept_for_launch``). Never prompts or writes. An empty config
     (a loader that failed open), a malformed ``hooks:`` entry or an unreadable allowlist must never
     disarm a ``fail_closed`` guard, so each adds but never removes. Config and allowlist are read
-    under the same lock as the apply, so the last sync to run always applies the newest state."""
+    under the same lock as the apply, so the last sync to run always applies the newest state.
+    ``remove=False`` (``arm_routed_home``) only adds, and does not extend this process's own opt-ins to the
+    home. False when the allowlist could not be read."""
     from hermes_cli.plugins import get_plugin_manager  # lazy: avoids import cycle
     with _sync_lock:
+        if remove:
+            consent._process_consent_homes.add(hermes_home_key())
         cfg = load_cfg()
         specs, complete = _hook_specs(cfg)
         if specs is None or not cfg:
-            return
+            return True
         allowlist, readable = _read_allowlist()
         allowed = _approved_pairs(allowlist["approvals"])
         home_key = _home_key()
         # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
         _launch_consent.difference_update({(home_key, *pair) for pair in allowed})
         allowed |= {(event, command) for home, event, command in _launch_consent if home == home_key}
-        accept = _resolve_effective_accept(cfg, False)
+        accept = _accept_in_force(cfg)
         wanted = []
         for spec in specs:
             if accept or (spec.event, spec.command) in allowed:
@@ -112,6 +132,8 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
         manager = get_plugin_manager()
         with _registered_lock:
             _wire(manager, home_key, wanted)
+            if not remove:
+                return readable
             if not (readable and complete):
                 suspended = (home_key, "", "removal")
                 if suspended not in _skip_logged:
@@ -119,7 +141,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
                     logger.warning("shell hooks: %s, so removed or revoked hooks stay registered until it is "
                                    "fixed", "the allowlist is unreadable" if not readable
                                    else "a hooks: entry in config.yaml is malformed")
-                return
+                return readable
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
             configured = {(home_key, spec.event, spec.command) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
@@ -133,6 +155,61 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
     rewake.cancel_hooks(stale)  # a revoked or removed async_rewake hook stops waiting now, not at its timeout
     for _home, event, _matcher, command, _mode in stale:
         logger.info("shell hook unregistered (removed from config or allowlist): %s -> %s", event, command)
+    return True
+
+
+def arm_routed_home() -> None:
+    """Register the active home's hooks before a delivery through its manager, when that home is not the
+    process's own. Startup registers only the launch home, and only the gateway re-syncs the homes it
+    serves; any other in-process turn under a routed home (the desktop cron ticker, a pooled backend)
+    would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or a
+    ``config.yaml`` (the home's or the managed one) changes, and on every delivery while a file of the
+    home cannot be read. Only adds: a process that is not the gateway keeps a removed or revoked hook
+    until it restarts, so no half-saved file can take a guard away here."""
+    if is_process_home(get_hermes_home()):
+        return
+    home_key = hermes_home_key()
+    # The secret scope: a hook command's ${VAR} may only resolve once the profile's own values are bound.
+    managed = get_managed_dir()
+    paths = (allowlist_path(), get_hermes_home() / "config.yaml", managed and managed / "config.yaml")
+    state = (*(_file_state(path) for path in paths), current_secret_scope() is not None)
+    if _armed_homes.get(home_key) == state:
+        return
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_effective import load_user_config_effective
+    complete = True
+
+    def load() -> dict[str, Any]:
+        nonlocal complete
+        try:
+            return load_user_config_effective(fail_closed=True)
+        except Exception as exc:  # health: allow BLE001 -- whatever broke the read, the last good copy still arms its guards
+            complete = not isinstance(exc, OSError)  # broken YAML stays broken until the file changes
+            return load_user_config_effective()
+
+    try:
+        complete = sync_from_config(load, remove=False) and complete
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- arming never breaks the delivery, and never fails silently
+        logger.warning("shell hooks could not be armed for %s; retrying on the next delivery", home_key, exc_info=True)
+        return
+    if complete:
+        _armed_homes[home_key] = state
+
+
+@on_retire
+def _forget_retired_home(key: str) -> None:
+    """The home's plugin manager goes with it: a profile created again under that name wires its hooks anew."""
+    with _registered_lock:
+        _registered.difference_update({k for k in _registered if hermes_home_key(k[0]) == key})
+    _armed_homes.pop(key, None)
+    consent._process_consent_homes.discard(key)
+
+
+def _file_state(path: Optional[Path]) -> Optional[tuple[Any, ...]]:
+    try:
+        return file_cache_version(path) if path else None
+    except OSError:
+        return None
 
 
 def record_consent_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False) -> list[ShellHookSpec]:
@@ -213,6 +290,11 @@ def re_register_config_hooks() -> None:
     B's next registration call (#92682 review).
     """
     _forget_home_registrations(_registered, _registered_lock)
+    home = get_hermes_home()
+    if not (is_process_home(home) or hermes_home_key(home) in consent._process_consent_homes):
+        _armed_homes.pop(hermes_home_key(home), None)  # only ever armed on delivery: a reload is no wider consent
+        arm_routed_home()
+        return
     from hermes_cli.config import load_config
     register_from_config(load_config())
 
@@ -225,4 +307,6 @@ def reset_for_tests() -> None:
     _launch_consent.clear()
     _skip_logged.clear()
     consent._change_logged.clear()
+    _armed_homes.clear()
     consent._process_accept = False
+    consent._process_consent_homes.clear()

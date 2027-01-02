@@ -14,7 +14,7 @@ from pm.package import InstallError, Package, StatePackage
 _packages: dict[str, Package] = {}
 
 
-_BUILTIN_MODULES = ("pm.packages", "pm.security_packages")
+_BUILTIN_MODULES = ("pm.packages", "pm.security_packages", "pm.speech_packages")
 
 
 def _builtins_loaded() -> dict[str, Package]:
@@ -24,10 +24,12 @@ def _builtins_loaded() -> dict[str, Package]:
     pulling the whole package catalogue (downloader, network) in with it would
     cost every launch ~40ms and break the stripped payloads that ship only the
     pre-import files.
+
+    Always through the import system: a module another thread is still importing is in ``sys.modules``
+    already, and only the import waits for the packages it has yet to register.
     """
     for module in _BUILTIN_MODULES:
-        if module not in sys.modules:
-            importlib.import_module(module)
+        importlib.import_module(module)
     return _packages
 
 

@@ -170,6 +170,68 @@ describe('bounded direct history runtime', () => {
     }
   })
 
+  it('reopens a refused edit with the typed text, but never over a newer edit', async () => {
+    const mounted = mount()
+    const { thread } = mounted.runtime
+    const refusals: ((outcome: false) => void)[] = []
+    mounted.mutations.onEdit.mockImplementation(() => new Promise(resolve => refusals.push(resolve)))
+
+    const prompt: ChatMessage = {
+      id: 'user-live',
+      role: 'user',
+      submissionId: 'live',
+      parts: [{ type: 'text', text: 'original' }]
+    }
+
+    act(() => {
+      mounted.view.$messages.set([prompt])
+      thread.composer.setText('main draft')
+    })
+    const editor = thread.getMessageById(prompt.id).composer
+
+    const send = (text: string) =>
+      act(async () => {
+        if (!editor.getState().isEditing) {
+          editor.beginEdit()
+        }
+
+        editor.setText(text)
+        editor.send()
+      })
+
+    await send('correction')
+    expect(editor.getState().isEditing).toBe(false)
+    await act(async () => refusals[0](false))
+    expect(editor.getState()).toMatchObject({ isEditing: true, text: 'correction' })
+
+    // The reply ends: the prompt's stored copy takes over under another id, and the text moves with it.
+    act(() => mounted.view.$messages.set([{ ...prompt, id: 'stored-row', rowId: 15 }]))
+    expect(thread.getMessageById('stored-row').composer.getState()).toMatchObject({ isEditing: true, text: 'correction' })
+    act(() => {
+      thread.getMessageById('stored-row').composer.cancel()
+      mounted.view.$messages.set([prompt])
+    })
+
+    await send('correction')
+    act(() => {
+      editor.beginEdit()
+      editor.setText('newer')
+    })
+    await act(async () => refusals[1](false))
+    expect(editor.getState().text).toBe('newer')
+    expect(thread.composer.getState().text).toBe('main draft')
+    act(() => editor.cancel())
+
+    // The reply ends while the edit is still being checked: the refused text reopens on the stored copy.
+    await send('late correction')
+    act(() => mounted.view.$messages.set([{ ...prompt, id: 'stored-row', rowId: 15 }]))
+    await act(async () => refusals[2](false))
+    expect(thread.getMessageById('stored-row').composer.getState()).toMatchObject({
+      isEditing: true,
+      text: 'late correction'
+    })
+  })
+
   it('keeps the edit composer available after a rail jump selects a history page', async () => {
     vi.spyOn(window.hermesDesktop, 'api').mockResolvedValue(page(40))
     const mounted = mount()

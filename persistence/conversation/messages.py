@@ -13,7 +13,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, ContextManager, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, ContextManager, Iterable, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.conventions import RowVisibility
 from ..core.errors import PersistenceError
@@ -137,7 +137,7 @@ TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tu
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
 
-#: The born-durable marker every replay dict carries (``agent.context_compressor._DB_PERSISTED_MARKER``).
+#: The born-durable marker every replay dict carries (``agent.compaction.context_compressor._DB_PERSISTED_MARKER``).
 DB_PERSISTED_MARKER_KEY = "_db_persisted"
 
 #: The ``display_metadata`` key marking a user row accepted while a turn was running and not yet drained.
@@ -758,7 +758,7 @@ class ResumeConversations:
 
 @dataclass(frozen=True, slots=True)
 class ConversationRevision:
-    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``."""
+    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``. A ``DISPLAY`` revision counts the shown rows instead (live plus compaction-archived, over the lineage a display page crosses)."""
 
     lineage_ids: tuple[SessionId, ...]
     active_count: int
@@ -1286,11 +1286,11 @@ class MessageRepository(Protocol):
         ...
 
     def record_compression_cooldown(self, session_id: SessionId, until: float, error: Optional[str] = None) -> None:
-        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. Store failures are logged, never raised."""
+        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. A store failure raises, so the caller knows the row was not written."""
         ...
 
     def clear_compression_cooldown(self, session_id: SessionId) -> None:
-        """Clear the cooldown deadline and error. Store failures are logged, never raised."""
+        """Clear the cooldown deadline and error. A store failure raises."""
         ...
 
     def restore_compression_cooldown(self, session_id: SessionId, snapshot: CooldownSnapshot) -> None:
@@ -1301,8 +1301,9 @@ class MessageRepository(Protocol):
         """Set, replace or clear (same emoji again, or ``None``) ``author``'s one reaction on a row the session's display resume shows, and return the row's reactions after the write; ``None`` for any other row, with nothing written."""
         ...
 
-    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user") -> tuple[UnseenReaction, ...]:
-        """Return ``author``'s not yet announced reactions on the active and compaction-archived rows of the session's resume lineage, in row order, and mark them seen in the same transaction."""
+    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user", mark: bool = True,
+                              only: Optional[Iterable[UnseenReaction]] = None) -> tuple[UnseenReaction, ...]:
+        """Return ``author``'s not yet announced reactions on the active and compaction-archived rows of the session's resume lineage, in row order, and mark them seen in the same transaction. ``mark=False`` only reads them; ``only`` limits the take to such a read's entries, so a reaction set since then stays unseen."""
         ...
 
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
@@ -1329,8 +1330,9 @@ class MessageRepository(Protocol):
         """How many logical messages a display read of this session shows."""
         ...
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
-        """The fingerprint of the session's live rows (with ``include_lineage``, of its resume lineage); any append, rewind, compaction or in-place rewrite changes it."""
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
+        """The fingerprint of the rows ``view`` reads (with ``include_lineage``, of the lineage a display page crosses, overflow resets included); any append, rewind, compaction or in-place rewrite changes it. ``DISPLAY`` also counts the compaction-archived rows such a page still shows."""
         ...
 
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:

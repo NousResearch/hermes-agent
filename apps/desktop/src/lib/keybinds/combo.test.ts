@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 // Host-native: jsdom never reports a Mac platform, so `IS_MAC` is false here.
 // Mac-only Control/Cmd branches are not faked (tests/AGENTS.md "Don't fake the host OS").
-import { actionAllowedInInput, canonicalizeCombo, comboFromEvent } from './combo'
+import { actionAllowedInInput, canonicalizeCombo, codeEditorClaimsCombo, comboFromEvent } from './combo'
 
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
@@ -71,7 +71,38 @@ describe('canonicalizeCombo', () => {
   })
 })
 
+describe('codeEditorClaimsCombo', () => {
+  it('reserves Mod-/ for a focused CodeMirror file editor', () => {
+    const editor = document.createElement('div')
+    editor.className = 'cm-editor'
+    const content = document.createElement('div')
+    editor.append(content)
+    document.body.append(editor)
+
+    expect(codeEditorClaimsCombo(content, 'mod+/')).toBe(true)
+    expect(codeEditorClaimsCombo(content, 'mod+k')).toBe(false)
+    expect(codeEditorClaimsCombo(document.createElement('div'), 'mod+/')).toBe(false)
+    expect(codeEditorClaimsCombo(document, 'mod+/')).toBe(false)
+
+    editor.remove()
+  })
+})
+
 describe('actionAllowedInInput', () => {
+  it('lets only bare conversation page keys navigate from the main chat composer', () => {
+    for (const [action, key] of [
+      ['conversation.scrollPageUp', 'pageup'],
+      ['conversation.scrollPageDown', 'pagedown']
+    ]) {
+      expect(actionAllowedInInput(action, key, true)).toBe(true)
+      expect(actionAllowedInInput(action, key)).toBe(false)
+      expect(actionAllowedInInput(action, 'shift+' + key, true)).toBe(false)
+      expect(actionAllowedInInput(action, 'mod+' + key, true)).toBe(false)
+      expect(actionAllowedInInput(action, 'p', true)).toBe(false)
+      expect(actionAllowedInInput('session.next', key, true)).toBe(false)
+    }
+  })
+
   it('keeps primary-modifier chords global while typing, gating bare/Shift combos to the allowlist', () => {
     // Mod/Ctrl chords are deliberate two-key gestures — they fire even with
     // focus in the composer (⌘N, ⌘T, ⌘⇧N, ⌘K, ⌃Tab, …), matching every browser
@@ -162,6 +193,16 @@ describe('actionAllowedInInput', () => {
     expect(actionAllowedInInput('composer.reasoningUp', 'shift+.')).toBe(false)
     expect(actionAllowedInInput('composer.reasoningDown', ',')).toBe(false)
   })
+
+  it.each(['session.archive', 'session.togglePin'])(
+    'fires %s from the message box on a modified chord, never on typed letters',
+    actionId => {
+      expect(actionAllowedInInput(actionId, 'alt+shift+a', true)).toBe(true)
+      expect(actionAllowedInInput(actionId, 'alt+shift+a')).toBe(false)
+      expect(actionAllowedInInput(actionId, 'a', true)).toBe(false)
+      expect(actionAllowedInInput(actionId, 'shift+a', true)).toBe(false)
+    }
+  )
 })
 
 describe('comboFromEvent — IME composition keydowns never resolve to combos (#84957)', () => {

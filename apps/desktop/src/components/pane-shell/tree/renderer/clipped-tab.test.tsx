@@ -146,3 +146,28 @@ it('keeps the rule for a chatâ€™s tab after its first message replaces the tabâ€
   show('workspace', 127, 127)
   expect(closeButton('workspace')).toBe('visible')
 })
+
+it('keeps the close button of a tab pressed while cut off hidden until the pointer leaves', () => {
+  vi.useFakeTimers()
+
+  try {
+    mountZone(group(['files', 'review'], { active: 'files', id: 'side' }))
+    show('review', 27, 101)
+    fireEvent.pointerDown(tabOf('review'), { button: 0 })
+    show('review', 101, 101)
+    expect(closeButton('review')).toBe('hidden')
+
+    // The pointer leaves between the presses of a double-click, and is back for the second one.
+    fireEvent(tabOf('review'), new PointerEvent('pointerleave'))
+    act(() => void vi.advanceTimersByTime(300))
+    fireEvent(tabOf('review'), new PointerEvent('pointerenter'))
+    act(() => void vi.advanceTimersByTime(1000))
+    expect(closeButton('review')).toBe('hidden')
+
+    fireEvent(tabOf('review'), new PointerEvent('pointerleave'))
+    act(() => void vi.advanceTimersByTime(500))
+    expect(closeButton('review')).toBe('visible')
+  } finally {
+    vi.useRealTimers()
+  }
+})

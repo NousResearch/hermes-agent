@@ -95,10 +95,10 @@ def forks(monkeypatch):
     """Patch the fork builder; ``forks.script`` decides what the next fork's turn does."""
     state = SimpleNamespace(built=[], released=[], script=lambda fork: {"final_response": "done", "messages": []})
 
-    def _build(parent, task_cfg, *, max_iterations, write_origin):
+    def _build(parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None):
         fork = _FakeFork(state.script)
         state.built.append({"fork": fork, "task_cfg": task_cfg, "max_iterations": max_iterations,
-                            "write_origin": write_origin})
+                            "write_origin": write_origin, "cache_fork_tag": cache_fork_tag})
         return fork, {}, False
 
     def _release(parent, fork, *, task, session_id=None):
@@ -357,6 +357,7 @@ def test_fork_shape_origin_approvals_budget_and_usage(forks, consented):
     fork = built["fork"]
     assert handle.outcome == "ok" and handle.result == "done" and handle.cancelled is False
     assert built["write_origin"] == f"plugin_fork:{PLUGIN}" and built["max_iterations"] == plugin_session_fork.MAX_ITERATIONS
+    assert built["cache_fork_tag"] == plugin_session_fork.PLUGIN_FORK_TASK  # the fork's slot tag, bound at build
     assert fork.seen["prompt"] == "Worth sharing?" and fork.seen["origin"] == f"plugin_fork:{PLUGIN}"
     assert fork.seen["approval"] is background_review._bg_review_auto_deny
     assert fork.seen["budget"] == 50  # a plugin can only lower the review's bound

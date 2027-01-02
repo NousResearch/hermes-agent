@@ -321,6 +321,7 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
     will see no change.
     """
+    global _last_skin_sig
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
@@ -340,6 +341,8 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
                 continue
             payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
             first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
+            if resolved == launch_resolved and _last_skin_sig is None:
+                _last_skin_sig = sig
             if not _off_stock(payload):
                 continue
             if first_sight:
@@ -920,6 +923,20 @@ def _groups_changed_payload(before: dict, after: dict) -> dict:
     return {**scope, "broadcast_id": f"{replay_epoch()}:{next(_groups_broadcast_count)}"}
 
 
+def _plugins_sig() -> tuple:
+    """Every installed plugin that brings its own page, by the stat of its manifest and page, for each home this
+    gateway serves. An app runs a copy of that page, so it has to hear when a terminal or the daily auto-update
+    replaced the original."""
+    found = []
+    for home in _served_skin_roots():
+        with contextlib.suppress(OSError):  # no plugins folder yet, or one being swapped: the next probe reads it
+            for package in sorted(os.scandir(home / "plugins"), key=lambda entry: entry.name):
+                pages = _files_sig([Path(package.path, "desktop", "plugin.js"), Path(package.path, "plugin.js")])
+                if pages:
+                    found.append((package.path, pages, _files_sig([Path(package.path, "plugin.yaml")])))
+    return tuple(found)
+
+
 def _platforms_sig():
     """What the Messaging page lists moved (:func:`hermes_cli.catalog_platform_listing.platform_list_signature`;
     the dashboard polls the same digest)."""
@@ -984,6 +1001,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
     "platforms.changed": (2.0, _platforms_sig, dict),
+    "plugins.changed": (2.0, _plugins_sig, dict),
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
@@ -1005,7 +1023,7 @@ _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, 
 # ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
 _PROBE_COST_BACKOFF_FACTOR = 20.0
 _MAX_PROBE_BACKOFF_S = 60.0
-_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0, "plugins.changed": 10.0}
 
 # Watches that act beyond the broadcast, so they run with nobody connected: ``skills.changed`` retires this process's
 # command catalogs, and ``groups.changed`` reads the stores ``_wake_room_drivers`` wakes a room's driver from.
@@ -1043,6 +1061,10 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
     """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed.
     *clock* returns the current monotonic time (the probe's cost is ``finish - start``)."""
     started = clock()
+    if event == "sessions.changed" and event in _change_sigs:
+        floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
+        if started - _change_broadcast_at.get(event, -floor) < floor:
+            return  # nothing read now could be sent: still due, so the first tick after the window opens reads once
     try:
         sig = sig_fn()
     except Exception:  # health: allow BLE001 -- a failing signature probe must never kill the shared change-watcher thread or skip sibling watches
@@ -1153,7 +1175,11 @@ def _ensure_skin_watcher() -> None:
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
     with contextlib.suppress(OSError, RuntimeError):
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()
-    _note_skin_broadcast()  # seed the baseline so only a real change repaints
+    # Seed the launch home's baseline so only a real change repaints. This runs in the first socket's
+    # profile scope: a sibling's would leave it unset, and the first tick would announce the launch skin.
+    if _last_skin_sig is None:
+        _under_home(str(_launch_home()), _note_skin_broadcast)
+    _note_skin_broadcast()
 
     def _loop() -> None:
         while True:

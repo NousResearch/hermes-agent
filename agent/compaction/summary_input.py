@@ -26,16 +26,20 @@ from __future__ import annotations
 import json
 import logging
 import time
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from agent.compaction.stubs import _elision_marker, elide_middle
+from agent.message_sanitization import coerce_tool_name
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
+from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
 logger = logging.getLogger(__name__)
 
 # A kept run of the sampled transcript: (index of its first record, display records).
 SampledSlice = tuple[int, Sequence[str]]
+_Run = tuple[int, int]  # half-open record indices
 
 # Skip the LLM call when the compressible middle is below this fraction of the
 # threshold (and a prior ineffectiveness strike exists); dropping alone suffices.
@@ -45,13 +49,12 @@ _FEASIBILITY_SKIP_MIDDLE_FRACTION = 0.10
 _RECORD_SEPARATOR = "\n\n"
 # One wording for every elided run of records, in the flattened transcript and in typed input,
 # so logs and tests read one format. ``first``/``last`` are 1-based and inclusive.
-_RECORDS_ELIDED = "...[records {first:,}-{last:,}: {elided:,} chars elided{hint}]..."
-_RECOVERY_HINT = " — recover via session_search"
-
-
 def records_elided_marker(first: int, last: int, elided: int, recovery_hint: bool = True) -> str:
     """The marker for an elided run of records; names ``session_search`` only when the session has it."""
-    return _RECORDS_ELIDED.format(first=first, last=last, elided=elided, hint=_RECOVERY_HINT if recovery_hint else "")
+    hint = " — recover via session_search" if recovery_hint else ""
+    return f"...[records {first:,}-{last:,}: {elided:,} chars elided{hint}]..."
+
+
 _SUMMARY_INPUT_TRUNCATED = (
     "\n\n...[summary input truncated: omitted "
     "{omitted:,} chars from the middle to keep compression prompt bounded]...\n\n"
@@ -65,6 +68,8 @@ TYPED_TURNS_POINTER = (
 _CONVERSATION_START = "[Start of the recorded conversation to summarize.]"
 _CONVERSATION_END = "[End of the recorded conversation to summarize.]"
 _NO_RESULT = "[no result recorded]"
+# The transcript has the result, but it was elided or stands further down as text.
+_RESULT_NOT_SHOWN = "[result not shown here]"
 
 
 # ---------------------------------------------------------------------------
@@ -87,9 +92,9 @@ class PreLlmSkipMixin:
 
         def _durable_write(self, method: str, label: str, *args: Any) -> bool: ...
 
-        def _load_durable(
-            self, attr: str, method: str, label: str, coerce: Callable[[Any], Any], default: Any, *args: Any,
-        ) -> None: ...
+        def _durable_value_or(
+            self, current: Any, method: str, label: str, coerce: Callable[[Any], Any], default: Any, *args: Any,
+        ) -> Any: ...
 
     def _set_fallback_probe_at(self, at: float) -> None:
         """Set the summary-model probe deadline, persisting on change only (0 = unarmed) so a rebuilt
@@ -102,8 +107,8 @@ class PreLlmSkipMixin:
         )
 
     def _load_fallback_probe_at(self) -> None:
-        self._load_durable(
-            "_fallback_probe_at", "get_session_model_config_value", "summary-model probe deadline",
+        self._fallback_probe_at = self._durable_value_or(
+            self._fallback_probe_at, "get_session_model_config_value", "summary-model probe deadline",
             float, 0.0, FALLBACK_PROBE_AT_MODEL_CONFIG_KEY, 0.0,
         )
 
@@ -156,8 +161,7 @@ class PreLlmSkipMixin:
             logger.warning(
                 "Compression: middle section (%d tokens at indices %d-%d) is below %.0f%% of threshold (%d tokens) — "
                 "skipping LLM summarization, proceeding with deterministic message dropping. prellm_skip_count=%d",
-                middle_tokens, compress_start, compress_end,
-                _FEASIBILITY_SKIP_MIDDLE_FRACTION * 100,
+                middle_tokens, compress_start, compress_end, _FEASIBILITY_SKIP_MIDDLE_FRACTION * 100,
                 self.threshold_tokens, self._prellm_skip_count,
             )
         return True
@@ -168,15 +172,88 @@ class PreLlmSkipMixin:
 # ---------------------------------------------------------------------------
 
 
-def _merged_runs(runs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def _merged_runs(runs: Sequence[_Run]) -> list[_Run]:
     """Merge sorted half-open ``(start, end)`` runs that touch or overlap."""
-    out: list[tuple[int, int]] = []
+    out: list[_Run] = []
     for start, end in runs:
         if out and start <= out[-1][1]:
-            out[-1] = (out[-1][0], max(out[-1][1], end))
-        else:
-            out.append((start, end))
+            start, end = out[-1][0], max(out.pop()[1], end)
+        out.append((start, end))
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class _SamplePlan:
+    """The records to sample, whole and as displayed (each cut to the slice target), under one character cap."""
+
+    records: Sequence[str]
+    display: Sequence[str]
+    cap: int
+    recovery_hint: bool
+
+    def marker(self, first: int, last: int, elided: int) -> str:
+        return _RECORD_SEPARATOR + records_elided_marker(first, last, elided, self.recovery_hint) + _RECORD_SEPARATOR
+
+    def render(self, runs: Sequence[_Run]) -> str:
+        parts: list[str] = []
+        cursor = 0
+        for start, end in runs:
+            if start > cursor:
+                separators = start - cursor + (cursor > 0)
+                elided = sum(map(len, self.records[cursor:start])) + len(_RECORD_SEPARATOR) * separators
+                parts.append(self.marker(cursor + 1, start, elided))
+            parts.append(_RECORD_SEPARATOR.join(self.display[start:end]))
+            cursor = end
+        return "".join(parts)
+
+    def filled(self, order: range, target: int) -> _Run:
+        """The run of records from the front of *order*, the first always, that fits *target* chars."""
+        size = len(self.display[order[0]])
+        taken = 1
+        for index in order[1:]:
+            size += len(_RECORD_SEPARATOR) + len(self.display[index])
+            if size > target:
+                break
+            taken += 1
+        run = order[:taken]
+        return min(run), max(run) + 1
+
+    def extended(self, runs: list[_Run]) -> list[_Run]:
+        """Spend the room the greedy fill left (5-43% of the cap unused for 8-20K records) on whole neighbouring
+        records, round-robin one record per run per round so every region keeps an even share (the newest run
+        grows backward, older ones forward), never past the cap."""
+        size = len(self.render(runs))
+        grew = True
+        while grew:
+            grew = False
+            for i in range(len(runs) - 1, -1, -1):
+                start, end = runs[i]
+                if i == len(runs) - 1:
+                    added, grown = start - 1, (start - 1, end)
+                    blocked = added < (runs[i - 1][1] if i else 0)
+                else:
+                    added, grown = end, (start, end + 1)
+                    blocked = added >= runs[i + 1][0]
+                if blocked or size + len(_RECORD_SEPARATOR) + len(self.display[added]) > self.cap:
+                    continue
+                # The exact re-render catches the one thing the check above cannot see: a gap's first index
+                # gaining a digit or comma in the marker (999 -> 1,000) when the render is already at cap.
+                candidate = [*runs[:i], grown, *runs[i + 1:]]
+                new_size = len(self.render(_merged_runs(candidate)))
+                if new_size <= self.cap:
+                    runs, size, grew = candidate, new_size, True
+        return _merged_runs(runs)
+
+
+def _fair_record_limit(lengths: Sequence[int], budget: int) -> int:
+    """The largest per-record limit whose capped lengths sum to at most *budget* (water-filling)."""
+    remaining, ordered = budget, sorted(lengths)
+    for kept, length in enumerate(ordered):
+        share = remaining // (len(ordered) - kept)
+        if length > share:
+            return max(share, 0)
+        remaining -= length
+    return ordered[-1] if ordered else 0
 
 
 class SummaryInputSamplingMixin:
@@ -187,6 +264,9 @@ class SummaryInputSamplingMixin:
 
     # Lean-mode sampling slice count: 8 keeps slices ~20K chars at the 160K cap.
     _SAMPLED_INPUT_SLICES: int = 8
+    # Over the cap, every record is kept and the largest are middle-cut to one shared limit while that
+    # limit stays at or above this floor; below it, records are cut to the floor and then sampled.
+    _FAIR_RECORD_FLOOR: int = 5_500
 
     @classmethod
     def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:
@@ -212,136 +292,75 @@ class SummaryInputSamplingMixin:
 
     @classmethod
     def _bound_oversized_record(cls, record: str, limit: int) -> str:
-        """Bound an oversized record with an explicit intra-record truncation marker."""
+        """Bound an oversized record with an explicit intra-record truncation marker, keeping head and tail
+        8:3 (the legacy 4,000:1,500 per-record cut) so the opening of a record, where its point usually is, stays."""
         if len(record) <= limit:
             return record
         marker_reserve = len(_elision_marker(omitted=len(record), total=len(record)))
         if limit <= marker_reserve:
             return record[:limit]
-        head_len = (limit - marker_reserve) // 2
+        head_len = (limit - marker_reserve) * 8 // 11
         return elide_middle(record, head_len, limit - marker_reserve - head_len)
 
     @classmethod
     def _sample_summary_records(
         cls, records: Sequence[str], slices_out: Optional[list[SampledSlice]] = None,
-        max_chars: Optional[int] = None, recovery_hint: bool = True,
+        max_chars: Optional[int] = None, recovery_hint: bool = True, max_slices: Optional[int] = None,
     ) -> tuple[str, dict[str, int]]:
         """Sample complete serialized records while retaining the character bound (*max_chars*, default
         ``_SUMMARY_INPUT_MAX_CHARS``). ``slices_out`` receives the kept ``(start, display_records)`` runs for
-        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``.
+        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``;
+        ``max_slices`` (default ``_SAMPLED_INPUT_SLICES``) caps the kept regions: 2 keeps the head and the tail.
+        Records that fit are kept whole. Over the cap, every record is kept and the largest are middle-cut to
+        one shared limit while it stays at least ``_FAIR_RECORD_FLOOR``; only below that are records sampled.
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
         *display* chars of retained records (after intra-record truncation by
         `_bound_oversized_record`); neither includes separators or elision markers, so
-        `omitted_chars = input_chars - sampled_chars` also covers truncated-away bytes.
-        """
-        separator = _RECORD_SEPARATOR
-        cap = cls._SUMMARY_INPUT_MAX_CHARS if max_chars is None else max(1, max_chars)
-        input_chars = sum(len(r) for r in records)
-
-        def _coverage(sampled_chars: int, sampled_record_count: int) -> dict[str, int]:
-            return {
-                "input_chars": input_chars, "sampled_chars": sampled_chars,
-                "omitted_chars": input_chars - sampled_chars, "record_count": len(records),
-                "sampled_record_count": sampled_record_count,
-                "elided_record_count": len(records) - sampled_record_count,
-            }
-
-        if not records:
-            return "", _coverage(0, 0)
-
-        total_len = input_chars + len(separator) * (len(records) - 1)
-        if total_len <= cap:
-            if slices_out is not None:
-                slices_out.append((0, list(records)))
-            return separator.join(records), _coverage(input_chars, len(records))
-
-        n = max(1, min(cls._SAMPLED_INPUT_SLICES, len(records)))
-        def _marker(first: int, last: int, elided: int) -> str:
-            return separator + records_elided_marker(first, last, elided, recovery_hint) + separator
-
-        marker_len = len(_marker(len(records), len(records), total_len))
-        budget = max(cap - marker_len * (n - 1), 1)
-        target = max(1, budget // n)
-
-        # Oversized records are bounded to slice target with explicit intra-record truncation markers
-        # so they cannot consume other regions' budget or evict the newest record.
-        display_records = [cls._bound_oversized_record(r, target) for r in records]
-
-        starts = [round(i * len(records) / n) for i in range(n)]
-        selected: list[tuple[int, int]] = []
-        for index, start in enumerate(starts):
-            if index == len(starts) - 1:
-                # Anchor the last slice to the newest record at the end of the history.
-                end = len(records)
-                start = end - 1
-                size = len(display_records[start])
-                while start > 0 and size + len(separator) + len(display_records[start - 1]) <= target:
-                    start -= 1
-                    size += len(separator) + len(display_records[start])
-            else:
-                end = start
-                size = 0
-                while end < len(records) and (size == 0 or size + len(display_records[end]) + len(separator) <= target):
-                    size += len(display_records[end]) + (len(separator) if end > start else 0)
-                    end += 1
-            if end > start:
-                selected.append((start, end))
-        selected = _merged_runs(selected)
-
-        def _render(runs: list[tuple[int, int]]) -> str:
-            parts: list[str] = []
-            cursor = 0
-            for s, e in runs:
-                if s > cursor:
-                    sep_count = (s - cursor) if cursor == 0 else (s - cursor + 1)
-                    elided = sum(len(records[i]) for i in range(cursor, s)) + len(separator) * sep_count
-                    parts.append(_marker(cursor + 1, s, elided))
-                parts.append(separator.join(display_records[s:e]))
-                cursor = e
-            return "".join(parts)
-
-        # Budget extension: the greedy fill leaves each slice short of `target` by up to one record
-        # (5-43% of the cap unused for 8-20K records). Spend the headroom on whole neighbouring
-        # records, round-robin one record per slice per round so every region keeps an even share
-        # (the newest slice grows backward, older slices grow forward) — never past cap.
-        rendered_len = len(_render(selected))
-        grew = True
-        while grew:
-            grew = False
-            for idx in range(len(selected) - 1, -1, -1):
-                s, e = selected[idx]
-                if idx == len(selected) - 1:
-                    nxt, grown = s - 1, (s - 1, e)
-                    if nxt < (selected[idx - 1][1] if idx else 0):
-                        continue
-                else:
-                    nxt, grown = e, (s, e + 1)
-                    if nxt >= selected[idx + 1][0]:
-                        continue
-                if rendered_len + len(separator) + len(display_records[nxt]) > cap:
-                    continue
-                selected[idx] = grown
-                new_len = len(_render(_merged_runs(selected)))
-                # The pre-check above bounds the added record; the exact re-render catches the
-                # one thing it cannot see — a gap's first index gaining a digit or comma in the
-                # marker (e.g. 999 -> 1,000) when the render is already at cap.
-                if new_len > cap:
-                    selected[idx] = (s, e)
-                    continue
-                rendered_len = new_len
-                grew = True
-        selected = _merged_runs(selected)
-
-        # No overflow trim is needed: every slice holds <= `target` display chars (records are
-        # pre-bounded to `target`), there are <= n-1 markers each <= `marker_len` (widths computed
-        # at their maxima), and n*target + (n-1)*marker_len <= cap by construction; the extension pass above
-        # only adds a record when the result stays <= cap.
-        shown = [i for s, e in selected for i in range(s, e)]
+        `omitted_chars = input_chars - sampled_chars` also covers truncated-away bytes."""
+        plan, runs = cls._sample_plan(
+            records, cls._SUMMARY_INPUT_MAX_CHARS if max_chars is None else max(1, max_chars), recovery_hint,
+            cls._SAMPLED_INPUT_SLICES if max_slices is None else max_slices)
+        slices = [(start, plan.display[start:end]) for start, end in runs]
         if slices_out is not None:
-            slices_out.extend((s, display_records[s:e]) for s, e in selected)
-        return _render(selected), _coverage(sum(len(display_records[i]) for i in shown), len(shown))
+            slices_out.extend(slices)
+        input_chars, shown = sum(map(len, records)), [record for _, kept in slices for record in kept]
+        sampled_chars = sum(map(len, shown))
+        return plan.render(runs), {
+            "input_chars": input_chars, "sampled_chars": sampled_chars, "omitted_chars": input_chars - sampled_chars,
+            "record_count": len(records), "sampled_record_count": len(shown),
+            "elided_record_count": len(records) - len(shown),
+        }
+
+    @classmethod
+    def _sample_plan(
+        cls, records: Sequence[str], cap: int, recovery_hint: bool, max_slices: int,
+    ) -> tuple[_SamplePlan, list[_Run]]:
+        """How each record is displayed and which runs are kept."""
+        total = len(records)
+        if not records:
+            return _SamplePlan((), (), cap, recovery_hint), []
+        # Shrink before dropping: cut only the largest records, to one shared limit, so every record stays.
+        room = cap - len(_RECORD_SEPARATOR) * (total - 1)
+        lengths = [len(r) for r in records]
+        limit = _fair_record_limit(lengths, room)
+        if sum(lengths) <= room or limit >= cls._FAIR_RECORD_FLOOR:
+            display = [cls._bound_oversized_record(r, limit) for r in records]
+            return _SamplePlan(records, display, cap, recovery_hint), [(0, total)]
+
+        n = max(1, min(max_slices, total))
+        widest = _SamplePlan(records, records, cap, recovery_hint).marker(total, total, sum(lengths) + len(_RECORD_SEPARATOR) * (total - 1))
+        target = max(1, max(cap - len(widest) * (n - 1), 1) // n)
+        # Oversized records are bounded to the slice target (at most the fair floor) with explicit
+        # intra-record truncation markers so they cannot consume other regions' budget or evict the newest record.
+        # So n slices of at most `target` chars and n-1 markers of at most `widest` fit the cap by construction.
+        display = [cls._bound_oversized_record(r, min(target, cls._FAIR_RECORD_FLOOR)) for r in records]
+        plan = _SamplePlan(records, display, cap, recovery_hint)
+        runs = [plan.filled(range(round(i * total / n), total), target) for i in range(n - 1)]
+        # The last slice is anchored to the newest record at the end of the history.
+        runs.append(plan.filled(range(total - 1, -1, -1), target))
+        return plan, plan.extended(_merged_runs(runs))
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +368,7 @@ class SummaryInputSamplingMixin:
 # ---------------------------------------------------------------------------
 
 
-def _call_arguments(raw: str) -> str:
+def call_arguments(raw: str) -> str:
     """Tool-call arguments as a JSON object string (cut/redacted args no longer parse; wrap them)."""
     try:
         if isinstance(json.loads(raw), dict):
@@ -359,74 +378,134 @@ def _call_arguments(raw: str) -> str:
     return json.dumps({"arguments": raw}, ensure_ascii=False)
 
 
+def _bounded_call_arguments(rendered: str, limit: int) -> str:
+    """``call_arguments`` of *rendered*, middle-cut until the JSON object fits *limit*. A cut no longer parses, so
+    it is wrapped and its quotes escaped; the cut shrinks by each overshoot until the wrapped form fits."""
+    args, cut = call_arguments(rendered), min(limit, len(rendered))
+    while len(args) > limit and cut > 0:
+        args = call_arguments(SummaryInputSamplingMixin._bound_oversized_record(rendered, cut))
+        cut -= max(len(args) - limit, 1)
+    return args
+
+
+_CallKey = tuple[int, int]  # row of the assistant message, position among its calls
+
+
+def _rebuilt_calls(msg: dict[str, Any], row: int) -> list[tuple[_CallKey, str, dict[str, Any]]]:
+    """``(key, id sent, call)`` for each tool call of ``turns[row]``."""
+    calls = [tc for tc in msg.get("tool_calls") or () if isinstance(tc, dict)]
+    return [((row, n), str(tc.get("id") or f"call_{row}_{n}"), tc) for n, tc in enumerate(calls)]
+
+
+def _calls_by_result(turns: Sequence[dict[str, Any]]) -> dict[int, _CallKey]:
+    """Row of each tool result -> key of the one call it answers. Ids match in any spelling (``call_id``, ``id``,
+    ``response_item_id``, ``a|b``); the newest row wins, then the exact id. A row that reuses an id ends the wait
+    of the older call."""
+    pairs: dict[int, _CallKey] = {}
+    waiting: list[tuple[_CallKey, str, frozenset[str]]] = []
+    for row, msg in enumerate(turns):
+        if msg.get("role") == "tool":
+            result_id = msg.get("tool_call_id")
+            spellings = tool_result_id_variants(result_id)
+            matches = [call for call in waiting if call[1] == result_id or call[2] & spellings]
+            if matches:
+                call = min(matches, key=lambda c: (-c[0][0], c[1] != result_id))
+                waiting.remove(call)
+                pairs[row] = call[0]
+        elif msg.get("role") == "assistant" and msg.get("tool_calls"):
+            issued = [(key, cid, tool_call_id_variants(tc)) for key, cid, tc in _rebuilt_calls(msg, row)]
+            reused = frozenset().union(*(ids for _, _, ids in issued))
+            waiting = [call for call in waiting if not call[2] & reused] + issued
+    return pairs
+
+
+@dataclass(slots=True)
+class _TypedTranscript:
+    """The role-typed messages built so far, and the calls still waiting for their one result."""
+
+    records: Sequence[str]
+    render_args: Callable[[str], str]
+    recovery_hint: bool
+    answered: frozenset[_CallKey]  # calls a result somewhere in the transcript answers
+    out: list[dict[str, Any]] = field(default_factory=list)
+    open_calls: dict[_CallKey, str] = field(default_factory=dict)  # call key -> id sent
+
+    def close_calls(self) -> None:
+        for key, call_id in self.open_calls.items():
+            content = _RESULT_NOT_SHOWN if key in self.answered else _NO_RESULT
+            self.out.append({"role": "tool", "tool_call_id": call_id, "content": content})
+        self.open_calls.clear()
+
+    def add_text(self, role: str, text: str) -> None:
+        self.close_calls()
+        if not text.strip():
+            return
+        if self.out and self.out[-1]["role"] == role and not self.out[-1].get("tool_calls"):
+            self.out[-1]["content"] += "\n\n" + text
+        else:
+            self.out.append({"role": role, "content": text})
+
+    def add_gap(self, first: int, last: int) -> None:
+        if last > first:
+            elided = sum(map(len, self.records[first:last]))
+            self.add_text("assistant", records_elided_marker(first + 1, last, elided, self.recovery_hint))
+
+    def add_calls(self, rebuilt: list[tuple[_CallKey, str, dict[str, Any]]], record: str, full: str) -> None:
+        """An assistant row with calls, shown as *record*. When the sampler cut its *full* record the calls stay
+        structured (so their results stay role=tool), with the prose and every call's arguments middle-cut to one
+        shared limit within the display size."""
+        self.close_calls()
+        text = full.removeprefix("[ASSISTANT]: ").rsplit("\n[Tool calls:\n", 1)[0]
+        fns = [tc.get("function") or {} for _, _, tc in rebuilt]
+        names = [coerce_tool_name(fn.get("name"), fallback="tool") for fn in fns]
+        rendered = [self.render_args(fn.get("arguments") or "") for fn in fns]
+        arguments = [call_arguments(args) for args in rendered]
+        if record != full:
+            limit = _fair_record_limit([len(text), *map(len, arguments)], len(record) - sum(map(len, names)))
+            text = SummaryInputSamplingMixin._bound_oversized_record(text, limit)
+            arguments = [_bounded_call_arguments(args, limit) for args in rendered]
+        self.open_calls = {key: call_id for key, call_id, _ in rebuilt}
+        self.out.append({"role": "assistant", "content": text, "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}
+            for call_id, name, args in zip(self.open_calls.values(), names, arguments)
+        ]})
+
+
 def typed_summary_messages(
-    turns: Sequence[dict[str, Any]],
-    records: Sequence[str],
-    slices: Sequence[SampledSlice],
-    is_real_user: Callable[[dict[str, Any]], bool],
-    render_args: Callable[[str], str],
-    recovery_hint: bool = True,
+    turns: Sequence[dict[str, Any]], records: Sequence[str], slices: Sequence[SampledSlice],
+    is_real_user: Callable[[dict[str, Any]], bool], render_args: Callable[[str], str], recovery_hint: bool = True,
 ) -> list[dict[str, Any]]:
     """OpenAI-shape messages for the sampled ``slices`` (start index, display records) of ``turns``.
 
-    ``records`` are the serializer's redacted/elided text, 1:1 with ``turns``; ``render_args`` is the
+    ``records`` are the serializer's redacted, uncut text, 1:1 with ``turns``; ``render_args`` is the
     serializer's redact-and-cap for tool-call arguments. Synthetic harness user turns, orphaned tool
-    results and elision markers become assistant text.
-    """
-    out: list[dict[str, Any]] = []
-    open_calls: list[str] = []
-
-    def _close_calls() -> None:
-        out.extend({"role": "tool", "tool_call_id": cid, "content": _NO_RESULT} for cid in open_calls)
-        open_calls.clear()
-
-    def _text(role: str, text: str) -> None:
-        _close_calls()
-        if not text.strip():
-            return
-        if out and out[-1]["role"] == role and not out[-1].get("tool_calls"):
-            out[-1]["content"] += "\n\n" + text
-        else:
-            out.append({"role": role, "content": text})
-
-    def _gap(first: int, last: int) -> None:
-        elided = sum(len(r) for r in records[first:last])
-        _text("assistant", records_elided_marker(first + 1, last, elided, recovery_hint))
-
+    results and elision markers become assistant text. An assistant record the sampler cut still sends
+    its calls as ``tool_calls`` (prose and arguments middle-cut within its display size), so its results
+    stay ``role=tool``."""
+    call_of = _calls_by_result(turns)
+    typed = _TypedTranscript(records, render_args, recovery_hint, frozenset(call_of.values()))
     cursor = 0
     for start, shown in slices:
-        if start > cursor:
-            _gap(cursor, start)
-        for index, (msg, record) in enumerate(zip(turns[start:start + len(shown)], shown), start):
+        typed.add_gap(cursor, start)
+        cursor = start + len(shown)
+        for index, (msg, record) in enumerate(zip(turns[start:cursor], shown), start):
             role = msg.get("role")
             if role == "user":
                 body = record.removeprefix("[USER]: ")
                 if is_real_user(msg):
-                    _text("user", body)
+                    typed.add_text("user", body)
                 else:
-                    _text("assistant", body and "[INTERNAL CONTEXT]: " + body)
-            elif role == "tool" and msg.get("tool_call_id") in open_calls:
-                open_calls.remove(msg["tool_call_id"])
-                body = record.split("]: ", 1)[1] if record.startswith("[TOOL RESULT") else record
-                out.append({"role": "tool", "tool_call_id": msg["tool_call_id"], "content": body})
-            # A record the sampler cut stays text: rebuilding its calls would undo the input cap.
-            elif role == "assistant" and record == records[index] and any(isinstance(tc, dict) for tc in msg.get("tool_calls") or ()):
-                _close_calls()
-                text = record.removeprefix("[ASSISTANT]: ").rsplit("\n[Tool calls:\n", 1)[0]
-                calls: list[dict[str, Any]] = []
-                for n, tc in enumerate(tc for tc in msg["tool_calls"] if isinstance(tc, dict)):
-                    fn = tc.get("function") or {}
-                    cid = str(tc.get("id") or f"call_{index}_{n}")
-                    calls.append({"id": cid, "type": "function", "function": {
-                        "name": fn.get("name") or "tool", "arguments": _call_arguments(render_args(fn.get("arguments") or ""))}})
-                    open_calls.append(cid)
-                out.append({"role": "assistant", "content": text, "tool_calls": calls})
+                    typed.add_text("assistant", body and "[INTERNAL CONTEXT]: " + body)
+            elif (call_id := typed.open_calls.pop(call_of.get(index), None)) is not None:
+                body = record.split("]: ", 1)[-1] if record.startswith("[TOOL RESULT") else record
+                typed.out.append({"role": "tool", "tool_call_id": call_id, "content": body})
+            elif role == "assistant" and (rebuilt := _rebuilt_calls(msg, index)):
+                typed.add_calls(rebuilt, record, records[index])
             else:
-                _text("assistant", record.removeprefix("[ASSISTANT]: "))
-        cursor = start + len(shown)
-    if cursor < len(turns):
-        _gap(cursor, len(turns))
-    _close_calls()
+                typed.add_text("assistant", record.removeprefix("[ASSISTANT]: "))
+    typed.add_gap(cursor, len(turns))
+    typed.close_calls()
+    out = typed.out
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": _CONVERSATION_START})
     if out and out[-1]["role"] == "user":  # the caller's pointer is a user message; keep roles alternating

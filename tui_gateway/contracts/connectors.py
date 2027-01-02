@@ -41,6 +41,7 @@ class ConnectorErrorReason(WireEnum):
     org_access_denied = "ORG_ACCESS_DENIED"
     invalid_policy = "INVALID_POLICY"
     alias_taken = "ALIAS_TAKEN"
+    no_public_address = "NO_PUBLIC_ADDRESS"
 
 
 class ConnectorsListParams(ProfileParams):

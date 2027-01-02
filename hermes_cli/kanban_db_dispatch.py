@@ -15,15 +15,9 @@ import sqlite3
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-from typing import Callable
-from typing import Iterable
-from typing import Mapping
-from typing import Optional
-from typing import TYPE_CHECKING
+from typing import Any, Callable, Iterable, Mapping, Optional, TYPE_CHECKING
 
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
@@ -100,7 +94,8 @@ class DispatchResult:
     respawn_guarded: list[tuple[str, str]] = field(default_factory=list)
     """``(task_id, reason)`` skipped by the respawn guard: ``"blocker_auth"``
     (quota/auth error — also auto-blocked), ``"recent_success"`` (completed run
-    within guard window), ``"active_pr"`` (GitHub PR URL in a recent comment)."""
+    within guard window), ``"active_pr"`` (GitHub PR URL in a recent comment),
+    ``"workspace_busy"`` (a running card works in the same directory)."""
     rate_limited: list[str] = field(default_factory=list)
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
@@ -906,8 +901,8 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
     """Count the task's trailing run of clean-exit protocol violations.
 
     Walks closed runs newest-first (including the one ``detect_crashed_workers``
-    just closed). ``rate_limited`` runs are neutral and skipped (a quota wall
-    says nothing about the task); any other closed run breaks the streak, so
+    just closed). ``rate_limited`` and ``infrastructure`` crashed runs are neutral and skipped (a quota
+    wall or a stalled gateway says nothing about the task); any other closed run breaks the streak, so
     the budget counts ONLY protocol violations. Violations are recognized by the
     ``protocol_violation`` run-metadata marker, with the error text as fallback
     for runs recorded before the marker existed.
@@ -920,12 +915,11 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
         (task_id, _PROTOCOL_VIOLATION_SCAN_LIMIT),
     ).fetchall()
     for row in rows:
-        outcome = row["outcome"] or ""
-        if outcome == "rate_limited":
+        outcome, meta = row["outcome"] or "", _kb._json_dict(row["metadata"])
+        if outcome == "rate_limited" or (outcome == "crashed" and meta.get("infrastructure")):
             continue
         head = (row["error"] or "").partition(WORKER_OUTPUT_SEP)[0]  # never the worker's own words
-        if outcome == "crashed" and (
-                _kb._json_dict(row["metadata"]).get("protocol_violation") or "protocol violation" in head):
+        if outcome == "crashed" and (meta.get("protocol_violation") or "protocol violation" in head):
             streak += 1
             continue
         break
@@ -1158,7 +1152,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             # A managed run's authority-recorded exit (its bound interpreter's, under this claim).
             exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
             dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board, conn=conn)
-            apply_attempt_note(conn, row["id"], pid, dead)
+            apply_attempt_note(conn, row["id"], pid, dead, board)
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
             cur = conn.execute(
@@ -1218,7 +1212,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     fp_counts: dict[str, int] = {}
     for _, _, _, dead in crash_details:
         fp = _error_fingerprint(dead.error_text)
-        fp_counts[fp] = fp_counts.get(fp, 0) + 1
+        fp_counts[fp] = fp_counts.get(fp, 0) + (not dead.event_payload.get("infrastructure"))
     for tid, pid, claimer, dead in crash_details:
         error_text = dead.error_text
         if dead.protocol_violation:
@@ -1276,9 +1270,9 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 error=error_text,
                 outcome="crashed",
                 failure_limit=1 if is_systemic else None,
-                release_claim=False,
-                end_run=False,
+                release_claim=False, end_run=False,
                 event_payload_extra=extra,
+                infrastructure=bool(dead.event_payload.get("infrastructure")),
             )
         if tripped:
             auto_blocked.append(tid)
@@ -1360,7 +1354,7 @@ def _record_task_failure(
     unconditionally (caller applied its own bounded-retry policy).
 
     ``infrastructure=True``: the host refused the spawn (no restart-safe scope,
-    #114720) — nothing about the card ran, so the run and event are recorded
+    #114720) or its gateway never answered the worker — nothing about the card ran, so the run and event are recorded
     with ``infrastructure: true`` but ``consecutive_failures`` is left alone and
     the breaker never trips; the card stays retryable and
     :func:`check_respawn_guard` spaces the retries.
@@ -1617,17 +1611,13 @@ def dispatch_profile_allowlist_summary() -> str:
 
 def _has_spawnable(conn: sqlite3.Connection, status: str) -> bool:
     rows = conn.execute(
-        "SELECT DISTINCT assignee FROM tasks "
-        "WHERE status = ? AND assignee IS NOT NULL AND claim_lock IS NULL",
-        (status,),
+        "SELECT id, assignee FROM tasks WHERE status = ? AND assignee IS NOT NULL AND claim_lock IS NULL", (status,),
     ).fetchall()
-    if not rows:
-        return False
     profile_exists = _profile_exists_fn()
-    if profile_exists is None:
-        # Can't introspect — assume spawnable, preserve legacy behavior.
-        return True
-    return any(profile_exists(row["assignee"]) for row in rows)
+    # Can't introspect — assume spawnable, preserve legacy behavior. A card waiting for its
+    # directory is not stuck.
+    return any((profile_exists is None or profile_exists(row["assignee"]))
+               and _kbw.workspace_holder(conn, row["id"]) is None for row in rows)
 
 
 def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
@@ -1863,6 +1853,12 @@ def dispatch_once(
     return result
 
 
+def _note_busy(result: DispatchResult, task_id: str, busy: bool) -> bool:
+    if busy:
+        result.respawn_guarded.append((task_id, "workspace_busy"))
+    return busy
+
+
 def _dispatch_lane_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -1877,6 +1873,7 @@ def _dispatch_lane_task(
     spawn_fn,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
+    preview_dirs: set[str],
 ) -> bool:
     """Guard, claim, resolve the workspace and spawn one ready/review row.
     Returns True when a spawn slot was consumed (real or ``dry_run``); every
@@ -1933,12 +1930,15 @@ def _dispatch_lane_task(
             per_profile_running[name] = per_profile_running.get(name, 0) + 1
 
     if dry_run:
+        if _note_busy(result, task_id, _kbw.preview_busy(conn, task_id, preview_dirs)):
+            return False
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
         return True
     claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
     if claimed is None:
+        _note_busy(result, task_id, _kbw.workspace_holder(conn, task_id) is not None)
         return False
     try:
         resolved_branch_name = None
@@ -2088,24 +2088,20 @@ def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def _any_spawnable_review(
+def _spawnable_reviews(
     conn: sqlite3.Connection,
     review_rows: list[sqlite3.Row],
     *,
     board: Optional[str] = None,
     per_profile_cap: Optional[int] = None,
     per_profile_running: Optional[dict[str, int]] = None,
-) -> bool:
-    """Mirror review dispatch gates before reserving ready-lane capacity.
+) -> Iterable[sqlite3.Row]:
+    """The review rows this tick could start, by the review lane's own gates as of each step.
 
-    Unimportable profiles fail open only when no allowlist is set. A
-    review row that :func:`_dispatch_lane_task` would refuse this tick — its
-    assignee already at the per-profile cap, or respawn-guarded — cannot
-    consume the reservation, so it must not withhold capacity from an
-    otherwise ready task (one such row would pin ``ready_budget`` to 0).
+    Unimportable profiles fail open only when no allowlist is set. A row that
+    :func:`_dispatch_lane_task` would refuse (assignee at the per-profile cap,
+    respawn-guarded, directory held by a running card) is passed over.
     """
-    if not review_rows:
-        return False
     profile_exists = _profile_exists_fn()
     running = per_profile_running or {}
     for row in review_rows:
@@ -2116,9 +2112,9 @@ def _any_spawnable_review(
             continue
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue
-        if check_respawn_guard(conn, row["id"], lane="review", board=board) is None:
-            return True
-    return False
+        if (check_respawn_guard(conn, row["id"], lane="review", board=board) is None
+                and _kbw.workspace_holder(conn, row["id"]) is None):
+            yield row
 
 
 def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
@@ -2194,25 +2190,26 @@ def _dispatch_once_locked(
             "GROUP BY assignee"
         ):
             per_profile_running[prow["assignee"]] = int(prow["n"])
-    # Review-lane reservation: the ready loop runs first and would otherwise
-    # consume the ENTIRE shared budget, starving reviews under a sustained ready
-    # backlog. When spawnable review work exists and there is any budget, hold
-    # one slot back.
-    ready_budget = spawn_budget
-    if spawn_budget is not None and spawn_budget > 0 and _any_spawnable_review(
-        conn, review_rows, board=board,
-        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
-    ):
-        ready_budget = max(spawn_budget - 1, 0)
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
-        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0
+    # One startable review goes first, and so does any whose directory a ready card is after: a
+    # sustained ready backlog would otherwise take the whole budget, or that directory, every tick.
+    ready_dirs = {_kbw.stored_dir(conn, row["id"]) for row in ready_rows} - {None} if review_rows else set()
+    tried: set[str] = set()
+    for row in _spawnable_reviews(conn, review_rows, board=board, per_profile_cap=per_profile_cap,
+                                  per_profile_running=per_profile_running):
+        if spawn_budget is not None and spawned >= spawn_budget:
+            break
+        if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
+            tried.add(row["id"])
+            spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
     for row in ready_rows:
-        if ready_budget is not None and spawned >= ready_budget:
+        if spawn_budget is not None and spawned >= spawn_budget:
             break
         row_assignee = row["assignee"]
         if not row_assignee:
@@ -2224,11 +2221,12 @@ def _dispatch_once_locked(
 
     # A review agent (sdlc-review) approves (→ done) or requests changes
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
-    # checks the FULL shared ``spawn_budget`` — the reservation above caps the
-    # ready lane, it grants no extra capacity here.
+    # checks the same shared ``spawn_budget``: the reviews above already count.
     for row in review_rows:
         if spawn_budget is not None and spawned >= spawn_budget:
             break
+        if row["id"] in tried:
+            continue
         if not row["assignee"]:
             result.skipped_unassigned.append(row["id"])
             continue

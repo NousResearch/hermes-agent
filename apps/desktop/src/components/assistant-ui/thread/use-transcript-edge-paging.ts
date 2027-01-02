@@ -60,6 +60,8 @@ interface TranscriptEdgePagingOptions {
   onNewerRequested: () => void
   /** Capture history position only when a cursor page is about to commit. */
   onNewerBeforeCommit?: () => void
+  /** Release the page anchor when the focused composer routes keyboard scrolling here. */
+  releaseHistoryLayout?: () => void
 }
 
 interface NewerPagePinOptions {
@@ -147,7 +149,8 @@ export function useTranscriptEdgePaging({
   expandNewerWindow,
   requestToLatest,
   onNewerRequested,
-  onNewerBeforeCommit
+  onNewerBeforeCommit,
+  releaseHistoryLayout
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
   const pendingEdgeRef = useRef<{ pending: boolean }>({ pending: false })
@@ -237,6 +240,9 @@ export function useTranscriptEdgePaging({
           return
         }
 
+        // Composer-focused PageUp/PageDown never bubble through the viewport.
+        // Release its observer hold before the new reader position is written.
+        releaseHistoryLayout?.()
         cancelRestoreRef.current?.()
         stopScroll()
         // The reader paged: the scroll this writes is theirs, not layout.
@@ -291,6 +297,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      releaseHistoryLayout,
       requestToLatest,
       restoreFromBottomRef,
       scrollRef,

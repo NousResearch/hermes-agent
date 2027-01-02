@@ -6,7 +6,6 @@ import { stableArray } from '@/lib/stable-array'
 import { $sidebarOrdering, type SidebarOrdering } from './layout'
 import { $sessions } from './session'
 import { $sessionDotStateById, type SessionDotState, sessionStatusRank } from './session-dot-state'
-import { sessionCostUsd } from './sidebar-archive'
 
 // Same array on every recompute, so the default (unranked) sidebar never churns
 // its subscribers.
@@ -17,9 +16,6 @@ function rankBy(
   dotStates: Record<string, SessionDotState>
 ): null | ((session: SessionInfo) => number) {
   switch (ordering) {
-    case 'cost':
-      return session => -sessionCostUsd(session)
-
     case 'created':
       return session => -session.started_at
 
@@ -45,7 +41,7 @@ let lastRanked: null | {
  * surface reads.
  *
  * The sort key used to be applied where the flat list is assembled, so it did
- * nothing at all once rows moved into groups: picking "cost" while grouped by
+ * nothing at all once rows moved into groups: picking "tokens" while grouped by
  * project or profile left every lane in the order the backend sent it. Ranking
  * lives here instead, above any one view, and each surface applies it to the
  * rows it owns — the flat list within its date dividers, a group within its

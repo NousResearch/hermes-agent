@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import { originalPageUrl } from '@/lib/preview-origin'
+
 export interface BrowserPage {
   title: string
   url: string
@@ -24,10 +26,45 @@ export function noteBrowserPage(tabId: string, page: BrowserPage) {
   $browserPages.set({ ...$browserPages.get(), [tabId]: page })
 }
 
+/** The site icon of each tab's page, as a `data:` address (electron/preview-page-icon.ts). */
+export const $browserPageIcons = atom<Record<string, string>>({})
+
+export function noteBrowserPageIcon(tabId: string, icon: null | string) {
+  const { [tabId]: current, ...rest } = $browserPageIcons.get()
+
+  if ((current ?? null) !== icon) {
+    $browserPageIcons.set(icon ? { ...rest, [tabId]: icon } : rest)
+  }
+}
+
+/** The tab is gone, whoever closed it. */
 export function forgetBrowserPage(tabId: string) {
+  forgetShownPage(tabId)
+  noteBrowserPageIcon(tabId, null)
+}
+
+function forgetShownPage(tabId: string) {
   const { [tabId]: gone, ...rest } = $browserPages.get()
 
   if (gone) {
     $browserPages.set(rest)
+  }
+}
+
+/** The address to save for a Browser tab: the page it is showing, else the one it was opened with. */
+export function shownPageUrl(tab: { id: string; target: { url: string } }): string {
+  return addressToSave($browserPages.get()[tab.id]?.url ?? '') ?? originalPageUrl(tab.target.url)
+}
+
+/** `url` as a tab may keep it, or null when it is no place to come back to: a
+ *  blank or failed page, or a document that lives only in this page's memory. */
+export function addressToSave(url: string): null | string {
+  return !url || /^(about|blob|chrome-error|data):/i.test(url) ? null : originalPageUrl(url)
+}
+
+/** `tab` is being sent to `url`: the page it showed is no longer the address to save for it. */
+export function forgetReplacedPage(tab: undefined | { id: string; target: { url: string } }, url: string) {
+  if (tab && tab.target.url !== url) {
+    forgetShownPage(tab.id)
   }
 }

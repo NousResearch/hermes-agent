@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+
 import { expect, test } from '@playwright/test'
 
 import {
@@ -19,13 +20,17 @@ const title = 'E2E bounded history navigation'
 test('exact rail targets, sequential newer pages and explicit live-tail return', async ({}, testInfo) => {
   test.setTimeout(180_000)
   const python = process.env.HERMES_E2E_PYTHON
-  if (!python) throw new Error('Set HERMES_E2E_PYTHON to an isolated dependency-complete test interpreter')
+  if (!python) {
+    throw new Error('Set HERMES_E2E_PYTHON to an isolated dependency-complete test interpreter')
+  }
   const sandbox = createCoreSandbox('history-navigation')
   const mock = await startScriptedProvider()
   writeProviderHome(sandbox.hermesHome, mock.url)
   // Electron's module-import path lookup on Linux needs existing XDG dirs in the isolated fake HOME.
   const xdg = { XDG_CONFIG_HOME: join(sandbox.home, '.config'), XDG_CACHE_HOME: join(sandbox.home, '.cache') }
-  for (const dir of Object.values(xdg)) mkdirSync(dir, { recursive: true })
+  for (const dir of Object.values(xdg)) {
+    mkdirSync(dir, { recursive: true })
+  }
   const env = coreAppEnv(sandbox, xdg)
   const anchorChecks: Array<{ key: string; offset: number; explicit: boolean; error: number }> = []
   let app: Awaited<ReturnType<typeof launchCoreApp>>['app'] | undefined
@@ -129,10 +134,14 @@ with open_persistence(profile_scope(home=Path(sys.argv[1]))) as db:
         }
         for (const group of element.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')) {
           const outer = group.getBoundingClientRect()
-          if (outer.bottom <= bounds.top || outer.top >= bounds.bottom) continue
+          if (outer.bottom <= bounds.top || outer.top >= bounds.bottom) {
+            continue
+          }
           for (const node of group.querySelectorAll<HTMLElement>('[data-history-anchor], [data-message-id]')) {
             const key = identity(node)
-            if (!key.key || keyCounts.get(String(key.explicit) + ':' + key.key) !== 1) continue
+            if (!key.key || keyCounts.get(String(key.explicit) + ':' + key.key) !== 1) {
+              continue
+            }
             const box = node.getBoundingClientRect()
             if (box.height > 0 && box.bottom > bounds.top && box.top < bounds.bottom) {
               candidates.push({ ...key, offset: box.top - bounds.top })
@@ -146,7 +155,9 @@ with open_persistence(profile_scope(home=Path(sys.argv[1]))) as db:
         )
       })
       expect(anchor, 'page changes must preserve a concrete visible text part').not.toBeNull()
-      if (!anchor) throw new Error('No visible history text before paging')
+      if (!anchor) {
+        throw new Error('No visible history text before paging')
+      }
       const before = await viewport.textContent()
       await button.click()
       await expect.poll(() => viewport.textContent()).not.toBe(before)
@@ -155,7 +166,9 @@ with open_persistence(profile_scope(home=Path(sys.argv[1]))) as db:
           const node = [...element.querySelectorAll<HTMLElement>('[data-history-anchor], [data-message-id]')].find(
             node => (saved.explicit ? node.dataset.historyAnchor : node.dataset.messageId) === saved.key
           )
-          if (!node || !node.getBoundingClientRect().height) return Number.MAX_SAFE_INTEGER
+          if (!node || !node.getBoundingClientRect().height) {
+            return Number.MAX_SAFE_INTEGER
+          }
           return Math.abs(node.getBoundingClientRect().top - element.getBoundingClientRect().top - saved.offset)
         }, anchor)
       await expect.poll(error).toBeLessThanOrEqual(2)

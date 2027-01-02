@@ -57,7 +57,8 @@ export function routeWakeDetection(payload: undefined | WakeDetectedPayload, con
   if (targetProfile && connectionId && !sameConnection(connectionId, activeGatewayConnectionId())) {
     // Another backend's agent: open a fresh chat on THAT connection (a session there cannot
     // continue the one on screen), then start voice once its draft is served.
-    newSessionInAgent({ connectionId, profile: normalizeProfileKey(targetProfile) })
+    // Spoken, not clicked: the keyboard stays where the user is typing.
+    newSessionInAgent({ connectionId, profile: normalizeProfileKey(targetProfile) }, { byHand: false })
     void freshSessionServed().then(requestVoiceConversationStart)
 
     return
@@ -65,7 +66,7 @@ export function routeWakeDetection(payload: undefined | WakeDetectedPayload, con
 
   if (targetProfile && normalizeProfileKey(targetProfile) !== activeProfile) {
     if (payload?.start_new_session !== false) {
-      newSessionInProfile(targetProfile)
+      newSessionInProfile(targetProfile, { byHand: false })
       // The woken agent's new chat replaces the on-screen draft a render later. A start
       // requested now is taken by the outgoing draft, and the composer ends a conversation
       // whose chat is switched away (HADESK-620): chime, agent switch, nobody listening.

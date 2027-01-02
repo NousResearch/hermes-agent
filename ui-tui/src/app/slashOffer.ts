@@ -1,3 +1,6 @@
+import { lookupSlashName } from '@hermes/shared/slash'
+import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
+
 import { t } from '../i18n/runtime.js'
 import type { SlashCatalog } from '../types.js'
 
@@ -55,3 +58,31 @@ export function tuiOffersSlashCommand(
  *  rename notice, Ink's own folded names too): typed exactly, it is never prefix-expanded into another. */
 export const isRegistrySlashCommand = (command: string, catalog: null | SlashCatalog): boolean =>
   catalog?.commands?.[`/${commandName(command)}`] !== undefined || isRetiredSlashCommand(command, catalog)
+
+/** The commands a typed name that is not itself one could stand for: one = it runs as that command, several =
+ *  ambiguous, none = the owner answers it as typed. A registry name the palette leaves out (`/platform`,
+ *  `/approve`) goes to the owner as typed, which runs it or says where it runs; prefix-expanding it ran
+ *  `/platforms` or `/approvals`. */
+export function slashExpansions(name: string, catalog: null | SlashCatalog): string[] {
+  const needle = `/${name.toLowerCase().replaceAll('_', '-')}`
+
+  if (!catalog?.canon || lookupSlashName(catalog.canon, `/${name}`) || isRegistrySlashCommand(needle, catalog)) {
+    return []
+  }
+
+  // Tiered name scoring (ported from grok-cli's slash menu): prefix
+  // matches rank above substring matches, so `/hea` still resolves to
+  // /heartbeat while `/beat` now finds it too instead of dead-ending.
+  // Only the best tier survives — a substring hit never widens an
+  // unambiguous prefix hit into an "ambiguous command" complaint.
+  // Description tiers (score >= 3) are a completion-menu concern and
+  // never auto-execute a command here.
+  const scored = Object.entries(catalog.canon)
+    .map(([alias, canon]) => ({ canon, score: scoreSlashMenuItem({ id: alias.slice(1) }, needle.slice(1)) }))
+    .filter(entry => entry.score < 3)
+
+  const best = Math.min(...scored.map(entry => entry.score))
+  const matches = [...new Set(scored.filter(entry => entry.score === best).map(entry => entry.canon))]
+
+  return matches.length === 1 && matches[0]!.toLowerCase() === needle ? [] : matches
+}

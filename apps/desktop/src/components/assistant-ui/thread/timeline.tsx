@@ -21,8 +21,8 @@ import {
   type TimelineSourceMessage
 } from './timeline-data'
 import { createTimelinePositionReader } from './timeline-position'
-import { scrollTimelineTarget } from './timeline-scroll'
 import { TimelineRail } from './timeline-rail'
+import { scrollTimelineTarget } from './timeline-scroll'
 import { useTranscriptWindow } from './transcript-window'
 import { useTimelineHistory } from './use-timeline-history'
 

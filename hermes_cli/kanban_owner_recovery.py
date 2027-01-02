@@ -4,6 +4,11 @@ from pathlib import Path
 import time
 import psutil
 
+# The submitter's exit when its gateway never answered (74 == BSD EX_IOERR).
+HOST_STALL_EXIT_CODE = 74
+# Free stalls in a row; the next one counts, so a card on a dead gateway ends up blocked.
+_FREE_HOST_STALLS = 6
+
 
 def _owner_receipt(conn, task_id):
     """The parsed ``owner_admitted`` receipt of the task's CURRENT run, or None.
@@ -224,16 +229,45 @@ def reclaim_error(conn, task_id, claim_lock) -> str:
     return f"stale_lock={claim_lock}" + (f" [{note}]" if note else "")
 
 
-def apply_attempt_note(conn, task_id, pid, dead) -> None:
+def _gateway_never_answered(conn, task_id, board) -> bool:
+    """Whether the current run ended on a host stall: its own part of the log says so (the log also
+    holds older runs' exits) and the board shows no ``owner_admitted`` for it, which the gateway can
+    write before it stalls."""
+    from hermes_cli.kanban_db_dispatch import _EXIT_TRAILER_RE
+    from hermes_cli.kanban_db_respawn_guard import _attempt_log_text
+
+    run = conn.execute("SELECT current_run_id FROM tasks WHERE id=?", (task_id,)).fetchone()[0]
+    exits = _EXIT_TRAILER_RE.findall(_attempt_log_text(conn, task_id, run, None, board=board))
+    return exits[-1:] == [str(HOST_STALL_EXIT_CODE)] and _owner_receipt(conn, task_id) is None
+
+
+def _free_stalls_used_up(conn, task_id) -> bool:
+    """Whether the card's last ``_FREE_HOST_STALLS`` ended runs were all free stalls."""
+    rows = conn.execute(
+        "SELECT outcome, metadata FROM task_runs WHERE task_id=? AND ended_at IS NOT NULL "
+        "ORDER BY id DESC LIMIT ?", (task_id, _FREE_HOST_STALLS)).fetchall()
+    return len(rows) == _FREE_HOST_STALLS and all(
+        row["outcome"] == "crashed" and json.loads(row["metadata"] or "{}").get("infrastructure") for row in rows)
+
+
+def apply_attempt_note(conn, task_id, pid, dead, board=None) -> None:
     """Fold the owner's own record of how the attempt ended into ONE dead worker's booking.
 
     A bound interpreter whose ``worker_result`` says exit 0 after its managed execution was
     lost reads as a protocol violation. The owner's ``worker_lost`` evidence outranks it: the
     turn never finished, so it books as a crash and charges the breaker, and the
     protocol-violation streak (which reads the persisted payload) does not count it.
+
+    A submitter whose gateway never answered costs the card no retry, ``_FREE_HOST_STALLS`` times in
+    a row. The next one is an ordinary crash that names the gateway and keeps the cooldown.
     """
     lost = _latest_run_event(conn, task_id, "worker_lost")
     note = owner_attempt_note(conn, task_id, lost)
+    if dead.code == HOST_STALL_EXIT_CODE and _gateway_never_answered(conn, task_id, board):
+        used_up = _free_stalls_used_up(conn, task_id)
+        dead.event_payload["infrastructure_exhausted" if used_up else "infrastructure"] = True
+        if used_up:
+            note = f"the gateway did not answer {_FREE_HOST_STALLS + 1} attempts in a row"
     if not note:
         return
     dead.event_payload["attempt_note"] = note

@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { extractToolErrorMessage } from '@/lib/tool-result-summary'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -22,7 +24,7 @@ export function browserExecStepLabel(code: string, maxChars = 80): null | string
     return null
   }
 
-  return label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label
+  return label.length > maxChars ? `${clipUnits(label, maxChars - 1)}…` : label
 }
 
 export function compactPreview(value: unknown, max = 72): string {
@@ -48,7 +50,7 @@ export function compactPreview(value: unknown, max = 72): string {
 
   const line = (raw as string).replace(/\s+/g, ' ').trim()
 
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return line.length > max ? `${clipUnits(line, max - 1)}…` : line
 }
 
 export function contextValue(value: unknown): string {
@@ -78,7 +80,7 @@ export function clampForDisplay(value: string, max = MAX_TOOL_RENDER_CHARS): str
 
   const omitted = value.length - max
 
-  return `${value.slice(0, max)}\n\n… ${omitted.toLocaleString()} more characters truncated — use Copy for the full output.`
+  return `${clipUnits(value, max)}\n\n… ${omitted.toLocaleString()} more characters truncated — use Copy for the full output.`
 }
 
 export function prettyJson(value: unknown): string {
@@ -150,9 +152,7 @@ const REFUSABLE_COMMAND_TOOLS: ReadonlySet<string> = new Set(['execute_code', 't
 function refusedCommandResult(result: unknown): Record<string, unknown> {
   const whole = parseMaybeObject(result)
 
-  return typeof result === 'string' && !Object.keys(whole).length
-    ? parseMaybeObject(result.split('\n', 1)[0])
-    : whole
+  return typeof result === 'string' && !Object.keys(whole).length ? parseMaybeObject(result.split('\n', 1)[0]) : whole
 }
 
 /** A command an approval gate or command guard refused, so it never ran: a
@@ -198,6 +198,17 @@ export function toolCallFailed(part: { isError?: boolean; result?: unknown; tool
   )
 }
 
+/**
+ * A failure or refusal the user still has to see. Gateway `tool.complete` carries
+ * failures inside `result` (including non-zero `exit_code`) rather than setting
+ * top-level `isError`, and a refused/blocked call never ran but still needs attention.
+ */
+export function failedCallNeedsUser(part: { isError?: boolean; result?: unknown; toolName?: string }): boolean {
+  const exitCode = parseMaybeObject(part.result).exit_code
+
+  return toolCallFailed(part) || toolCallBlocked(part) || (typeof exitCode === 'number' && exitCode !== 0)
+}
+
 export function unwrapToolPayload(value: unknown): unknown {
   const record = parseMaybeObject(value)
 
@@ -223,13 +234,14 @@ export function formatDurationSeconds(seconds: number): string {
     return ''
   }
 
-  if (seconds < 1) {
+  // Pick each unit from the value as displayed: 0.9996 s is not "1000ms", 59.7 s not "60s".
+  if (Math.round(seconds * 1000) < 1000) {
     const ms = Math.max(1, Math.round(seconds * 1000))
 
     return `${ms}ms`
   }
 
-  if (seconds < 60) {
+  if (Math.round(seconds) < 60) {
     return `${seconds.toFixed(seconds >= 10 ? 0 : 1)}s`
   }
 

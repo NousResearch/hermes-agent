@@ -6,7 +6,7 @@ import { type NewSessionSplitHandler, startNewSessionDrag } from '@/app/chat/new
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
 import { fetchProjectSessions, projectProfile } from '@/store/projects'
@@ -16,6 +16,7 @@ import {
   removedFromProjectSnapshot,
   type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
+import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
 import {
   SIDEBAR_LEAD_ICON_SIZE,
@@ -41,7 +42,12 @@ import {
   useWorkspaceNodeOpen
 } from './model'
 import { ProjectContextMenu, ProjectMenu } from './project-menu'
-import { excludeProjectSessions, mergePagedProjectTreePage, type SidebarProjectTree } from './workspace-groups'
+import {
+  excludeProjectSessions,
+  mergePagedProjectTreePage,
+  type SessionOwnerKey,
+  type SidebarProjectTree
+} from './workspace-groups'
 import { WorkspaceAddButton, WorkspaceShowMoreRow } from './workspace-header'
 
 // A bare color dot (no icon) or an icon glyph — tinted by `color` when set, else
@@ -104,6 +110,8 @@ interface ProjectOverviewRowProps {
   /** How many of the backend's `sessionCount` that predicate hides, so
    *  "Show all N" promises only rows the view will actually render. */
   hiddenSessionCount?: number
+  /** Whose chat a row is, as `previewSessions` was built with. */
+  ownerKey?: SessionOwnerKey
   reorderable?: boolean
   dragging?: boolean
   dragHandleProps?: React.HTMLAttributes<HTMLElement>
@@ -199,6 +207,11 @@ function OverviewLoadOlderRow({
   )
 }
 
+// The first click loads one page and shows one step of it, so only a project that
+// fits in both is promised whole (#174526).
+const firstStepLabel = (project: SidebarProjectTree, total: number, s: Translations['sidebar']): string =>
+  project.hasMore === false && total <= PROJECT_SESSION_PAGE ? s.projects.showAllCount(total) : s.loadOlder
+
 export function ProjectOverviewRow({
   project,
   onEnter,
@@ -209,6 +222,7 @@ export function ProjectOverviewRow({
   previewSessions,
   isSessionHidden,
   hiddenSessionCount = 0,
+  ownerKey,
   reorderable = false,
   dragging = false,
   dragHandleProps,
@@ -224,6 +238,7 @@ export function ProjectOverviewRow({
   // the sidebar's content edge regardless of which side the sidebar is on.
   const rowRef = useRef<HTMLDivElement>(null)
   const showAllSessions = useStore($sidebarShowAllSessions)
+  const rankIds = useStore($sidebarSessionRankIds)
 
   // The tree payload previews only the most-recent few sessions per project
   // (kept light on purpose); "Show all" hydrates THIS project's lanes on demand
@@ -251,7 +266,7 @@ export function ProjectOverviewRow({
       )
     : null
 
-  const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible) : recent) : []
+  const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible, rankIds, ownerKey) : recent) : []
   // Once hydrated, the whole project is reachable but mounts a page at a time
   // (a project can hold thousands of chats; the collapsed preview stays 3).
   const page = useRevealedRows(preview, PROJECT_SESSION_PAGE)
@@ -366,7 +381,7 @@ export function ProjectOverviewRow({
           ? { ariaLabel: s.projects.toggle(project.label, !open), onToggle: toggleOpen, open }
           : undefined
       }
-      totals={{ costUsd: project.totalCostUsd ?? 0, tokens: project.totalTokens ?? 0 }}
+      totals={{ tokens: project.totalTokens ?? 0 }}
     />
   )
 
@@ -399,7 +414,7 @@ export function ProjectOverviewRow({
         <SidebarRowNest>
           {renderRows?.(rows)}
           {offerShowAll && (
-            <WorkspaceShowMoreRow disabled={expanding} label={s.projects.showAllCount(total)} onClick={showAll} />
+            <WorkspaceShowMoreRow disabled={expanding} label={firstStepLabel(project, total, s)} onClick={showAll} />
           )}
           {expanded && page.more > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(page.more, project.label)} onClick={page.showMore} />

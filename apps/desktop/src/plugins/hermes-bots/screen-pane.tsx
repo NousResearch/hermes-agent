@@ -71,6 +71,8 @@ const CLOSE_CONTROL_TAKEN = 4000
 /** Evictions arriving this soon after dialing count toward the loop budget; slower ones reset it. */
 const EVICTION_LOOP_WINDOW_MS = 10_000
 const MAX_RAPID_EVICTIONS = 3
+/** "Connecting" ends in an error with a retry after this long, whatever step it waits on. */
+const ATTACH_TIMEOUT_MS = 30_000
 /** Mirrors bots/desktop/rfb_filter.py's _MAX_CUT_TEXT: the bridge closes the display
  *  socket on any ClientCutText over this, so an oversized paste must never reach the client. */
 const MAX_PASTE_CUT_TEXT = 256 * 1024
@@ -149,6 +151,22 @@ function ScreenNeedsHttps({ label }: { label: string }) {
   )
 }
 
+/** Why there is no live picture, with the way to try again. On the always-black remote screen, so fixed dark tints. */
+function ScreenFailure({ label, message, onRetry }: { label: string; message: null | string; onRetry: () => void }) {
+  return message ? (
+    <div
+      className="absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-2 bg-red-950/80 px-3 py-1.5 text-xs text-red-200"
+      data-slot="bot-screen-banner"
+      data-tone="error"
+    >
+      <span className="min-w-0 grow basis-48">{message}</span>
+      <Button onClick={onRetry} size="sm" variant="secondary">
+        <Codicon name="refresh" /> {label}
+      </Button>
+    </div>
+  ) : null
+}
+
 function ScreenHolderBadge({
   humanOther,
   iHold,
@@ -181,6 +199,10 @@ function ScreenHolderBadge({
   )
 }
 
+/** What went wrong with the stream or a button comes first. A status check keeps its own error, so that its
+ *  answer, which can come late, never takes away the reason a connection failed. */
+const shownError = (failure: null | string, statusError: null | string) => failure ?? statusError
+
 export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const t = useBots()
   const screen = useValue($screenState)
@@ -201,7 +223,9 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   // Removes the current attach's DOM listeners (paste + zoom settle); torn down on every detach/disconnect.
   const domCleanup = useRef<(() => void) | null>(null)
   const [conn, setConn] = useState<ConnState>('idle')
-  const [error, setError] = useState<null | string>(null)
+  const [failure, setError] = useState<null | string>(null)
+  const [statusError, setStatusError] = useState<null | string>(null)
+  const error = shownError(failure, statusError)
   const [busy, setBusy] = useState(false)
   // Caption after a 4000 eviction; cleared once the watch-mode re-attach paints live frames.
   const [evicted, setEvicted] = useState(false)
@@ -217,13 +241,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     try {
       const next = await displayRequest<DisplayStatus>(bot, 'display.status')
       setScreenStatus(bot, next, request)
-      setError(null)
+      setStatusError(null)
     } catch (err) {
       if (isDisplayUnavailable(err)) {
         setScreenUnavailable(bot, request)
       }
 
-      setError(err instanceof Error ? err.message : String(err))
+      setStatusError(err instanceof Error ? err.message : String(err))
     }
   }, [bot])
 
@@ -302,7 +326,11 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
       try {
         // Load the client BEFORE dialing: noVNC's Websock installs its own `onopen`, so a socket that
         // opened while the dynamic import was still in flight never hands it the open event.
-        const Rfb = await loadRfb()
+        const Rfb = await loadRfb().catch(() => {
+          // A page kept open across an update asks for a file that is gone; the raw text names only a URL.
+          throw new Error(t.screen.viewerLoadFailed)
+        })
+
         const retain = await retainBotScreen(bot)
 
         if (generation !== attachGeneration.current) {
@@ -410,11 +438,28 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         if (generation === attachGeneration.current) {
           setConn('error')
           setError(err instanceof Error ? err.message : String(err))
+          // The usual reason is a screen that stopped meanwhile: its status brings the Start button.
+          void refresh()
         }
       }
     },
-    [bot, detach, refresh, t.screen.controlTaken, t.screen.streamLost]
+    [bot, detach, refresh, t.screen.controlTaken, t.screen.streamLost, t.screen.viewerLoadFailed]
   )
+
+  useEffect(() => {
+    if (conn !== 'attaching') {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      // Drops the attempt without a hand-back: a person reconnecting to a screen they control keeps it.
+      detach()
+      setConn('error')
+      setError(t.screen.attachTimedOut)
+    }, ATTACH_TIMEOUT_MS)
+
+    return () => clearTimeout(timer)
+  }, [conn, detach, t.screen.attachTimedOut])
 
   // Visibility is not lifecycle: the stream stays attached while the pane is
   // hidden; only unmount tears it down (and hands control back server-side).
@@ -424,7 +469,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     if (status?.running && conn === 'idle') {
       void attach(true)
     }
-  }, [attach, conn, status?.running])
+
+    // The screen the failure was about has stopped: whoever starts the next one, this pane joins it.
+    if (status && !status.running && conn === 'error') {
+      setConn('idle')
+      setError(null)
+    }
+  }, [attach, conn, status])
 
   useEffect(() => {
     if (rfb.current) {
@@ -589,7 +640,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-slot="bot-screen-pane">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
         <Codicon name="device-desktop" />
         <span className="font-medium" data-slot="bot-screen-title">
           {t.screen.title}
@@ -689,15 +740,12 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             {t.screen.controlTaken}
           </div>
         ) : null}
-        {conn === 'error' && error ? (
-          <div
-            className="absolute inset-x-0 bottom-0 bg-red-950/80 px-3 py-1.5 text-xs text-red-200"
-            data-slot="bot-screen-banner"
-            data-tone="error"
-          >
-            {error}
-          </div>
-        ) : null}
+        <ScreenFailure
+          label={t.screen.reconnect}
+          message={conn === 'error' || !status ? error : null}
+          // Without a status there is nothing to attach to yet: the failed check is what gets retried.
+          onRetry={() => void (status ? attach() : refresh())}
+        />
         <ScreenNeedsHttps label={t.screen.needsHttps} />
       </div>
     </div>

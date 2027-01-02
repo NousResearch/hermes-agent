@@ -71,7 +71,7 @@ def test_timeline_pages_project_human_prompts_without_tool_payloads(timeline_sto
 
 @pytest.mark.parametrize("legacy", [False, True])
 def test_compacted_timeline_and_jump_share_display_order_and_visibility(timeline_store, legacy):
-    from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 
     db, client, _ = timeline_store
     sid = "timeline-root"
@@ -92,7 +92,7 @@ def test_compacted_timeline_and_jump_share_display_order_and_visibility(timeline
         {"role": "user", "content": "[IMPORTANT: Background process 12 completed]"},
         {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE] completed"},
         {"role": "user", "content": "A background subagent you dispatched earlier has finished."},
-        {"role": "user", "content": SUMMARY_PREFIX + "handoff\n" + _SUMMARY_END_MARKER + "\nlive ask",
+        {"role": "user", "content": SUMMARY_PREFIX + "handoff\n\n" + _SUMMARY_END_MARKER + "\n\nlive ask",
          "_compressed_summary": True, "display_kind": "hidden"},
         {"role": "assistant", "content": "live answer"},
         {"role": "user", "content": "rewound ask"},
@@ -186,7 +186,7 @@ def test_exact_owner_lineage_validation_and_bounded_jump(timeline_store):
 
 
 def test_rotated_lineage_timeline_lists_every_segment_and_jumps_into_ancestors(timeline_store):
-    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.compaction.context_compressor import SUMMARY_PREFIX
     from persistence import SessionId
     from persistence.conversation.lineage import CompressionChild
 
@@ -220,7 +220,7 @@ def test_rotated_lineage_timeline_lists_every_segment_and_jumps_into_ancestors(t
 
 
 def _rotate(db, parent, child, tail):
-    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.compaction.context_compressor import SUMMARY_PREFIX
     from persistence import SessionId
     from persistence.conversation.lineage import CompressionChild
 
@@ -274,7 +274,7 @@ def test_rotated_lineage_pages_in_display_order_after_a_transcript_rewrite(timel
 
 
 def test_cursor_and_prompt_marks_survive_a_rotation_between_pages(timeline_store):
-    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.compaction.context_compressor import SUMMARY_PREFIX
 
     db, client, _ = timeline_store
     a, b, c = _turn("A", 10), _turn("B", 20), _turn("C", 30)

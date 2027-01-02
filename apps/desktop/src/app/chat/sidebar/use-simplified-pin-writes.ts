@@ -6,6 +6,7 @@ import type { ProfileScope } from '@/api/client'
 import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
+import { placePinnedChat } from '@/store/pinned-order'
 import { $cronSessions, $messagingSessions, $sessions, sessionPinId } from '@/store/session'
 import { $sessionPinWriteIntent, capturePinEdits, settleRemotePinWrite } from '@/store/session-pin-sync'
 import {
@@ -14,6 +15,8 @@ import {
   sessionRemovalIntersected,
   type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
+
+import { isSessionMutationSuperseded } from '../../../../../shared/src/session-http-mutations'
 
 import { sessionOwnerKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 
@@ -287,6 +290,10 @@ export function useSimplifiedPinWrites(
     // may publish no write intent (an unloaded row waits as pending), or name the owner differently.
     const edits = capturePinEdits(row, liveInstallIdOf)
 
+    if (value) {
+      placePinnedChat(sessionPinId(row), undefined, [row.id, ...(row._lineage_ids ?? [])])
+    }
+
     const record = captureIaRecorder()
     const previous = previousKeys
       .map(staleKey => writes.get(staleKey))
@@ -303,9 +310,24 @@ export function useSimplifiedPinWrites(
     })
 
     try {
-      await mutateSessionHttp(row.id, 'PATCH', { pinned: value }, pinScopeForRow(row))
+      // A stale-precondition retry re-reads the fence, so it must not replay this toggle once a
+      // newer Pin or Unpin of the chat is the user's latest word: another window's Pin can commit
+      // before this older Unpin reaches the server, and a replay would flip it back to `false`. It
+      // must not replay over an Archive either — the removal already owns the durable write.
+      await mutateSessionHttp(row.id, 'PATCH', { pinned: value }, pinScopeForRow(row), undefined, undefined, undefined, {
+        shouldRetry: () =>
+          !superseded.current.has(key) &&
+          !edits.superseded() &&
+          !pinRowWasRemoved({ removal, row: capturedRow })
+      })
       record(value ? 'ia.pin.pinned' : 'ia.pin.unpinned')
     } catch (error) {
+      if (isSessionMutationSuperseded(error)) {
+        // A newer edit owns the chat and nothing was written; `finally` retires this write. The
+        // overlay goes with it, or the cancelled pin leaves the chat looking pinned again.
+        supersede(latestRowKey(capturedRow))
+        return
+      }
       record('ia.pin.failed')
       setWrites(current => {
         if (superseded.current.has(key)) {

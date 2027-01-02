@@ -12,6 +12,7 @@ vi.mock('@/store/gateway', async () => {
     $gateway: atom<unknown>(null),
     activeGatewayConnectionId: () => null,
     ensureGatewayForProfile: vi.fn(async () => undefined),
+    isActivePrimary: () => true,
     openGatewayForProfile: vi.fn(async () => undefined)
   }
 })
@@ -24,12 +25,15 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
-const { applyDesktopOverlay, buildDesktopOverlay } = await import('./profile-share')
+const { applyDesktopOverlay, buildDesktopOverlay, runImportProfileFlow } = await import('./profile-share')
 const { $profileColors, setProfileColor } = await import('./profile')
 const { modePref, skinPref } = await import('@/themes/context')
+const { __resetBackendSkinSync, activateConnectionSkins, ingestBackendSkin } = await import('@/themes/backend-sync')
 const { $userThemes } = await import('@/themes/user-themes')
 const { $layoutTree } = await import('@/components/pane-shell/tree/store')
-const { getApiRequestConnection } = await import('@/hermes')
+const { getApiRequestConnection, importProfileArchive } = await import('@/hermes')
+const { $notifications, clearNotifications } = await import('./notifications')
+const { translateNow } = await import('@/i18n')
 
 // isValidTheme only requires background/foreground/primary at runtime; the
 // static type wants the full palette, hence the cast.
@@ -64,6 +68,34 @@ describe('buildDesktopOverlay', () => {
     expect(overlay.profileColor).toBe('#e91e63')
     // Built-in skin → no bundled theme definitions.
     expect(overlay.themes).toBeUndefined()
+  })
+
+  it("exports the skin the agent's own gateway chose, not a namesake's on another gateway", () => {
+    try {
+      activateConnectionSkins('homelab')
+      ingestBackendSkin({ name: 'mono' }, { apply: false, connectionId: 'homelab', profile: 'glam' })
+
+      expect(buildDesktopOverlay('glam').skin).toBe('mono')
+      expect(buildDesktopOverlay('glam', 'homelab').skin).toBe('mono')
+      expect(buildDesktopOverlay('glam', 'local').skin).toBe(skinPref.resolve('glam'))
+    } finally {
+      __resetBackendSkinSync()
+    }
+  })
+
+  it('exports the name of a skin its gateway switched to before it was ever opened', () => {
+    const neon = { name: 'agent-neon', colors: { background: '#262335', ui_accent: '#ff7edb', banner_text: '#f4eee4' } }
+
+    try {
+      ingestBackendSkin(neon, { apply: false, background: true, profile: 'glam' })
+      expect(buildDesktopOverlay('glam').skin).toBe('agent-neon')
+
+      // A pick whose theme was removed since is not a skin the archive carries.
+      skinPref.override('glam', 'removed-theme')
+      expect(buildDesktopOverlay('glam').skin).toBe(skinPref.resolve('some-unassigned'))
+    } finally {
+      __resetBackendSkinSync()
+    }
   })
 
   it('bundles the full definition of a non-built-in skin', () => {
@@ -247,6 +279,9 @@ describe('runExportProfileFlow', () => {
     const { $notifications } = await import('./notifications')
     $notifications.set([])
     vi.mocked(getApiRequestConnection).mockReturnValue(active)
+    // The agent on screen is a namesake on a third machine: its skin stays out of this archive.
+    activateConnectionSkins('homelab')
+    ingestBackendSkin({ name: 'mono' }, { apply: false, connectionId: 'homelab', profile: 'glam' })
     const selectSavePath = vi.fn()
 
     const downloadArchive = vi.fn(async (..._args: unknown[]) => {
@@ -266,6 +301,8 @@ describe('runExportProfileFlow', () => {
         extraFiles: { 'desktop.json': expect.any(String) },
         title: expect.any(String)
       })
+      const { extraFiles } = downloadArchive.mock.calls[0]![1] as { extraFiles: Record<string, string> }
+      expect(JSON.parse(extraFiles['desktop.json']!).skin).toBe(skinPref.resolve('glam'))
       expect(selectSavePath).not.toHaveBeenCalled()
       expect($notifications.get()).toMatchObject([
         { kind: 'success', message: 'C:\\Users\\Example\\agent.tar.gz' }
@@ -278,6 +315,7 @@ describe('runExportProfileFlow', () => {
       vi.mocked(getApiRequestConnection).mockReturnValue(null)
       Reflect.deleteProperty(window, 'hermesDesktop')
       $notifications.set([])
+      __resetBackendSkinSync()
     }
   })
 })
@@ -310,7 +348,7 @@ describe('importProfileBundle', () => {
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
 
-    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
+    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toMatchObject({ name: 'imported' })
     expect(window.localStorage.getItem(folderKey('imported'))).toBeNull()
     expect(window.localStorage.getItem(startupKey)).toBeNull()
     expect(window.localStorage.getItem(folderKey('other'))).toBe('/srv/other')
@@ -321,8 +359,63 @@ describe('importProfileBundle', () => {
     Object.assign(window, { __HERMES_BASE_PATH__: '/hermes' })
     seedLeftovers()
 
-    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
+    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toMatchObject({ name: 'imported' })
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
+  })
+})
+
+describe('runImportProfileFlow', () => {
+  const selectPaths = vi.fn<() => Promise<string[]>>()
+
+  beforeEach(() => {
+    $notifications.set([])
+    window.hermesDesktop = { selectPaths } as unknown as Window['hermesDesktop']
+  })
+
+  afterEach(() => {
+    clearNotifications()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    selectPaths.mockReset()
+  })
+
+  // In the browser selectPaths uploads the picked file, so it rejects over the 16 MiB chat
+  // attachment cap, on an HTTP 413, or on any staging failure. Every caller is a menu entry
+  // that discards the promise: the flow itself must turn these into the failed-import notice.
+  it.each([
+    {
+      error: new Error('The file is larger than 16 MiB, the largest file the browser can attach.'),
+      name: 'the 16 MiB size guard',
+      shown: 'The file is larger than 16 MiB'
+    },
+    {
+      error: new Error('File upload failed (413): the file is larger than the server or a proxy in front of it accepts'),
+      name: 'an HTTP 413 from the upload',
+      shown: 'File upload failed (413)'
+    },
+    {
+      error: new Error('picker blew up'),
+      name: 'a generic picker rejection',
+      shown: 'picker blew up'
+    }
+  ])('surfaces $name as a failed-import notice instead of dropping the rejection', async ({ error, shown }) => {
+    selectPaths.mockRejectedValueOnce(error)
+
+    await expect(runImportProfileFlow()).resolves.toBeNull()
+    expect(importProfileArchive).not.toHaveBeenCalled()
+    expect($notifications.get()).toMatchObject([{ kind: 'error', title: translateNow('profiles.failedImport') }])
+    expect($notifications.get()[0]?.message).toContain(shown)
+  })
+
+  // A cancelled picker resolves empty (never rejects): no notice, no error.
+  it.each([
+    { name: 'an empty selection', picked: [] },
+    { name: 'a null selection', picked: null }
+  ])('stays silent when the picker returns $name', async ({ picked }) => {
+    selectPaths.mockResolvedValueOnce(picked as string[])
+
+    await expect(runImportProfileFlow()).resolves.toBeNull()
+    expect(importProfileArchive).not.toHaveBeenCalled()
+    expect($notifications.get()).toEqual([])
   })
 })

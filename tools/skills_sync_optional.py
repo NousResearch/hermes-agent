@@ -72,11 +72,15 @@ def _skill_file_list(skill_dir: Path) -> list[str]:
 
 
 def _load_hub_lock() -> Optional[dict]:
-    """Parse the skills-hub lock; None when missing or unreadable."""
+    """Parse the skills-hub lock; empty when missing or blank, None when damaged or unreadable."""
     try:
-        return json.loads((_ss()._skills_dir() / ".hub" / "lock.json").read_text(encoding="utf-8-sig"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        text = (_ss()._skills_dir() / ".hub" / "lock.json").read_text(encoding="utf-8-sig")
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return None
+    return data if isinstance(data, dict) and isinstance(data.get("installed", {}), dict) else None
 
 
 def _hub_lock_entries(data: Optional[dict]) -> list[dict]:
@@ -229,7 +233,10 @@ def _backfill_optional_provenance(quiet: bool = False) -> list[str]:
     optional_dir = ss._get_optional_dir()
     if not optional_dir.exists():
         return []
-    data: dict[str, Any] = _load_hub_lock() or {"version": 1, "installed": {}}
+    data = _load_hub_lock()
+    if data is None:  # damaged: writing would drop every record still in it
+        return []
+    data.setdefault("version", 1)
     installed: dict[str, Any] = data.setdefault("installed", {})
     existing_paths = {entry.get("install_path") for entry in _hub_lock_entries(data)}
     backfilled: list[str] = []

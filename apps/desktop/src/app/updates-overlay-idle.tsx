@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useWindowMachineLabel } from '@/app/settings/machine-version'
@@ -20,11 +20,17 @@ import { useI18n } from '@/i18n'
 import { buildCommitChangelog, type CommitGroup, formatFullChangelogText } from '@/lib/commit-changelog'
 import { AlertCircle, ExternalLink } from '@/lib/icons'
 import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/update-copy'
-import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
+import {
+  fetchUpdateNotes,
+  type UpdateNotes,
+  updateNotesSource,
+  updateNotesUrl,
+  updateReleaseTag
+} from '@/lib/update-notes'
 import { shortVersion } from '@/lib/version-label'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import { $updateCanStopWork, $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
 import { sourceUpdateChannel } from '@/store/updates-channel'
 
 import { ActiveWorkNotice, BackendUpdatePreflightNotice } from './backend-update-wait-panel'
@@ -34,11 +40,11 @@ function totalItems(groups: readonly CommitGroup[]) {
   return groups.reduce((sum, g) => sum + g.items.length, 0)
 }
 
-/** Release notes (stable) or the latest merged PRs (main); undefined while loading. */
+/** Release notes, or merged PRs where those describe the update; items are undefined while loading. */
 function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boolean) {
   const enabled = Boolean(status?.supported && !status.error && updateAvailable)
   const source = status && enabled ? updateNotesSource(status) : null
-  const [items, setItems] = useState<{ for: DesktopUpdateStatus; items: string[] } | null>(null)
+  const [fetched, setFetched] = useState<{ for: DesktopUpdateStatus; notes: UpdateNotes } | null>(null)
 
   useEffect(() => {
     const notesSource = status && enabled ? updateNotesSource(status) : null
@@ -49,17 +55,19 @@ function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boo
 
     let live = true
 
-    void fetchUpdateNoteItems(notesSource, status).then(next => live && setItems({ for: status, items: next }))
+    void fetchUpdateNotes(notesSource, status).then(notes => live && setFetched({ for: status, notes }))
 
     return () => {
       live = false
     }
   }, [enabled, status])
 
+  const notes = fetched?.for === status ? fetched.notes : undefined
+
   return {
-    items: items?.for === status ? items.items : undefined,
+    items: notes?.items,
     kind: source?.kind,
-    url: source && status ? updateNotesUrl(source, status) : null
+    url: source && status && !notes?.missing ? updateNotesUrl(source, status) : null
   }
 }
 
@@ -140,15 +148,58 @@ function UpdateChangeList({
   )
 }
 
+/** What a source update can do about the running work that stopped this install; null when none did. */
+function useSourceWork(): 'stop' | 'wait' | null {
+  const items = useStore($updateRunningWork)
+  const canStop = useStore($updateCanStopWork)
+
+  if (items.length === 0 || canStop === undefined) {
+    return null
+  }
+
+  return canStop ? 'stop' : 'wait'
+}
+
 const THIS_MACHINE = { connectionId: 'local', profile: null }
 
-/** Work on this machine that keeps Hermes closed while Windows waits to install. */
-function RunningWorkNotice() {
+/** Work on this machine that keeps Hermes closed until it ends, or until the user stops it where the update can. */
+function RunningWorkNotice({ onStop, rows }: { onStop?: () => void; rows?: readonly string[] }) {
   const { t } = useI18n()
+  const w = t.updates.wait
   const items = useStore($updateRunningWork)
+  const isSourceUpdate = useStore($updateCanStopWork) !== undefined
+  const notice = useRef<HTMLDivElement>(null)
+  const shown = items.length > 0
 
-  return items.length > 0 ? (
-    <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+  // The next press confirms, and the pinned buttons are in view with or without this notice. The
+  // release notes above it can load after it does and push it down again.
+  useEffect(() => {
+    if (shown) {
+      notice.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [rows, shown])
+
+  return shown ? (
+    <div ref={notice}>
+      {onStop ? (
+        <BackendUpdatePreflightNotice
+          body={`${w.sourceAppBody} ${w.sourceStopNote}`}
+          confirmBody={w.sourceConfirmBody}
+          forcing={false}
+          items={items}
+          onForceUpdate={onStop}
+          owner={THIS_MACHINE}
+          ownerMode="local"
+        />
+      ) : (
+        <ActiveWorkNotice
+          body={isSourceUpdate ? w.sourceAppBody : w.windowsAppBody}
+          items={items}
+          owner={THIS_MACHINE}
+          ownerMode="local"
+        />
+      )}
+    </div>
   ) : null
 }
 
@@ -156,13 +207,19 @@ function buildPreflightPitch(
   target: UpdateTarget,
   backendWait: BackendUpdateWaitState,
   onForceInstall: (() => void) | undefined,
-  updateWhenIdleLabel: string
+  updateWhenIdleLabel: string,
+  rows: readonly string[] | undefined,
+  sourceWork: 'stop' | 'wait' | null
 ): { installDisabled: boolean; installLabelOverride?: string; notice: React.ReactNode } {
   const hasError = Boolean(backendWait.preflightError)
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
   if (target !== 'backend') {
-    return { installDisabled, notice: <RunningWorkNotice /> }
+    return {
+      installDisabled,
+      installLabelOverride: sourceWork ? updateWhenIdleLabel : undefined,
+      notice: <RunningWorkNotice onStop={sourceWork === 'stop' ? onForceInstall : undefined} rows={rows} />
+    }
   }
 
   if ((!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
@@ -351,6 +408,7 @@ export function UpdatesOverlayIdleView({
   const portal = usePortalShell()
   const machine = useWindowMachineLabel()
   const machineCopy = useMachineVersionCopy()
+  const sourceWork = useSourceWork()
 
   if (!status && checking) {
     return (
@@ -496,7 +554,7 @@ export function UpdatesOverlayIdleView({
   )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle)
+  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items, sourceWork)
 
   if (portal) {
     return (
@@ -534,7 +592,7 @@ export function UpdatesOverlayIdleView({
 
       {preflight.notice}
 
-      <div className="grid gap-2">
+      <div className="sticky bottom-0 z-1 -my-3 grid gap-2 bg-(--ui-chat-bubble-background) py-3">
         <Button className="font-semibold" disabled={preflight.installDisabled} onClick={onInstall} size="lg">
           {idleInstallLabel(
             rollbackTag,

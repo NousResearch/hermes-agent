@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
@@ -107,4 +107,37 @@ it('names agents on every connected machine by title, keeping connection and pro
   )
   client.clear()
   vi.unstubAllGlobals()
+})
+
+it('switches a mounted Connections page to default when a deep link adds agentProfile=default while another profile is active', async () => {
+  $activeGatewayProfile.set('ops')
+  vi.mocked(getProfiles).mockResolvedValue({ profiles: [profile('default'), profile('ops')] })
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter initialEntries={['/connections']}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  try {
+    const { result } = renderHook(
+      () => ({
+        navigate: useNavigate(),
+        scope: useCapabilityScope({})
+      }),
+      { wrapper }
+    )
+
+    expect(result.current.scope.profile).toBe('ops')
+
+    act(() => {
+      void result.current.navigate('/connections?tab=messaging&platform=homeassistant&agentProfile=default')
+    })
+
+    expect(result.current.scope.profile).toBe('default')
+  } finally {
+    $activeGatewayProfile.set('default')
+    client.clear()
+  }
 })

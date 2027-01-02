@@ -19,8 +19,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `agent.build_wait_timeout` | `600` | Seconds a submitted prompt waits for the agent to finish starting, including tool discovery. |
-| `agent.empty_response_guard.enabled` | `true` | Limit repeated charges when the provider returns an empty answer with evidence that a retry is unlikely to help. |
-| `agent.empty_response_guard.cost_threshold_usd` | `0.25` | At this estimated input cost per empty attempt, reduce its retry allowance from three to one. Unknown prices do not trigger this rule. |
+| `agent.empty_response_guard.enabled` | `true` | Limit repeated charges when the provider returns an empty answer: stop when a retry is unlikely to help, and retry once instead of three times when the request sent 50,000 input tokens or more. |
 | `agent.environment_hint` | `""` | Describe an unusual local toolchain to the model. `HERMES_ENVIRONMENT_HINT` takes precedence. Never put credentials here. |
 | `agent.environment_probe` | `true` | Check local Python tooling for problems worth mentioning in the prompt. |
 | `agent.gateway_startup_restore_drain_timeout` | `30` | Seconds to wait for restored turns before opening inbound traffic. Zero waits indefinitely. |
@@ -122,7 +121,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `local_runtime.port` | `0` | Managed local server port. Zero selects an available port at launch. |
 | `mcp.auto_reload_on_config_change` | `true` | Reload changed MCP connections in the classic CLI. If off, use `/reload mcp`. |
 | `mcp_discovery_timeout` | `1.5` | Interactive startup wait in seconds for MCP discovery, not a tool execution timeout. |
-| `mcp_single_query_discovery_timeout` | `15.0` | Discovery wait in seconds for a single query, so slower servers can become available before the request. |
+| `mcp_single_query_discovery_timeout` | `15.0` | How long a tool call of a single-query run waits in seconds for its MCP server's first connection. |
 | `moa.active_preset` | `""` | Selected mixture-of-agents preset, if any. |
 | `moa.save_traces` | `false` | Save mixture-of-agents traces. Treat these files as private conversation data. |
 | `moa.trace_dir` | `""` | Override the trace directory, normally `moa-traces` under the agent home. |

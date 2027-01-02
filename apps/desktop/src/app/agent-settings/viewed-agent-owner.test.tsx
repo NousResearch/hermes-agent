@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import type * as GatewayStore from '@/store/gateway'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
@@ -192,6 +193,7 @@ afterEach(() => {
   vi.clearAllMocks()
   window.hermesDesktop = originalDesktop
   $apiRequestScope.set({ profile: null, connectionId: null })
+  $connectionsRegistry.set(null)
   $activeGatewayProfile.set('default')
   $settingsScopeOverride.set(null)
   $shellChoice.set(false)
@@ -263,6 +265,23 @@ it('shows another agent on this machine without opening it, and opens the Routin
   expect($routineSheet.get()).toEqual({ mode: 'closed' })
   expect(restCalls().some(request => request.method === 'POST')).toBe(false)
   expect($activeGatewayProfile.get()).toBe(AMBIENT.profile)
+})
+
+// The Settings home and search open these pages directly, past the overview and its machine badge.
+it.each(['chat', 'safety', 'memory', 'browser'])('names the machine on the full %s page once several are saved', async tab => {
+  const connection = (id: string, label: string) =>
+    ({ id, kind: 'remote', label, tokenPreview: null, tokenSet: false }) as const
+  const save = (...connections: ReturnType<typeof connection>[]) =>
+    $connectionsRegistry.set({ connections, primary: 'local', secureTokenStorage: true, version: 2 })
+  const mine = connection('local', 'Desk')
+
+  save(mine)
+  mount(`&panel=settings&tab=config:${tab}&full=1`)
+  await screen.findByRole('heading', { level: 1 })
+  expect(screen.getByRole('button', { name: 'research' })).toBeTruthy()
+
+  act(() => save(mine, connection('studio', 'Studio')))
+  expect(screen.getByRole('button', { name: 'research · Desk' })).toBeTruthy()
 })
 
 it('saves instructions to the viewed agent', async () => {

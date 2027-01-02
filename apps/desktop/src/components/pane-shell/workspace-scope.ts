@@ -16,6 +16,8 @@
 
 import { atom, batch } from 'nanostores'
 
+import { Codecs, persistentAtom } from '@/lib/persisted'
+
 import type { WorkspaceMode } from '../../contrib/types'
 
 /** Re-exported so workspace consumers can import it from here. */
@@ -49,8 +51,14 @@ export const $workspaceNewSessionTarget = atom<WorkspaceNewSessionTarget | null>
 /** Display name per exact owner key, published by the workspace that owns the
  *  key (Bot Mode: the roster's display name). Presentation only — never a
  *  session title, which for a canonical Bot Chat is an identity the backend
- *  resolves by name and must stay exactly as stored. */
-export const $workspaceOwnerLabels = atom<Readonly<Record<string, string>>>({})
+ *  resolves by name and must stay exactly as stored. Remembered, so tabs restored
+ *  at launch carry their owner's name before the roster answers (or when its
+ *  machine is offline and never does). */
+export const $workspaceOwnerLabels = persistentAtom<Readonly<Record<string, string>>>(
+  'hermes.desktop.workspaceOwnerLabels.v1',
+  {},
+  Codecs.stringRecord
+)
 
 export function setWorkspaceOwnerLabel(ownerKey: string, label: string): void {
   if ($workspaceOwnerLabels.get()[ownerKey] !== label) {
@@ -58,15 +66,56 @@ export function setWorkspaceOwnerLabel(ownerKey: string, label: string): void {
   }
 }
 
-/** Every stored id of each owner's own chat, published beside its label. */
-export const $workspaceOwnerChats = atom<Readonly<Record<string, readonly string[]>>>({})
+/** Every stored id of each owner's own chat, published and remembered beside its label. */
+export const $workspaceOwnerChats = persistentAtom<Readonly<Record<string, readonly string[]>>>(
+  'hermes.desktop.workspaceOwnerChats.v1',
+  {},
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).filter(
+            (entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every(id => typeof id === 'string')
+          )
+        )
+      : {}
+  )
+)
+
+/** Owners published since launch. The rest are remembered: one that was renamed or
+ *  deleted since gives up its chat to the owner that claims it now. */
+const publishedOwners = new Set<string>()
 
 export function setWorkspaceOwnerChats(ownerKey: string, storedSessionIds: readonly string[]): void {
-  const current = $workspaceOwnerChats.get()[ownerKey] ?? []
+  publishedOwners.add(ownerKey)
+  const all = $workspaceOwnerChats.get()
+  const next: Record<string, readonly string[]> = { ...all, [ownerKey]: storedSessionIds }
 
-  if (current.length !== storedSessionIds.length || current.some((id, index) => id !== storedSessionIds[index])) {
-    $workspaceOwnerChats.set({ ...$workspaceOwnerChats.get(), [ownerKey]: storedSessionIds })
+  for (const [key, ids] of Object.entries(all)) {
+    if (!publishedOwners.has(key) && ids.some(id => storedSessionIds.includes(id))) {
+      delete next[key]
+    }
   }
+
+  const current = all[ownerKey] ?? []
+  const unchanged =
+    current.length === storedSessionIds.length && current.every((id, index) => id === storedSessionIds[index])
+
+  if (!unchanged || Object.keys(next).length < Object.keys(all).length) {
+    $workspaceOwnerChats.set(next)
+  }
+}
+
+/** A renamed owner's remembered name and chats move to its new key; a deleted one's (`to` null) are dropped. */
+export function moveWorkspaceOwner(from: string, to: null | string): void {
+  const move = <T>(all: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
+    const { [from]: moved, ...rest } = all
+
+    return moved === undefined ? all : to && !(to in rest) ? { ...rest, [to]: moved } : rest
+  }
+
+  publishedOwners.delete(from)
+  $workspaceOwnerLabels.set(move($workspaceOwnerLabels.get()))
+  $workspaceOwnerChats.set(move($workspaceOwnerChats.get()))
 }
 
 /** The owner whose own chat this stored id is. Two machines can hold the same id, so a tab that knows
@@ -211,6 +260,15 @@ export function forgetRememberedPane(paneId: string): void {
   for (const [ownerKey, rememberedPaneId] of rememberedActivePanes) {
     if (rememberedPaneId === paneId) {
       rememberedActivePanes.delete(ownerKey)
+    }
+  }
+}
+
+/** A remembered pane whose id changed is still the pane its owners come back to. */
+export function replaceRememberedPane(from: string, to: string): void {
+  for (const [ownerKey, paneId] of rememberedActivePanes) {
+    if (paneId === from) {
+      rememberedActivePanes.set(ownerKey, to)
     }
   }
 }

@@ -15,10 +15,11 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type RefObject, useCallback, useEffect, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { $parkedTreePanes } from '@/components/pane-shell/tree/parked-panes'
+import { previewTabMachineStore } from '@/store/preview-captures'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 export interface OffscreenGuest {
@@ -30,7 +31,7 @@ export interface OffscreenGuest {
 
 /** The guest's webContents id, or null before attach / after removal (Electron
  *  throws rather than returning nothing). */
-function guestId(webview: null | OffscreenGuest): null | number {
+export function guestId(webview: null | OffscreenGuest): null | number {
   try {
     return webview?.getWebContentsId?.() ?? null
   } catch {
@@ -55,16 +56,35 @@ function muteGuest(webview: OffscreenGuest): boolean {
   }
 }
 
-/** Reports and mutes the guest as it goes off screen. Returns a `dom-ready`
- *  listener the pane must attach to its `<webview>`: a guest has no id until it
- *  attaches, and one that attaches while its session is already hidden would
- *  otherwise never be reported or muted (the effects only re-run on change). */
-export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenGuest>, tabId?: string): () => void {
+/** Reports and mutes the guest as it goes off screen. Returns a `did-attach` and
+ *  `dom-ready` listener the pane must attach to its `<webview>`: a guest has no
+ *  id until it attaches, and one that attaches while its session is already
+ *  hidden would otherwise never be reported or muted (the effects only re-run
+ *  on change). Reported on attach, before its page can ask main for anything;
+ *  muted on `dom-ready`, which is when Electron first allows it. */
+export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenGuest>, tabId?: string): (event?: Event) => void {
   const hidden = !usePaneVisible()
   const parkedPanes = useStore($parkedTreePanes)
   const parked = Boolean(tabId) && parkedPanes.has(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+  const machine = useStore(useMemo(() => previewTabMachineStore(tabId ?? ''), [tabId]))
   const [attachedId, setAttachedId] = useState<null | number>(null)
-  const noteGuestReady = useCallback(() => setAttachedId(guestId(webviewRef.current)), [webviewRef])
+  const [ready, setReady] = useState(false)
+
+  const noteGuestReady = useCallback(
+    (event?: Event) => {
+      setAttachedId(guestId(webviewRef.current))
+      setReady(event?.type !== 'did-attach')
+    },
+    [webviewRef]
+  )
+
+  useEffect(() => {
+    const id = guestId(webviewRef.current)
+
+    if (id !== null && tabId) {
+      window.hermesDesktop?.setPreviewGuestMachine?.(id, machine, tabId)
+    }
+  }, [attachedId, machine, tabId, webviewRef])
 
   useEffect(() => {
     const id = guestId(webviewRef.current)
@@ -94,7 +114,7 @@ export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenG
         // The guest went away while parked; nothing to restore.
       }
     }
-  }, [attachedId, parked, webviewRef])
+  }, [attachedId, parked, ready, webviewRef])
 
   return noteGuestReady
 }

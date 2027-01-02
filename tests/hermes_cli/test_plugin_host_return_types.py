@@ -174,7 +174,7 @@ def test_hosted_context_engine_clone_is_an_independent_engine(tmp_path, monkeypa
         assert clone.last_prompt_tokens == 1234
         assert shared.last_prompt_tokens == 0
 
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.context_engine.host import bind_engine_host
 
         class Owner(SimpleNamespace):

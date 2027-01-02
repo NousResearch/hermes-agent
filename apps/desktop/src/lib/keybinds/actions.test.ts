@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { en } from '@/i18n/en'
 
 import {
@@ -71,7 +71,7 @@ describe('KEYBIND_ACTIONS', () => {
   it('points Voice settings hints at the voice conversation action, not dictation', () => {
     const englishVoice = en.keybinds.actions['composer.voice']
 
-    for (const [locale, messages] of Object.entries(TRANSLATIONS)) {
+    for (const [locale, messages] of Object.entries(TEST_CATALOGS)) {
       const voice = messages.keybinds.actions['composer.voice']
       const dictate = messages.keybinds.actions['composer.dictate']
       const hint = messages.settings.config.voiceShortcutHintDesc

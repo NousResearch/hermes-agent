@@ -114,7 +114,7 @@ describe('grouping by status', () => {
   })
 
   it('searches every word in name, instruction or agent', () => {
-    const label = (profile: string) => (profile === 'ops' ? 'PED operations' : profile)
+    const label = ({ profile = '' }: CronJob) => (profile === 'ops' ? 'PED operations' : profile)
     const list = [...jobs, job({ name: 'Inbox sweep', profile: 'ops', prompt: 'Summarize urgent mail' })]
 
     expect(filterRoutines(list, 'urgent mail', label).map(routineTitle)).toEqual(['Inbox sweep'])

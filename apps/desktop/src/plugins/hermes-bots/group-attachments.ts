@@ -42,6 +42,7 @@ export async function filesToGroupAttachments(files: File[] | FileList | null | 
     if (file.size > 15_000_000) {
       host.notify({
         kind: 'error',
+        durationMs: 0,
         message: labels.attachmentTooLarge(file.name || labels.attachmentFallback)
       })
 

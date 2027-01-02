@@ -156,6 +156,12 @@ def tool_env() -> dict[str, str]:
     return {name: value for name, value in bound[0].items() if name not in BEHAVIOUR_ENV and _travels(name)}
 
 
+def listed_tool_names() -> frozenset[str]:
+    """The tool names this session's rules list one by one (built-in or configured), not by a prefix."""
+    bound = _BOUND.get()
+    return frozenset(bound[2]['names'] if bound is not None and bound[2] else TOOL_ENV)
+
+
 def toolchain_environ(base=None) -> dict[str, str]:
     """The environment this session's tool subprocesses start from (``base``: the gateway's). Unbound
     (messaging, cron, Desktop): unchanged. The scheduled-job mark (:func:`cron_origin_env`) is always the

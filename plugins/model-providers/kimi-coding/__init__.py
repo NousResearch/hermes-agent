@@ -47,8 +47,21 @@ class KimiProfile(ProviderProfile):
         self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0
     ) -> list[str] | None:
         """Use Kimi Code's OpenAI-compatible surface for model discovery; the bare
-        ``k3`` slug is only served there, so it is filtered off other endpoints."""
-        effective_base = (base_url or self.base_url or "").rstrip("/")
+        ``k3`` slug is only served there, so it is filtered off other endpoints.
+
+        A caller handing back this profile's static default (or nothing) gets the
+        same key-prefix routing inference applies: an ``sk-kimi-`` Code Plan key
+        probes ``api.kimi.com/coding`` even when the caller did not resolve
+        credentials first, so probe and inference always agree on the endpoint
+        (#176304, #121387). A caller-supplied custom endpoint wins unchanged.
+        """
+        effective_base = (base_url or "").strip()
+        if not effective_base or effective_base.rstrip("/") == (self.base_url or "").rstrip("/"):
+            effective_base = (
+                self.runtime_base_url(api_key=api_key or "", default=self.base_url or "", env_url="")
+                or effective_base
+            )
+        effective_base = effective_base.rstrip("/")
         confirmed_coding_endpoint = _is_confirmed_kimi_coding_url(effective_base)
         if confirmed_coding_endpoint and urlparse(effective_base).path.rstrip("/") == "/coding":
             effective_base += "/v1"
@@ -79,6 +92,12 @@ def _kimi(name: str, aliases: tuple, env_vars: tuple, base_url: str) -> KimiProf
     )
 
 
+# The static base_url is the Moonshot open-platform default for non-Code-Plan
+# keys. ``sk-kimi-`` Code Plan keys never reach the catalog probe with it:
+# credential resolution (``resolve_api_key_provider_credentials`` ->
+# ``resolve_provider_base_url`` -> ``runtime_base_url``) routes them to
+# ``KIMI_CODE_BASE_URL`` before the probe runs, so probe and inference always
+# agree on the endpoint (#176304, #121387).
 kimi = _kimi("kimi-coding", ("kimi", "moonshot", "kimi-for-coding"), ("KIMI_API_KEY", "KIMI_CODING_API_KEY"),
              "https://api.moonshot.ai/v1")
 kimi_cn = _kimi("kimi-coding-cn", ("kimi-cn", "moonshot-cn"), ("KIMI_CN_API_KEY",), "https://api.moonshot.cn/v1")

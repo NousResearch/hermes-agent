@@ -491,6 +491,7 @@ class SessionPortability:
     @classmethod
     def _export_all(cls, holder, source: Optional[str] = None, include_compacted: bool = False,
                     include_inactive: bool = False) -> tuple[SessionExport, ...]:
+        holder.flush_for_read()
         sessions = search_sessions(holder, source=source, limit=100000)
         if include_compacted:
             return tuple(cls._with_messages(holder, session, True, include_inactive) for session in sessions)

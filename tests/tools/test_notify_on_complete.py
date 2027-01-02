@@ -285,15 +285,16 @@ class TestCompletionConsumed:
     def test_every_consuming_path_marks_the_resolved_id(self, registry, consume, sid_arg):
         """#94455 class: a path that hands the agent an exited completion marks it consumed by the
         full session id, whatever unique prefix the caller passed, so the drain never replays it.
+        The notice it replaces names the exit code, so the result does too: output alone can look fine.
         An ambiguous or too-short prefix resolves to nothing and consumes no session."""
         s = _make_session(sid="proc_a1b2c3d4", notify_on_complete=True, output="done")
         twins = [_make_session(sid=f"proc_ffff{n}", notify_on_complete=True, output="done") for n in ("0000", "1111")]
         for proc in (s, *twins):
-            proc.exited, proc.exit_code = True, 0
+            proc.exited, proc.exit_code = True, 3
             registry._running[proc.id] = proc
             with patch.object(registry, "_write_checkpoint"):
                 registry._move_to_finished(proc)
-        consume(registry, sid_arg)
+        assert consume(registry, sid_arg)["exit_code"] == 3
         assert registry.is_completion_consumed(s.id)
         assert sorted(evt["session_id"] for evt, _ in registry.drain_notifications()) == [t.id for t in twins]
         for unresolved in ("ffff", "f"):  # ambiguous, too short: no guess

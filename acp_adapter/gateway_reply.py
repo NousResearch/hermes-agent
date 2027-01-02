@@ -126,6 +126,12 @@ class GatewayReplyMixin:
             return "" if not streamed and text.strip() in {s.strip() for s in shown} else remainder
         if text.strip() == streamed.strip():
             return ""
+        # The first delta after a tool iteration carries a display-only "\n\n" paragraph break the
+        # settled text never has (``owed_reply`` drops the same prefix). Compare without it: the
+        # footer-bearing final then owes only the footer, not the whole reply a second time.
+        head = streamed.removeprefix("\n\n")
+        if head != streamed and head and text.startswith(head):
+            return text[len(head):]
         return "\n\n" + text
 
     async def _close_card(self, editor_id, tool_call, options, response):

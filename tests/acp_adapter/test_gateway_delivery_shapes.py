@@ -8,6 +8,7 @@ import pytest
 from acp_adapter.gateway_server import GatewayACPAgent
 
 COMMENTARY, FINAL = "Let me check the file. ", "FINAL-ANSWER-OMEGA"
+FOOTER = "deepseek-flash · 2% · /repo"
 SHAPES = {
     # The owner could not stream: the answer arrives only as message.interim, the completion is empty.
     "interim_only": [("message.interim", {"text": FINAL, "already_streamed": False}),
@@ -21,6 +22,12 @@ SHAPES = {
                               ("tool.complete", {"tool_call_id": "t1", "tool_name": "terminal", "result": "ok"}),
                               ("message.delta", {"text": FINAL}),
                               ("message.complete", {"outcome": "completed", "text": FINAL})],
+    # After a tool iteration the owner prepends a display-only "\n\n" break to the first delta and
+    # appends the runtime footer to the settled text; the reply still reaches the editor once.
+    "tool_final_break_and_footer": [("message.delta", {"text": "\n\n" + FINAL}),
+                                    ("message.complete", {"outcome": "completed",
+                                                          "text": FINAL + "\n\n" + FOOTER,
+                                                          "runtime_footer": FOOTER})],
     # The owner reuses the reply streamed before a housekeeping tool as the final (``response_reused``).
     "reused_after_tool": [("message.delta", {"text": FINAL}),
                           ("tool.start", {"tool_call_id": "t1", "tool_name": "memory", "args": {}}),
@@ -69,6 +76,7 @@ async def test_each_delivery_shape_reaches_the_editor_once_and_the_pump_survives
             if admission_id == "a1":
                 assert text.count(FINAL) == 1, text
                 assert text.count(COMMENTARY) == (shape == "commentary_tool_final"), text
+                assert text.count(FOOTER) == (shape == "tool_final_break_and_footer"), text
             else:
                 assert text == "SECOND"
     finally:

@@ -25,7 +25,12 @@ def queued(job: dict[str, Any]) -> bool:
 def restore_target(job: dict[str, Any]) -> Optional[str]:
     """The slot a new ``trigger_job`` must save: a repeated trigger before the claim keeps the
     first trigger's saved slot, never that trigger's own "now"."""
-    return job.get(RESTORE_KEY) if queued(job) else job.get("next_run_at")
+    from cron.occurrences import pending_slot_instant
+
+    if queued(job):
+        return job.get(RESTORE_KEY)
+    # A tick may already have advanced next_run_at while its due worker waits in the pool.
+    return pending_slot_instant(job) or job.get("next_run_at")
 
 
 def _future_slot(value: Any, now: datetime) -> Optional[str]:
@@ -42,7 +47,7 @@ def pending_slot(job: dict[str, Any], now: datetime, manual_fire: bool) -> Optio
     stored = job.get("next_run_at")
     if job.get("manual_run_at") == stored:  # trigger_job replaced next_run_at with "now"
         return _future_slot(job.get(RESTORE_KEY), now)
-    return _future_slot(stored, now) if manual_fire else None
+    return _future_slot(restore_target(job), now) if manual_fire else None
 
 
 def stamp_claim(job: dict[str, Any], slot: str) -> None:
@@ -61,8 +66,9 @@ def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_ma
     from cron.jobs import compute_next_run
 
     undo = {key: job[key] for key in _SLOT_FIELDS if key in job} if save_manual_undo else None
+    slot = pending_slot(job, now, manual_fire)
     job.pop("pending_slot", None)
-    if slot := pending_slot(job, now, manual_fire):
+    if slot:
         stamp_claim(job, slot)
     elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
         nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))

@@ -95,6 +95,184 @@ def test_completed_occurrence_survives_restart_and_prestamp_rollback(tmp_path, m
     assert len(effect.read_text().splitlines()) == 4
 
 
+@pytest.mark.parametrize("successor_first", [True, False])
+@pytest.mark.parametrize("scan_save_fails", [False, True])
+def test_queued_tick_cannot_replay_a_recovered_slot(tmp_path, monkeypatch, successor_first, scan_save_fails):
+    """A worker can sit behind another job in the pool longer than the pending-slot lease."""
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    from cron import executions, jobs, scheduler
+    from cron.constants import FIRE_CLAIM_TTL_SECONDS
+    from hermes_time import now
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "executions.db")
+    effects = tmp_path / "effects.txt"
+    script = tmp_path / "scripts" / "fire.py"
+    script.parent.mkdir()
+    script.write_text(f"with open({str(effects)!r}, 'a') as f: f.write('ran\\n')\nprint('done')\n")
+    job_id = jobs.create_job(prompt=None, schedule="every 1h", script=str(script),
+                             no_agent=True, deliver="local")["id"]
+    clock = now() - timedelta(seconds=FIRE_CLAIM_TTL_SECONDS + 1)
+    jobs.update_job(job_id, {"next_run_at": clock.isoformat()})
+    monkeypatch.setattr(jobs, "_hermes_now", lambda: clock)
+
+    def queue(owner):
+        monkeypatch.setenv("HERMES_MACHINE_ID", owner)
+        if owner == "second" and scan_save_fails:
+            # The scan returns due work even if saving its repairs fails. The next write succeeds.
+            with patch.object(jobs, "save_jobs", side_effect=OSError("disk full")):
+                [job] = jobs.get_due_jobs()
+        else:
+            [job] = jobs.get_due_jobs()
+        jobs.advance_next_run(job_id)
+        receipt = executions.create_execution(job_id, source="builtin", scheduled_instant=job["_scheduled_instant"])
+        return dict(job, execution_id=receipt["id"])
+
+    original = queue("first")
+    clock += timedelta(seconds=FIRE_CLAIM_TTL_SECONDS + 1)
+    successor = queue("second")
+    assert original["_scheduled_instant"] == successor["_scheduled_instant"]
+    # A persisted takeover invalidates the old worker. If the save failed, both
+    # workers see the same old stamp and only the first one to claim should run.
+    winner = original if scan_save_fails and not successor_first else successor
+    workers = [("first", original), ("second", successor)]
+    for owner, queued in reversed(workers) if successor_first else workers:
+        monkeypatch.setenv("HERMES_MACHINE_ID", owner)
+        before = jobs.get_job(job_id)
+        scheduler._process_due_job(queued, None, None, False)
+        status = executions.get_execution(queued["execution_id"])["status"]
+        if queued is winner:
+            assert status == "completed"
+        else:
+            assert status == "failed"
+            assert jobs.get_job(job_id) == before
+
+    assert effects.read_text().splitlines() == ["ran"]
+    assert jobs.get_job(job_id)["repeat"]["completed"] == 1
+
+
+def test_queued_recurring_worker_cannot_spend_a_replacement_reminder(tmp_path, monkeypatch):
+    """A recurring dispatch can be waiting in the pool when its schedule becomes a one-shot."""
+    from datetime import timedelta
+
+    from cron import executions, jobs, scheduler
+    from hermes_time import now
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "executions.db")
+    clock = now()
+    monkeypatch.setattr(jobs, "_hermes_now", lambda: clock)
+    job_id = jobs.create_job(prompt="digest", schedule="every 1h")["id"]
+    jobs.update_job(job_id, {"next_run_at": clock.isoformat()})
+    [queued] = jobs.get_due_jobs()
+    jobs.advance_next_run(job_id)
+    receipt = executions.create_execution(job_id, source="builtin", scheduled_instant=queued["_scheduled_instant"])
+    jobs.update_job(job_id, {"schedule": "in 3h"})
+    reminder = jobs.get_job(job_id)
+    ran = []
+    monkeypatch.setattr(scheduler, "run_one_job", lambda job, **kwargs: ran.append(job["id"]))
+    scheduler._process_due_job(dict(queued, execution_id=receipt["id"]), None, None, False)
+    assert ran == []
+    assert executions.get_execution(receipt["id"])["status"] == "failed"
+    assert jobs.get_job(job_id) == reminder
+    clock += timedelta(hours=3, seconds=1)
+    [due] = jobs.get_due_jobs()
+    assert due["id"] == job_id
+
+
+@pytest.mark.parametrize("same_process", [True, False])
+def test_short_interval_does_not_replace_a_queued_slot(tmp_path, monkeypatch, same_process):
+    from datetime import timedelta
+
+    from cron import jobs, scheduler
+    from hermes_time import now
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_MACHINE_ID", "first")
+    clock = now()
+    monkeypatch.setattr(jobs, "_hermes_now", lambda: clock)
+    job_id = jobs.create_job(prompt="digest", schedule="every 1m")["id"]
+    jobs.update_job(job_id, {"next_run_at": clock.isoformat()})
+    [queued] = jobs.get_due_jobs()
+    jobs.advance_next_run(job_id)
+    stamp = jobs.get_job(job_id)["pending_slot"]
+    assert stamp["scheduled_at"] == queued["next_run_at"]
+    if same_process:
+        assert scheduler.try_register_running_job(job_id)
+    else:
+        monkeypatch.setenv("HERMES_MACHINE_ID", "second")
+    try:
+        clock += timedelta(seconds=61)
+        assert not jobs.get_due_jobs()
+        assert jobs.get_job(job_id)["pending_slot"] == stamp
+    finally:
+        if same_process:
+            scheduler.release_running_job(job_id)
+
+
+@pytest.mark.parametrize("mode", ["manual", "force", "trigger"])
+def test_run_now_takes_over_an_already_due_queued_slot(tmp_path, monkeypatch, mode):
+    """The pre-dispatch advance must not turn a run-now after the due time into an extra fire."""
+    from cron import jobs
+    from hermes_time import now
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    clock = now()
+    monkeypatch.setattr(jobs, "_hermes_now", lambda: clock)
+    job_id = jobs.create_job(prompt="digest", schedule="every 1h", repeat=2)["id"]
+    jobs.update_job(job_id, {"next_run_at": clock.isoformat()})
+    [queued] = jobs.get_due_jobs()
+    jobs.advance_next_run(job_id)
+    next_slot = jobs.get_job(job_id)["next_run_at"]
+    if mode == "trigger":
+        jobs.trigger_job(job_id)
+    assert jobs.claim_job_for_fire(job_id, manual=mode == "manual", force=mode == "force")
+    assert jobs.mark_job_run(job_id, True)
+    after = jobs.get_job(job_id)
+    assert after["repeat"]["completed"] == 1
+    assert after["next_run_at"] == next_slot
+    assert not jobs.claim_job_for_fire(job_id, expected_pending_slot=queued["_expected_pending_slot"])
+
+
+@pytest.mark.parametrize("already_queued", [False, True])
+def test_stale_inflight_sweep_preserves_queued_occurrence(tmp_path, monkeypatch, already_queued):
+    """The sweep runs after the scan. A stale local registration isn't a completed run."""
+    import time
+
+    from cron import jobs, scheduler
+    from hermes_time import now
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    job_id = jobs.create_job(prompt="digest", schedule="every 1h")["id"]
+    jobs.update_job(job_id, {"next_run_at": now().isoformat()})
+    if already_queued:
+        [queued] = jobs.get_due_jobs()
+        jobs.advance_next_run(job_id)
+
+    assert scheduler.try_register_running_job(job_id, future=None)
+    try:
+        scheduler._running_since[scheduler._inflight_key(job_id)] = time.time() - 6 * 3600
+        due = jobs.get_due_jobs()
+        if already_queued:
+            assert not due  # still registered locally, so the sweep reloads the store
+        else:
+            [queued] = due
+        before = jobs.get_job(job_id)
+        scheduler._sweep_stale_inflight_for_tick(due)
+        after = jobs.get_job(job_id)
+        assert job_id not in scheduler.get_running_job_ids()
+        assert after["pending_slot"] == before["pending_slot"]
+        assert after["repeat"]["completed"] == 0
+        assert "in-flight" in after["last_failure"]["detail"]
+        if already_queued:
+            [recovered] = jobs.get_due_jobs()
+            assert recovered["_scheduled_instant"] == queued["_scheduled_instant"]
+    finally:
+        scheduler.release_running_job(job_id)
+
+
 def test_ledger_migration_and_completion_identity(tmp_path, monkeypatch):
     import sqlite3
     from cron import executions, jobs

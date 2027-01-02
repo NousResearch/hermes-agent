@@ -22,7 +22,7 @@ fails. The implementation task (t_3778a491) makes them pass by adding the
 bounded stale-entry guard: on each tick, a claim older than
 ``max(2 * interval, floor)`` with no live future is force-released, logged
 with a countable ``cron.inflight.forced_release`` signal, and surfaced via
-``mark_job_run(..., success=False, error=...)`` as ``last_error``.
+``note_stale_inflight(job_id, detail)`` as ``last_error``.
 
 Design notes
 ------------
@@ -61,7 +61,10 @@ def _clean_inflight():
             obj.clear()
     if hasattr(sched, "_forced_release_count"):
         sched._forced_release_count = 0
-    yield
+    # Releasing a registration must never complete a pending or in-progress fire.
+    with patch.object(sched, "mark_job_run") as complete:
+        yield
+        complete.assert_not_called()
     sched._running_job_ids.clear()
     for attr in ("_running_since", "_running_futures", "_forced_releases"):
         obj = getattr(sched, attr, None)
@@ -130,7 +133,7 @@ class TestStaleInflightLeak:
              patch.object(sched, "_get_hermes_home", return_value=tmp_path), \
              patch("cron.jobs.load_jobs", return_value=[job]), \
              patch.object(sched, "get_due_jobs", return_value=[]), \
-             patch.object(sched, "mark_job_run") as mark:
+             patch("cron.jobs.note_stale_inflight") as mark:
             sched.tick(verbose=False)
 
         # RED: on the unfixed scheduler the tick never releases the id — it
@@ -143,8 +146,7 @@ class TestStaleInflightLeak:
         assert mark.call_count == 1
         args = mark.call_args.args
         assert args[0] == job_id
-        assert args[1] is False
-        assert "in-flight" in args[2]
+        assert "in-flight" in args[1]
 
         # …and emits the countable forced-release signal (log + probe stats).
         assert any(
@@ -219,7 +221,7 @@ class TestStaleInflightSweep:
         fut.set_result(True)
 
         # Once the future is done but the id somehow survived, it IS stale.
-        with patch.object(sched, "mark_job_run"), \
+        with patch("cron.jobs.note_stale_inflight"), \
              patch.object(sched, "_get_hermes_home", return_value=tmp_path):
             assert sched.sweep_stale_inflight([job]) == [job["id"]]
 
@@ -231,7 +233,7 @@ class TestStaleInflightSweep:
         sched._running_since[sched._inflight_key(job["id"], tmp_path)] = time.time() - 5 * 60 * 60
         sched._running_futures[sched._inflight_key(job["id"], tmp_path)] = sched._FUTURE_PENDING
 
-        with patch.object(sched, "mark_job_run") as mark, \
+        with patch("cron.jobs.note_stale_inflight") as mark, \
              patch.object(sched, "_get_hermes_home", return_value=tmp_path):
             assert sched.sweep_stale_inflight([job]) == [job["id"]]
         assert mark.call_count == 1
@@ -243,7 +245,7 @@ class TestStaleInflightSweep:
         sched._running_since[sched._inflight_key(job["id"], tmp_path)] = time.time() - 60  # 1 minute
         sched._running_futures[sched._inflight_key(job["id"], tmp_path)] = sched._FUTURE_PENDING
 
-        with patch.object(sched, "mark_job_run") as mark, \
+        with patch("cron.jobs.note_stale_inflight") as mark, \
              patch.object(sched, "_get_hermes_home", return_value=tmp_path):
             assert sched.sweep_stale_inflight([job]) == []
         assert job["id"] in sched.get_running_job_ids()
@@ -256,7 +258,7 @@ class TestStaleInflightSweep:
         sched._running_job_ids.add(sched._inflight_key(job["id"], tmp_path))
         sched._running_since[sched._inflight_key(job["id"], tmp_path)] = time.time() - 5 * 60 * 60
 
-        with patch.object(sched, "mark_job_run") as mark, \
+        with patch("cron.jobs.note_stale_inflight") as mark, \
              patch.object(sched, "_get_hermes_home", return_value=tmp_path):
             assert sched.sweep_stale_inflight([job]) == [job["id"]]
         assert job["id"] not in sched.get_running_job_ids()
@@ -273,7 +275,7 @@ class TestStaleInflightSweep:
             assert sched.sweep_stale_inflight([job]) == []
             assert sched._inflight_key(job["id"], tmp_path) in sched._running_since
             sched._running_since[sched._inflight_key(job["id"], tmp_path)] -= 5 * 60 * 60
-            with patch.object(sched, "mark_job_run"):
+            with patch("cron.jobs.note_stale_inflight"):
                 assert sched.sweep_stale_inflight([job]) == [job["id"]]
 
 
@@ -290,7 +292,7 @@ class TestWedgedJobRefiresWithoutRestart:
              patch.object(sched, "get_due_jobs", return_value=[job]), \
              patch("cron.jobs.load_jobs", return_value=[job]), \
              patch.object(sched, "advance_next_runs"), \
-             patch.object(sched, "mark_job_run"), \
+             patch("cron.jobs.note_stale_inflight"), \
              patch.object(sched, "create_execution", return_value={"id": "exec-1"}), \
              patch.object(sched, "finish_execution"), \
              patch.object(sched, "run_one_job", return_value=True):
@@ -355,7 +357,7 @@ class TestLedgerTerminalReconciliation:
                  job_id: {"status": "failed", "id": "exec-x",
                           "claimed_at": self._row_at(-30)},  # after claim (-60)
              }), \
-             patch.object(sched, "mark_job_run") as mark:
+             patch("cron.jobs.note_stale_inflight") as mark:
             released = sched.sweep_stale_inflight([job])
 
         # RED on the age-only sweep: the young claim is NOT released.  GREEN
@@ -380,7 +382,7 @@ class TestLedgerTerminalReconciliation:
                  job_id: {"status": "completed", "id": "exec-prev",
                           "claimed_at": self._row_at(-600)},  # before claim (-60)
              }), \
-             patch.object(sched, "mark_job_run"):
+             patch("cron.jobs.note_stale_inflight"):
             released = sched.sweep_stale_inflight([job])
 
         assert job_id not in released, (
@@ -400,7 +402,7 @@ class TestLedgerTerminalReconciliation:
              patch("cron.executions.latest_executions", return_value={
                  job_id: {"status": "failed", "id": "exec-x"},
              }), \
-             patch.object(sched, "mark_job_run"):
+             patch("cron.jobs.note_stale_inflight"):
             released = sched.sweep_stale_inflight([job])
 
         assert job_id not in released
@@ -416,7 +418,7 @@ class TestLedgerTerminalReconciliation:
 
         with patch.object(sched, "_get_hermes_home", return_value=tmp_path), \
              patch("cron.executions.latest_executions", return_value={}), \
-             patch.object(sched, "mark_job_run"):
+             patch("cron.jobs.note_stale_inflight"):
             released = sched.sweep_stale_inflight([job])
 
         assert job_id not in released
@@ -434,7 +436,7 @@ class TestLedgerTerminalReconciliation:
              patch("cron.executions.latest_executions", return_value={
                  job_id: {"status": "running", "id": "exec-y"},
              }), \
-             patch.object(sched, "mark_job_run"):
+             patch("cron.jobs.note_stale_inflight"):
             released = sched.sweep_stale_inflight([job])
 
         assert job_id not in released
@@ -454,7 +456,7 @@ class TestLedgerTerminalReconciliation:
                  job_id: {"status": "completed", "id": "exec-z",
                           "claimed_at": self._row_at(-3 * 60 * 60)},  # after claim (-6h)
              }), \
-             patch.object(sched, "mark_job_run") as mark:
+             patch("cron.jobs.note_stale_inflight") as mark:
             released = sched.sweep_stale_inflight([job])
 
         assert job_id in released

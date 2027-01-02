@@ -187,6 +187,54 @@ async def test_show_reasoning_is_a_session_scoped_config_key(tmp_path, monkeypat
         await connection.close()
 
 
+@pytest.mark.asyncio
+async def test_reasoning_full_and_clamp_persist_display_settings(tmp_path, monkeypatch):
+    """Canonical config.set reasoning handles full/clamp toggles like tui_gateway (#169029)."""
+    from types import SimpleNamespace
+    import hermes_yaml as yaml
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import close_stores_under
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / 'config.yaml').write_text('display:\n  show_reasoning: true\n')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setattr(run, '_hermes_home', home)
+    runner = GatewayRunner(GatewayConfig())
+    authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='owner')
+    connection = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: None), {'user_id': 'owner'})
+    try:
+        created = await connection.dispatch({
+            'id': 0,
+            'method': 'session.create',
+            'params': {'request_id': 'reasoning-full-clamp', 'source': 'tui', 'cwd': str(home), 'toolsets': []},
+        })
+        assert 'result' in created, created
+        sid = created['result']['session_id']
+        for req_id, raw, expected, flag, section in (
+            (1, 'full', 'full', True, 'expanded'),
+            (2, 'clamp', 'clamp', False, 'collapsed'),
+            (3, 'all', 'full', True, 'expanded'),
+            (4, 'short', 'clamp', False, 'collapsed'),
+        ):
+            reply = await connection.dispatch({
+                'id': req_id,
+                'method': 'config.set',
+                'params': {'session_id': sid, 'key': 'reasoning', 'value': raw},
+            })
+            assert reply.get('result') == {'key': 'reasoning', 'value': expected, 'scope': 'session'}, (raw, reply)
+            display = yaml.safe_load((home / 'config.yaml').read_text())['display']
+            assert display['reasoning_full'] is flag, (raw, display)
+            assert display['sections']['thinking'] == section, (raw, display)
+    finally:
+        await connection.close()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def test_a_local_write_ships_its_inline_diff_snapshotted_before_the_tool_ran(tmp_path):
     published = []
     turn = _turn(Platform.LOCAL, published)

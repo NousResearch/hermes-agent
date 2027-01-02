@@ -1,4 +1,4 @@
-import { setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
+import { setReasoningCollapsedByDefault, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 
 // `/reasoning` typed into the composer — the Ink TUI's path
 // (ui-tui/src/app/slash/commands/session.ts). The gateway's `config.set
@@ -41,13 +41,18 @@ export function reasoningSlashParams(arg: string, sessionId: string): null | Rea
 }
 
 /**
- * Mirror the gateway's answer into the renderer: `hide`/`show` are the
- * `display.show_reasoning` words; effort levels leave the display gate alone.
+ * Mirror the gateway's answer into the renderer: `hide`/`show` toggle
+ * `display.show_reasoning`, `full`/`clamp` toggle default reasoning expansion,
+ * and effort levels leave both display gates alone.
  */
 export function applyReasoningSlashResult(value: unknown): void {
   if (value === 'hide') {
     setShowReasoningFromConfig(false)
   } else if (value === 'show') {
     setShowReasoningFromConfig(true)
+  } else if (value === 'full') {
+    setReasoningCollapsedByDefault(false)
+  } else if (value === 'clamp') {
+    setReasoningCollapsedByDefault(true)
   }
 }

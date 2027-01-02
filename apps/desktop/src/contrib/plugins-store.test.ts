@@ -21,6 +21,7 @@ afterEach(() => {
   $pluginDecisions.set({})
   $bundledPluginDecisions.set({})
   dropPlugin('probe')
+  dropPlugin('radio')
   dropPlugin('installed')
 })
 
@@ -115,4 +116,34 @@ it('keeps an installed plugin’s newer off when a bundled toggle mirrors into t
   })
   expect($pluginDecisions.get().installed).toBe(false)
   expect($bundledPluginDecisions.get().probe).toBe(true)
+})
+
+it('keeps a bundled switch storage refused when the next toggle in this window lands', async () => {
+  const setItem = Storage.prototype.setItem
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+
+  // The machine map was stored before, and the disk is full from here on.
+  window.localStorage.setItem(bundled, JSON.stringify({ kanban: true }))
+  Storage.prototype.setItem = function (key: string, value: string) {
+    if (key === bundled) {
+      throw new DOMException('full', 'QuotaExceededError')
+    }
+
+    return setItem.call(this, key, value)
+  }
+
+  const handles = { activate: async () => undefined, deactivate: () => undefined }
+
+  try {
+    publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
+    publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' }, handles)
+
+    await setPluginEnabled('radio', false)
+    // The second toggle must start from the first one, not from the older stored map.
+    await setPluginEnabled('probe', false)
+
+    expect($bundledPluginDecisions.get()).toEqual({ kanban: true, probe: false, radio: false })
+  } finally {
+    Storage.prototype.setItem = setItem
+  }
 })

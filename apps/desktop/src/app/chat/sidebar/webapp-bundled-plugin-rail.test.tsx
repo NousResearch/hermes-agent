@@ -31,6 +31,11 @@ beforeAll(() => {
 afterEach(() => {
   cleanup()
   delete globalThis.document.documentElement.dataset.hermesDesktopHost
+  // Shuffle-safe (Vitest runs this file's tests in a random order): a test may have flipped the
+  // shared switch or recorded a per-origin choice, and the next one starts from the machine's map.
+  globalThis.localStorage.removeItem('hermes.desktop.pluginDecisions.v2')
+  $pluginDecisions.set({})
+  $bundledPluginDecisions.set({ kanban: true })
 })
 
 function renderRail() {
@@ -59,6 +64,8 @@ it('renders the bundled Kanban row the machine enables in the desktop app (Webap
 })
 
 it('follows the shared switch: turning Kanban off here removes its row and writes the machine map', async () => {
+  expect($pluginRecords.get().kanban?.status).toBe('loaded')
+
   await act(async () => {
     await setPluginEnabled('kanban', false)
   })
@@ -77,6 +84,8 @@ it('follows the shared switch: turning Kanban off here removes its row and write
 })
 
 it('starts and stops a bundled plugin when another window flips the shared switch after discovery', async () => {
+  expect($pluginRecords.get().kanban?.status).toBe('loaded')
+
   // Desktop's other window writes the machine map; this open Webapp follows live.
   await act(async () => {
     $bundledPluginDecisions.set({ kanban: false })

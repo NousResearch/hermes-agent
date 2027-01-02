@@ -233,6 +233,25 @@ def test_explicit_null_delete_with_bases_resets_even_after_peer_edit(webapp_stat
     assert visible_key not in ui_preferences.read_preferences()["values"]
 
 
+def test_a_fill_only_write_keeps_an_entry_a_peer_saved_meanwhile(tmp_path):
+    store = tmp_path / "ui-preferences.json"
+    key = "hermes.desktop.bundledPluginDecisions.v1"
+
+    ui_preferences.write_preferences({key: json.dumps({})}, path=store)
+    # Another window turns Kanban off after the migration read its map.
+    ui_preferences.write_preferences({key: json.dumps({"kanban": False})}, path=store)
+
+    snapshot = ui_preferences.write_preferences(
+        {key: json.dumps({"kanban": True, "radio": True})},
+        bases={key: json.dumps({})},
+        fill_keys=[key],
+        path=store,
+    )
+
+    # Kanban keeps the peer's answer; the still-missing Radio fills in.
+    assert json.loads(snapshot["values"][key]) == {"kanban": False, "radio": True}
+
+
 def test_list_rebase_scales_linearly_on_large_catalog_lists(tmp_path):
     path = tmp_path / ui_preferences.STORE_NAME
     key = "hermes.desktop.known-models"

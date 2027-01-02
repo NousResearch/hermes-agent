@@ -6,6 +6,9 @@
 import { isSharedPreferenceKey } from './ui-preferences/keys'
 
 export interface PersistenceEvent {
+  /** A record write that only fills the entries the machine store still
+   *  lacks; it never overwrites an entry a peer saved meanwhile. */
+  fillIfAbsent?: boolean
   key: string
   op: 'read' | 'remove' | 'write'
   /** A value this client stored for itself (a migration or a default), not a
@@ -54,6 +57,9 @@ export function readKey(key: string): null | string {
 }
 
 export interface WriteOptions {
+  /** A record write that only fills the entries the machine store still lacks
+   *  (a migration), so a commit never overwrites one a peer added meanwhile. */
+  fillIfAbsent?: boolean
   /** With `provisional`: the value is the store's default, so it stays
    *  provisional even when it is already stored (an older build wrote it). */
   isDefault?: boolean
@@ -125,7 +131,7 @@ export function markProvisionalPreference(key: string, provisional: boolean) {
 export function writeKey(
   key: string,
   value: null | string,
-  { isDefault = false, provisional = false }: WriteOptions = {}
+  { fillIfAbsent = false, isDefault = false, provisional = false }: WriteOptions = {}
 ): boolean {
   const shared = isSharedPreferenceKey(key)
   const previous = rawRead(key)
@@ -149,6 +155,7 @@ export function writeKey(
   }
 
   const event: PersistenceEvent = {
+    ...(fillIfAbsent && { fillIfAbsent }),
     key,
     op: value === null ? 'remove' : 'write',
     value,

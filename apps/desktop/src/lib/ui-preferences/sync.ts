@@ -227,6 +227,9 @@ export function startUiPreferencesSync(
   const seenOf = (key: string) => (seen.has(key) ? (seen.get(key) ?? null) : (loaded.get(key) ?? null))
   // Values the store refused, kept in this window until changed again.
   const refused = new Map<string, null | string>()
+  // Keys whose pending write is a migration: the store fills only the entries it still lacks, so a
+  // peer's answer that landed between our read and this commit survives (#167887 review).
+  const fillKeys = new Set<string>()
   let revision = -1
   let generation: null | string = null
   let flushTimer: ReturnType<typeof setTimeout> | null = null
@@ -394,8 +397,11 @@ export function startUiPreferencesSync(
       }
     }
 
+    const fill = [...batch.keys()].filter(key => fillKeys.has(key))
+
     const payload: UiPreferencesWrite = {
       ...(Object.keys(bases).length > 0 ? { bases } : {}),
+      ...(fill.length > 0 ? { fillKeys: fill } : {}),
       values: Object.fromEntries(batch)
     }
 
@@ -444,6 +450,8 @@ export function startUiPreferencesSync(
 
   const settle = (batch: Map<string, null | string>) => {
     for (const [key, value] of batch) {
+      fillKeys.delete(key)
+
       if (pending.get(key) === value) {
         pending.delete(key)
         pendingBase.delete(key)
@@ -485,6 +493,13 @@ export function startUiPreferencesSync(
     }
 
     refused.delete(event.key)
+    // A migration's write fills only what the store lacks; any later edit of the key is a choice.
+    if (event.fillIfAbsent) {
+      fillKeys.add(event.key)
+    } else {
+      fillKeys.delete(event.key)
+    }
+
     // A user edit is the retry trigger after the disk filled up.
     diskFull = false
     pending.set(event.key, value)
@@ -513,16 +528,19 @@ export function startUiPreferencesSync(
       const adopted = adoptOrphanedOutboxes()
 
       for (const [key, value] of adopted.values) {
-        if (!pending.has(key)) {
-          pending.set(key, value)
+        // Two unsent changes for one key: merge a JSON record per entry (the closed tab's edit
+        // rebased onto this tab's), so neither tab's toggle of another plugin is dropped.
+        const held = pending.get(key) ?? null
+        const merged = held === null || held === value ? value : rebaseWrite(adopted.bases.get(key) ?? null, held, value)
 
-          if (adopted.bases.has(key)) {
-            pendingBase.set(key, adopted.bases.get(key) ?? null)
-          }
+        pending.set(key, merged)
 
-          if (storeSynced) {
-            rebasePending(key, known.get(key) ?? null)
-          }
+        if (adopted.bases.has(key) && !pendingBase.has(key)) {
+          pendingBase.set(key, adopted.bases.get(key) ?? null)
+        }
+
+        if (storeSynced) {
+          rebasePending(key, known.get(key) ?? null)
         }
       }
 

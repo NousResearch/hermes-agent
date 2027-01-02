@@ -9,6 +9,8 @@
 // the key is removed (#145536 re-review). Each change keeps the value it was
 // made on (`bases`), so whoever sends it rebases it onto the store's current
 // value instead of writing it whole. Not shared keys themselves.
+import { rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
+
 import { isSharedPreferenceKey } from './keys'
 
 const OUTBOX_PREFIX = 'hermes:ui-preferences:outbox:'
@@ -167,8 +169,17 @@ export function adoptOrphanedOutboxes(): Outbox {
   return adopted
 }
 
+/** Two unsent values for one key: a JSON record merges per property (each side's edit rebased
+ *  onto the other's), so a closed tab's toggle of another plugin is kept rather than dropped by
+ *  whichever entry landed first. Anything else is the incoming entry's value. */
 function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
-  into.values.set(name, doc.values[name] ?? null)
+  const held = into.values.get(name) ?? null
+  const incoming = doc.values[name] ?? null
+
+  const merged =
+    held === null || held === incoming ? incoming : rebaseWrite(doc.bases[name] ?? null, held, incoming)
+
+  into.values.set(name, merged)
 
   if (Object.hasOwn(doc.bases, name)) {
     into.bases.set(name, doc.bases[name] ?? null)

@@ -12,7 +12,7 @@ import { atom, computed } from 'nanostores'
 
 import type { Codec } from '@/lib/persisted'
 import { persistentAtom } from '@/lib/persisted'
-import { readKey } from '@/lib/storage'
+import { readKey, writeKey } from '@/lib/storage'
 
 /** True while the disk door's FIRST scan is in flight. Boot code that must
  *  not mistake a not-yet-registered plugin for a missing one (remembered-route
@@ -132,6 +132,21 @@ export const $effectivePluginDecisions = computed(
  *  `recordBundledDecisions` publishes them once the store has answered. */
 let migratedIds: string[] = []
 
+/** True once `recordBundledDecisions` published this boot's migration. */
+let migrationPublished = false
+
+/** Bundled switches storage refused, and the switches this window flipped before the store's first
+ *  answer landed: neither is in the stored map, so every write here starts from them. */
+const pendingBundledToggles: Record<string, boolean> = {}
+const unsavedBundled: Record<string, boolean> = {}
+
+/** Every window's saved bundled switches plus the ones this window could not store yet. */
+function bundledDecisions(): Record<string, boolean> {
+  const stored = parseDecisions(readKey(BUNDLED_DECISIONS_KEY))
+
+  return { ...(stored ? sanitizeDecisions(stored) : $bundledPluginDecisions.get()), ...unsavedBundled }
+}
+
 /** Fill in the ids the machine map has no answer for from this origin's pre-shared-map choices.
  *  Returns true when it adopted something. */
 function adoptLocalChoices(ids: readonly string[]): boolean {
@@ -176,15 +191,30 @@ export function recordBundledDecisions(): void {
     return
   }
 
+  migrationPublished = true
   const shared = $bundledPluginDecisions.get()
   const local = $pluginDecisions.get()
   const adopted = Object.fromEntries(migratedIds.filter(id => !(id in shared) && id in local).map(id => [id, local[id]]))
+  const toggled = { ...pendingBundledToggles }
+
+  for (const id of Object.keys(pendingBundledToggles)) {
+    delete pendingBundledToggles[id]
+  }
+
+  // The applied machine map, the ids it has no answer for, and the switches this window flipped
+  // (or could not store) before that answer landed: the last are choices, so they outrank it.
+  const switched = { ...unsavedBundled, ...toggled }
+  const next = { ...shared, ...adopted, ...switched }
 
   // Re-emit the map as a change: the sync records this write and sends it on, so the migrated
-  // choices land in the store instead of staying this origin's. It starts from the store's own
-  // applied answer, so an id the store already answers keeps that answer, and a choice a peer
-  // saved meanwhile stands.
-  $bundledPluginDecisions.set({ ...shared, ...adopted })
+  // choices land in the store instead of staying this origin's.
+  $bundledPluginDecisions.set(next)
+
+  // With nothing but the migration in this write, the commit fills only the ids the store still
+  // lacks: an answer a peer saved between our read and this write then stands (#167887 review).
+  if (Object.keys(switched).length === 0) {
+    writeKey(BUNDLED_DECISIONS_KEY, JSON.stringify(next), { fillIfAbsent: true })
+  }
 }
 
 /** Write a bundled plugin's switch to the machine map, and mirror it into the per-origin record so
@@ -194,9 +224,26 @@ export function recordBundledDecisions(): void {
  *  older than a choice made in another one, and writing it whole would undo that choice — a stale
  *  bundled toggle would put an installed plugin back on at the next launch. */
 function saveBundledDecision(id: string, enabled: boolean) {
-  const stored = parseDecisions(readKey(BUNDLED_DECISIONS_KEY))
+  const next = { ...bundledDecisions(), [id]: enabled }
 
-  $bundledPluginDecisions.set({ ...(stored ? sanitizeDecisions(stored) : $bundledPluginDecisions.get()), [id]: enabled })
+  $bundledPluginDecisions.set(next)
+
+  // persistentAtom persists best-effort: keep what storage refused, so the next toggle in this
+  // window starts from it instead of the older stored map and reverse it.
+  if (readKey(BUNDLED_DECISIONS_KEY) === JSON.stringify(next)) {
+    for (const saved of Object.keys(unsavedBundled)) {
+      delete unsavedBundled[saved]
+    }
+  } else {
+    unsavedBundled[id] = enabled
+  }
+
+  // Flipped while the migration is still on its way to the store: the machine's answer that lands
+  // later is older than this choice, so `recordBundledDecisions` replays it on top.
+  if (migratedIds.length > 0 && !migrationPublished) {
+    pendingBundledToggles[id] = enabled
+  }
+
   savePluginChoice(id, enabled)
 }
 

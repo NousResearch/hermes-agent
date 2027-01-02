@@ -179,6 +179,42 @@ it('a crashed tab’s outbox is adopted by the next load once its heartbeat is s
   expect(outboxes()).toEqual([])
 })
 
+it('two unsent changes to one record keep each tab’s switch when the next load adopts them', async () => {
+  const BUNDLED = 'hermes.desktop.bundledPluginDecisions.v1'
+  const outbox = (id: string) => `${OUTBOX_PREFIX}${id}`
+
+  vi.resetModules()
+
+  // This tab's previous load turned Kanban off and never stored it.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    outbox('mine'),
+    JSON.stringify({
+      bases: { [BUNDLED]: '{}' },
+      beat: Date.now(),
+      values: { [BUNDLED]: JSON.stringify({ kanban: false }) }
+    })
+  )
+  // A tab that has closed since turned Radio off; its pending value is this origin's cache too.
+  window.localStorage.setItem(BUNDLED, JSON.stringify({ radio: false }))
+  window.localStorage.setItem(
+    outbox('gone'),
+    JSON.stringify({
+      bases: { [BUNDLED]: '{}' },
+      beat: Date.now() - 200_000,
+      closed: true,
+      values: { [BUNDLED]: JSON.stringify({ radio: false }) }
+    })
+  )
+
+  const { claimOutboxKey, readOutbox } = await import('./outbox')
+  const mine = claimOutboxKey()
+
+  // Both switches survive the hand-over: one record, merged per entry.
+  expect(JSON.parse(readOutbox().values.get(BUNDLED) ?? 'null')).toEqual({ kanban: false, radio: false })
+  expect(outboxes()).toEqual([mine])
+})
+
 it('a first snapshot that lands after the app read its cache never drops the store’s favorites on the next star', async () => {
   const file = storeFile()
   await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['host::kept']) } })

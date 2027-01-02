@@ -18,7 +18,7 @@ function memoryStore(initial: null | Record<string, string>) {
     ? { exists: true, generation: 'g1', revision: 1, values: { ...initial } }
     : null
 
-  const writes: { seed?: boolean; values: Record<string, null | string> }[] = []
+  const writes: { fillKeys?: string[]; seed?: boolean; values: Record<string, null | string> }[] = []
   const listeners = new Set<(snapshot: UiPreferencesSnapshot) => void>()
   const snapshot = (): UiPreferencesSnapshot => doc ?? { exists: false, revision: 0, values: {} }
 
@@ -190,6 +190,19 @@ describe('machine UI preferences sync', () => {
     await vi.runAllTimersAsync()
 
     expect(store.snapshot().values[BUNDLED_DECISIONS]).toBe(JSON.stringify({ kanban: true }))
+  })
+
+  it('sends a migration’s record write as fill-if-absent', async () => {
+    const store = memoryStore({ [BUNDLED_DECISIONS]: JSON.stringify({}) })
+
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    writeKey(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }), { fillIfAbsent: true })
+    await vi.runAllTimersAsync()
+
+    // The store fills only the entries it still lacks, so a peer's answer in the gap survives.
+    expect(store.writes.at(-1)?.fillKeys).toEqual([BUNDLED_DECISIONS])
   })
 
   it('keeps a change made right before a reload and writes it on the next load', async () => {

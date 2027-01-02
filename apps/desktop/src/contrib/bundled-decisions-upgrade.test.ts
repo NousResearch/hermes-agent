@@ -8,6 +8,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { UiPreferencesBridge, UiPreferencesSnapshot } from '@/lib/ui-preferences/sync'
 import type * as KanbanApi from '@/plugins/kanban/api'
 
+import type * as PluginsStore from './plugins-store'
+
 // Discovery pulls the disk-door watcher and Kanban's bridge; neither is part of this migration.
 vi.mock('@/contrib/runtime-loader', () => ({ watchRuntimePlugins: vi.fn() }))
 vi.mock('@/plugins/kanban/api', async () => ({
@@ -104,7 +106,14 @@ const JOINED = 'hermes:ui-preferences:generation'
 /** Boot an install that already joined this machine's store: `entry.ts` captures its own keys,
  *  the app's modules register plugins, and `main.tsx` starts the sync, publishing the migration
  *  through `onSynced` once the store was read and its snapshot applied. */
-async function bootJoinedStore(file: string, snapshot?: UiPreferencesSnapshot, failedReads = 0) {
+interface BootOptions {
+  /** A switch the user flips between discovery and the store's first answer. */
+  beforeSync?: (plugins: typeof PluginsStore) => Promise<void> | void
+  failedReads?: number
+  snapshot?: UiPreferencesSnapshot
+}
+
+async function bootJoinedStore(file: string, { beforeSync, failedReads = 0, snapshot }: BootOptions = {}) {
   const electron = await import('../../electron/ui-preferences')
   const sync = await import('../lib/ui-preferences/sync')
   const { discoverBundledPlugins } = await import('./plugins')
@@ -115,6 +124,9 @@ async function bootJoinedStore(file: string, snapshot?: UiPreferencesSnapshot, f
   discoverBundledPlugins()
 
   const plugins = await import('./plugins-store')
+
+  await beforeSync?.(plugins)
+
   let failures = failedReads
   const read = async () => {
     if (failures > 0) {
@@ -227,7 +239,7 @@ it('keeps a switch a peer saves while this app loads, publishing only the id the
     electron.parseUiPreferencesWrite({ values: { [BUNDLED]: JSON.stringify({ kanban: false }) } })
   )
 
-  const { store, stop } = await bootJoinedStore(file, preload)
+  const { store, stop } = await bootJoinedStore(file, { snapshot: preload })
 
   try {
     await tick()
@@ -265,7 +277,7 @@ it('follows a peer’s switch on the only migrated id instead of publishing it b
     electron.parseUiPreferencesWrite({ values: { [BUNDLED]: JSON.stringify({ kanban: false }) } })
   )
 
-  const { store, stop } = await bootJoinedStore(file, preload)
+  const { store, stop } = await bootJoinedStore(file, { snapshot: preload })
 
   try {
     await tick()
@@ -300,7 +312,7 @@ it('publishes nothing while the store cannot be read, then adopts it when it ans
   )
 
   // The store is unreachable for the read the boot makes before publishing.
-  const { store, stop } = await bootJoinedStore(file, preload, 1)
+  const { store, stop } = await bootJoinedStore(file, { failedReads: 1, snapshot: preload })
 
   try {
     await tick()
@@ -316,6 +328,42 @@ it('publishes nothing while the store cannot be read, then adopts it when it ans
       radio: false
     })
     expect(store.bundledPluginActive('kanban', true)).toBe(false)
+    expect(store.bundledPluginActive('radio', true)).toBe(false)
+  } finally {
+    stop()
+  }
+})
+
+it('republishes a switch flipped before the store answered, over a failed first read', async () => {
+  // Kanban migrates from this origin's pre-shared choice; Radio is flipped while the store is
+  // still unreachable, so the machine's later answer must not drop it.
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: true }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  const preload = electron.readUiPreferences(file)
+  const { store, stop } = await bootJoinedStore(file, {
+    beforeSync: async plugins => plugins.setPluginEnabled('radio', false),
+    failedReads: 1,
+    snapshot: preload
+  })
+
+  try {
+    // The first read fails; the retry answers and the migration publishes both switches.
+    await tick(6000)
+
+    const { values } = electron.readUiPreferences(file)
+
+    expect(JSON.parse(values[BUNDLED] ?? 'null')).toEqual({ kanban: true, radio: false })
+    expect(store.bundledPluginActive('kanban', false)).toBe(true)
     expect(store.bundledPluginActive('radio', true)).toBe(false)
   } finally {
     stop()

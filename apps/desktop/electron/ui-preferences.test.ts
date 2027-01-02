@@ -8,7 +8,13 @@ import { promisify } from 'node:util'
 import { afterEach, test } from 'vitest'
 
 import { resolveDesktopHermesHome } from './data-paths'
-import { readUiPreferences, uiPreferencesPath, uiPreferencesRoot, writeUiPreferences } from './ui-preferences'
+import {
+  parseUiPreferencesWrite,
+  readUiPreferences,
+  uiPreferencesPath,
+  uiPreferencesRoot,
+  writeUiPreferences
+} from './ui-preferences'
 
 // Native Desktop (this module) and the Webapp's Python server must land on ONE
 // file and merge into it without losing each other's keys (#145213).
@@ -256,6 +262,28 @@ test('explicit null delete resets a preference even when bases is supplied and a
 
   assert.equal(VISIBLE in afterReset.values, false)
   assert.equal(VISIBLE in readUiPreferences(file).values, false)
+})
+
+test('a fill-only write keeps an entry another window saved between the read and the commit', async () => {
+  const home = scratchHome()
+  const file = path.join(home, 'ui-preferences.json')
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+
+  await writeUiPreferences(file, { values: { [bundled]: JSON.stringify({}) } })
+  // The migration read `{}`; another window turns Kanban off before its write lands.
+  await writeUiPreferences(file, { values: { [bundled]: JSON.stringify({ kanban: false }) } })
+
+  const filled = await writeUiPreferences(
+    file,
+    parseUiPreferencesWrite({
+      bases: { [bundled]: JSON.stringify({}) },
+      fillKeys: [bundled],
+      values: { [bundled]: JSON.stringify({ kanban: true, radio: true }) }
+    })
+  )
+
+  // Kanban keeps the peer's answer; the still-missing Radio fills in.
+  assert.deepEqual(JSON.parse(filled.values[bundled]), { kanban: false, radio: true })
 })
 
 test('list rebase handles large catalog lists in linear time while preserving order and edits', async () => {

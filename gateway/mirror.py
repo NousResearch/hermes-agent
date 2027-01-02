@@ -44,7 +44,7 @@ def mirror_to_session(
     cron in_channel seed) to skip the origin scan, which drops the mirror when a bare
     target's room can't be told apart (no General/thread-1 and no flat session).
     Text that is NOT the agent speaking (e.g. a cron brief) must pass
-    ``role="user"``: ``mirror`` metadata is dropped at the SQLite boundary, so an
+    ``role="user"``: mirror metadata is for display, not model replay. An
     assistant-role mirror replays as a real turn and yields assistant→assistant
     pairs that break strict-alternation providers, while a user-role mirror
     collapses safely via the consecutive-user merge.
@@ -149,6 +149,13 @@ def _append_to_sqlite(session_id: str, message: dict) -> None:
     """
     from persistence.conversation.messages import NewMessage
     from persistence_assembly import open_persistence, profile_scope
+    from session_rules.display_kinds import notice_presentation
 
     with open_persistence(profile_scope()) as store:
-        store.messages.append(session_id, NewMessage(role=message.get("role", "assistant"), content=message.get("content")))
+        role = message.get("role", "assistant")
+        # Preserve provenance without changing model replay or user/assistant alternation.
+        metadata = None
+        if role == "user" and message.get("mirror") is True and message.get("mirror_source") == "cron":
+            metadata = notice_presentation({"scheduled_mirror": True})
+        store.messages.append(session_id, NewMessage(role=role, content=message.get("content"),
+                                                     display_metadata=metadata))

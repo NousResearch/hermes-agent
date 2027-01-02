@@ -50,6 +50,28 @@ def cron_notice_view(message: dict[str, Any]) -> dict[str, Any] | None:
 def cron_reply_view(message: dict[str, Any]) -> dict[str, Any]:
     """The row for API clients, which know no notices: the report as the bot's own message."""
     parts = _split(message)
-    if parts is None or parts[2] == USER_PRESENTATION:
+    if parts is None:
+        return scheduled_mirror_view(message)
+    if parts[2] == USER_PRESENTATION:
         return message
     return {**message, "role": "assistant", "content": parts[1]}
+
+
+def scheduled_mirror_view(message: Any) -> Any:
+    if not isinstance(message, dict):
+        return message
+    # A scheduler-authored mirror remains a user turn in storage. Never infer
+    # authorship from a pasted header, including in replies quoting a reminder.
+    metadata = message.get("display_metadata")
+    content = message.get("content")
+    if (message.get("role") == "user" and not message.get("platform_message_id")
+            and not message.get("display_kind") and isinstance(metadata, dict)
+            and metadata.get("scheduled_mirror") is True and metadata.get(PRESENTATION_KEY) == NOTICE_PRESENTATION
+            and not metadata.get("gateway_input_owner") and not metadata.get("submission_id")
+            and isinstance(content, str) and content.startswith("[Cron delivery: ")):
+        header, _, body = content.partition("\n")
+        if header.rstrip("\r").endswith("]") and body.strip():
+            # A client that honors presentation would otherwise render a system notice.
+            display = {key: value for key, value in metadata.items() if key != PRESENTATION_KEY}
+            return {**message, "role": "assistant", "content": body, "display_metadata": display}
+    return message

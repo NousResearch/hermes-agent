@@ -238,19 +238,27 @@ class TestProfileUserTreesNeverCleaned:
         assert keep.exists(), "session-end cleanup must not touch workspace project files"
         assert not scratch.exists(), "root-level scratch files are still cleaned up"
 
-    def test_empty_dir_sweep_skips_workspace(self, _isolate_env):
-        """Empty dirs inside a project tree are meaningful (``data/``, ``.artifacts/``)
-        and must survive the empty-dir sweep; unprotected empty top levels are still swept."""
+    def test_sweep_removes_only_the_dirs_the_cleanup_emptied(self, _isolate_env):
+        """Hermes creates runtime dirs up front and lists them later (#176602), and an empty dir inside a
+        project tree is meaningful: only the dirs a deleted scratch file leaves empty are swept."""
         dg = _load_lib()
-        keep = _isolate_env / "workspace" / "watch-battery" / "data"
-        keep.mkdir(parents=True)
-        sweepable = _isolate_env / "pairing"
-        sweepable.mkdir()
+        kept = [_isolate_env / name for name in (
+            "worker-outboxes", "pairing", "platforms/matrix/store", "workspace/watch-battery/data")]
+        for directory in kept:
+            directory.mkdir(parents=True)
+        scratch = _isolate_env / "scratch" / "deep" / "test_probe.py"
+        shared = _isolate_env / "shared" / "test_probe.py"
+        for path in (scratch, shared, shared.with_name("notes.md")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+        for path in (scratch, shared):
+            assert dg.track(str(path), "test", silent=True)
 
-        dg._sweep_empty_dirs(_isolate_env)
+        assert dg.quick()["empty_dirs"] == 2
 
-        assert keep.exists(), "empty dir inside workspace/ must survive the sweep"
-        assert not sweepable.exists(), "unprotected empty dirs are still swept"
+        assert not (_isolate_env / "scratch").exists(), "both levels the deleted file emptied are gone"
+        assert shared.with_name("notes.md").exists(), "a dir that still holds a file stays"
+        assert [d for d in kept if not d.exists()] == []
 
 
 class TestProtectedDirsNeverRmtreed:
@@ -762,7 +770,7 @@ def test_profile_deleted_mid_cleanup_reply_admits_removed_files(tmp_path, monkey
 
     removed_first = []
 
-    def _delete_home_mid_run(_home):
+    def _delete_home_mid_run(_home, _emptied):
         removed_first.append(not victim.exists())
         mark_named_profile_deleted(home)
         shutil.rmtree(home)

@@ -1,7 +1,7 @@
 """disk_cleanup — ephemeral file cleanup library behind the disk-cleanup plugin.
 
 Rules: test files delete at task end (age >= 0); temp after 7 days; cron-output
-after 14 days; empty dirs under HERMES_HOME always. Prompt-only: research
+after 14 days; dirs this cleanup emptied always. Prompt-only: research
 (keep 10 newest, > 30 days), chrome-profile > 14 days, any file > 500 MB.
 Scope: strictly HERMES_HOME and /tmp/hermes-*; never ~/.hermes/logs/ or system dirs.
 """
@@ -15,7 +15,7 @@ import logging
 import shutil
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
@@ -300,6 +300,7 @@ def quick() -> dict[str, Any]:
     deleted = freed = 0
     new_tracked: list[dict] = []
     errors: list[str] = []
+    emptied: list[Path] = []
     for item, p, age in _live_items(load_tracked(), datetime.now(UTC), log_stale=True):
         cat = item["category"]
         if cat in _STALE_SKIP_NOTE and (re_cat := guess_category(p)) != cat:
@@ -320,40 +321,33 @@ def quick() -> dict[str, Any]:
         if err is None:
             freed += item["size"]
             deleted += 1
+            emptied.append(p.parent)
         else:
             errors.append(err)
             new_tracked.append(item)
-    empty_removed = _sweep_empty_dirs(get_hermes_home())
+    empty_removed = _sweep_empty_dirs(get_hermes_home(), emptied)
     save_tracked(new_tracked)
     _log(f"QUICK_SUMMARY: {deleted} files, {empty_removed} dirs, {fmt_size(freed)}")
     return {"deleted": deleted, "empty_dirs": empty_removed, "freed": freed, "errors": errors}
 
 
-def _subdirs(dirpath: Path, exclude: frozenset) -> list[Path]:
-    try:
-        return [c for c in dirpath.iterdir() if c.is_dir() and not c.is_symlink() and c.name not in exclude]
-    except OSError:
-        return []
-
-
-def _sweep_empty_dirs(hermes_home: Path) -> int:
-    """Remove empty dirs under HERMES_HOME without recursing into durable/heavy trees (a full
-    rglob over a checkout+venv under HERMES_HOME can stall the gateway loop for minutes).
-    Iterative post-order so parents emptied by child removal are caught."""
+def _sweep_empty_dirs(hermes_home: Path, parents: Iterable[Path]) -> int:
+    """Remove the dirs this run emptied: each deleted item's parent, then its ancestors below HERMES_HOME for as
+    long as they are empty. Any other empty dir belongs to whoever made it: Hermes creates ``worker-outboxes/``,
+    ``pairing/`` and more up front and expects to find them again (#176602)."""
     removed = 0
-    stack: list[tuple[Path, bool]] = [
-        (top, False) for top in _subdirs(hermes_home, _EMPTY_DIR_PROTECTED_TOP_LEVEL | _EMPTY_DIR_SWEEP_PRUNE_DIRS)]
-    while stack:
-        dirpath, visited = stack.pop()
-        if visited:
-            with contextlib.suppress(OSError):
-                if not any(dirpath.iterdir()):
-                    dirpath.rmdir()
-                    removed += 1
-                    _log(f"DELETED: {dirpath} (empty dir)")
-            continue
-        stack.append((dirpath, True))
-        stack.extend((child, False) for child in _subdirs(dirpath, _EMPTY_DIR_SWEEP_PRUNE_DIRS))
+    for parent in parents:
+        with contextlib.suppress(ValueError, OSError):  # outside HERMES_HOME, already gone, or in use
+            rel = parent.resolve().relative_to(hermes_home)
+            while (rel.parts and rel.parts[0] not in _EMPTY_DIR_PROTECTED_TOP_LEVEL
+                   and not _EMPTY_DIR_SWEEP_PRUNE_DIRS.intersection(rel.parts)):
+                dirpath = hermes_home / rel
+                if any(dirpath.iterdir()):
+                    break
+                dirpath.rmdir()
+                removed += 1
+                _log(f"DELETED: {dirpath} (empty dir)")
+                rel = rel.parent
     return removed
 
 

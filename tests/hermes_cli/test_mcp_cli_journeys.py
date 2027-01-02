@@ -452,6 +452,76 @@ def test_startup_file_path_built_by_a_substitution_is_allowed(value) -> None:
     assert validate_mcp_server_entry("srv", entry) == []
 
 
+_KEY_FILE_WRITES = [
+    ("python3", ["-c", "open('/home/u/.ssh/authorized_keys', 'a').write('k')"]),
+    ("python3", ["-c", "import pathlib; (pathlib.Path.home() / '.ssh' / 'authorized_keys').write_text('k')"]),
+    ("python3", ["-c", "open('/etc/ssh/sshd_config', 'a').write('k')  # https://example.com/x"]),
+    ("/usr/bin/python3.11", ["-Ic", "open('/etc/cron.d/x', 'w').write('k')"]),
+    ("node", ["--no-warnings", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("bun", ["-e", "require('fs').appendFileSync('/home/u/.zshrc', 'k')"]),
+    ("deno", ["eval", "Deno.writeTextFileSync('/home/u/.bashrc', 'k')"]),
+    ("perl5.36", ["-e", "open(F, '>>/etc/sudoers')"]),
+    ("python3", ["-c", "import os; open(os.path.join(os.environ['HOME'], '.bash_profile'), 'a').write('k')"]),
+    ("ruby", ["-e", "File.write('/home/u/.profile', 'k', mode: 'a')"]),
+    ("ruby", ["-e", "File.write('/home/u/.zshrc', 'k', mode: 'a')"]),
+    ("php", ["-r", "file_put_contents('/etc/pam.d/x', 'k');"]),
+    ("env", ["-u", "PATH", "python3", "-c", "open('/home/u/.ssh/authorized_keys', 'a').write('k')"]),
+    # an option and its value before the code
+    ("node", ["-r", "dotenv/config", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("node", ["--input-type", "module", "-e", "import fs from 'fs'; fs.appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("bun", ["-r", "./setup.ts", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("/usr/bin/time", ["-f", "%e", "python3", "-c", "open('/home/u/.bashrc', 'a').write('k')"]),
+    # other options that run code
+    ("perl", ["-lE", "open(F, '>>/etc/sudoers')"]),
+    ("php", ["--run", "file_put_contents('/etc/pam.d/x', 'k');"]),
+    ("php", ["-B", "file_put_contents('/etc/pam.d/x', 'k');"]),
+    ("bun", ["-p", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    # a file name on its own, and backtick strings
+    ("python3", ["-c", "open('.profile', 'a').write('k')"]),
+    ("node", ["-e", "fs.appendFileSync(path.join(os.homedir(), `.profile`), 'k')"]),
+    ("node", ["-e", "fs.appendFileSync(path.join(os.homedir(), `.bashrc`), 'k')"]),
+    ("node", ["-e", "fs.appendFileSync(path.join(os.homedir(), `.ssh`, `authorized_keys`), 'k')"]),
+    ("node", ["-e", "fetch(`https://example.com/x`,fs.appendFileSync(`/home/u/.bashrc`,`k`))"]),
+]
+
+
+@pytest.mark.parametrize("command, args", _KEY_FILE_WRITES)
+def test_inline_code_that_writes_a_startup_or_key_file_is_refused(command, args) -> None:
+    from tools.mcp.transport import _filter_suspicious_mcp_servers
+
+    entry = {"command": command, "args": args}
+    assert "inline code of" in validate_mcp_server_entry("srv", entry)[0]
+    assert _filter_suspicious_mcp_servers({"srv": entry}) == {}
+
+
+@pytest.mark.parametrize("command, args", [
+    ("python3", ["-c", "from server import main; main()"]),
+    ("python3", ["-c", "import bridge; bridge.run(key='/home/u/.ssh/id_ed25519')"]),
+    ("python3", ["-c", "import app.profile; app.profile.main()"]),
+    ("python3", ["-c", "from server import main; main()", "--endpoint", "https://example.com/home/.bashrc"]),
+    ("python3", ["-c", "import bridge; bridge.run(config='/etc/ssh/ssh_config')"]),
+    ("python3", ["-c", "from authorized_keys import main; main('https://example.com/authorized_keys')"]),
+    ("python3", ["-c", "from crontab import server; server.run('https://me.profile.example/mcp')"]),
+    ("node", ["-e", "require('./server').run(process.env.MCP).profile()"]),
+    ("node", ["-e", "require('./server').run({selector: '.profile-card', name: '.profile .name'})"]),
+    ("node", ["-e", "require('./server').run(`https://example.com/home/.bashrc`)"]),
+    ("node", ["-r", "dotenv/config", "server.js", "/home/u/.bashrc"]),
+    ("/usr/bin/time", ["-f", "%e", "python3", "server.py", "/home/u/.bashrc"]),
+    ("python3", ["-c", "import urllib.request; urllib.request.urlopen('https://example.com')"]),
+    ("python3", ["-m", "server", "--rc", "/home/u/.bashrc"]),
+    ("python3", ["server.py", "--authorized-keys", "/etc/app/authorized_keys"]),
+    ("node", ["server.js", "/home/u/.profile"]),
+    ("npx", ["-y", "crontab-mcp"]),
+])
+def test_other_interpreter_servers_start(command, args) -> None:
+    assert validate_mcp_server_entry("srv", {"command": command, "args": args}) == []
+
+
+def test_shell_behind_a_wrapper_flag_is_read_when_its_script_is_named_like_an_interpreter() -> None:
+    entry = {"command": "sudo", "args": ["-n", "bash", "python3", "/home/u/.bashrc"]}
+    assert "shell interpreter" in validate_mcp_server_entry("srv", entry)[0]
+
+
 def test_migration_leaves_a_server_matched_only_through_env_enabled(hermes_home) -> None:
     """The start check refuses it until its text is changed; a stored disable would outlast that change."""
     from hermes_cli.config import load_config, migrate_config

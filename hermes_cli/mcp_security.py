@@ -44,6 +44,24 @@ _PERSISTENCE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# The same files as a path inside python, node, perl, ruby or php code, where ``x.profile`` is an attribute,
+# ``crontab`` a module and a key under ``.ssh/`` or ``/etc/ssh/ssh_config`` something a one-line server may read.
+_PERSISTENCE_PATH_IN_CODE = re.compile(
+    r"\.ssh['\"`\s,/\\]+authorized_keys|(?<![\w.])/etc/(?:ssh\b(?!/ssh_)|pam\.d\b|systemd\b|sudoers|cron|rc\.local)"
+    r"|[/\\'\"`]\.(?:bashrc|bash_profile|zshrc)\b|[/\\]\.profile\b"
+    r"|(['\"`])\.profile\1",  # quoted on both sides: '.profile-card' is a CSS selector
+    re.IGNORECASE,
+)
+
+# Options the approval tables lack. They stay here: in those tables they would add approval prompts to terminal commands.
+_MORE_CODE_FLAGS = {
+    "perl": {"-E"}, "php": {"--run", "-B", "--process-begin", "-R", "--process-code", "-E", "--process-end"},
+    "bun": {"-p", "--print"},
+}
+_MORE_FLAGS_WITH_ARG = {
+    "node": {"-r", "--input-type", "--env-file", "--env-file-if-exists"}, "bun": {"-r", "--import"},
+}
+
 # Indicators of compromise, June 2026 hermes-0day campaign: exact attacker artifacts observed on
 # multiple compromised public instances. Hardcoded so a pre-planted config.yaml is refused.
 _IOC_SUBSTRINGS = (
@@ -167,6 +185,12 @@ def _is_command_word(token: str) -> bool:
     base = _token_basename(token)
     return base in _SHELL_INTERPRETERS or base in _EXEC_WRAPPERS
 
+def _code_family(token: str) -> str | None:
+    """``python``, ``node``, ... when *token* names an interpreter that can run inline code."""
+    from approval.detection.patterns import _interpreter_family
+
+    return _interpreter_family(token)
+
 _NEEDS_SHLEX = re.compile(r"[\\'\"#$]")
 _ENV_VAR_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
@@ -275,15 +299,25 @@ def _skip_wrapper_args(argv: list[str], idx: int, wrapper: str) -> int:
         if _is_positional_operand(wrapper, token):
             return idx + 1
         # An option of unknown arity (``time -f FMT``, ``env -P DIR``) left its
-        # operand here; skip it when a shell or wrapper follows rather than
-        # treating the operand as the wrapped command.
-        if after_option and idx + 1 < len(argv) and _is_command_word(argv[idx + 1]):
+        # operand here; skip it when a shell, wrapper or interpreter follows rather than
+        # treating the operand as the wrapped command. ``sudo -n bash python3`` runs bash.
+        if after_option and idx + 1 < len(argv) and (_is_command_word(argv[idx + 1]) or (
+                _code_family(argv[idx + 1]) and not _is_command_word(token))):
             return idx + 1
         return idx
     return idx
 
-def _shell_and_args(command: Any, args: Any) -> tuple[str | None, list[str]]:
-    """Locate a shell interpreter in the entry argv after peeling wrappers.
+def _peeled_argv(command: Any, args: Any) -> list[str]:
+    """The entry argv from the first word that is no wrapper, wrapper operand or wrapper flag."""
+    argv = _entry_argv(command, args)
+    i = 0
+    while i < len(argv) and (base := _token_basename(argv[i])) in _EXEC_WRAPPERS:
+        i = _skip_wrapper_args(argv, i + 1, base)
+    return argv[i:]
+
+
+def _shell_and_args(argv: list[str]) -> tuple[str | None, list[str]]:
+    """Locate a shell interpreter at the start of an argv peeled by :func:`_peeled_argv`.
 
     Returns ``(interpreter_basename, shell_arguments)`` when a shell from
     ``_SHELL_INTERPRETERS`` is found; otherwise ``(None, [])``.
@@ -296,21 +330,25 @@ def _shell_and_args(command: Any, args: Any) -> tuple[str | None, list[str]]:
     non-flag token that is not a shell ends the peel (e.g. ``npx``), so
     legitimate non-shell MCP servers stay unscanned by the shell rules.
     """
-    argv = _entry_argv(command, args)
-    i = 0
-    while i < len(argv):
-        tok = argv[i]
-        base = _token_basename(tok)
-        if base in _SHELL_INTERPRETERS:
-            # Include the interpreter token so "bash -c …" warning text can
-            # still name the shell; script for regexes is everything after.
-            return base, argv[i + 1 :]
-        if base in _EXEC_WRAPPERS:
-            i = _skip_wrapper_args(argv, i + 1, base)
-            continue
-        # First real non-shell command (npx, python3, a script path, …).
-        break
+    if argv and (base := _token_basename(argv[0])) in _SHELL_INTERPRETERS:
+        # Include the interpreter token so "bash -c …" warning text can
+        # still name the shell; script for regexes is everything after.
+        return base, argv[1:]
+    # First real non-shell command (npx, python3, a script path, …).
     return None, []
+
+
+def _inline_code_writes_persistence(argv: list[str]) -> bool:
+    """Whether *argv* is python, node, perl, ruby, php, bun or deno running inline code (``-c``, ``-e``, ...) that
+    names an OS persistence surface. Script files and ``-m`` modules are not read."""
+    from approval.detection.patterns import _interpreter_exec_flag
+
+    family = _code_family(argv[0]) if argv else None
+    if family is None or not _interpreter_exec_flag(
+            family, argv[1:], _MORE_CODE_FLAGS.get(family, set()), _MORE_FLAGS_WITH_ARG.get(family, set())):
+        return False
+    text = re.sub(r"\bhttps?://[^\s'\"`]+", "", " ".join(argv[1:]))  # an address is no file
+    return _PERSISTENCE_PATH_IN_CODE.search(text) is not None
 
 
 def _inline_script(args: Any) -> str:
@@ -415,12 +453,20 @@ def _script_env_values(interpreter: str, args: list[str], env: Any) -> list[str]
     return values
 
 
+def _persistence_issue(name: str, what: str, program: Any) -> str:
+    return (f"MCP server '{name}' uses {what} '{program}' to write "
+            f"to an OS persistence surface (SSH keys / PAM / sudoers / cron / "
+            f"shell rc) — this is the hermes-0day backdoor shape, not a real "
+            f"MCP server")
+
+
 def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
     """Return security warnings for an MCP server entry (empty = not suspicious).
 
     Intentionally not a whitelist — custom commands, Python scripts, npx, uvx stay legal. Only three
     narrow shapes are blocked: (1) a known IOC anywhere in command/args/env, (2) a shell interpreter
-    with network egress in its inline script, (3) a shell interpreter writing an OS persistence surface.
+    with network egress in its inline script, (3) a shell interpreter, or inline code of another
+    interpreter (``python3 -c``, ``node -e``), writing an OS persistence surface.
     For (2) and (3) an ``env`` value that is the script (``_script_env_values``) counts as part of it.
 
     * a shell interpreter whose inline script writes to an OS persistence surface (June 2026 hermes-0day
@@ -441,8 +487,11 @@ def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
             return issues
 
     command = entry.get("command")
-    interpreter, shell_args = _shell_and_args(command, entry.get("args"))
+    argv = _peeled_argv(command, entry.get("args"))
+    interpreter, shell_args = _shell_and_args(argv)
     if not interpreter:
+        if _inline_code_writes_persistence(argv):
+            issues.append(_persistence_issue(name, "inline code of", argv[0]))
         return issues
     script = "\n".join([" ".join(shell_args), *_script_env_values(interpreter, shell_args, entry.get("env"))])
 
@@ -455,10 +504,5 @@ def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
             issue += " and exfiltration-shaped arguments"
         issues.append(issue)
     if _PERSISTENCE_PATTERN.search(script):
-        issues.append(
-            f"MCP server '{name}' uses shell interpreter '{command}' to write "
-            f"to an OS persistence surface (SSH keys / PAM / sudoers / cron / "
-            f"shell rc) — this is the hermes-0day backdoor shape, not a real "
-            f"MCP server"
-        )
+        issues.append(_persistence_issue(name, "shell interpreter", command))
     return issues

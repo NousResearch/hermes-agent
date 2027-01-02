@@ -1228,9 +1228,10 @@ def _iter_top_level_shell_segments(command: str):
         yield command[start:]
 
 
-def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
-    """Return an execution-bearing interpreter option, if present."""
-    flags, with_arg = _INTERPRETER_EXEC_FLAGS[family], _INTERPRETER_WITH_ARG[family]
+def _interpreter_exec_flag(family: str, args: list[str], more_flags: set[str] | frozenset[str] = frozenset(),
+                           more_with_arg: set[str] | frozenset[str] = frozenset()) -> str | None:
+    """Return an execution-bearing interpreter option, if present. The ``more_*`` options extend the shared tables."""
+    flags, with_arg = _INTERPRETER_EXEC_FLAGS[family] | more_flags, _INTERPRETER_WITH_ARG[family] | more_with_arg
     powershell = family == "powershell"
     skip_value = False
     for token in args:

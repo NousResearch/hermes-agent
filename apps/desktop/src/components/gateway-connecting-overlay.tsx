@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useIsCloudPrimary } from '@/app/gateway/hooks/cloud-primary'
 import wingUrl from '@/assets/wing-engraved.png'
+import { LocalAgentFallback } from '@/components/local-agent/local-agent-recovery'
 import { $firstRunRemoteSetupOpen } from '@/components/shell-modal-hosts'
 import { Button } from '@/components/ui/button'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
@@ -166,6 +167,7 @@ function SlowRemoteActions() {
           {t.install.connectExistingTitle}
         </Button>
       )}
+      <LocalAgentFallback disabled={retrying} />
       {error && <p role="alert">{error}</p>}
     </div>
   )

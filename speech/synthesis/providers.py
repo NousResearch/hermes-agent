@@ -198,7 +198,9 @@ async def _generate_edge_tts(text: str, output_path: str, tts_config: dict[str, 
     edge_tts = _origin()._import_edge_tts()
     edge_config = tts_config.get("edge") or {}
     speed = float(edge_config.get("speed", tts_config.get("speed", 1.0)))
-    kwargs = {"voice": edge_config.get("voice", DEFAULT_EDGE_VOICE)}
+    # edge-tts's own default gives up about 3 s into a dropped connection; 4 retries wait 15 s. It
+    # only re-requests text that produced no audio, so nothing is spoken twice.
+    kwargs = {"voice": edge_config.get("voice", DEFAULT_EDGE_VOICE), "max_retries": 4}
     if speed != 1.0:
         kwargs["rate"] = f"{round((speed - 1.0) * 100):+d}%"
     await edge_tts.Communicate(text, **kwargs).save(output_path)

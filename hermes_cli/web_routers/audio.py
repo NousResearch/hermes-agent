@@ -913,17 +913,32 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                     return
                 yield from chunker.feed(delta)
 
+        consecutive_failures = 0
         try:
             for sentence in _sentences():
                 cleaned = _strip_markdown_for_tts(sentence)
                 if not cleaned:
                     continue
                 for piece in _split_text_for_speak_stream(cleaned, cap):
-                    for chunk in streamer.stream(piece):
-                        if stop.is_set():
-                            return
-                        produced_audio = True
-                        loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                    if stop.is_set():
+                        return
+                    try:
+                        for chunk in streamer.stream(piece):
+                            if stop.is_set():
+                                return
+                            produced_audio = True
+                            loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                    except Exception as exc:  # health: allow BLE001 -- per-sentence boundary: one failed sentence is logged and skipped
+                        # Before any audio, raise: the client then replays the whole reply. Two
+                        # failures in a row mean the provider is down, so stop there too.
+                        consecutive_failures += 1
+                        if not produced_audio or consecutive_failures >= 2:
+                            raise
+                        _log.exception("speak-stream sentence synthesis failed (skipping)")
+                        synthesis_failed = True
+                        synthesis_error = client_error(exc)
+                    else:
+                        consecutive_failures = 0
         except Exception as exc:
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True

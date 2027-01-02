@@ -984,7 +984,16 @@ def _invoke_agent(
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
     # when message.complete is "").
     from gateway.response_filters import SilenceMarkerStreamHold
-    hold = SilenceMarkerStreamHold() if _is_bot_mode_session(session) else None
+    from agent.swarm_mode import SWARM_NUDGE_PROMPT, set_pending_turn_kind
+    if display_kind == "async_delegation_complete":
+        set_pending_turn_kind(agent, "worker_wake")
+    elif isinstance(text, str) and text == SWARM_NUDGE_PROMPT:
+        set_pending_turn_kind(agent, "nudge")
+    else:
+        set_pending_turn_kind(agent, "user")
+    hold = SilenceMarkerStreamHold() if (
+        _is_bot_mode_session(session) or display_kind == "async_delegation_complete"
+    ) else None
 
     def _stream(delta):
         if getattr(agent, "_mute_notification_reply", False):
@@ -1515,9 +1524,20 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
+            from agent.swarm_mode import SWARM_NUDGE_PROMPT, finish_turn_swarm_state
+            from gateway.response_filters import is_intentional_silence_response
+            swarm_outcome = finish_turn_swarm_state(
+                st.agent,
+                user_visible_sent=bool(
+                    isinstance(raw, str) and raw.strip() and not is_intentional_silence_response(raw)
+                ),
+                interrupted_or_failed=status != "complete",
+            )
             goal_followup = _goal_followup_after_turn(
                 sid, session, st.result, status, raw,
                 user_message=goal_reply)
+            if goal_followup is None and swarm_outcome is not None and swarm_outcome.schedule_nudge:
+                goal_followup = SWARM_NUDGE_PROMPT
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
             # Goal judge + loop tick evaluation mutate persisted state AFTER message.complete: publish the

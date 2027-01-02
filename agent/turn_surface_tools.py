@@ -36,6 +36,8 @@ class TurnSurfaceToolsMixin:
     _hud_turn_pending: bool = False  # the NEXT turn was submitted from the HUD
     _hud_turn: bool = False  # the current turn was
     _turn_surface_tools: tuple[dict[str, Any], ...] = ()  # definitions this turn's requests add
+    _swarm_turn_snapshot: Any = None  # frozen SwarmTurnSnapshot for the current turn
+    _swarm_pending_turn_kind: str = "user"  # turn kind for the next bind_turn_swarm_state call
 
 
 def _name(tool: Any) -> Any:
@@ -92,13 +94,24 @@ def _added(agent: Any) -> tuple[dict[str, Any], ...]:
 
 
 def request_tools(agent: Any, own: Any) -> Any:
-    """The tools this turn's requests send: ``own`` (the session's) itself unless the turn adds one."""
+    """The tools this turn's requests send: ``own`` (the session's) plus any surface addition,
+    filtered through the active swarm turn snapshot without mutating the session ceiling."""
+    from agent.swarm_mode import active_turn_snapshot
+    from session_rules.swarm_mode import filter_coordinator_tool_defs
+
     if not (added := _added(agent)):
-        return own
-    present = {_name(tool) for tool in own or ()}
-    return [*(own or ()), *(tool for tool in added if _name(tool) not in present)]
+        tools = own
+    else:
+        present = {_name(tool) for tool in own or ()}
+        tools = [*(own or ()), *(tool for tool in added if _name(tool) not in present)]
+    return filter_coordinator_tool_defs(active_turn_snapshot(agent), tools)
 
 
 def request_tool_names(agent: Any, own: Any) -> Any:
-    """Names the model may call directly this turn: ``own`` itself unless the turn adds one."""
-    return {*(own or ()), *map(_name, added)} if (added := _added(agent)) else own
+    """Names the model may call directly this turn: ``own`` plus any surface addition,
+    filtered through the active swarm turn snapshot without mutating ``agent.valid_tool_names``."""
+    from agent.swarm_mode import active_turn_snapshot
+    from session_rules.swarm_mode import filter_coordinator_tool_names
+
+    names = {*(own or ()), *map(_name, added)} if (added := _added(agent)) else own
+    return filter_coordinator_tool_names(active_turn_snapshot(agent), names)

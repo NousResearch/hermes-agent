@@ -5,16 +5,22 @@ id). The waiting child is built and listed like any other, but its worker thread
 workspace and no model call until every source completed. A source that failed, was stopped or did not finish ends the
 wait, and the task reports why it never started; that in turn ends the tasks waiting for it. The parent still gets
 every source's result the usual way.
+
+A background call takes one slot of ``delegation.max_concurrent_children``, but not while all that is left of it only
+waits (``holds_slot``): its first task to wake takes one like a new dispatch, or waits until one is free. So whatever a
+task waits for never finds the slots held by tasks that wait for it.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-_POLL_S = 0.25  # how soon a waiting child notices that it was stopped
+_POLL_S = 0.25  # how soon a waiting child notices that it was stopped or that a slot came free
+_SLOT = "a free slot (delegation.max_concurrent_children)"
 
 
 @dataclass
@@ -39,7 +45,7 @@ class Waiting:
     started: bool = False
 
     def pending(self) -> list[str]:
-        return [] if self.started else [s.label for s in self.sources if not s.outcome.settled.is_set()]
+        return [] if self.started else [s.label for s in self.sources if not s.outcome.settled.is_set()] or [_SLOT]
 
 
 def of(child: Any) -> Optional[Waiting]:
@@ -56,6 +62,18 @@ def pending_of(child: Any) -> list[str]:
     """What *child* still waits for; empty when it does not wait (any more)."""
     waiting = of(child)
     return waiting.pending() if waiting else []
+
+
+def track(child: Any) -> None:
+    """Make *child* something a later task can wait for; whoever runs it reports its end with :func:`publish`."""
+    if not isinstance(getattr(child, "_delegate_outcome", None), Outcome):
+        child._delegate_outcome = Outcome()
+
+
+def holds_slot(children: tuple) -> bool:
+    """Whether a background unit of these children takes a slot: not while all its unfinished ones only wait."""
+    left = [c for c in children if not (isinstance(o := getattr(c, "_delegate_outcome", None), Outcome) and o.settled.is_set())]
+    return not left or not all(pending_of(c) for c in left)
 
 
 def publish(child: Any, entry: dict[str, Any]) -> None:
@@ -146,8 +164,10 @@ def _why_not(source: Source) -> Optional[str]:
 
 
 def wait(child: Any) -> Optional[str]:
-    """Block until everything *child* waits for completed, then put the results in its context. Returns why it must not
-    start, or None. Nothing to wait for returns at once."""
+    """Block until everything *child* waits for completed and its call has a slot, then put the results in its context.
+    Returns why it must not start, or None. Nothing to wait for returns at once."""
+    from agent.subagents.background import claim_slot  # background -> this module
+    from agent.subagents.config import _get_max_async_children
     waiting = of(child)
     if waiting is None:
         return None
@@ -158,10 +178,12 @@ def wait(child: Any) -> Optional[str]:
         settled = [s for s in waiting.sources if s.outcome.settled.is_set()]
         if why := next(filter(None, map(_why_not, settled)), None):
             return f"Never started, because {why}"
-        if len(settled) == len(waiting.sources):
+        if len(settled) < len(waiting.sources):
+            next(s for s in waiting.sources if not s.outcome.settled.is_set()).outcome.settled.wait(_POLL_S)
+        elif claim_slot(child, waiting, _get_max_async_children()):
             break
-        next(s for s in waiting.sources if not s.outcome.settled.is_set()).outcome.settled.wait(_POLL_S)
-    waiting.started = True
+        else:
+            time.sleep(_POLL_S)
     context = getattr(child, "_delegate_context", None)
     child._delegate_context = "\n\n".join(filter(None, [context, _results(waiting.sources, child)]))
     return None

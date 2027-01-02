@@ -163,3 +163,111 @@ def test_a_waiting_task_never_holds_the_task_it_waits_for_in_the_prefix_cache_ga
         out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))["results"]
         assert time.monotonic() - started < 40
     assert [r["status"] for r in out] == ["completed"] * 2
+
+
+@contextmanager
+def _background(responder, tmp_path, monkeypatch, limit):
+    """A parent whose calls detach, its ``spawn(*tasks)`` (ids) and its ``listed()`` (goal -> row)."""
+    from agent.subagents import background
+    from agent.subagents.spawn import delegate_task
+    from gateway import session_context
+
+    monkeypatch.setattr(session_context, "async_delivery_supported", lambda: True)
+    with _parent(responder, tmp_path, f"delegation:\n  max_concurrent_children: {limit}\n") as (parent, srv):
+        def spawn(*tasks):
+            out = json.loads(delegate_task(tasks=list(tasks), background=True, parent_agent=parent))
+            assert out.get("status") == "dispatched", out
+            return out["subagent_ids"]
+
+        def listed():
+            return {r["goal"]: r for r in json.loads(delegate_task(action="list", parent_agent=parent))["subagents"]}
+
+        yield parent, srv, spawn, listed
+        wait_until(lambda: background.active_count() == 0, timeout=30)
+
+
+def test_tasks_that_wake_together_start_only_as_slots_come_free(tmp_path, monkeypatch):
+    source, wave, lock, running, peak = threading.Event(), threading.Semaphore(0), threading.Lock(), set(), []
+
+    def responder(record):
+        goal = _goal(record["body"])
+        if goal == "the long running build":
+            source.wait(30)
+            return Text("built")
+        with lock:
+            running.add(goal)
+            peak.append(len(running))
+        wave.acquire(timeout=30)
+        with lock:
+            running.discard(goal)
+        return Text("reviewed")
+
+    with _background(responder, tmp_path, monkeypatch, 2) as (_, srv, spawn, listed):
+        build, = spawn({"goal": "the long running build"})
+        srv.wait_for_requests(1)
+        for i in range(4):
+            spawn({"goal": f"review part {i}", "after": [build]})
+        assert all(row["status"] == "waiting" for goal, row in listed().items() if goal.startswith("review"))
+        source.set()
+        try:
+            wait_until(lambda: len(running) == 2 and sum(
+                "free slot" in str(r.get("waiting_for")) for r in listed().values()) == 2, timeout=20)
+        finally:
+            for _ in range(4):
+                wave.release()
+        srv.wait_for_requests(5)
+    assert max(peak) == 2, "the user's limit holds for tasks that wake together"
+
+
+def test_a_call_that_only_waits_gives_its_slot_back_so_what_it_waits_for_can_start(tmp_path, monkeypatch):
+    gates = {"first build": threading.Event(), "other work": threading.Event()}
+
+    def responder(record):
+        if gate := gates.get(_goal(record["body"])):
+            gate.wait(20)
+        return Text("done")
+
+    with _background(responder, tmp_path, monkeypatch, 2) as (_, srv, spawn, listed):
+        try:
+            build, = spawn({"goal": "first build"})
+            review, = spawn({"goal": "review the build", "after": [build]})
+            spawn({"goal": "quick side task"}, {"goal": "publish the review", "after": [review]})
+            wait_until(lambda: "quick side task" not in listed(), timeout=20)
+            spawn({"goal": "other work"})  # both slots are taken by work again
+            srv.wait_for_requests(3)
+            gates["first build"].set()
+            srv.wait_for_requests(5)
+            assert listed()["other work"]["status"] == "running"
+        finally:
+            for gate in gates.values():
+                gate.set()
+        goals = [_goal(r) for r in srv.main_requests()]
+    assert goals[-2:] == ["review the build", "publish the review"]
+
+
+def test_a_task_can_wait_for_a_continued_subagent(tmp_path, monkeypatch):
+    from agent.subagents import background
+    from agent.subagents.spawn import delegate_task
+
+    release = threading.Event()
+
+    def responder(record):
+        last = record["body"]["messages"][-1]["content"]
+        if "follow up on it" in str(last):
+            release.wait(30)
+            return Text("CONTINUED-RESULT")
+        return Text("done")
+
+    with _background(responder, tmp_path, monkeypatch, 3) as (parent, srv, spawn, listed):
+        sid, = spawn({"goal": "the first task"})
+        wait_until(lambda: background.active_count() == 0, timeout=20)
+        try:
+            json.loads(delegate_task(action="continue", subagent_id=sid, message="follow up on it", background=True,
+                                     parent_agent=parent))
+            srv.wait_for_requests(2)
+            assert listed()["follow up on it"]["status"] == "running"
+            spawn({"goal": "use the follow up", "after": [sid]})
+        finally:
+            release.set()
+        srv.wait_for_requests(3)
+    assert "CONTINUED-RESULT" in _first_turn(srv.main_requests()[2])

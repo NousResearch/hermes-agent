@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+from agent.subagents import after
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -509,6 +510,7 @@ def _register_child(
     _subagent_id = getattr(child, "_subagent_id", None)
     if not isinstance(_subagent_id, str) or not _subagent_id:
         return None
+    after.track(child)
     if owner_session_id is None:
         with _quiet(None):
             from gateway.session_context import get_session_env

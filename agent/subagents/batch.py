@@ -574,17 +574,6 @@ def _restore_parent_cancellation(unit: _Batch) -> None:
     for _, _, child in unit.children:
         _attach_child(unit.parent_agent, child)
 
-def _slot_waited_for(batch: _Batch) -> Optional[str]:
-    """The pool slot of a call whose tasks all wait for earlier calls: the one their source holds, so waiting takes none."""
-    from agent.subagents.background import _LIVE_STATES, _records, _records_lock
-    if not all(after.pending_of(child) for _, _, child in batch.children):
-        return None
-    sources = {key for _, _, child in batch.children for key in after.sources_key(child)}
-    with _records_lock:
-        return next((r["slot_key"] for r in _records.values() if r.get("status") in _LIVE_STATES and any(
-            id(getattr(c, "_delegate_outcome", None)) in sources for c in r.get("_children") or ())), None)
-
-
 def _dispatch_background(batch: _Batch) -> str:
     """Dispatch the call as independent async units (see ``_units_of``) and return the tool result JSON. Every unit
     of one call shares ONE pool slot (``slot_key``), so grouping never changes capacity accounting. Falls back to
@@ -619,7 +608,7 @@ def _dispatch_background(batch: _Batch) -> str:
     # Call-wide goals: completion formatting indexes them by task_index.
     call = dict(goals=[task["goal"] for task in batch.task_list], context=batch.context,
                 toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
-                role=batch.top_role, slot_key=_slot_waited_for(batch) or units[0].unit_id, **routing)
+                role=batch.top_role, slot_key=units[0].unit_id, **routing)
     fields = {unit.unit_id: _unit_fields(unit, unit.unit_id, call_task_indexes) for unit in units}
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []

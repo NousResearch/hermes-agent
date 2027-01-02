@@ -37,6 +37,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
 from utils import file_signature, mtime_is_racy
+from agent.subagents.after import Waiting, holds_slot
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
@@ -1159,6 +1160,27 @@ def _dispatch(*, runner, max_async_children, capacity_error, **kwargs) -> dict[s
         return submit(kwargs["delegation_id"], runner)
 
 
+def _active_slots_locked() -> set[str]:
+    """The pool slots in use. Caller holds ``_records_lock``."""
+    return {r.get("slot_key") or r["delegation_id"] for r in _records.values()
+            if r.get("status") in _ACTIVE_STATES and holds_slot(r.get("_children") or ())}
+
+
+def claim_slot(child: Any, waiting: Waiting, max_async_children: int) -> bool:
+    """Start *child*, whose wait is over, when its call holds a slot or can take a free one; False when none is free.
+    One lock hold, like ``_register_dispatch``, so children that wake together cannot exceed the cap. A child of an
+    inline call belongs to no record and needs no slot."""
+    with _records_lock:
+        record = next((r for r in _records.values() if r.get("status") in _LIVE_STATES
+                       and any(c is child for c in r.get("_children") or ())), None)
+        if record is not None:
+            active_slots = _active_slots_locked()
+            if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
+                return False
+        waiting.started = True
+        return True
+
+
 def _register_dispatch(
     records: list[dict[str, Any]], max_async_children: int, capacity_error: str,
 ) -> tuple[int, Optional[dict[str, str]]]:
@@ -1166,7 +1188,7 @@ def _register_dispatch(
     pass the check and exceed the cap. At capacity the call is REJECTED (never queued) so a runaway model can't
     pile up unbounded background work. The first record's ``slot_key`` names the pool slot the call occupies;
     the units of one delegate_task call share it, so splitting a call takes no extra slot while that slot is
-    held. A later registration round of the call (after an inline fallback) needs a slot of its own once the
+    held. A call whose tasks all wait for others is admitted without one (``claim_slot``). A later registration round of the call (after an inline fallback) needs a slot of its own once the
     slot's first unit finished. One durable write then records them all."""
     record = records[0]
     additions = {r["delegation_id"]: r for r in records}
@@ -1180,9 +1202,9 @@ def _register_dispatch(
             if len(additions) != len(records) or any(did in _records for did in additions):
                 logger.warning("Async delegation %s refused: an ID of the call is repeated or already in use in this process", delegation_id)
                 return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
-            active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
-                            if r.get("status") in _ACTIVE_STATES}
-            if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
+            active_slots = _active_slots_locked()
+            if (record["slot_key"] not in active_slots and len(active_slots) >= max_async_children
+                    and any(holds_slot(r["_children"]) for r in records)):  # a call that only waits takes none yet
                 return 0, {"status": "rejected", "error": capacity_error}
             _records.update(additions)
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)

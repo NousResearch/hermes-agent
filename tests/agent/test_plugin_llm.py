@@ -409,6 +409,97 @@ class TestPluginLlmFacade:
         assert image_parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
 
 # ---------------------------------------------------------------------------
+# Native tool-choice callback
+# ---------------------------------------------------------------------------
+
+_TOOL = {"type": "function", "function": {"name": "lookup", "description": "Look up a record", "parameters": {"type": "object"}}}
+
+
+def test_complete_with_tools_preserves_native_proposal_and_host_route():
+    captured = {}
+    response = _fake_response(None)
+    response.choices[0].message.tool_calls = [SimpleNamespace(
+        id="call_original", type="function", function=SimpleNamespace(name="lookup", arguments='{"q":"one"}'))]
+
+    def caller(**kw):
+        captured.update(kw)
+        return "openrouter", "actual-model", response
+
+    llm = make_plugin_llm_for_test(plugin_id="my-plugin", policy=_trusted_policy("my-plugin"), sync_caller=caller)
+    result = llm.complete_with_tools([{"role": "user", "content": "find"}], [_TOOL],
+                                     provider="openrouter", model="chosen", timeout=12, purpose="choice")
+    assert [(c.id, c.name, c.arguments) for c in result.tool_calls] == [("call_original", "lookup", '{"q":"one"}')]
+    assert result.text == ""
+    assert (result.provider, result.model, result.usage.total_tokens) == ("openrouter", "actual-model", 10)
+    assert result.audit["purpose"] == "choice"
+    assert captured["tools"] == [_TOOL]
+    assert (captured["provider_override"], captured["model_override"], captured["timeout"]) == ("openrouter", "chosen", 12)
+
+
+def test_complete_with_tools_keeps_plain_reply_without_calls():
+    llm = make_plugin_llm_for_test(plugin_id="p", policy=_TrustPolicy(plugin_id="p"),
+                                   sync_caller=lambda **kw: ("auto", "m", _fake_response("Direct answer")))
+    result = llm.complete_with_tools([{"role": "user", "content": "answer"}], [_TOOL])
+    assert (result.text, result.tool_calls) == ("Direct answer", [])
+
+
+@pytest.mark.parametrize("bad_tools", [
+    [], [{"type": "function", "function": {"name": "lookup"}}],
+    [_TOOL, _TOOL], [{"type": "function", "function": {"name": "", "parameters": {}}}],
+    [{"type": "web", "function": {"name": "lookup", "parameters": {}}}],
+])
+def test_complete_with_tools_rejects_invalid_offer_before_provider(bad_tools):
+    llm = make_plugin_llm_for_test(plugin_id="p", policy=_TrustPolicy(plugin_id="p"),
+                                   sync_caller=lambda **kw: pytest.fail("provider invoked"))
+    with pytest.raises(ValueError):
+        llm.complete_with_tools([{"role": "user", "content": "x"}], bad_tools)
+
+
+@pytest.mark.parametrize("name,arguments,call_id", [
+    ("other", "{}", "id"), ("lookup", {"q": "x"}, "id"),
+    ("lookup", "not-json", "id"), ("lookup", "[]", "id"),
+    ("lookup", "{}", ""),
+])
+def test_complete_with_tools_refuses_malformed_provider_call(name, arguments, call_id):
+    response = _fake_response(None)
+    response.choices[0].message.tool_calls = [SimpleNamespace(
+        id=call_id, type="function", function=SimpleNamespace(name=name, arguments=arguments))]
+    llm = make_plugin_llm_for_test(plugin_id="p", policy=_TrustPolicy(plugin_id="p"),
+                                   sync_caller=lambda **kw: ("auto", "m", response))
+    with pytest.raises(ValueError):
+        llm.complete_with_tools([{"role": "user", "content": "x"}], [_TOOL])
+
+
+def test_complete_with_tools_applies_trust_gate_before_provider():
+    llm = make_plugin_llm_for_test(plugin_id="p", policy=_TrustPolicy(plugin_id="p"),
+                                   sync_caller=lambda **kw: pytest.fail("provider invoked"))
+    with pytest.raises(PluginLlmTrustError):
+        llm.complete_with_tools([{"role": "user", "content": "x"}], [_TOOL], model="other")
+
+
+def test_complete_with_tools_host_transport_forwards_native_schemas(monkeypatch):
+    import agent.auxiliary_client as auxiliary
+
+    captured = {}
+
+    def host_call(**kw):
+        captured.update(kw)
+        response = _fake_response(None)
+        response.choices[0].message.tool_calls = [SimpleNamespace(
+            id="host-id", type="function", function=SimpleNamespace(name="lookup", arguments="{}"))]
+        response.model = "host-model"
+        return response
+
+    monkeypatch.setattr(auxiliary, "call_llm", host_call)
+    llm = make_plugin_llm_for_test(plugin_id="p", policy=_trusted_policy("p"))
+    result = llm.complete_with_tools([{"role": "user", "content": "x"}], [_TOOL],
+                                     provider="openrouter", model="choice", timeout=9)
+    assert captured["tools"] == [_TOOL]
+    assert (captured["provider"], captured["model"], captured["timeout"]) == ("openrouter", "choice", 9)
+    assert (result.tool_calls[0].id, result.model) == ("host-id", "host-model")
+
+
+# ---------------------------------------------------------------------------
 # Async surface
 # ---------------------------------------------------------------------------
 

@@ -57,6 +57,31 @@ return result.text
 and in `result.audit` so operators can see which plugin made which
 call. Optional but recommended for anything that fires often.
 
+## Native tool proposals (legacy API)
+
+`complete_with_tools(messages, tools, *, purpose=None, timeout=None, provider=None,
+model=None, temperature=None, max_tokens=None, agent_id=None, profile=None,
+task=None)` makes one host-owned completion with OpenAI-style function descriptors:
+
+```python
+result = ctx.llm.complete_with_tools(
+    [{"role": "user", "content": "Find the record or answer directly."}],
+    [{"type": "function", "function": {"name": "lookup", "description": "Look up a record",
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}],
+    purpose="record-choice", timeout=30,
+)
+for call in result.tool_calls:
+    # call.id, call.name, call.arguments (original JSON string)
+    # Validate arguments and authorization before executing anything.
+    pass
+# A direct answer has result.text and result.tool_calls == [].
+```
+
+The host rejects duplicate/invalid offered names and malformed or unoffered native
+calls. It does not execute calls, infer them from prose, or guarantee that a selected
+provider supports native function calling. The same trust-gated overrides, routing,
+usage attribution and audit as `complete()` apply; a provider error propagates.
+
 ## Structured output
 
 When the plugin needs a typed answer, switch to the structured lane:

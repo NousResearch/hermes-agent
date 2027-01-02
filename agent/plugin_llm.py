@@ -90,6 +90,65 @@ class PluginLlmStructuredResult:
 
 
 @dataclass(frozen=True)
+class PluginLlmToolCall:
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass
+class PluginLlmToolsResult(PluginLlmCompleteResult):
+    tool_calls: list[PluginLlmToolCall] = field(default_factory=list)
+
+
+def _offered_tools(tools: list[dict[str, Any]]) -> set[str]:
+    if not isinstance(tools, list) or not tools:
+        raise ValueError("tools must be a non-empty list of function descriptors")
+    names: set[str] = set()
+    for tool in tools:
+        if not isinstance(tool, dict) or tool.get("type") != "function" or not isinstance(tool.get("function"), dict):
+            raise ValueError("invalid function descriptor")
+        function = tool["function"]
+        name = function.get("name")
+        if (not isinstance(name, str) or not name.strip() or name in names
+                or not isinstance(function.get("parameters"), dict)):
+            raise ValueError("invalid or duplicate function name or parameters")
+        names.add(name)
+    return names
+
+
+def _native_tool_calls(response: Any, offered: set[str]) -> list[PluginLlmToolCall]:
+    try:
+        message = response.choices[0].message
+    except (AttributeError, IndexError, TypeError) as exc:
+        raise ValueError("invalid native tool response") from exc
+    raw = getattr(message, "tool_calls", None)
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("invalid native tool calls")
+    calls: list[PluginLlmToolCall] = []
+    ids: set[str] = set()
+    for call in raw:
+        function = getattr(call, "function", None)
+        name = getattr(function, "name", None)
+        arguments = getattr(function, "arguments", None)
+        call_id = getattr(call, "id", None)
+        if (getattr(call, "type", None) != "function" or not isinstance(call_id, str)
+                or not call_id or call_id in ids or name not in offered
+                or not isinstance(arguments, str)):
+            raise ValueError("invalid or unoffered native tool call")
+        try:
+            if not isinstance(json.loads(arguments), dict):
+                raise ValueError("tool arguments must be a JSON object")
+        except json.JSONDecodeError as exc:
+            raise ValueError("tool arguments must be JSON") from exc
+        ids.add(call_id)
+        calls.append(PluginLlmToolCall(call_id, name, arguments))
+    return calls
+
+
+@dataclass(frozen=True)
 class _TrustPolicy:
     """Resolved trust gate for one plugin's LLM access."""
 
@@ -527,6 +586,22 @@ class PluginLlm:
         agent, kw = self._gate(provider, model, agent_id, profile, task, None, temperature, max_tokens, timeout, spec)
         return self._finish("complete_structured", agent, kw, self._invoke_sync(kw), purpose, spec)
 
+    def complete_with_tools(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *,
+        provider: Optional[str] = None, model: Optional[str] = None,
+        temperature: Optional[float] = None, max_tokens: Optional[int] = None,
+        timeout: Optional[float] = None, agent_id: Optional[str] = None,
+        profile: Optional[str] = None, purpose: Optional[str] = None, task: Optional[str] = None,
+    ) -> PluginLlmToolsResult:
+        """Request native function proposals; never execute them."""
+        offered = _offered_tools(tools)
+        agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout)
+        kw["tools"] = tools
+        invoked = self._invoke_sync(kw)
+        calls = _native_tool_calls(invoked[2], offered)
+        result = self._finish("complete_with_tools", agent, kw, invoked, purpose)
+        return PluginLlmToolsResult(**vars(result), tool_calls=calls)
+
     async def acomplete(
         self, messages: list[dict[str, Any]], *, provider: Optional[str] = None, model: Optional[str] = None,
         temperature: Optional[float] = None, max_tokens: Optional[int] = None,
@@ -609,7 +684,8 @@ class PluginLlm:
         route_info: Optional[dict[str, str]] = {} if kw["task"] else None
         return dict(task=kw["task"], provider=kw["provider_override"], model=kw["model_override"],
                     messages=kw["messages"], temperature=kw["temperature"], max_tokens=kw["max_tokens"],
-                    timeout=kw["timeout"], extra_body=merged_extra or None, route_info=route_info), route_info
+                    timeout=kw["timeout"], extra_body=merged_extra or None, route_info=route_info,
+                    **({"tools": kw["tools"]} if "tools" in kw else {})), route_info
 
     @staticmethod
     def _attributed(kw: dict[str, Any], response: Any, route_info: Optional[dict[str, str]]) -> tuple[str, str, Any]:

@@ -1,0 +1,21 @@
+name: rebots
+title: "Re:bots"
+repo: https://github.com/AlexDemzz/rebots-plugin
+sha: bbe6466b5d2d6380e42fb63f4f8cdac6f3479b5a
+version: "1.2.4"
+description: "One inbox for everything your agents are waiting on, through the hosted Re:bots MCP server (Streamable HTTP at https://rebots.app/mcp, OAuth 2.1 sign-in, free account, no keys in config). Agents file questions, decisions, approvals and to-dos as separate items (file_items, list_items), the user answers in Re:bots with a button, a key or a sentence, and the agent picks the answer up (list_answers) and closes or withdraws the item (resolve_item, withdraw_item). Agent Plugins v1 package (plugin.json + mcp.json + one skill), no code, submitted by the maker of Re:bots. Disclosure: hosted-only connector with no local code; every tool call goes to rebots.app, which stores the asks agents file and the answers given. Three tools write to the signed-in user's own Re:bots inbox (file, resolve, withdraw) and list_answers marks answers as picked up; instant_answers keeps whether the agent's platform has webhooks; none spends money or messages anyone else. The package leaves the server at Hermes's default trust so that scheduled runs can file asks, which means Hermes does not ask before each call. The skill has the agent file every ask in Re:bots, even a yes or no, then ask the user the same in chat. It tells the agent never to put passwords, keys, tokens or sensitive personal data in an ask. An answer reaches the agent at once if the user sets up a webhook. Otherwise, while it connects or when the user asks for it, a tool of the server has the agent create one cron job that looks for answers 3 times a day, until it is deleted, and tell the user. Hosted service run by the author of this plugin (contact: https://rebots.app/contact). An answer from Re:bots does not replace a Hermes approval. Hermes stores the OAuth token. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: AlexDemzz
+tier: community
+category: tools
+docs_url: https://rebots.app/connect
+requires_hermes: ">=1.0.0"
+image: https://raw.githubusercontent.com/AlexDemzz/rebots-plugin/bbe6466b5d2d6380e42fb63f4f8cdac6f3479b5a/assets/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Sign in once with `hermes mcp login rebots` before a cron job or another unattended run uses the server."

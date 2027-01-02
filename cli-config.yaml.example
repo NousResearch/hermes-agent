@@ -54,6 +54,15 @@ runtime:
   disk_reserve_mb: 16
 
 # =============================================================================
+# Projects
+# =============================================================================
+# Automatically create a persistent folder for projects without an explicit folder.
+# Managed folders are under the creating profile's Hermes home: workspaces/<project-id>.
+# Renaming or deleting a project does not rename or delete its directory.
+projects:
+  auto_create_folders: false
+
+# =============================================================================
 # Attachments
 # =============================================================================
 # Where the TUI/Desktop gateway stages session file attachments (file uploads and

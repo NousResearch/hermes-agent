@@ -38,9 +38,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "runtime": RuntimeSection.defaults(),
     # Global active chat session cap across CLI, TUI/dashboard, and messaging. None/0 = unbounded.
     "max_concurrent_sessions": None,
-    # Soft LRU cap on in-memory TUI/desktop/dashboard sessions. Above it the gateway evicts the
-    # least-recently-active DETACHED sessions (no live client); reopening re-resumes from disk.
-    # 0/null disables.
+    # Soft LRU cap on in-memory TUI/desktop/dashboard sessions (0/null disables). The gateway
+    # evicts least-recently-active DETACHED sessions; reopening resumes them from disk.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
     # allow_cross_profile: false = session_search neither reads other profiles from this one nor this one
@@ -54,6 +53,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
     "attachments": AttachmentsSection.defaults(),
+    "projects": {"auto_create_folders": False},
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).

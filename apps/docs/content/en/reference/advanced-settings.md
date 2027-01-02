@@ -55,6 +55,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `attachments.storage` | `"hermes-home"` | Stage uploads under the agent home. Choose `workspace` for `.hermes/attachments` inside the workspace so restricted workers can read files. Consider who can access that folder. |
+| `projects.auto_create_folders` | `false` | When enabled, new projects without a chosen folder get a persistent directory under the creating profile's Hermes home (`workspaces/<project-id>`). Explicit folders are unchanged, and project renames or deletion leave the directory and its files intact. Use with `attachments.storage: workspace` to keep uploads in the project folder. |
 | `desktop.auto_continue.enabled` | `true` | On recovery, allow a recent interrupted turn to resubmit its prompt. Disable if you prefer to review partial work first. |
 | `desktop.auto_continue.freshness_minutes` | `15` | Maximum age of an interruption eligible for automatic continuation, in minutes. |
 | `desktop.auto_continue.max_attempts` | `2` | Limit automatic attempts for the same interrupted turn to avoid a crash loop. |

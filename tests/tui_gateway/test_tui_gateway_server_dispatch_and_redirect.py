@@ -688,6 +688,50 @@ def test_file_attach_quotes_ref_with_spaces(monkeypatch, tmp_path):
         server._sessions.pop("sid", None)
 
 
+def test_managed_project_sessions_stage_same_named_uploads_separately(monkeypatch):
+    from hermes_constants import get_hermes_home
+    import base64
+
+    home = get_hermes_home()
+    (home / "config.yaml").write_text(
+        "projects:\n  auto_create_folders: true\nattachments:\n  storage: workspace\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(server, "_hermes_home", home)
+    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_resolve_model", lambda: "test-model")
+
+    def rpc(method, **params):
+        reply = server.handle_request({"id": "1", "method": method, "params": params})
+        assert "error" not in reply, reply
+        return reply["result"]
+
+    sessions = []
+    paths = []
+    try:
+        for i in range(2):
+            project = rpc("projects.create", name="Same Name")["project"]
+            cwd = Path(project["primary_path"])
+            session = rpc("session.create", cols=80, source="desktop", cwd=str(cwd))
+            sid = session["session_id"]
+            sessions.append(sid)
+            assert server._sessions[sid]["cwd"] == str(cwd)
+            # Identical basenames, different document bytes, separate project roots.
+            data = base64.b64encode(str(i).encode()).decode()
+            attachment = rpc("file.attach", session_id=sid, path="/client/report.txt",
+                             name="report.txt", data_url=f"data:text/plain;base64,{data}")
+            path = Path(attachment["path"])
+            assert path == cwd / ".hermes" / "attachments" / "report.txt"
+            assert path.read_text() == str(i)
+            paths.append(path)
+        assert paths[0] != paths[1]
+        assert [path.read_text() for path in paths] == ["0", "1"]
+        assert not (home / "attachments" / "report.txt").exists()
+    finally:
+        for sid in sessions:
+            server._sessions.pop(sid, None)
+
+
 def test_file_attach_workspace_storage_follows_the_owning_profiles_config(monkeypatch, tmp_path):
     """``attachments.storage: workspace`` is read from the SESSION's profile config.
 

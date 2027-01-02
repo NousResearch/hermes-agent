@@ -14,7 +14,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, Iterator, List, Optional
 
 from agent.session_worktrees import git_toplevel, main_checkout
 from hermes_cli import profiles
@@ -479,6 +479,34 @@ def _canonical_agent_names(agents: Iterable[str]) -> list[str]:
     return sorted(names)
 
 
+@contextlib.contextmanager
+def _auto_project_folder(caller: str, project_id: str, *, folderless: bool) -> Iterator[str | None]:
+    """Provision a fresh profile-owned folder if opted in; never adopt an existing one."""
+    folder = None
+    if folderless:
+        from hermes_cli.config_effective import load_user_config_effective
+
+        home = get_hermes_home() if caller == current_profile() else profiles.get_profile_dir(caller)
+        config = load_user_config_effective(config_path=home / "config.yaml", backup=False)
+        projects = config.get("projects")
+        if isinstance(projects, dict) and projects.get("auto_create_folders") is True:
+            home = home.resolve()
+            workspace_root = home / "workspaces"
+            if not workspace_root.resolve().is_relative_to(home):
+                raise ValueError("managed workspace directory must be inside the profile home")
+            workspace_root.mkdir(parents=True, exist_ok=True)
+            folder = workspace_root / project_id
+            folder.mkdir(exist_ok=False)
+    try:
+        yield str(folder) if folder is not None else None
+    except BaseException:
+        # SQLite failed: remove only our new empty directory; never remove files.
+        if folder is not None:
+            with contextlib.suppress(OSError):
+                folder.rmdir()
+        raise
+
+
 def create_project(
     conn: sqlite3.Connection, *, name: str, slug: Optional[str] = None, folders: Optional[Iterable[str]] = None,
     primary_path: Optional[str] = None, description: Optional[str] = None, icon: Optional[str] = None,
@@ -487,6 +515,7 @@ def create_project(
 ) -> str:
     """Create a project and return its id. ``folders`` are normalized to absolute paths; ``primary_path``
     is added to the folder set (if absent) and marked primary, else the first folder becomes primary.
+    Folderless projects use a fresh persistent profile-owned folder only if the profile opted in.
 
     ``agents`` attaches the project to those profiles; omitted it attaches only the current one.
     """
@@ -519,21 +548,25 @@ def create_project(
             f"folder already belongs to project '{existing.slug}' ({existing.id}); "
             "switch to it instead of creating a duplicate"
         )
-    with write_txn(conn):
-        conn.execute(
-            "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, archived) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-            (pid, _unique_slug(conn, slug_candidate), name, description, icon, color,
-             normalize_slug(board_slug) if board_slug else None, primary, now),
-        )
-        conn.executemany(
-            "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",
-            [(pid, path, None, 1 if path == primary else 0, now) for path in folder_paths],
-        )
-        conn.executemany(
-            "INSERT OR IGNORE INTO project_agents (project_id, profile, added_at) VALUES (?, ?, ?)",
-            [(pid, agent, now) for agent in attached],
-        )
+    with _auto_project_folder(caller, pid, folderless=primary is None) as managed:
+        if managed:
+            primary = managed
+            folder_paths = [managed]
+        with write_txn(conn):
+            conn.execute(
+                "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, archived) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (pid, _unique_slug(conn, slug_candidate), name, description, icon, color,
+                 normalize_slug(board_slug) if board_slug else None, primary, now),
+            )
+            conn.executemany(
+                "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",
+                [(pid, path, None, 1 if path == primary else 0, now) for path in folder_paths],
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO project_agents (project_id, profile, added_at) VALUES (?, ?, ?)",
+                [(pid, agent, now) for agent in attached],
+            )
     return pid
 
 

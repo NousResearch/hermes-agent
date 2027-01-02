@@ -298,6 +298,14 @@ def test_a_wal_snapshot_waits_out_another_process_rebuilding_the_wal_index(tmp_p
     real_connect = sqlite3.connect
 
     class RecordingStatuses(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            try:
+                return super().execute(sql, parameters)
+            except sqlite3.OperationalError as exc:
+                # The source can meet recovery before backup(), while reading its journal mode.
+                busy_statuses.append(exc.sqlite_errorcode)
+                raise
+
         def backup(self, target, *, pages=-1, progress=None, name="main", sleep=0.25):
             def record(status, remaining, total):
                 busy_statuses.append(status)

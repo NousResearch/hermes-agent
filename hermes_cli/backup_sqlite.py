@@ -46,11 +46,10 @@ _ROLLBACK_MAX_RESTARTS = 20
 _ROLLBACK_LOCK_HOLD_SECONDS = 0.25
 
 
-def _uses_wal(src: Path) -> bool:
-    # Header byte 18 (file format write version) is 2 for WAL; reading it takes no lock.
-    with open(src, "rb") as handle:
-        header = handle.read(19)
-    return len(header) == 19 and header[18] == 2
+def _uses_wal(conn: sqlite3.Connection, check_busy) -> bool:
+    # Closing a raw descriptor here drops every POSIX lock this process holds on the
+    # source, including another connection's live write transaction. Ask SQLite instead.
+    return _retry_while_busy(lambda: conn.execute("PRAGMA journal_mode").fetchone()[0], check_busy) == "wal"
 
 
 class _CopyRate:
@@ -111,20 +110,22 @@ def _stepped_rollback_journal_copy(conn: sqlite3.Connection, backup_conn: sqlite
     conn.backup(backup_conn, pages=-1, progress=check_busy, sleep=_ROLLBACK_BUSY_SLEEP_SECONDS)
 
 
-def _wal_copy_until_deadline(conn: sqlite3.Connection, backup_conn: sqlite3.Connection, check_busy) -> None:
-    """One-step backup, restarted while the source reports an extended busy code. sqlite3's backup loop
-    retries only plain SQLITE_BUSY/LOCKED; SQLITE_BUSY_RECOVERY (another connection rebuilding the
-    WAL index) ends it as an error, though the source is readable a moment later."""
+def _retry_while_busy(operation, check_busy):
+    """The mode query and the one-step WAL backup can both meet SQLITE_BUSY_RECOVERY.
+    sqlite3 retries plain BUSY/LOCKED in backup(), but not their extended codes."""
     while True:
         try:
-            conn.backup(backup_conn, pages=-1, progress=check_busy, sleep=0.1)
-            return
+            return operation()
         except sqlite3.OperationalError as exc:
             code = getattr(exc, "sqlite_errorcode", 0)
             if code & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise
             check_busy(code, 0, 0)  # raises once the source has been busy past the deadline
             time.sleep(0.1)
+
+
+def _wal_copy_until_deadline(conn: sqlite3.Connection, backup_conn: sqlite3.Connection, check_busy) -> None:
+    _retry_while_busy(lambda: conn.backup(backup_conn, pages=-1, progress=check_busy, sleep=0.1), check_busy)
 
 
 class _OffThreadCopy:
@@ -195,7 +196,7 @@ def _safe_copy_db(src: Path, dst: Path, *, timeout_seconds: float = 10.0) -> boo
             else:
                 busy_deadline = now + max(0.0, timeout_seconds)
 
-        if _uses_wal(src):
+        if _uses_wal(conn, _check_backup_progress):
             # One step: SQLite restarts a multi-step backup whenever another connection writes the
             # source, and a WAL reader never blocks a writer however long the copy takes.
             # Run off the main thread so a SIGTERM is serviced during the copy (_OffThreadCopy).

@@ -236,6 +236,12 @@ class DiscordMediaMixin:
             )
         return SendResult(success=True, message_id=str(msg.id))
 
+    @staticmethod
+    def _raise_on_failed_forum_post(result: SendResult) -> None:
+        """``_forum_post_file`` reports failure in-band; raise so the batch send
+        routes it through the same per-image fallback an exception would hit."""
+        if not result.success:
+            raise RuntimeError(result.error or "forum post failed")
 
     async def send_multiple_images(
         self, chat_id: str, images: list[tuple[str, str]],
@@ -363,9 +369,9 @@ class DiscordMediaMixin:
                     self.name, len(files), chunk_idx + 1, len(chunks),
                 )
                 if self._is_forum_parent(channel):
-                    await self._forum_post_file(
+                    self._raise_on_failed_forum_post(await self._forum_post_file(
                         channel, content=(content or "").strip(), files=files,
-                    )
+                    ))
                 else:
                     await channel.send(content=content, files=files)
                 delivered = True

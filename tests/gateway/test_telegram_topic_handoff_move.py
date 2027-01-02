@@ -93,7 +93,7 @@ async def test_binding_race_after_the_check_keeps_route_and_binding_together(tmp
 
     if command == "resume":
         seed_session(db, "other", "telegram", title="Other Work", user_id=CHAT, chat_id=CHAT, chat_type="dm",
-                     thread_id="800", session_key=key)
+                     thread_id="800", session_key=key, origin=src.to_dict())
         check = runner._telegram_topic_switch_conflict
 
         async def check_then_race(source, session_id):

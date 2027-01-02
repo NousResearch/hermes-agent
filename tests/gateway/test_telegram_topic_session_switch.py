@@ -31,10 +31,11 @@ def _entry(key: str, session_id: str) -> SessionEntry:
 def _bound_topic(tmp_path, *extra_sessions: str):
     db = storage_handle(tmp_path)
     db.routing.enable_topic_mode(chat_id=CHAT, user_id=CHAT)
-    key = build_session_key(_make_source(thread_id=THREAD))
+    source = _make_source(thread_id=THREAD)
+    key = build_session_key(source)
     for sid in ("parent", *extra_sessions):
         seed_session(db, sid, "telegram", user_id=CHAT, chat_id=CHAT, chat_type="dm", thread_id=THREAD,
-                     session_key=key)
+                     session_key=key, origin=source.to_dict())
     seed_messages(db, "parent", {"role": "user", "content": "research ozon"},
                   {"role": "assistant", "content": "working"})
     db.routing.bind_topic(chat_id=CHAT, thread_id=THREAD, user_id=CHAT, session_key=key, session_id="parent")

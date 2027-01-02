@@ -252,8 +252,19 @@ def test_title_lineage_lookups(backend, scope_a):
     assert store_a.sessions.next_title_in_lineage("proj") == "proj #4"
     assert store_a.sessions.next_title_in_lineage("proj #3") == "proj #4"
     assert store_a.sessions.next_title_in_lineage("unused base") == "unused base"
-    # CONTRACT: title resolution prefers the latest numbered continuation over the exact match.
+    # CONTRACT: only numbered continuations outrank the exact title, never an arbitrary suffix.
+    store_a.sessions.create(_new("sess-ti5c"))
+    store_a.sessions.set_title(SessionId("sess-ti5c"), "proj #archive")
+    assert [row.session_id for row in store_a.sessions.title_candidates("proj")] == ["sess-ti5b", "sess-ti5a"]
     assert store_a.sessions.resolve_by_title("proj") == "sess-ti5b"
+    # Numbered bases follow SQLite LIKE's ASCII-only case matching. Exact titles stay literal.
+    assert [row.session_id for row in store_a.sessions.title_candidates("PROJ")] == ["sess-ti5b"]
+    assert store_a.sessions.resolve_by_title("PROJ") == "sess-ti5b"
+    store_a.sessions.set_title(SessionId("sess-ti5b"), "Café #3")
+    assert store_a.sessions.resolve_by_title("café") == "sess-ti5b"
+    assert store_a.sessions.resolve_by_title("CAFÉ") is None
+    store_a.sessions.set_title(SessionId("sess-ti5b"), "proj #archive #3")
+    assert store_a.sessions.resolve_by_title("proj") == "sess-ti5a"
     # CONTRACT: missing titles resolve to None.
     assert store_a.sessions.get_by_title("nope") is None
     assert store_a.sessions.resolve_by_title("nope") is None
@@ -640,8 +651,10 @@ def test_archived_titles_other_than_bot_chat_still_resolve(backend, scope_a):
     sid = _canonical_bot_chat(store_a, "sess-bc-canon")
     store_a.sessions.create(_new("sess-bc-sibling", source="desktop"))
     store_a.sessions.set_title(SessionId("sess-bc-sibling"), f"{CANONICAL_BOT_CHAT_TITLE} #2")
+    assert [row.session_id for row in store_a.sessions.title_candidates(CANONICAL_BOT_CHAT_TITLE)] == [sid]
     store_a.sessions.set_archived(sid, True)
     assert store_a.sessions.resolve_by_title(CANONICAL_BOT_CHAT_TITLE) is None
+    assert store_a.sessions.title_candidates(CANONICAL_BOT_CHAT_TITLE) == ()
 
 
 # ── Delete, including parent/child propagation ───────────────────────────────

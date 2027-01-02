@@ -43,7 +43,8 @@ def _runner(db, source):
 def _row(db, sid, title, **origin):
     src = _src(**origin)
     seed_session(db, sid, "telegram", title=title, user_id=src.user_id, chat_id=src.chat_id,
-                 chat_type=src.chat_type, thread_id=src.thread_id, session_key=build_session_key(src))
+                 chat_type=src.chat_type, thread_id=src.thread_id, session_key=build_session_key(src),
+                 origin=src.to_dict())
 
 
 @pytest.mark.asyncio

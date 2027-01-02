@@ -210,16 +210,21 @@ class SessionTitlesConfigMixin:
         # The title lookup joins only the prompt store, so the pin stays its unresolved hash.
         return None if row is None else self._record(scope, row, resolve_tool_pin=False)
 
-    def resolve_by_title(self, title: str) -> Optional[SessionId]:
+    def title_candidates(self, title: str) -> tuple[SessionRecord, ...]:
         scope = self._backend.scope
-        exact = self._titled(scope, title)
+        exact = self.get_by_title(title)
+        fallback = (exact,) if exact is not None else ()
         if title == CANONICAL_BOT_CHAT_TITLE:
-            return None if exact is None else SessionId(exact["session_id"])
-        prefix = ascii_lower(title + " #")
-        numbered = [row for row in self._table(scope).values() if row["title"] is not None and ascii_lower(row["title"]).startswith(prefix)]
-        if numbered:
-            return SessionId(max(numbered, key=lambda row: (row["started_at"], row["session_id"]))["session_id"])
-        return None if exact is None else SessionId(exact["session_id"])
+            return fallback
+        base = ascii_lower(title)
+        numbered = [row for row in self._table(scope).values()
+                    if (match := _NUMBERED_TITLE_RE.fullmatch(row["title"] or "")) and ascii_lower(match.group(1)) == base]
+        numbered.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
+        return tuple(self._record(scope, row, resolve_tool_pin=False) for row in numbered) + fallback
+
+    def resolve_by_title(self, title: str) -> Optional[SessionId]:
+        candidates = self.title_candidates(title)
+        return candidates[0].session_id if candidates else None
 
     def next_title_in_lineage(self, base_title: str) -> str:
         scope = self._backend.scope

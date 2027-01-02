@@ -1,4 +1,5 @@
 """The native picker enumerates old transcripts without adopting them on read."""
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -52,10 +53,21 @@ async def test_stored_picker_survives_upgrade_and_resumes_without_copying(tmp_pa
         return await connection.dispatch({'id': 1, 'method': 'session.list', 'params': params})
 
     before = raw_holder(db)._conn.total_changes
-    result = await listing(native, scope='stored')
+    tip_reads = Counter()
+    get = db.sessions.get
+
+    def count_read(sid):
+        tip_reads[sid] += 1
+        return get(sid)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db.sessions, 'get', count_read)
+        result = await listing(native, scope='stored')
     assert 'result' in result, result
     assert result['result']['scope'] == 'stored'
-    assert {r['id'] for r in result['result']['sessions']} == {'old-cli', 'tui-tip', 'old-gui'}
+    visible = {r['id'] for r in result['result']['sessions']}
+    assert visible == {'old-cli', 'tui-tip', 'old-gui'}
+    assert {sid: tip_reads[sid] for sid in visible} == dict.fromkeys(visible, 1)
     assert raw_holder(db)._conn.total_changes == before
     assert authority.sessions == {}
     assert (await listing(native))['result'] == {'scope': 'live', 'sessions': []}

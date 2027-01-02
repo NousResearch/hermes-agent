@@ -16,6 +16,7 @@ import re
 import stat
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path, PurePath, PurePosixPath
@@ -37,6 +38,7 @@ from tools.builtin.files.models import (
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
 from tools.builtin.files.remote_listing import remote_directory_listing
+from tools import skill_ledger
 from tools.builtin.files import guards as _write_guards, state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
@@ -188,6 +190,26 @@ def _file_ops_uses_host_paths(file_ops) -> bool:
     from terminal_backends.environment import env_uses_host_filesystem
 
     return env_uses_host_filesystem(env)
+
+
+def _capture_skill_writes(
+    file_ops: ShellFileOperations, paths: Iterable[str | None],
+) -> list[skill_ledger.FileToolSkillWrite]:
+    # Identically named files on a remote backend must not audit the host's skills tree.
+    if not _file_ops_uses_host_paths(file_ops):
+        return []
+    return [
+        captured for path in dict.fromkeys(paths)
+        if path and (captured := skill_ledger.capture_file_tool_skill_write(path)) is not None
+    ]
+
+
+def _record_skill_writes(
+    source: str, captured: list[skill_ledger.FileToolSkillWrite], session_id: str | None, *, changed: bool = True,
+) -> None:
+    if changed:
+        for edit in captured:
+            skill_ledger.record_file_tool_skill_write(source, edit, session_id)
 
 
 # V4A file headers: group 1 = header prefix, 2 = op, 3 = path. ``\s*`` after
@@ -1187,6 +1209,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                 current_versions={_resolved: current_ver} if _resolved else None,
             )
             rewrite_hint = _whole_file_rewrite_hint(task_id, _resolved, content)
+            skill_writes = _capture_skill_writes(file_ops, [_resolved])
             result = file_ops.write_file(_resolved or path, content)
             result_dict = result.to_dict()
             if warnings:
@@ -1202,6 +1225,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
             else:
                 if _resolved:
                     result_dict["files_modified"] = [_resolved]
+                _record_skill_writes("write_file", skill_writes, session_id)
                 _note_edited(
                     task_id,
                     [path],
@@ -1299,6 +1323,9 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                 _paths_to_check, _path_to_resolved, task_id, current_versions=_current_versions
             )
             _known = file_state.get_ledger().known_sha256(task_id, _current_versions)
+            skill_writes = _capture_skill_writes(
+                file_ops, (_path_to_entry.get(p, r) for p, r in _path_to_resolved.items()),
+            )
 
             if shape is PatchShape.REPLACE:
                 if not path:
@@ -1317,6 +1344,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
             if stale_warnings:
                 result_dict["_warning"] = " | ".join(stale_warnings)
             if not result_dict.get("error"):
+                _record_skill_writes("patch", skill_writes, session_id, changed=not result_dict.get("no_change"))
                 _resolved_modified = [_path_to_entry.get(_p) or _path_to_resolved.get(_p) or _p
                                       for _p in _paths_to_check]
                 result_dict["files_modified"] = _resolved_modified

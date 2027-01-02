@@ -6,6 +6,9 @@ contents are stored content-addressed (sha256-deduped) under
 ``~/.hermes/.curator_backups/blobs/``. JSONL, not the state DB: durable, greppable,
 survives DB resets. TELEMETRY, NOT A GATE: every public write path swallows and
 logs — except ``rollback_entry``, which FAILS CLOSED when its safety capture fails.
+
+Local ``write_file`` and ``patch`` edits to live skills also use this ledger.
+Raw shell, editor and MCP filesystem writes are not observed.
 """
 
 from __future__ import annotations
@@ -17,14 +20,17 @@ import json
 import logging
 import os
 import re
+import stat
 import tarfile
 import time as _time
 import uuid
-from datetime import datetime, timezone, UTC
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
-from hermes_constants import get_hermes_home, profile_cli_selector
+from agent import skill_utils
+from hermes_constants import get_default_hermes_root, get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger(__name__)
 
@@ -327,6 +333,15 @@ def append_entry(
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
             _maintain_size()
+        path_hint = (evidence.get("path") or evidence.get("file_path")) if evidence else None
+        logger.info(
+            "skill apply event: action=%s skill=%s actor=%s id=%s%s",
+            action,
+            skill,
+            entry["actor"],
+            entry["id"],
+            f" path={path_hint!r}" if path_hint else "",
+        )
         return entry["id"]
     except Exception as e:
         logger.warning("skill_ledger: failed to append entry (%s) — mutation unaffected", e)
@@ -534,6 +549,155 @@ def record_mutation(
         return None
 
 
+# --------------------------------------------------------------------------------------
+# File-Tool Skill-Tree Writes
+# --------------------------------------------------------------------------------------
+
+def _frontmatter_name(skill_md: Path) -> Optional[str]:
+    """Best-effort ``name:`` from a SKILL.md frontmatter block."""
+    try:
+        if not stat.S_ISREG(skill_md.lstat().st_mode):
+            return None
+        with skill_md.open(encoding="utf-8-sig") as fh:
+            text = fh.read(2048)
+    except (OSError, UnicodeError):
+        return None
+    if not text.lstrip().startswith("---"):
+        return None
+    for line in text.splitlines()[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            break
+        if stripped.startswith("name:"):
+            return stripped.split(":", 1)[1].strip().strip("'\"") or None
+    return None
+
+
+def _match_under_skills(target: Path, skills_root: Path) -> dict[str, str] | None:
+    """If *target* is under *skills_root*, return skill identity metadata."""
+    try:
+        root = skills_root.resolve()
+        rel = target.relative_to(root)
+    except (ValueError, OSError):
+        return None
+    if not rel.parts:
+        return None
+    first = rel.parts[0]
+    if first.startswith(".") or any(part in TRANSIENT_DIRS for part in rel.parts):
+        return None
+
+    if target.name == "SKILL.md":
+        skill_dir = target.parent
+    else:
+        skill_dir = target.parent
+        current = skill_dir
+        while current != root and current.parent != current:
+            if (current / "SKILL.md").exists():
+                skill_dir = current
+                break
+            current = current.parent
+        else:
+            skill_dir = root / first
+
+    skill_name = _frontmatter_name(skill_dir / "SKILL.md") or skill_dir.name
+    return {
+        "skill": skill_name,
+        "skill_dir": str(skill_dir),
+        "path": str(target),
+    }
+
+
+def classify_skill_tree_write(path: str) -> dict[str, str] | None:
+    """Return skill identity when *path* lands in a live Hermes skills tree.
+
+    Covers ``<HERMES_HOME>/skills/**``, ``<root>/profiles/<name>/skills/**``,
+    and configured external skill dirs. Sidecar files (``.usage.json``,
+    ``.curator_ledger.jsonl``, ``.hub``, ``.archive``) return None.
+    """
+    try:
+        target = Path(os.path.expanduser(str(path))).resolve()
+    except OSError:
+        return None
+
+    active_home = get_hermes_home()
+    root = get_default_hermes_root(home=active_home)
+    for home in dict.fromkeys((active_home.resolve(), root.resolve())):
+        hit = _match_under_skills(target, home / "skills")
+        if hit:
+            return hit
+        try:
+            rel = target.relative_to(home / "profiles")
+        except ValueError:
+            rel = None
+        if rel is not None and len(rel.parts) >= 3 and rel.parts[1] == "skills":
+            hit = _match_under_skills(
+                target, home / "profiles" / rel.parts[0] / "skills"
+            )
+            if hit:
+                return hit
+
+    for ext in skill_utils.get_external_skills_dirs():
+        if hit := _match_under_skills(target, ext):
+            return hit
+    return None
+
+
+@dataclass(frozen=True)
+class FileToolSkillWrite:
+    path: Path
+    skill_dir: Path
+    skill: str
+    before: list[dict[str, str]] | None  # None means attribution only, outside the active profile.
+
+
+def _file_manifest(path: Path) -> list[dict[str, str]]:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return []
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"not a regular file: {path}")
+    return [{"path": str(path), "sha256": _store_blob(path.read_bytes())}]
+
+
+def capture_file_tool_skill_write(path: str) -> FileToolSkillWrite | None:
+    """Capture only the touched file, under the file tool's existing write lock."""
+    try:
+        if not ledger_enabled() or Path(path).is_symlink():
+            return None
+        if not (info := classify_skill_tree_write(path)):
+            return None
+        target = Path(info["path"])
+        home = get_hermes_home().resolve()
+        # A named profile is not owned by the default profile above it on disk.
+        local = target.is_relative_to(home) and not target.is_relative_to(home / "profiles")
+        before = _file_manifest(target) if local else None
+        return FileToolSkillWrite(target, Path(info["skill_dir"]), info["skill"], before)
+    except (OSError, ValueError, RuntimeError):
+        logger.debug("skill_ledger: file-tool before-capture failed", exc_info=True)
+        return None
+
+
+def record_file_tool_skill_write(
+    source: str, captured: FileToolSkillWrite, session_id: str | None,
+) -> None:
+    """Attribute a successful edit only when any promised rollback data is complete."""
+    try:
+        before = captured.before
+        after = _file_manifest(captured.path) if before is not None else []
+        if before == after:
+            return
+        skill = _frontmatter_name(captured.skill_dir / "SKILL.md") or captured.skill
+        evidence: dict[str, Any] = {
+            "source": source, "tool": source, "path": str(captured.path), "audit_only": before is None,
+        }
+        if session_id:
+            evidence["session_id"] = session_id
+        append_entry(source, skill, before=before, after=after, evidence=evidence)
+    except (OSError, ValueError, RuntimeError):
+        logger.debug("skill_ledger: file-tool after-capture failed", exc_info=True)
+
+
 def capture_before(
     root: Optional[Path], *, complete_package: bool = False, skill: Optional[str] = None,
     strict: bool = False,
@@ -592,6 +756,9 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
     entry = get_entry(entry_id)
     if entry is None:
         return False, f"no ledger entry with id '{entry_id}'"
+    evidence = entry.get("evidence") or {}
+    if isinstance(evidence, dict) and evidence.get("audit_only"):
+        return False, "refusing rollback: this is an audit-only entry"
     if path_err := _validate_entry_paths(entry):
         return False, f"refusing rollback: {path_err}"
     before = list(entry.get("before") or [])

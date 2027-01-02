@@ -652,6 +652,145 @@ def test_backup_fill_ignores_tar_path_traversal(ledger_env):
     assert not any(p.endswith("evil.md") or p.endswith("outside.md") for p in paths)
 
 
+# --------------------------------------------------------------------------------------
+# File-Tool Skill-Tree Writes
+# --------------------------------------------------------------------------------------
+
+
+def test_classify_skill_tree_write_same_profile(ledger_env):
+    from tools import skill_ledger
+
+    skill_md = ledger_env["skills"] / "obs-gap" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text(VALID_SKILL_CONTENT.replace("my-skill", "obs-gap"), encoding="utf-8")
+    hit = skill_ledger.classify_skill_tree_write(str(skill_md))
+    assert hit is not None
+    assert hit["skill"] == "obs-gap"
+    assert hit["path"] == str(skill_md.resolve())
+
+
+def test_classify_skill_tree_write_skips_sidecars_and_outsiders(ledger_env, tmp_path):
+    from tools import skill_ledger
+
+    usage = ledger_env["skills"] / ".usage.json"
+    usage.write_text("{}", encoding="utf-8")
+    assert skill_ledger.classify_skill_tree_write(str(usage)) is None
+
+    hub = ledger_env["skills"] / ".hub" / "lock.json"
+    hub.parent.mkdir()
+    hub.write_text("{}", encoding="utf-8")
+    assert skill_ledger.classify_skill_tree_write(str(hub)) is None
+
+    outsider = tmp_path / "notes.txt"
+    outsider.write_text("hi", encoding="utf-8")
+    assert skill_ledger.classify_skill_tree_write(str(outsider)) is None
+
+
+def test_write_file_to_skills_is_ledgered(ledger_env, monkeypatch, caplog):
+    """write_file landing in ~/.hermes/skills must leave an apply event
+    even when skills.write_approval is on (the gate only covers skill_manage)."""
+    from approval.write_approval import pending_count, write_approval_enabled
+    from hermes_cli.config import atomic_config_write
+    from tools import skill_ledger
+    from tools.builtin.files.tool import write_file_tool
+
+    monkeypatch.setenv("HERMES_HOME", str(ledger_env["home"]))
+    atomic_config_write(ledger_env["home"] / "config.yaml", {"skills": {"write_approval": True}})
+    assert write_approval_enabled("skills")
+    caplog.set_level("INFO", logger=skill_ledger.__name__)
+
+    target = ledger_env["skills"] / "obs-gap" / "SKILL.md"
+    content = VALID_SKILL_CONTENT.replace("name: my-skill", "name: obs-gap")
+    result = json.loads(write_file_tool(str(target), content))
+    assert not result.get("error"), result
+    assert target.exists()
+    assert pending_count("skills") == 0
+
+    rows = [r for r in skill_ledger.list_entries() if r.get("skill") == "obs-gap"]
+    assert rows, "write_file to a skills tree must append a ledger apply event"
+    entry = rows[0]
+    assert entry["action"] == "write_file"
+    assert entry["evidence"].get("source") == "write_file"
+    assert entry["evidence"].get("path", "").endswith("SKILL.md")
+    assert "skill apply event: action=write_file skill=obs-gap" in caplog.text
+    ok, msg = skill_ledger.rollback_entry(entry["id"])
+    assert ok, msg
+    assert not target.exists()
+
+
+def test_patch_to_skills_is_ledgered(ledger_env, monkeypatch):
+    from tools import skill_ledger
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+
+    monkeypatch.setenv("HERMES_HOME", str(ledger_env["home"]))
+    target = ledger_env["skills"] / "obs-gap" / "SKILL.md"
+    content = VALID_SKILL_CONTENT.replace("name: my-skill", "name: obs-gap")
+    assert not json.loads(write_file_tool(str(target), content)).get("error")
+    original = target.read_bytes()
+    sibling = target.with_name("notes.txt")
+    sibling.write_text("unchanged", encoding="utf-8")
+
+    patched = json.loads(
+        patch_tool(
+            path=str(target),
+            old_string="Original body.",
+            new_string="Patched body.",
+        )
+    )
+    assert not patched.get("error"), patched
+    assert "Patched body." in target.read_text(encoding="utf-8")
+
+    patch_rows = [
+        r for r in skill_ledger.list_entries(skill="obs-gap") if r["action"] == "patch"
+    ]
+    assert patch_rows
+    entry = patch_rows[0]
+    assert entry["evidence"].get("source") == "patch"
+    assert entry["before"] == [
+        {"path": str(target.resolve()), "sha256": hashlib.sha256(original).hexdigest()}
+    ]
+    ok, msg = skill_ledger.rollback_entry(entry["id"])
+    assert ok, msg
+    assert target.read_bytes() == original
+    assert sibling.read_text(encoding="utf-8") == "unchanged"
+
+
+def test_write_file_outside_skills_is_not_ledgered(ledger_env, tmp_path, monkeypatch):
+    from tools import skill_ledger
+    from tools.builtin.files.tool import write_file_tool
+
+    monkeypatch.setenv("HERMES_HOME", str(ledger_env["home"]))
+    outsider = tmp_path / "notes.txt"
+    result = json.loads(write_file_tool(str(outsider), "hello"))
+    assert not result.get("error"), result
+    assert outsider.exists()
+    assert skill_ledger.list_entries() == []
+
+
+@pytest.mark.parametrize("sibling_profile", [False, True])
+def test_non_active_skill_file_write_has_attribution_without_rollback(
+    ledger_env, tmp_path, monkeypatch, sibling_profile,
+):
+    from agent import skill_utils
+    from tools import skill_ledger
+    from tools.builtin.files.tool import write_file_tool
+
+    if sibling_profile:
+        skills = ledger_env["home"] / "profiles" / "work" / "skills"
+    else:
+        skills = tmp_path / "external"
+        monkeypatch.setattr(skill_utils, "get_external_skills_dirs", lambda: [skills])
+    target = skills / "my-skill" / "SKILL.md"
+    result = json.loads(write_file_tool(str(target), VALID_SKILL_CONTENT))
+    assert not result.get("error"), result
+    entry, = skill_ledger.list_entries(skill="my-skill")
+    assert entry["evidence"]["path"] == str(target.resolve())
+    assert not entry["before"] and not entry["after"]
+    ok, msg = skill_ledger.rollback_entry(entry["id"])
+    assert not ok and "audit-only" in msg
+    assert target.read_text(encoding="utf-8") == VALID_SKILL_CONTENT
+
+
 def test_auto_compact_triggers_at_threshold(ledger_env, monkeypatch):
     """Crossing skills.ledger_max_bytes rewrites the ledger through the delta
     dedup: legacy rows that still carry identical before/after manifests (written

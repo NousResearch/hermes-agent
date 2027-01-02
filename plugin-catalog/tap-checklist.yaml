@@ -1,0 +1,25 @@
+name: tap-checklist
+title: Tap Checklist
+repo: https://github.com/marceloconsalter01/hermes-tap-checklist
+sha: 46f8ab2cc451fc342c63c132de2f82cb1e76c0a9
+version: "0.1.2"
+description: "Shared checklists in Telegram, such as a household shopping list: ask Hermes to add items or send /checklist, then tap an item on the card to tick it off with no model call. Every open card stays in sync across chats, each person can undo their own last change, and cards are in English or Portuguese. Disclosure — sends and edits card messages at api.telegram.org with the TELEGRAM_BOT_TOKEN Hermes already has, read through Hermes' secret API; list and item names go to Telegram as part of the card. Lists are shared by everyone allowed to use the bot and stored unencrypted in a local SQLite file in the plugin's data directory. No other network calls, shell commands, background processes or telemetry."
+maintainer: marceloconsalter01
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+screenshots:
+  - https://raw.githubusercontent.com/marceloconsalter01/hermes-tap-checklist/46f8ab2cc451fc342c63c132de2f82cb1e76c0a9/docs/card.png
+capabilities:
+  provides_tools:
+    - checklist_add
+    - checklist_clear_ticked
+    - checklist_show
+    - checklist_undo
+    - checklist_update
+  provides_hooks:
+    - on_session_end
+    - pre_llm_call
+  provides_middleware: []
+  requires_env:
+    - TELEGRAM_BOT_TOKEN

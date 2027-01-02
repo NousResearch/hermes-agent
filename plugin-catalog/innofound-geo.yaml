@@ -1,0 +1,35 @@
+name: innofound-geo
+title: InnoFound GEO
+repo: https://github.com/innofound-geo/innofound-geo-mcp
+sha: 39358d68075471d22566819a292d609a90c089d8
+description: >-
+  White-box Generative Engine Optimization (GEO) & AI crawler audit plugin for Hermes Agent.
+  Bundles a zero-auth, strictly read-only hosted Streamable HTTP MCP server
+  (https://www.innofound.com/api/mcp-public — 3 tools: ai_crawler_check for 8 AI search bots,
+  /llms.txt v2 & dead-link probing, SSR readability and JSON-LD; verify_evidence_pack for
+  SHA-256 GEO evidence ledger checks; list_supported_engines for 21 Global & China AI engines)
+  plus the innofound-geo workflow skill. Portable Agent Plugins v1 package (plugin.json +
+  mcp.json + skills/innofound-geo/SKILL.md), configuration and docs only, no Python plugin code.
+  Disclosure: hosted-only connector; calls to innofound-geo-public send only explicit tool
+  arguments (target URL, optional brand, pack_id/content_hash, or region) over HTTPS to
+  www.innofound.com with zero signup, zero API key, zero local file reads, and zero billable or
+  write tools; tool results enter the session context and reach the user's model provider.
+  The full 32-tool authenticated workspace endpoint (https://www.innofound.com/api/mcp,
+  OAuth 2.1 + PKCE) is not enabled by mcp.json and requires explicit opt-in via
+  `hermes mcp add innofound-geo --url https://www.innofound.com/api/mcp --auth oauth`.
+maintainer: InnoFound GEO
+tier: community
+category: web
+requires_hermes: ">=0.22.0"
+docs_url: https://www.innofound.com/docs/mcp
+version: "2.0.0"
+image: https://raw.githubusercontent.com/innofound-geo/innofound-geo-mcp/39358d68075471d22566819a292d609a90c089d8/assets/hermes-banner.jpg
+readme: true
+platforms: []
+known_issues:
+  - "Optional full 32-tool workspace MCP (OAuth 2.1 + PKCE) is not bundled in mcp.json; opt in with: hermes mcp add innofound-geo --url https://www.innofound.com/api/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

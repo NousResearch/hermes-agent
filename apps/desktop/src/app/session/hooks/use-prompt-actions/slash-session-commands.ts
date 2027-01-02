@@ -19,8 +19,9 @@ import {
   isCompressionBusyError,
   isSessionBusyError,
   isTargetSessionBusy,
+  isVisibleUserMessage,
   type SubmitTextOptions,
-  visibleUserMessageIndices
+  unsentMessageIndices
 } from './utils'
 
 // Typed /undo, /retry, /steer and /queue: one behaviour per command on every surface, mirroring the
@@ -142,7 +143,11 @@ export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, 
     const tail = messages.length - [...messages].reverse().findIndex(bound)
     const after = tail > messages.length ? 0 : tail
 
-    const users = visibleUserMessageIndices(messages).filter(index => index >= after)
+    const unsent = unsentMessageIndices(messages)
+
+    const users = messages.flatMap((message, index) =>
+      index >= after && isVisibleUserMessage(message) && !unsent.has(index) ? [index] : []
+    )
 
     cut = users[users.length - turnsBack] ?? -1
   }

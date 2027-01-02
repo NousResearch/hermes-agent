@@ -149,6 +149,16 @@ describe('peer client user messages on an open Desktop session', () => {
     expect(h.state().messages.map(message => message.id)).toEqual(['1-user', '2-assistant', 'user-new', 'unsent-card'])
   })
 
+  it('drops a stored prompt whose turn failed before its receipt after a rewind by another window', () => {
+    const h = renderMessageStream(SID, { states: seededState([...storedTurns.slice(0, 2), newPrompt]) })
+
+    h.handleEvent({ payload: { error: 'no credentials', status: 'error', text: '' }, session_id: SID, type: 'message.complete' } as never)
+    expect(h.state().messages.at(-1)?.error).toBe('no credentials')
+    h.handleEvent(rewoundTo(1))
+
+    expect(h.state().messages).toEqual([])
+  })
+
   it('renders a Mobile user message and screenshots live at message.start and binds rowId with zero post-turn hydration', () => {
     const hydrate = vi.fn(async () => undefined)
     const states = seededState([

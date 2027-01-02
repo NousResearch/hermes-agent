@@ -853,11 +853,17 @@ export function visibleUserMessageIndices(messages: readonly ChatMessage[]): num
   return indices
 }
 
-/** Indices of the prompts that failed to send, each with its error card: only this window has them. */
+/** Indices of the prompts that failed to send, each with its error card: only this window has them. A turn the
+ *  gateway ended with an error can lack a receipt too, but its card came from the completion (`durableComplete` is
+ *  set): that prompt is stored. */
 export function unsentMessageIndices(messages: readonly ChatMessage[]): Set<number> {
   return new Set(
     messages.flatMap((message, index) =>
-      isVisibleUserMessage(message) && isFailedUserTurn(messages, index) ? [index, index + 1] : []
+      isVisibleUserMessage(message) &&
+      isFailedUserTurn(messages, index) &&
+      messages[index + 1]?.durableComplete === undefined
+        ? [index, index + 1]
+        : []
     )
   )
 }

@@ -513,7 +513,8 @@ def cmd_status(args) -> None:
         elif provider:
             print("\n  Plugin:    installed ✓")
             if provider.is_available():
-                print("  Status:    available ✓")
+                print("  Status:    available for activation ✓ (configuration/dependencies only)")
+                print("  Backend:   reachability and authentication not verified")
             else:
                 print("  Status:    not available ✗")
                 # All fields with env_var (secret and non-secret)

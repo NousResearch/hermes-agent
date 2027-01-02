@@ -626,7 +626,9 @@ External providers run **alongside** built-in memory (never replacing it) and ad
 
 ```bash
 hermes memory setup      # pick a provider and configure it
-hermes memory status     # check what's active
+hermes memory status     # check provider configuration and dependencies
 ```
+
+An external provider marked available for activation has passed its configuration and dependency checks. Neither this status nor the generic memory-provider check in `hermes doctor` verifies server reachability or authentication.
 
 See the [Memory Providers](./memory-providers.md) guide for full details on each provider, setup instructions, and comparison.

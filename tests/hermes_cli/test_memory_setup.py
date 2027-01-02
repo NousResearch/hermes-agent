@@ -178,3 +178,40 @@ def test_post_setup_skips_a_process_that_could_not_adopt_the_new_generation(tmp_
     post_setup.assert_not_called()
     out = capsys.readouterr().out
     assert "hermes memory setup honcho" in out
+
+
+def test_cmd_status_does_not_claim_backend_health(capsys, monkeypatch):
+    """An importable provider with a stopped server still passes its activation gate."""
+    provider = SimpleNamespace(
+        is_available=MagicMock(return_value=True),
+        initialize=MagicMock(side_effect=AssertionError("status must not initialize")),
+    )
+    cfg = {"memory": {"provider": "hindsight"}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg, raising=False)
+    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: [("hindsight", "", provider)])
+    monkeypatch.setattr("plugins.memory.parked_provider_notice", lambda name: None)
+    monkeypatch.setattr("plugins.memory.missing_dependencies_notice", lambda name: None)
+
+    memory_setup.cmd_status(SimpleNamespace())
+
+    captured = capsys.readouterr().out
+    assert "available for activation" in captured
+    assert "reachability and authentication not verified" in captured
+    provider.initialize.assert_not_called()
+
+
+def test_doctor_does_not_claim_backend_health(monkeypatch, capsys):
+    from hermes_cli import doctor_state
+
+    provider = SimpleNamespace(
+        is_available=MagicMock(return_value=True),
+        initialize=MagicMock(side_effect=AssertionError("doctor must not initialize")),
+    )
+    monkeypatch.setattr("plugins.memory.load_memory_provider", lambda name: provider)
+    doctor_state._memory_provider_generic("hindsight")
+
+    captured = capsys.readouterr().out
+    assert "provider ready for activation" in captured
+    assert "backend reachability and authentication not verified" in captured
+    provider.initialize.assert_not_called()

@@ -1208,6 +1208,22 @@ hermes skills repair-official 1password --restore
 
 Without `--restore` the command only repairs metadata. With `--restore` it replaces skill files, after backing up the copies it replaces.
 
+### Validate bundled skills
+
+Run `hermes skills validate --bundled` to check local file references, related skills,
+skill tool calls and shell examples. The report leaves files unchanged and runs offline.
+References can point to bundled or optional skills. Only bundled skills are checked.
+Repeat `--check` to select checks. With `--json`, a completed scan returns a list of
+findings (empty for a clean scan) and exits successfully. Invalid options such as an
+unknown check or an unavailable bundled directory return an error object and exit 1.
+
+```bash
+hermes skills validate --bundled --json
+hermes skills validate --bundled --check related-skills --check local-file-references
+```
+
+The other checks are `skill-tool-references` and `bash-fence-tools`.
+
 ### Slash commands (inside chat)
 
 All the same commands work with `/skills`:

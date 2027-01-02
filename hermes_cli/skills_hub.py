@@ -19,6 +19,7 @@ from rich.text import Text
 
 from agent.redaction.url_display import mask_url_credentials, reusable_source
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
+from hermes_cli import skills_validate
 from hermes_constants import display_hermes_home
 
 _console = Console()
@@ -1815,7 +1816,7 @@ _CLI_ACTIONS = {
     "inspect": lambda a: do_inspect(a.identifier),
     "list": lambda a: do_list(source_filter=a.source,
                               enabled_only=getattr(a, "enabled_only", False)),
-    "check": lambda a: do_check(name=getattr(a, "name", None)),
+    "check": lambda a: do_check(name=getattr(a, "name", None)), "validate": skills_validate.cli,
     "update": lambda a: do_update(name=getattr(a, "name", None), force=getattr(a, "force", False)),
     "audit": lambda a: do_audit(name=getattr(a, "name", None), deep=getattr(a, "deep", False)),
     "uninstall": lambda a: do_uninstall(a.name, skip_confirm=getattr(a, "yes", False)),
@@ -1837,7 +1838,7 @@ def skills_command(args) -> Optional[int]:
     """Router for `hermes skills <subcommand>` — called from hermes_cli/main.py."""
     handler = _CLI_ACTIONS.get(getattr(args, "skills_action", None))
     if handler is None:
-        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
+        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|validate|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
         _console.print("Run 'hermes skills <command> --help' for details.\n")
         return None
     # A handler reporting a real failure (install/update/uninstall's False) must exit non-zero: the
@@ -1921,6 +1922,7 @@ _SLASH_ACTIONS = {
         force="--force" in args),
     "audit": lambda args, c: do_audit(name=_first_positional(args), console=c,
                                       deep="--deep" in args),
+    "validate": skills_validate.slash,
     "uninstall": lambda args, c: do_uninstall(
         args[0], console=c, skip_confirm=True, invalidate_cache="--now" in args),
     "reset": lambda args, c: do_reset(
@@ -1987,6 +1989,7 @@ def _print_skills_help(console: Console) -> None:
         "  [cyan]check[/] [name]                Check hub skills for upstream updates\n"
         "  [cyan]update[/] [name]               Update hub skills with upstream changes\n"
         "  [cyan]audit[/] [name]                Re-scan hub skills for security\n"
+        "  [cyan]validate[/] --bundled          Validate bundled skill integrity\n"
         "  [cyan]uninstall[/] <name>            Remove a hub-installed skill\n"
         "  [cyan]list-modified[/]               List bundled skills you've edited (kept by update)\n"
         "  [cyan]diff[/] <name>                 Diff your copy of a bundled skill vs the stock version\n"

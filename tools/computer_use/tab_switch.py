@@ -213,14 +213,14 @@ class TabSwitch:
             # A plugin may rewrite a call. This one can only do what the user's words said, so the agent takes over.
             ran.append(step() if final == args else None)
             if ran[0] is None:
-                return json.dumps({"error": self._unfinished() or "Not a clear tab switch. Nothing was clicked."})
-            return json.dumps({"ok": True, "action": action})
+                return json.dumps({"error": self._unfinished() or "Not a clear tab switch. Nothing was clicked."}, ensure_ascii=False)
+            return json.dumps({"ok": True, "action": action}, ensure_ascii=False)
 
         try:
             result = self.call(dict(args), execute)
         except Exception as exc:  # health: allow BLE001 -- a plugin's own failure; whether input went out is ours to know
             logger.warning("tab switch: the %s call failed", action, exc_info=True)
-            result = json.dumps({"error": type(exc).__name__})
+            result = json.dumps({"error": type(exc).__name__}, ensure_ascii=False)
         if ran:
             return ran[0]
         self.stopped = self.halted()

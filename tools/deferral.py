@@ -803,7 +803,7 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
         _record_search_metric(current_tool_defs, hits=0, outcome="no_hits")
         return json.dumps({"queries": queries, "total_available": len(deferred), "tools": {}, "results": [
             {"query": q, "outcome": "none", "matches": [], "refused": True,
-             "notice": "Search stopped for this turn. Use another approach."} for q in queries]})
+             "notice": "Search stopped for this turn. Use another approach."} for q in queries]}, ensure_ascii=False)
     catalog = build_catalog(deferred)
     loaded = build_catalog(visible)
     remote = [ConnectorGroup() for _ in queries]

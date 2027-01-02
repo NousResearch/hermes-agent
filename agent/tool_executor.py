@@ -1734,7 +1734,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         return _SequentialDispatch(
             execute=execute,
             spinner=_start_quiet_tool_spinner(agent, function_name, function_args, gate=route is not ToolRoute.CONTEXT_ENGINE),
-            error_result=lambda e: json.dumps({"error": f"{kind} tool '{function_name}' failed: {e}"}),
+            error_result=lambda e: json.dumps({"error": f"{kind} tool '{function_name}' failed: {e}"}, ensure_ascii=False),
             error_log=f"{owner}.handle_tool_call raised for %s: %s",
         )
 

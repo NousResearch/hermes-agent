@@ -583,6 +583,8 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 
 官方 Docker 镜像会设置 `HERMES_WRITE_SAFE_ROOT=/opt/data` 与 `HERMES_HOME=/opt/data`，防止 agent 逃出挂载的数据卷。
 
+当一个进程服务多个智能体时（多智能体 gateway 或桌面应用），某个智能体自己的 `.env` 中的值作用于该智能体的文件工具，并取代进程级的值，与该智能体在独立进程中运行时一致。未设置该值的智能体沿用进程级的值；默认智能体 `.env` 中的值在此视为进程级的值。该限制同样适用于你在应用的文件编辑器中为该智能体保存到 Hermes 所在机器上的文件；编辑器保存到 SSH 工作区的文件不受此限制检查。
+
 **除非有意沙箱化写入，否则不要将此变量加入 `~/.hermes/.env`。** 常见错误是将其指向项目目录，却期望 agent 编辑 `~/.hermes/cron/jobs.json`、`~/.hermes/skills/` 或智能体下的脚本——这些路径在沙箱外，每次 `write_file`/`patch` 都会失败并返回 `outside HERMES_WRITE_SAFE_ROOT` 错误。
 
 若需同时允许工作区和 Hermes 状态目录，列出两个前缀（顺序无关）：

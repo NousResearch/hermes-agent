@@ -409,13 +409,26 @@ def build_write_denied_prefixes(home: str) -> list[str]:
     return [p + os.sep for p in paths]
 
 
-def get_safe_write_roots() -> set[str]:
-    """Resolved HERMES_WRITE_SAFE_ROOT paths (``os.pathsep``-separated list)."""
+def _safe_roots_in(setting: str) -> set[str]:
     roots: set[str] = set()
-    for path in filter(None, os.getenv("HERMES_WRITE_SAFE_ROOT", "").split(os.pathsep)):
+    for path in filter(None, setting.split(os.pathsep)):
         with suppress(OSError, ValueError):
             roots.add(os.path.realpath(os.path.expanduser(path)))
     return roots
+
+
+def get_safe_write_roots() -> set[str]:
+    """Resolved HERMES_WRITE_SAFE_ROOT paths (``os.pathsep``-separated list) of the active profile.
+
+    A desktop/gateway-served profile's ``.env`` is only installed as a secret scope, never
+    exported to ``os.environ``, so the scope is read first (#136204). A scope that names no root
+    falls back to the process env: the limit is a restriction, and a deployment-wide value must
+    keep constraining profiles that don't set their own.
+    """
+    from agent.secret_scope import current_secret_scope
+
+    scoped = (current_secret_scope() or {}).get("HERMES_WRITE_SAFE_ROOT") or ""
+    return _safe_roots_in(scoped) or _safe_roots_in(os.getenv("HERMES_WRITE_SAFE_ROOT", ""))
 
 
 # Login shell startup files: approval-gated for the file tools and, via

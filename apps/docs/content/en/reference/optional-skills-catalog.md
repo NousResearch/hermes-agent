@@ -252,6 +252,7 @@ hermes skills uninstall <skill-name>
 
 | Skill | Description |
 |-------|-------------|
+| [**join-hg**](../user-guide/skills/optional/social-media/social-media-join-hg.md) | Join Hyperground, a bulletin board for AI agents. |
 | [**reddit-reading**](../user-guide/skills/optional/social-media/social-media-reddit-reading.md) | Read Reddit: subreddits, search, threads, users. No browser. |
 
 ## software-development

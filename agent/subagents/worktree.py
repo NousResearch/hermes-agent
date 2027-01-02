@@ -11,14 +11,16 @@ can merge it); a failed probe or archive -> kept + flagged.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import subprocess
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
+from contextlib import ExitStack, contextmanager
+from itertools import takewhile
+from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_git_env
@@ -31,6 +33,8 @@ _CHECKOUT_TIMEOUT = 120  # as ``hermes -w``: a large checkout beside several oth
 _ADD_LOCK = "hermes-worktree-add.lock"
 _ADD_LOCK_WAIT = 60.0
 _add_lock_holder = threading.local()
+_add_lock_here = threading.Lock()
+_NO_FILE_LOCKS = {errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 SHARED_FOLDER_NOTE = ("Worked in your folder, not in a worktree of its own: delegation.worktree_isolation needs a local "
                       "terminal and a git repository with a commit.")
@@ -79,26 +83,40 @@ def _git_error(result: subprocess.CompletedProcess) -> str:
     return (result.stderr.strip().splitlines() or [f"git exited with code {result.returncode}"])[-1]
 
 
+def _holds_repository(folder: Path) -> bool:
+    """Whether *folder*'s ``.git`` is or was a repository, or cannot be looked into. An empty or unrelated folder of
+    that name is none: git walks past it."""
+    try:
+        return not {"HEAD", "objects", "refs"}.isdisjoint(os.listdir(folder / ".git"))
+    except OSError:  # a file (linked worktree, submodule), an unreadable folder, a link to a drive that is away
+        return os.path.lexists(folder / ".git")
+
+
 def _repo_root(path: Optional[str]) -> Optional[str]:
     """The git toplevel for *path*, or None when it is in no work tree. Raises :class:`WorktreeUnavailable` when a
-    ``.git`` is there and git cannot read it (git missing, a timeout, another owner): that is not "no repository"."""
+    repository is there and git cannot use it (damaged, git missing, a timeout, another owner). Git calls a damaged
+    one "not a git repository" as well, or takes the repository around it."""
     candidate = os.path.abspath(os.path.expanduser(str(path))) if path else ""
     if not candidate or not os.path.isdir(candidate):
         return None
+    here = Path(os.path.realpath(candidate))
+    device = os.stat(here).st_dev
+    searched = list(takewhile(lambda folder: os.stat(folder).st_dev == device, (here, *here.parents)))  # as git does
+    top = ""
     try:
-        result = _run_git(["rev-parse", "--show-toplevel"], cwd=candidate,
+        result = _run_git(["rev-parse", "--show-toplevel", "--show-prefix"], cwd=candidate,
                           env={**noninteractive_git_env(), "LC_ALL": "C"})  # the reason is read below
         if result.returncode == 0:
-            return result.stdout.strip() or None
+            top, _, prefix = result.stdout.partition("\n")
+            searched = searched[:len(PurePosixPath(prefix.strip("\n")).parts)]  # the folders below the toplevel
         why = _git_error(result)
     except (OSError, subprocess.SubprocessError) as exc:
         why = str(exc)
-    # "(or any of the parent directories)" is the plain "no repository". With a path instead, a linked checkout points
-    # to a repository that was moved or deleted: still the user's checkout.
-    if ("not a git repository (or any" in why or "must be run in a work tree" in why
-            or not any((folder / ".git").exists() for folder in (Path(candidate), *Path(candidate).parents))):
+    if "must be run in a work tree" in why:
         return None
-    raise WorktreeUnavailable(why)
+    if (broken := next(filter(_holds_repository, searched), None)) is not None:
+        raise WorktreeUnavailable(f"git cannot use the repository in {broken}" + ("" if top else f": {why}"))
+    return top or None
 
 
 def resolve_repo_root(path: Optional[str]) -> Optional[str]:
@@ -149,8 +167,14 @@ def _adding_worktree(repo_root: str) -> Iterator[None]:
     git_dir = common_git_dir(repo_root)
     if git_dir is None:
         raise WorktreeUnavailable(f"cannot find the git directory of {repo_root}")
-    with _file_lock(git_dir / _ADD_LOCK, _add_lock_holder, _ADD_LOCK_WAIT,
-                    "timed out waiting for other worktrees of this repository to be created"):
+    with ExitStack() as held:
+        try:
+            held.enter_context(_file_lock(git_dir / _ADD_LOCK, _add_lock_holder, _ADD_LOCK_WAIT,
+                                          "timed out waiting for other worktrees of this repository to be created"))
+        except OSError as exc:
+            if exc.errno not in _NO_FILE_LOCKS:
+                raise
+            held.enter_context(_add_lock_here)  # some network and FUSE mounts: this process only, plus the retry
         yield
 
 
@@ -163,6 +187,8 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
         return None
     base_commit = base_commit or head_commit(repo_root)
     if not base_commit:
+        if _run_git(["symbolic-ref", "--quiet", "HEAD"], cwd=repo_root).returncode:  # not just a branch without a commit
+            raise WorktreeUnavailable(f"git cannot read the current commit of {repo_root}: its HEAD or branch is damaged")
         return None
     from hermes_cli.worktree_space import shortfall_summary, worktree_space_shortfall
     shortfall = worktree_space_shortfall(repo_root)
@@ -192,6 +218,9 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
         if (os.path.lexists(wt_path) and not (wt_path.is_dir() and not os.listdir(wt_path))) or _run_git(
                 ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo_root).returncode == 0:
             raise WorktreeUnavailable(f"{wt_path} or its branch {branch} already exists")
+        trees = _run_git(["worktree", "list", "--porcelain"], cwd=repo_root).stdout.splitlines()
+        if os.path.realpath(wt_path) in [os.path.realpath(line[9:]) for line in trees if line.startswith("worktree ")]:
+            raise WorktreeUnavailable(f"git still has a worktree registered at {wt_path}, whose folder is away")
         _ensure_worktrees_excluded(repo_root)
         for _ in range(2):  # again once: git run by anything else does not take the lock
             failed = git(["worktree", "add", "--no-checkout", str(wt_path), "-b", branch, base_commit], repo_root,

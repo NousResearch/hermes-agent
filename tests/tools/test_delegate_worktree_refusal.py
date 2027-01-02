@@ -3,14 +3,17 @@
 Only the model is scripted; delegation, git and the terminal are the real ones.
 """
 
+import errno
 import json
 import os
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
 
+import hermes_cli.auth
 from agent.completion_notices.rendering import format_process_notification
 from agent.subagents import worktree as sw
 from tests.tools.test_delegate_child_cwd import _git, _pwd_model
@@ -105,6 +108,93 @@ def test_a_checkout_whose_repository_was_moved_is_not_taken_for_a_plain_folder(r
     assert folders == []
     assert [r["status"] for r in results] == ["error", "error"]
     assert "not a git repository" in notice
+
+
+def _empty(path):
+    path.write_bytes(b"")
+
+
+@pytest.mark.parametrize("damage", [
+    lambda git: _empty(git / "HEAD"),
+    lambda git: (git / "HEAD").unlink(),
+    lambda git: _empty(git / "refs" / "heads" / "main"),  # a crash while the branch was written
+], ids=["empty HEAD", "no HEAD", "empty branch"])
+@pytest.mark.parametrize("around", [False, True], ids=["alone", "inside another repository"])
+def test_a_damaged_checkout_is_not_taken_for_a_plain_folder(repo, monkeypatch, damage, around):
+    if around:
+        _git("init", "-q", cwd=repo.parent)
+        _git("commit", "-q", "--allow-empty", "-m", "outer", cwd=repo.parent)
+    damage(repo / ".git")
+    (repo / "src").mkdir()
+
+    results, _notice, folders = _run_two(repo / "src", monkeypatch)
+
+    assert folders == []
+    assert [r["status"] for r in results] == ["error", "error"]
+
+
+@pytest.mark.parametrize("content", [None, "notes.txt"])
+def test_a_git_folder_that_is_no_repository_does_not_stop_the_subagents_below_it(tmp_path, monkeypatch, content):
+    (tmp_path / ".git").mkdir()
+    if content:
+        (tmp_path / ".git" / content).write_text("x", encoding="utf-8")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    results, _notice, folders = _run_two(plain, monkeypatch)
+
+    assert folders == [os.path.realpath(plain)] * 2
+    assert all("shared_folder" in r for r in results)
+
+
+def _away_with_a_staged_draft(repo, tree, branch):
+    """*tree*, a worktree of the user with a staged version that is nowhere else, on a drive that is away."""
+    _git("worktree", "add", "-q", "-b", branch, str(tree), cwd=repo)
+    (tree / "draft").write_text("staged", encoding="utf-8")
+    _git("add", "draft", cwd=tree)
+    (tree / "draft").write_text("edited", encoding="utf-8")
+    return tree.rename(repo.parent / "away")
+
+
+def test_a_failed_worktree_leaves_the_users_absent_worktrees_alone(repo):
+    tree = repo.parent / "drive"
+    away = _away_with_a_staged_draft(repo, tree, "mine")
+    _git("branch", "hermes-subagent", cwd=repo)  # no branch hermes-subagent/... can be made beside it
+
+    with pytest.raises(sw.WorktreeUnavailable, match="hermes-subagent"):
+        sw.create_subagent_worktree(str(repo), "x")
+
+    away.rename(tree)
+    assert subprocess.check_output(["git", "show", ":draft"], cwd=tree) == b"staged"
+
+
+def test_a_worktree_registered_at_the_subagents_path_is_not_replaced(repo):
+    tree = repo / ".worktrees" / "subagent-x"
+    away = _away_with_a_staged_draft(repo, tree, "mine")
+    _git("worktree", "lock", str(tree), cwd=repo)
+
+    with pytest.raises(sw.WorktreeUnavailable, match="still has a worktree registered"):
+        sw.create_subagent_worktree(str(repo), "x")
+
+    away.rename(tree)
+    assert subprocess.check_output(["git", "show", ":draft"], cwd=tree) == b"staged"
+
+
+@pytest.mark.parametrize(("error", "made"), [(errno.ENOLCK, True), (errno.ENOSYS, True), (errno.EIO, False)])
+def test_a_filesystem_without_file_locks_still_gets_worktrees(repo, monkeypatch, error, made):
+    real = hermes_cli.auth._kernel_lock
+
+    def kernel_lock(file, *args):
+        if os.path.basename(file.name) == sw._ADD_LOCK:
+            raise OSError(error, os.strerror(error))
+        return real(file, *args)
+    monkeypatch.setattr(hermes_cli.auth, "_kernel_lock", kernel_lock)
+
+    if made:
+        assert os.path.isfile(os.path.join(sw.create_subagent_worktree(str(repo), "x")["path"], "a.txt"))
+    else:
+        with pytest.raises(OSError, match=os.strerror(error)):
+            sw.create_subagent_worktree(str(repo), "x")
 
 
 @pytest.mark.parametrize("isolation", [True, False])

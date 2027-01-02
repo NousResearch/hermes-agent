@@ -1191,8 +1191,12 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         if self._compression_cancelled():
             raise AuxiliaryExplicitCancellation()
         self._note_aux_route_fallback(_aux_route)
+        from agent.agent_runtime_helpers import strip_think_blocks
+
         # Reasoning-field fallback (DeepSeek/Qwen/Kimi put the summary in reasoning_content); capped.
-        content = extract_content_or_reasoning(response, max_reasoning_chars=8000)
+        # Strip <think> markup before validating: a reply that is only reasoning (even an unterminated
+        # block) is empty, not a summary to store, inject, and compound on every iterative update.
+        content = strip_think_blocks(None, extract_content_or_reasoning(response, max_reasoning_chars=8000)).strip()
         where = f"(provider={self.provider or 'auto'} model={self.summary_model or self.model})"
         if problem := _unusable_summary(response, content):
             raise RuntimeError(f"Context compression {problem} {where}")
@@ -1285,10 +1289,6 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _finished_summary(self, content: str, turns: list[Message], summary_budget: int, lost_skills: list[str]) -> str:
         """The summarizer's reply as the committed body: cleaned, capped, then completed by the code-built parts."""
-        from agent.agent_runtime_helpers import strip_think_blocks
-
-        # <think> blocks would be stored, injected, and compounded on every iterative update.
-        content = strip_think_blocks(None, content).strip() or content
         summary = _redact_compaction_text(content.strip())  # the summarizer may echo secrets verbatim
         # Lean: code owns the code-built sections, so any copy the summarizer wrote anyway (echoed or invented)
         # goes before anything reads the body: the output cap, the snapshot grounding, and the [SKILL_PRUNED]

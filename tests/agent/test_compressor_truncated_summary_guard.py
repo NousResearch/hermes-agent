@@ -206,6 +206,52 @@ class TestGenerateSummaryTruncationGuard:
         assert c._last_compress_aborted is True
         assert c._previous_summary is None
 
+    def test_reasoning_only_summary_aborts_compression_and_preserves_messages(self, fake_llm):
+        """A reply that is only an unterminated <think> trace is empty content, not a
+        summary: compression aborts and keeps the messages instead of committing the
+        trace as the handoff (#139538)."""
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            abort_on_summary_failure=False,
+            config_context_length=100_000,
+        )
+        msgs = _msgs()
+        fake_llm.push_aux(Text("<think>\nThe user wants a structured summary.\nLet me plan the sections first."))
+        result = c.compress(msgs, current_tokens=999999, force=True)
+
+        assert result == msgs
+        assert c._last_summary_empty_content_failure is True
+        assert c._last_compress_aborted is True
+        assert c._previous_summary is None
+
+    def test_reasoning_only_aux_reply_falls_back_to_main_and_succeeds(self, fake_llm):
+        """Aux model returns only an unterminated <think> trace -> treated as empty
+        content -> falls back to main model -> succeeds (#139538)."""
+        c = ContextCompressor(
+            model="main-model",
+            summary_model_override="flaky-aux-model",
+            provider="custom",
+            base_url=fake_llm.base_url,
+            api_key="sk-fake-test",
+            config_context_length=100_000,
+            quiet_mode=True,
+        )
+        fake_llm.push_aux(
+            Text("<think>\nLet me plan the summary sections first."),
+            Text("summary via main model after reasoning-only aux"),
+        )
+        result = c._generate_summary(_msgs(2))
+
+        reqs = fake_llm.aux_requests()
+        assert [r["model"] for r in reqs] == ["flaky-aux-model", "main-model"]
+        assert result is not None
+        assert "summary via main model after reasoning-only aux" in result
+        assert "<think>" not in result
+        assert "empty content" in (c._last_aux_model_failure_error or "").lower()
+
     def test_gemini_safety_blocked_summary_request_aborts_and_preserves(self):
         """Gemini's safety block of the summary request is a refusal: abort, never the lossy fallback.
 

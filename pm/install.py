@@ -1346,9 +1346,14 @@ def activate(*, allow_incomplete: bool = False, venv_current: bool | None = None
     """
     import os
 
-    # The venv verdict is discarded here, and computing it imports application
-    # config readers (ruamel) that the bare update interpreter does not carry.
-    problems = check(include_venv=not allow_incomplete, venv_current=venv_current)
+    try:
+        problems = check(include_venv=not allow_incomplete, venv_current=venv_current)
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"ruamel", "ruamel.yaml"}:
+            raise
+        # A bare interpreter lacks the plugin config reader. Fall back to
+        # tool checks only when computing the stamp actually needed it.
+        problems = check(include_venv=False)
     path = os.environ.get("PATH", "")
     first = store_first_path(path)
     if first != path:

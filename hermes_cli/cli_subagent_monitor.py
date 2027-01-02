@@ -130,6 +130,10 @@ class SubagentMonitor:
         try:
             changed = self.refresh()
             changed = self._poll_tail() or changed
+            # A helper that ends after the turn changes nothing else the OSC 7501 reports watch.
+            sync_status = getattr(self.cli, '_sync_program_status', None)
+            if changed and sync_status is not None:
+                sync_status()
         except Exception:  # health: allow BLE001 -- the spinner thread runs this tick; one raise would end that thread for the session
             logger.debug("subagent monitor tick failed", exc_info=True)
             return

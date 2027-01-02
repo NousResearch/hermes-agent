@@ -4,7 +4,8 @@ They open the child's first user message as the exact results of ``skill_view`` 
 that is the child's own. Siblings that name the same material in the same order therefore send the same leading bytes,
 which the provider's prompt cache serves to every sibling after the first (``prefix_gate`` lets that one go first).
 
-A skill is loaded once per call. A file is read for each child when that child starts, under the child's own task id:
+Every child makes its own load, so each one's tools, hooks and policy decide what it may have; of a skill they all then
+get the text the first one loaded. A file is read for each child when that child starts, under the child's own task id:
 its read-before-write state is then true, and a task that waited for another (``after``) sees what that one wrote.
 """
 
@@ -110,16 +111,11 @@ def _check_size(child: Any, results: list[str]) -> None:
 
 
 def prepare(children: list[tuple], waiting: Callable[[Any], bool], seed_cwd: Callable[[Any], None]) -> Optional[str]:
-    """Load every named skill and check every named file before anything runs; the problems as one error, else None.
+    """Load every named skill and check every named file, as each child, before anything runs; the problems as one
+    error, else None.
     A task that waits for another has its files checked when it starts: that other task may be the one writing them."""
     loaded: dict[tuple, str] = {}
     problems: list[str] = []
-
-    def once(child: Any, kind: str, name: str, load: Callable[[Any, str], str]) -> str:
-        key = (str(getattr(child, "_delegate_profile_home", None)), kind, name)
-        if key not in loaded:
-            loaded[key] = load(child, name)
-        return loaded[key]
 
     for i, _, child in children:
         shared = of(child)
@@ -132,12 +128,14 @@ def prepare(children: list[tuple], waiting: Callable[[Any], bool], seed_cwd: Cal
             wanted = [*(("skill", name, _skill) for name in shared.skills), *(("file", path, _file) for path in files)]
             for kind, name, load in wanted:
                 try:
-                    results.append(once(child, kind, name, load))
+                    result = load(child, name)
                 except SharedStartError as exc:
                     problems.append(f"Task {i}, {kind} '{name}': {exc}.")
                     continue
-                if kind == "skill":
-                    shared.skill_results[name] = results[-1]
+                if kind == "skill":  # one text for all: a skill that prints the time differs from load to load
+                    result = loaded.setdefault((str(getattr(child, "_delegate_profile_home", None)), name), result)
+                    shared.skill_results[name] = result
+                results.append(result)
             try:
                 _check_size(child, results)
             except SharedStartError as exc:

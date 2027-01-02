@@ -1,7 +1,11 @@
 """Shared start: the skills and files a task names open its child's first message, the same bytes for every sibling."""
 
 import json
+import os
+import sqlite3
 import threading
+from contextlib import closing
+from pathlib import Path
 
 from tests.agent.subagents.test_delegate_after import MARK, _first_turn, _parent
 from tests.fakes.fake_llm_provider import Text, ToolCall
@@ -87,3 +91,41 @@ def test_a_waiting_tasks_file_its_source_never_wrote_stops_it_and_what_waits_for
     assert out[0]["status"] == "completed" and out[1]["status"] != "completed"
     assert "never.txt" in out[1]["error"]
     assert out[2]["not_started"] is True and "task 1 (review what was built)" in out[2]["error"]
+
+
+def test_what_a_child_may_not_load_is_refused_even_when_a_sibling_loaded_it(tmp_path, monkeypatch):
+    from agent.subagents import spawn
+
+    build, limits = spawn._build_child_agent, []
+
+    def build_restricted(*args, **kwargs):
+        child = build(*args, **kwargs)
+        child.valid_tool_names = set(child.valid_tool_names) - limits.pop(0)
+        return child
+
+    monkeypatch.setattr(spawn, "_build_child_agent", build_restricted)
+    spec = tmp_path / "spec.md"
+    spec.write_text("SPEC-LINE-1", encoding="utf-8")
+    shared = {"skills": ["team-rules"], "files": [str(spec)]}
+    with _parent([], tmp_path) as (parent, srv):
+        for missing in ("skill_view", "read_file"):
+            limits[:] = [set(), {missing}]
+            error = json.loads(spawn.delegate_task(
+                tasks=[{"goal": "a full subagent", **shared}, {"goal": "a restricted one", **shared}],
+                parent_agent=parent)).get("error", "")
+            assert f"this subagent has no {missing} tool" in error and "Task 1" in error and "Task 0" not in error
+        assert srv.main_requests() == []
+
+
+def test_titles_and_previews_show_the_goal_not_the_material(tmp_path):
+    from agent.subagents.spawn import delegate_task
+
+    with _parent(lambda record: Text("done"), tmp_path) as (parent, _):
+        delegate_task(tasks=[{"goal": "audit the billing module", "skills": ["team-rules"], "context": "be brief"},
+                             {"goal": "summarise the audit", "after": ["0"]}], parent_agent=parent)
+        db = parent._session_db
+        with closing(sqlite3.connect(Path(os.environ["HERMES_HOME"]) / "state.db")) as conn:
+            titles = dict(conn.execute("SELECT id, title FROM sessions WHERE source = 'subagent'"))
+        previews = db.sessions.previews_for(list(titles))
+    assert set(titles.values()) == {"Subagent: audit the billing module", "Subagent: summarise the audit"}
+    assert set(previews.values()) == {"audit the billing module", "summarise the audit"}

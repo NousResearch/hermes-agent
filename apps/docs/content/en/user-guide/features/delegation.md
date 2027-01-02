@@ -125,9 +125,9 @@ delegate_task(tasks=[
 ```
 
 - **Name the same list in every task that needs it.** Those subagents then start with identical bytes, and the provider's prompt cache serves the block to all of them after the first. Hermes lets the first one start and holds the others until its reply begins (at most 30 seconds, or `delegation.prefix_stagger_seconds` when that is set). Different tasks may name different material; a subagent on another model, profile or tool set works the same and simply does not share the cache.
-- **The normal rules apply.** A skill goes through `skill_view` and a file through `read_file`, as the subagent itself would call them: same guards, secret masking and notices. A repeated load in the subagent answers "unchanged" instead of sending the text again.
+- **The normal rules apply.** A skill goes through `skill_view` and a file through `read_file`, as the subagent itself would call them: same guards, secret masking and notices. This is checked for every subagent, so one without the needed tool is refused even when a sibling may load the material. A repeated load in the subagent answers "unchanged" instead of sending the text again.
 - **Nothing is cut quietly.** A missing skill or file, a file too long for one `read_file` call, or material larger than half of what the subagent's model holds before it compacts refuses the whole call before anything starts, and the error names each problem.
-- Files are read when the subagent starts. The block stays in the subagent's context through compression.
+- Files are read when the subagent starts. The block stays in the subagent's context through compression. The session title, its preview and its opening message in transcripts show the task; the live log and the stored message keep everything.
 
 ### Start after: one task waits for another
 

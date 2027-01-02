@@ -31,6 +31,7 @@ from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
     settle_child_cost,
 )
+from session_rules.typed_ask import JOB_PROMPT
 from tools.terminal_tool import set_approval_callback
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -1232,6 +1233,9 @@ class _ChildRun:
         shared = shared_start.of(child)
         _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None), shared.block if shared else "")
         task_text = self.goal if resume else _brief
+        # A first turn that opens with what Hermes put there is titled, previewed and shown by the task itself.
+        shown = ({"title_user_message": self.goal, "persist_user_display_metadata": {JOB_PROMPT: self.goal}}
+                 if not resume and (shared or after.of(child)) else {})
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
         def _run_with_thread_capture():
@@ -1244,6 +1248,7 @@ class _ChildRun:
             ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
+                    **shown,
                 )
 
         future = executor.submit(contextvars.copy_context().run, _run_with_thread_capture)

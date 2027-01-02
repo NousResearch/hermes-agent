@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.config import Platform, StreamingConfig
 from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
@@ -251,22 +253,26 @@ def test_messaging_route_and_muted_turns_keep_suppressed_completion_text():
     assert muted_complete["text"] is None
 
 
-def test_gateway_agent_does_not_reprint_already_streamed_interim():
+@pytest.mark.parametrize("streaming", [False, True])
+def test_gateway_agent_prints_interim_only_if_not_locally_streamed(streaming, monkeypatch):
     from hermes_cli.gateway_agent import GatewayAgent, _Turn
 
     agent = object.__new__(GatewayAgent)
     agent._turn = _Turn("sid")
-    agent.stream_delta_callback = None
+    deltas: list[str | None] = []
+    agent.stream_delta_callback = deltas.append if streaming else None
     agent.interim_assistant_callback = None
     printed: list[str] = []
-    agent._emit_print = printed.append
+    monkeypatch.setattr(agent, "_emit_print", printed.append)
 
+    agent._on_delta({"text": "Already  streamed."}, None, {})
     agent._on_interim({"text": "Already streamed.", "already_streamed": True}, None, {})
-    assert printed == []
+    assert deltas == (["Already  streamed.", None] if streaming else [])
+    assert printed == ([] if streaming else ["Already streamed."])
     assert "Already streamed." in agent._turn.seen
 
     agent._on_interim({"text": "Unstreamed codex reply.", "already_streamed": False}, None, {})
-    assert printed == ["Unstreamed codex reply."]
+    assert printed[-1] == "Unstreamed codex reply."
 
 
 def test_gateway_agent_closes_reasoning_box_before_tool_without_pre_tool_text():

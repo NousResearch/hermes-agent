@@ -1762,10 +1762,13 @@ class _OutputScan:
         parts = _responses_message_parts(item)
         if not any(part["text"] for part in parts):
             return
-        # commentary/analysis text is mid-turn narration, never the final answer: route it
-        # to the reasoning channel; the exact item is still preserved for replay/cache.
+        # Commentary is public progress, preserved in the message sidecar for delivery and
+        # replay, not private reasoning or a final answer. Analysis remains reasoning.
         if message_text := "".join(part["text"] for part in parts).strip():
-            (self.reasoning_parts if is_commentary_phase else self.content_parts).append(message_text)
+            if normalized_phase == "analysis":
+                self.reasoning_parts.append(message_text)
+            elif normalized_phase != "commentary":
+                self.content_parts.append(message_text)
         item_id = getattr(item, "id", None)
         raw = _message_item(
             parts, status=_normalize_responses_message_status(item_status),

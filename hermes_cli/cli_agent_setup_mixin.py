@@ -3,7 +3,7 @@ per-turn agent config, first-use build, resume preload + recap. ``cli.py`` helpe
 imported lazily inside each method (import cycle)."""
 
 from __future__ import annotations
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import sys
 
@@ -11,6 +11,9 @@ from rich.markup import escape as _escape
 
 from agent.i18n import t
 from utils import base_url_host_matches
+
+if TYPE_CHECKING:
+    from hermes_cli.cli_stream_mixin import CLIStreamMixin
 
 
 def _single_query_clarify_callback(questions: list) -> dict:
@@ -281,6 +284,39 @@ def _route_key(cli) -> Any:
 
 class CLIAgentSetupMixin:
     """Agent construction + session-resume display methods for ``HermesCLI``."""
+
+    def _current_interim_assistant_callback(self):
+        """Keep progress narration independent of reasoning visibility, token streaming, and tool progress."""
+        from cli import CLI_CONFIG
+        display = CLI_CONFIG.get("display") or {}
+        if not display.get("interim_assistant_messages", True):
+            return None
+        return self._on_interim_assistant
+
+    def _on_interim_assistant(self, text: str, *, already_streamed: bool = False) -> None:
+        """Render a completed interim in its own assistant box, never inside reasoning.
+
+        Reuse the normal renderer even with token streaming disabled. Settle both
+        boundaries so commentary cannot make the eventual final look already streamed.
+        The agent owns redaction and per-turn delivery deduplication.
+        """
+        if already_streamed or not isinstance(text, str):
+            return
+        # `hermes chat -Q` sets suppress_status_output on the live agent after
+        # construction. Keep its stdout contract without coupling commentary to
+        # tool_progress=off, which is an independent display preference.
+        if getattr(getattr(self, "agent", None), "suppress_status_output", False):
+            return
+        from utils.text import sanitize_display_text
+        visible = sanitize_display_text(text).strip()
+        if not visible:
+            return
+        # Both mixins are composed on HermesCLI; describe the renderer to the type checker.
+        stream = cast("CLIStreamMixin", self)
+        stream._flush_reasoning_preview(force=True)
+        stream._stream_delta(None)
+        stream._stream_delta(visible)
+        stream._stream_delta(None)
 
     def _ensure_runtime_credentials(self, *, allow_fallback: bool = True) -> bool:
         """Re-resolve provider credentials before agent use so key rotation / token
@@ -760,6 +796,7 @@ class CLIAgentSetupMixin:
                 one_turn_reasoning=(pending_one_turn or {}).get("one_turn_reasoning") if one_turn else None,
                 one_turn_alias=(pending_one_turn or {}).get("one_turn_alias", "") if one_turn else "",
                 reasoning_callback=self._current_reasoning_callback(),
+                interim_assistant_callback=self._current_interim_assistant_callback(),
                 fallback_model=self._fallback_model, thinking_callback=self._on_thinking,
                 checkpoints_enabled=self.checkpoints_enabled,
                 checkpoint_max_snapshots=self.checkpoint_max_snapshots,

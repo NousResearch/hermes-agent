@@ -1289,10 +1289,11 @@ class GatewayAgent:
         if turn is None:
             return  # no turn to seal (the same guard as ``_close_segment``)
         stripped = str(text or "").strip()
-        # ``already_streamed`` names the server's stream; after a replay gap this viewer dropped the
-        # live deltas, so the seal is the only copy it gets unless its own segment already holds it.
-        received = bool(payload.get("already_streamed")) and (
-            not turn.gapped or stripped in (turn.shown.strip(), turn.spoken.strip()))
+        # The owner's ``already_streamed`` is not proof this viewer displayed the text.
+        # With local streaming off or after a replay gap, the interim seal may be the only copy.
+        # Match local consumption, using the owner's whitespace-normalized comparison.
+        received = bool(payload.get("already_streamed") and stripped) and stripped.split() in (
+            turn.shown.split(), turn.spoken.split(), turn.shown_before_card.split())
         self._close_segment(starts)
         if self.interim_assistant_callback is not None:
             self.interim_assistant_callback(text, already_streamed=received)

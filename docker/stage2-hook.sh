@@ -318,6 +318,48 @@ tree_has_non_hermes_owner() {
     find "$target" \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
 }
 
+# The part of a PM dependency tree a start has to wait for: everything except the inside of a
+# package directory hermes owns, i.e. an unpacked wheel in uv's cache (archive-v*/<id>) or a
+# package in an environment (site-packages/<name>). The locks, indexes and directories the
+# services write are all outside those. This is NOT the whole check: repair_pm_tree_in_background
+# covers the files it leaves out, so never call one without the other.
+pm_tree_has_non_hermes_owner() {
+    target="$1"
+    find "$target" -type d -user hermes -group hermes \
+        \( -path "$HERMES_HOME/cache/uv/archive-v*/*" -o -path "$HERMES_HOME/installs/*/site-packages/*" \) -prune \
+        -o \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
+}
+
+# Check every file of a PM dependency tree and re-own the ones hermes does not own, without
+# holding up the start. Runs next to the uid-hermes services, so no path may be looked up again
+# after its check: the tree is entered before the walk goes to the background, -execdir runs
+# chown inside the directory find already holds open, and -h never follows a link swapped in.
+repair_pm_tree_in_background() {
+    target="$1"
+    [ "$(/usr/bin/id -u)" = 0 ] || return 0
+    if refuse_symlinked_path "ownership repair" "$target"; then
+        return 0
+    fi
+    (
+        cd "$target" || exit 0
+        nice -n 19 ionice -t -c 3 find . \( ! -user hermes -o ! -group hermes \) \
+            -execdir chown -h hermes:hermes {} + </dev/null >/dev/null 2>&1 &
+    )
+}
+
+# PM trees whose every file was already checked on this start; a second full walk finds nothing new.
+_pm_repaired=""
+
+# Check every file of a PM dependency tree and re-own it now, before something deletes from it.
+repair_pm_tree_now() {
+    case " $_pm_repaired " in *" $1 "*) return 0 ;; esac
+    _pm_repaired="$_pm_repaired $1"
+    [ -d "$HERMES_HOME/$1" ] || return 0
+    if tree_has_non_hermes_owner "$HERMES_HOME/$1"; then
+        chown_hermes_tree "$HERMES_HOME/$1"
+    fi
+}
+
 needs_chown=false
 if [ "$(stat -c %u "$HERMES_HOME" 2>/dev/null)" != "$actual_hermes_uid" ]; then
     needs_chown=true
@@ -368,10 +410,20 @@ fi
 #                      every later uid-hermes uv build fails "Could not acquire lock"
 #   platforms/pairing  0600 root-owned approvals leave approved users unauthorized (#10270)
 #   pairing            the legacy pairing location
-# A correctly owned tree costs one read-only walk; rootless containers warn and continue.
-for sub in profiles cron installs cache/uv platforms/pairing pairing; do
+# A correctly owned tree costs one read-only walk; rootless containers warn and continue. The two
+# PM trees reach hundreds of thousands of files, and waiting for a full walk of them held a TrueNAS
+# container on hard drives here for 58 minutes on every start. Only their start-critical part is
+# checked here; the last step of this script checks every file of both in the background.
+for sub in profiles cron platforms/pairing pairing; do
     if [ -d "$HERMES_HOME/$sub" ] && tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
         chown_hermes_tree "$HERMES_HOME/$sub"
+    fi
+done
+for sub in installs cache/uv; do
+    [ -d "$HERMES_HOME/$sub" ] || continue
+    if pm_tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
+        chown_hermes_tree "$HERMES_HOME/$sub"
+        _pm_repaired="$_pm_repaired $sub"
     fi
 done
 
@@ -753,6 +805,22 @@ elif [ -f "$HERMES_HOME/config.yaml" ]; then
         || echo "[stage2] Warning: docker_config_migrate.py failed; continuing"
 fi
 
+# The refresh can remove the uv cache and replace the current environment, and the collection after
+# it deletes whole generations. A root-owned folder inside a package would stop either part way, so
+# every file of a tree they are about to change is checked first. PM says as hermes which trees
+# those are: a refresh that is only retried (offline, or no room on the volume) changes neither,
+# and must not hold every start for both full walks. Only the two fixed names are read from the
+# answer, never a path from the data volume.
+if [ -d "$HERMES_HOME/installs" ]; then
+    _pm_cleanup=$(as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+from pathlib import Path
+from pm.recovery import boot_cleanup_trees
+print(*boot_cleanup_trees(Path("'"$INSTALL_DIR"'")))
+') || _pm_cleanup="installs cache"
+    case " $_pm_cleanup " in *" installs "*) repair_pm_tree_now installs ;; esac
+    case " $_pm_cleanup " in *" cache "*) repair_pm_tree_now cache/uv ;; esac
+fi
+
 # --- Refresh the dependency generation for this image ---
 # Opt-in dependencies (lazy extras, plugin deps) live in PM generations on the
 # volume, selected by $HERMES_HOME/installs/*/facts.json. An image upgrade
@@ -768,17 +836,68 @@ fi
 # container has none; every service starts after this, and a lease still held (a `docker exec`
 # racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
 # by the next restart instead of a day later.
-as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+# $1 is "retry" while the uv cache has not had its full ownership check on this start: a rebuild
+# that stops at a file hermes may not read then changes nothing and asks for that check.
+pm_refresh() {
+    as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+import sys
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
 from pm.environments import install_state_dir
-from pm.recovery import refresh_dependencies
+from pm.recovery import refresh_dependencies, uv_cache_removal_unfinished
 from pm.runtime import collect_runtime_generations
-root = Path("'"$INSTALL_DIR"'")
-print("[stage2] dependency environment:", refresh_dependencies(root))
+root = Path(sys.argv[1])
+try:
+    outcome = refresh_dependencies(root, retry_unreadable=sys.argv[2] == "retry")
+except Exception:
+    # Only a removal the fallback itself started is finished below. A failure before the fallback
+    # (a facts.json that cannot be read) keeps its cache and is reported as before.
+    if not uv_cache_removal_unfinished():
+        raise
+    print("[stage2] the fallback could not be recorded; finishing the uv cache removal")
+    sys.exit(0)
+print("[stage2] dependency environment:", outcome)
+if outcome == "unreadable":
+    sys.exit(0)
+if uv_cache_removal_unfinished():
+    print("[stage2] part of the uv cache is still there; finishing the uv cache removal")
 removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
 print("[stage2] collected", len(removed), "unused dependency generations")
-' || echo "[stage2] Warning: dependency refresh failed; continuing"
+' "$INSTALL_DIR" "$1"
+}
+_pm_refresh_failed=""
+_pm_retry=retry
+case " ${_pm_repaired:-} " in *" cache/uv "*) _pm_retry="" ;; esac
+_pm_refresh=$(pm_refresh "$_pm_retry") || _pm_refresh_failed=1
+# A root-owned file inside a package hermes owns passes the quick check, and a rebuild that only
+# reads the cache is not held for the full one. When that build cannot read such a file, check the
+# whole cache now and build once more, so the start does not fall back without the user's extras.
+case "$_pm_refresh" in *"dependency environment: unreadable"*)
+    echo "[stage2] the rebuild could not read a file in the uv cache; repairing the cache and retrying once"
+    repair_pm_tree_now cache/uv
+    _pm_refresh=$(pm_refresh "") || _pm_refresh_failed=1 ;;
+esac
+[ -z "$_pm_refresh" ] || printf '%s\n' "$_pm_refresh"
+[ -z "$_pm_refresh_failed" ] || echo "[stage2] Warning: dependency refresh failed; continuing"
+# A rebuild that filled the volume removes the uv cache only afterwards, which the check above
+# cannot know. That removal stopped at a folder hermes does not own: repair the cache and finish
+# it, whatever the free space reads now. The record and the collections run again, because the
+# removal may have stopped before there was room for the record and nothing after it ran.
+case "$_pm_refresh" in *"finishing the uv cache removal"*)
+    repair_pm_tree_now cache/uv
+    as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+import sys
+from pathlib import Path
+from hermes_cli.runtime_state import collect_generations
+from pm.environments import install_state_dir
+from pm.recovery import finish_uv_cache_removal
+from pm.runtime import collect_runtime_generations
+root = Path(sys.argv[1])
+finish_uv_cache_removal(root)
+removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
+print("[stage2] removed the rest of the uv cache; collected", len(removed), "unused dependency generations")
+' "$INSTALL_DIR" || echo "[stage2] Warning: could not finish removing the uv cache; continuing" ;;
+esac
 
 # --- Ensure default catalog plugins are installed before services start ---
 # Runs a bounded foreground pass as the hermes user so default plugins (and
@@ -910,5 +1029,13 @@ if [ -f /etc/hermes/chromium-executable-path ]; then
         echo "[stage2] Warning: baked Chromium binary is missing (${browser_bin:-<empty>}); browser_exec cannot launch the pinned browser"
     fi
 fi
+
+# The rest of the ownership check above: every file of PM's dependency trees. Last, so it does not
+# compete for the disk with the steps the start is waiting for.
+for sub in installs cache/uv; do
+    if [ -d "$HERMES_HOME/$sub" ]; then
+        repair_pm_tree_in_background "$HERMES_HOME/$sub"
+    fi
+done
 
 echo "[stage2] Setup complete; starting user services"

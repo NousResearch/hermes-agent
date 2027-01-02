@@ -175,6 +175,11 @@ def _rebuild_shortfall() -> str:
     return "" if free >= need else f"{free >> 20} MB free on the data volume, a rebuild needs {need >> 20} MB"
 
 
+# Set once the fallback starts removing the uv cache. A removal that was started is finished on the
+# same start, whatever the free space reads afterwards: see ``uv_cache_removal_unfinished``.
+_uv_cache_removal_started = False
+
+
 def _free_a_full_volume() -> None:
     """Delete the uv cache when the volume is too full to boot on, before the fallback record.
 
@@ -182,6 +187,8 @@ def _free_a_full_volume() -> None:
     reads the cache at boot, every generation holds its own links or copies of its files, and
     the next build merges the image's part back; a plugin's own wheels download again.
     """
+    global _uv_cache_removal_started
+
     from pm.environments import dependency_home_root
     from pm.packages import uv_cache_path
 
@@ -193,10 +200,35 @@ def _free_a_full_volume() -> None:
         return
     if free < REBUILD_HEADROOM_BYTES:
         print(f"{free >> 20} MB free on the data volume: removing the uv cache", file=sys.stderr)
+        _uv_cache_removal_started = True
         shutil.rmtree(uv_cache_path(), ignore_errors=True)
 
 
-def refresh_dependencies(project_root: Path) -> str:
+def _record_fallback(root: Path, missing: list[str]) -> None:
+    """Record that nothing built for the selection is selected any more; its extras stay recorded."""
+    from pm.environments import runtime_facts_path
+    from pm.lock import Facts
+
+    facts = Facts(runtime_facts_path(root), strict=True)
+    fact = facts.get("venv") or {}
+    # Keep the restored extras recorded too: a lazy install before the next boot
+    # unions onto this selection and must not publish a generation without them.
+    recorded = list(fact.get("extras") or [])
+    # Never the recorded stamp: nothing built for this selection is selected any more, and a
+    # stamp that still matches would read the image environment as current for good once
+    # the cause clears (a plain restart whose plugin check raised).
+    facts.record_state("venv", "stale", recorded + [extra for extra in missing if extra not in recorded])
+
+
+_UV_PERMISSION_REPORTS = ("permission denied (os error 13)", "operation not permitted (os error 1)")
+
+
+def _stopped_at_an_unreadable_file(exc: Exception) -> bool:
+    """Whether a build failed on a file the service user may not read or link: the OS error, or uv's report."""
+    return isinstance(exc, PermissionError) or any(report in str(exc).lower() for report in _UV_PERMISSION_REPORTS)
+
+
+def refresh_dependencies(project_root: Path, *, retry_unreadable: bool = False) -> str:
     """Re-resolve the durable selection against inputs an external update replaced.
 
     A container image swaps the code and lock under a selection recorded on the data volume; a
@@ -205,17 +237,23 @@ def refresh_dependencies(project_root: Path) -> str:
     failure or without room for the rebuild, the image's own environment boots while the
     selection stays recorded, so the next boot or install rebuilds it. A recorded selection
     missing extras the image ships gets them back. Returns what happened.
+
+    With ``retry_unreadable``, a rebuild that stops at a file the service user may not read
+    returns ``unreadable`` and records nothing, so the caller can repair the uv cache's
+    ownership and call again. Without it that failure ends in the fallback like any other.
     """
+    global _uv_cache_removal_started
+
     from hermes_cli.runtime_state import runtime_lock
     from pm.client import sync_venv
     from pm.environments import runtime_facts_path
     from pm.install import venv_is_current
-    from pm.lock import Facts
     from pm.paths import repo_root
 
     root = Path(project_root).resolve()
     if root != repo_root().resolve():
         raise InstallError("venv", "refresh root does not match this PM installation")
+    _uv_cache_removal_started = False
     if not runtime_facts_path(root).is_file():
         return "base"
     missing = _baseline_gaps(root)
@@ -238,15 +276,121 @@ def refresh_dependencies(project_root: Path) -> str:
             return f"restored {', '.join(missing)}" if missing else "rebuilt"
     except Exception as exc:
         print(f"dependency refresh failed: {exc}", file=sys.stderr)
+        if retry_unreadable and _stopped_at_an_unreadable_file(exc):
+            return "unreadable"
     with runtime_lock(root, timeout=None):
         _free_a_full_volume()
-        facts = Facts(runtime_facts_path(root), strict=True)
-        fact = facts.get("venv") or {}
-        # Keep the restored extras recorded too: a lazy install before the next boot
-        # unions onto this selection and must not publish a generation without them.
-        recorded = list(fact.get("extras") or [])
-        # Never the recorded stamp: nothing built for this selection is selected any more, and a
-        # stamp that still matches would read the image environment as current for good once
-        # the cause clears (a plain restart whose plugin check raised).
-        facts.record_state("venv", "stale", recorded + [extra for extra in missing if extra not in recorded])
+        _record_fallback(root, missing)
     return "fallback"
+
+
+def _refresh_outcome(root: Path) -> str:
+    """What ``refresh_dependencies`` does next, read without changing anything.
+
+    ``current``, ``image``, ``rebuild`` or ``fallback``: the same tests in the same order.
+    """
+    from pm.install import venv_is_current
+
+    try:
+        missing = _baseline_gaps(root)
+        if not missing and venv_is_current(project_root=root):
+            return "current"
+        if _image_covers_selection(root, missing):
+            return "image"
+        return "fallback" if _rebuild_shortfall() else "rebuild"
+    except Exception:  # health: allow BLE001 -- the refresh ends every failure of these tests in its fallback
+        return "fallback"
+
+
+def _unselected_generation(root: Path) -> bool:
+    """Whether the collectors that follow a refresh have a generation to remove already."""
+    import json
+
+    from pm.environments import install_state_dir, selected_venv
+
+    state = install_state_dir(root)
+    selected = selected_venv(root).parent.resolve()
+    if any(not marker.parent.is_symlink() and marker.parent.resolve() != selected
+           for marker in (state / "environments").glob("*/.lease-managed")):
+        return True
+    runtime = state / "pm-runtime"
+    try:
+        pointer = json.loads((runtime / "selected.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        pointer = {}
+    current = runtime / pointer.get("generation", "")
+    return any(generation != current and generation.is_dir() and not generation.is_symlink()
+               and ((generation / ".lease-managed").is_file() or not (generation / "pm-runtime.json").is_file())
+               for generation in (runtime / "generations").glob("*"))
+
+
+def _volume_is_full() -> bool:
+    """Whether ``_free_a_full_volume`` removes the uv cache now; free space it cannot measure is not full."""
+    from pm.environments import dependency_home_root
+
+    try:
+        return shutil.disk_usage(dependency_home_root()).free < REBUILD_HEADROOM_BYTES
+    except OSError:
+        return False
+
+
+def boot_cleanup_trees(project_root: Path) -> list[str]:
+    """Which dependency trees the boot refresh and the collection after it change: ``installs``, ``cache``.
+
+    Named is a tree they delete from, or finish an interrupted write in. The container entrypoint
+    re-owns every file of a named tree before it runs them as the service user, because a folder
+    another user owns stops a removal part way. A tree not named is left to the entrypoint's
+    background repair, so a refresh that is only retried (offline, or no room on the volume) does
+    not hold every start for a walk of all its files. A rebuild that only reads the cache is not
+    named either: the entrypoint repairs the cache and retries once if that build stops at a file
+    the service user may not read (``refresh_dependencies(retry_unreadable=True)``).
+    """
+    from pm.environments import base_venv, runtime_facts_path, selected_venv
+    from pm.packages import uv_cache_seed_bytes
+
+    root = Path(project_root).resolve()
+    trees = {"installs"} if _unselected_generation(root) else set()
+    if not runtime_facts_path(root).is_file():
+        return sorted(trees)
+    outcome = _refresh_outcome(root)
+    if outcome == "current":
+        return sorted(trees)
+    if selected_venv(root) != base_venv(root):
+        # Every other outcome drops or replaces the selection, and the collection removes its generation.
+        trees.add("installs")
+    if (outcome == "image"  # the cache goes with the selection
+            or (outcome == "rebuild" and uv_cache_seed_bytes())  # the build first merges the image's cache
+            or (outcome == "fallback" and _volume_is_full())):  # the cache is what the fallback frees
+        trees.add("cache")
+    return sorted(trees)
+
+
+def uv_cache_removal_unfinished() -> bool:
+    """Whether this process's refresh started removing the uv cache and part of it is still there.
+
+    A rebuild can fill the volume, which no check made before the refresh can know. The removal
+    that follows then meets files nobody repaired, and stops at a folder another user owns. True
+    as well when the refresh raised because the fallback record had no room to be written, and
+    when the part that was removed freed enough that the volume no longer reads as full. Never
+    true for a refresh that failed before its fallback: that one keeps its cache.
+    """
+    from pm.packages import uv_cache_path
+
+    return _uv_cache_removal_started and uv_cache_path().exists()
+
+
+def finish_uv_cache_removal(project_root: Path) -> None:
+    """Remove the rest of the uv cache, once the entrypoint has repaired its ownership.
+
+    Free space is not measured again: the removal was started, and what it already freed or a
+    collection in between says nothing about the part left behind. The fallback record is written
+    again afterwards, because the removal may have stopped before there was room for it.
+    """
+    from hermes_cli.runtime_state import runtime_lock
+    from pm.packages import uv_cache_path
+
+    root = Path(project_root).resolve()
+    missing = _baseline_gaps(root)
+    with runtime_lock(root, timeout=None):
+        shutil.rmtree(uv_cache_path(), ignore_errors=True)
+        _record_fallback(root, missing)

@@ -142,6 +142,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   /** The user spoke and their words have not transcribed yet (a tool call now would precede them). */
   private userWordsPending = false
   private talkOverTimer: number | undefined = undefined
+  /** Diagnostic: unique server event types seen this call (capped), to trace where a call stalls. */
+  private readonly seenEventTypes = new Set<string>()
   private abortHandshake: (() => void) | null = null
   private keepAliveTimer: number | undefined = undefined
   private lastSentAt = 0
@@ -260,6 +262,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         opened = true
         this.abortHandshake = null
         globalThis.clearTimeout(timer)
+        console.warn(`[realtime-voice] ws open: ${this.engine}`)
         this.send(sessionUpdate)
         this.startKeepAlive()
 
@@ -278,6 +281,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       }
       socket.onclose = event => {
         globalThis.clearTimeout(timer)
+        console.warn(`[realtime-voice] ws close: code=${event.code ?? 0} opened=${opened} reason=${String(event.reason || '').slice(0, 80)}`)
 
         if (!opened) {
           reject(new Error(event.reason || `${this.vendor.label} closed the call during setup.`))
@@ -357,6 +361,13 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
 
     const type = event?.type
+
+    if (typeof type === 'string' && !this.seenEventTypes.has(type)) {
+      if (this.seenEventTypes.size < 30) {
+        this.seenEventTypes.add(type)
+        console.warn(`[realtime-voice] event: ${type}`)
+      }
+    }
 
     if (typeof type === 'string' && Object.hasOwn(this.eventHandlers, type)) {
       this.eventHandlers[type]?.(event)

@@ -37,7 +37,8 @@ export const ENGINE_ACCESS: Record<
   'gpt-live': { vendor: 'OpenAI', terms: (kinds, nous) => kinds.gptTerms(nous) },
   'grok-live': { vendor: 'xAI' },
   'gemini-live': { vendor: 'Gemini' },
-  'elevenlabs-live': { vendor: 'ElevenLabs', terms: kinds => kinds.elevenTerms }
+  'elevenlabs-live': { vendor: 'ElevenLabs', terms: kinds => kinds.elevenTerms },
+  'qwen-live': { vendor: 'DashScope' }
 }
 
 /** What the profile holds for one engine (never the credentials); `nous` only for an engine with a

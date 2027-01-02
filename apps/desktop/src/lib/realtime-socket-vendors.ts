@@ -5,7 +5,7 @@
  * session cap.
  */
 
-export type RealtimeSocketEngine = 'elevenlabs-live' | 'grok-live'
+export type RealtimeSocketEngine = 'elevenlabs-live' | 'grok-live' | 'qwen-live'
 
 export interface RealtimeSocketVendor {
   label: string
@@ -70,6 +70,25 @@ export const REALTIME_SOCKET_VENDORS: Readonly<Record<RealtimeSocketEngine, Real
         item: { content: [{ text, type: 'output_text' }], interruptible: true, role: 'assistant', type: 'force_message' },
         type: 'conversation.item.create'
       }
+    ],
+    sessionLimitMs: null
+  },
+  // Wire: Bailian's WS handshake authenticates with `Authorization: Bearer`, which a browser
+  // WebSocket cannot set — so the backend mints a short-lived ephemeral token (the official
+  // pattern for untrusted clients) and embeds it in the grant URL as `api_key` (verified
+  // accepted at the handshake; auth is connect-time only, so the token outlives nothing).
+  // Verbatim readings go as a user message + `response.create`: Qwen refuses Grok's
+  // `force_message` ("conversation has no messages or no user message") and reads a plainly
+  // instructed user item word for word (verified live, transcript exact).
+  'qwen-live': {
+    inputSampleRate: 16_000,
+    keepAliveMs: null,
+    label: 'Qwen-Audio',
+    noteItem: text => messageItem('system', text),
+    protocols: () => [],
+    sayEvents: text => [
+      messageItem('user', `Say this to the user now, word for word, then stop: ${text}`),
+      { type: 'response.create' }
     ],
     sessionLimitMs: null
   }

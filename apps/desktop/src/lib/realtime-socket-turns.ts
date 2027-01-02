@@ -4,6 +4,36 @@ const RELAYED_KEPT = 16
 const RESPONSE_ACK_MS = 2_500
 // After the user stops talking the server answers them first; deferred work waits this long for it.
 const USER_TURN_SETTLE_MS = 1_500
+// Above this, spoken text is split into sentence-sized chunks: the vendor's realtime TTS can lag
+// real time on long texts (audio arrives slower than playback consumes), and one response per
+// sentence keeps each short enough to complete, with any stall landing between sentences.
+const SPEECH_CHUNK_MAX_CHARS = 80
+
+/** Split text for speech into chunks of at most ~`SPEECH_CHUNK_MAX_CHARS` chars, at sentence ends. */
+function splitForSpeech(text: string): string[] {
+  if (text.length <= SPEECH_CHUNK_MAX_CHARS) {
+    return [text]
+  }
+
+  const parts = text.split(/(?<=[。！？!?；;\n])/u).filter(part => part.trim().length > 0)
+  const chunks: string[] = []
+  let buffer = ''
+
+  for (const part of parts) {
+    if (buffer.length > 0 && buffer.length + part.length > SPEECH_CHUNK_MAX_CHARS) {
+      chunks.push(buffer)
+      buffer = part
+    } else {
+      buffer += part
+    }
+  }
+
+  if (buffer.length > 0) {
+    chunks.push(buffer)
+  }
+
+  return chunks
+}
 
 /**
  * What a turn we ask the model for is: a `progress` line (a hand-off's restatement too), the
@@ -159,6 +189,20 @@ export class ResponseTurns {
     // long answer's close and a nudge to answer the user are not stale: they still run.
     if (relayed) {
       this.dropDeferred('progress')
+    }
+
+    const chunks = splitForSpeech(trimmed)
+
+    if (chunks.length > 1) {
+      // One response per sentence, each holding the slot in turn: a long text synthesised as one
+      // response can outpace the vendor's real-time TTS and never finish; short ones complete.
+      for (const chunk of chunks) {
+        this.speechQueue.push({ relayed, text: chunk })
+      }
+
+      this.pump()
+
+      return
     }
 
     if (!this.canStartTurn() || this.speechQueue.length > 0) {

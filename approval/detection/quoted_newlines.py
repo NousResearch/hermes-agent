@@ -66,7 +66,7 @@ def _clobber_as_plain_redirect(command: str) -> str:
     # A quote in a heredoc body (`don't`) is not shell syntax for the lines after it, so the command
     # is scanned with its bodies blanked and each body on its own.
     bars, kept, cursor = [], [], 0
-    for start, end in _heredoc_bodies(command):
+    for start, end, _opener in _heredoc_bodies(command):
         bars += _clobber_bars(command, start, end)
         kept += [command[cursor:start], " " * (end - start)]
         cursor = end
@@ -84,8 +84,8 @@ def _clobber_as_plain_redirect(command: str) -> str:
 _HEREDOC_OPENER_RE = re.compile(r"(?<!<)<<(-?)[ \t]*(?:\\?([\w.-]+)|'([^'\n]+)'|\"([^\"\n]+)\")")
 
 
-def _heredoc_bodies(command: str) -> list[tuple[int, int]]:
-    """``(start, end)`` of each heredoc body that has its terminator line, wherever the opener stands:
+def _heredoc_bodies(command: str) -> list[tuple[int, int, re.Match[str]]]:
+    """``(start, end, opener)`` of each heredoc body that has its terminator line, wherever the opener stands:
     ``"$(cat <<'EOF'`` too, which a quote-aware scan cannot reach past a body holding a quote."""
     if "<<" not in command:
         return []
@@ -96,7 +96,7 @@ def _heredoc_bodies(command: str) -> list[tuple[int, int]]:
         if line.startswith("\t"):
             starts.setdefault("\t" + line.lstrip("\t"), []).append(at)
         at += len(line) + 1
-    bodies: list[tuple[int, int]] = []
+    bodies: list[tuple[int, int, re.Match[str]]] = []
     header_end = resume = -1
     for opener in _HEREDOC_OPENER_RE.finditer(command):
         if opener.start() > header_end:
@@ -110,7 +110,7 @@ def _heredoc_bodies(command: str) -> list[tuple[int, int]]:
         closers = [starts.get(word, [])] + ([starts.get("\t" + word, [])] if opener[1] else [])
         found = [c[k] for c in closers if (k := bisect_left(c, resume)) < len(c)]
         if found:
-            bodies.append((resume, min(found)))
+            bodies.append((resume, min(found), opener))
             resume = min(found) + 1
     return bodies
 

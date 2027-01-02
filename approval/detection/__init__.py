@@ -24,6 +24,7 @@
 - ``wmic``: the ``wmic shadowcopy delete`` matcher.
 - ``sudo_stdin``: the sudo stdin guard (``sudo -S`` with no profile ``SUDO_PASSWORD``).
 - ``variation_selectors``: the hidden variation-selector matcher.
+- ``lookalike_hosts``: the matcher for URL host names that imitate a Latin-script name.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules
 

@@ -10,6 +10,7 @@ collects targets per fetch segment, step 2 checks each later command start again
 from __future__ import annotations
 
 import re
+import sys
 
 from approval.detection.pipe_launchers import _PIPE_LAUNCHER_VALUE_FLAGS, _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE, _pipe_launcher_re
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
@@ -146,10 +147,10 @@ class DownloadThenRunMatcher:
         return not rest or any(
             f == "-" or (shell and re.fullmatch(r"-[a-zA-Z]*s[a-zA-Z]*", f)) for f in flags)
 
-    def search(self, text: str):
+    def search(self, text: str, writers_end: int = sys.maxsize):
         targets: dict[str, int] = {}  # downloaded FILE -> where its download ends
         pos = 0
-        while (fetch := self._writer_re.search(text, pos)) is not None:
+        while (fetch := self._writer_re.search(text, pos, writers_end)) is not None:
             end_match = _SEGMENT_END_RE.search(text, fetch.end())
             seg_end = end_match.start() if end_match else len(text)
             for target in _TARGET_RE.finditer(text, fetch.end(), seg_end):
@@ -185,6 +186,14 @@ class DownloadThenRunMatcher:
 _CAT_WRITERS: dict[str, DownloadThenRunMatcher] = {}
 
 
+def runs_file_written_by_cat(text: str, shell_names_re: str, writers_end: int = sys.maxsize) -> bool:
+    """Whether *text*, a command without its `cat` heredoc bodies, runs a file that a `cat >` before
+    *writers_end* wrote."""
+    if shell_names_re not in _CAT_WRITERS:
+        _CAT_WRITERS[shell_names_re] = DownloadThenRunMatcher(shell_names_re, writer_re=re.compile(r"\bcat\b"))
+    return _CAT_WRITERS[shell_names_re].search(text, writers_end) is not None
+
+
 def heredoc_scan_sources(command: str, shell_names_re: str, *, floors: bool = False) -> tuple[str, ...]:
     """Body-dropped copies, plus the raw command when a dropped `cat` body's file runs later in it
     (`cat > job.sh <<'EOF'` ... `bash job.sh`: the body is code, not data).
@@ -198,8 +207,6 @@ def heredoc_scan_sources(command: str, shell_names_re: str, *, floors: bool = Fa
     if floors:
         code_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=True)
         return tuple(dict.fromkeys((data_dropped, code_dropped, command)))
-    if shell_names_re not in _CAT_WRITERS:
-        _CAT_WRITERS[shell_names_re] = DownloadThenRunMatcher(shell_names_re, writer_re=re.compile(r"\bcat\b"))
-    runs_written = data_dropped != command and _CAT_WRITERS[shell_names_re].search(data_dropped)
+    runs_written = data_dropped != command and runs_file_written_by_cat(data_dropped, shell_names_re)
     code_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=True)
     return tuple(dict.fromkeys((data_dropped, code_dropped, *((command,) if runs_written else ()))))

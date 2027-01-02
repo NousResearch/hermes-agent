@@ -1227,7 +1227,7 @@ browser provider, the declared sentinel also stops counting as private for
 
 ### Content-Level Command Checks
 
-The dangerous-command detector also flags two content-level shapes that a
+The dangerous-command detector also flags three content-level shapes that a
 destructive-verb list misses:
 
 - A `curl`/`wget` request body that carries a secret: a secret-named variable
@@ -1240,8 +1240,12 @@ destructive-verb list misses:
   an emoji), which make the command you approve differ from the one that runs.
   Emoji joiner sequences, keycap emoji (`1️⃣`, `#️⃣`), and an emoji's own
   presentation selector (as in folder names like `ℹ️ Info`) are not flagged.
+- A URL whose host name looks like a name in another alphabet: one label mixes
+  Latin, Cyrillic or Greek letters, or consists only of Cyrillic or Greek letters
+  that look like Latin ones, under a top-level domain in another alphabet. The `xn--` spelling is decoded first.
+  Other internationalized names (`bücher.example`, `почта.рф`) are not flagged.
 
-Both go through the normal approval flow like every other dangerous pattern.
+All three go through the normal approval flow like every other dangerous pattern.
 
 Earlier releases bundled the external tirith scanner here. It was removed;
 upgrading drops the `security.tirith_*` settings and enables nothing in its place.

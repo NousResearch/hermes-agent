@@ -29,6 +29,7 @@ from approval.detection.fetch_exec import (
 )
 from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_findings
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
+from approval.detection.lookalike_hosts import LOOKALIKE_HOST_DESCRIPTION, LookalikeHostMatcher, joined_url_host_variant
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
@@ -750,6 +751,8 @@ DANGEROUS_PATTERNS = [
     (rf'[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u180e\U000e0000-\U000e007f]'
      rf'|(?<![{_EMOJI_RANGE}\ufe0f])\u200d|\u200d(?![{_EMOJI_RANGE}])',
      _INVISIBLE_UNICODE_DESCRIPTION),
+    # Not compiled: DANGEROUS_PATTERNS_COMPILED swaps in LookalikeHostMatcher (approval/detection/lookalike_hosts.py).
+    (r'lookalike url host', LOOKALIKE_HOST_DESCRIPTION),
     (rf'\btee\b.*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via tee"),
     (rf'>>?\s*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via redirection"),
     (rf'\btee\b.*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET_ANYWHERE}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via tee"),
@@ -950,6 +953,7 @@ _CUSTOM_MATCHERS = {
     _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    LOOKALIKE_HOST_DESCRIPTION: LookalikeHostMatcher,
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
@@ -969,13 +973,14 @@ _PS_QUOTED_SCRIPT_LAUNCHERS = frozenset({
     "start-process", "start-job", "saps", "cmd", *_SHELL_CARRIER_NAMES,
 })
 
-# Content-level rules (ported from tirith in #133832, where they were separate findings with their own
+# Content-level rules (most ported from tirith in #133832, where they were separate findings with their own
 # keys). They describe WHAT the command carries rather than which verb runs it, so a command that also
 # matches one of them needs consent for it even when its first, verb-level rule is already approved.
 _CONTENT_RULE_DESCRIPTIONS = frozenset({
     "upload a secret or credential file via curl/wget (possible exfiltration)",
     "pipe a credential file into a curl/wget upload (possible exfiltration)",
     "invisible or bidirectional Unicode control character (possible obfuscation)",
+    LOOKALIKE_HOST_DESCRIPTION,
 })
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session
@@ -1726,7 +1731,8 @@ def _single_command_detection_variants(
     joined = _join_escaped_word_chars(command)
     if joined != command and fresh(variant := _normalize_command_for_detection(_mask_quoted_newlines(joined))):
         yield variant
-    yield from filter(fresh, [unquoted_word_variant(command, _iter_shell_command_word_spans, _normalize_command_for_detection, _mark_command_starts)])  # rm '-rf' X (#131539)
+    yield from filter(fresh, [unquoted_word_variant(command, _iter_shell_command_word_spans, _normalize_command_for_detection, _mark_command_starts),  # rm '-rf' X (#131539)
+                                 joined_url_host_variant(command, _SHELL_NAMES_RE)])  # curl https://p'a'y.test
     # Quoting/escaping can spell an executable in pieces (r\m, r''m). Keep that deobfuscation scoped
     # to command words so arguments don't false-positive.
     # One variant with EVERY command word deobfuscated, not one full-length variant per word: a heredoc

@@ -6,10 +6,13 @@ helpers (``agent.compaction.context_accounting``) under the compaction anchor su
 
 import heapq
 import importlib
+import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, NamedTuple
+
+from agent.compaction.attempt import _extract_tool_call_name_and_args
 
 _FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
@@ -99,6 +102,48 @@ _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
 ]
 _ANCHOR_NOISE = frozenset({"@teknium", "@teknium1"})  # session owner, in every transcript
 
+# The one category with no regex: exact paths from the tool calls' path arguments, most recent first.
+_TOUCHED_LABEL = "touched"
+_TOUCHED_CAP = 40
+_EXPLICIT_PATH_KEYS = frozenset({"path", "file_path", "output_path", "filename", "file"})
+
+
+def _explicit_path(value: Any) -> str | None:
+    """The value when it is a usable path argument: a short single-line string that is not a URL."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value and len(value) <= 300 and not any(c in value for c in "\r\n") and "://" not in value:
+        return value
+    return None
+
+
+def _call_path_arguments(tool_call: Any) -> Iterator[str]:
+    _, arguments = _extract_tool_call_name_and_args(tool_call)
+    try:
+        parsed = json.loads(arguments) if arguments else {}
+    except (TypeError, ValueError, RecursionError):
+        return
+    if isinstance(parsed, dict):
+        for key, value in parsed.items():
+            if key in _EXPLICIT_PATH_KEYS and (path := _explicit_path(value)):
+                yield path
+
+
+def tool_call_paths(messages: list[dict[str, Any]]) -> list[str]:
+    """Exact paths the compacted tool calls name in their own path arguments, one per path, ordered by last touch.
+
+    Read from the arguments, never from a text: a file that was only read or edited (never echoed in prose
+    or a result) is invisible to every regex harvest, and so is any extension outside a regex's list."""
+    paths: list[str] = []
+    for msg in messages:
+        calls = msg.get("tool_calls") or () if isinstance(msg, dict) and msg.get("role") == "assistant" else ()
+        for path in (path for call in calls for path in _call_path_arguments(call)):
+            if path in paths:  # a re-edit moves the path to the newest end
+                paths.remove(path)
+            paths.append(path)
+    return paths
+
 # Render format, read back by anchor_index_entries. A category's values share one ``label: v1, v2(x3)`` line:
 # none of them holds a space. An error value is free text (``ValueError: expected 3, got 4``), so each error has
 # its own ``error: <value>`` line. ``(xN)`` is the count, written when N > 1 or when the value itself ends like
@@ -137,16 +182,24 @@ def _ranked(label: str, pattern: re.Pattern[str], text: str, carried: list[Ancho
     return sorted(counts.items(), key=lambda item: (-item[1], order[item[0]]))
 
 
-def build_anchor_index(text: str, *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
+def build_anchor_index(
+    text: str, *, searchable: bool = True, carried: Sequence[AnchorEntry] = (), touched: Sequence[str] = (),
+) -> str:
     """Rank exact identifiers by frequency, breaking ties by recency. ``carried`` (an earlier index's entries, from
     :func:`anchor_index_entries`) seeds each category's counts without re-scanning those values as text. The
     budget is spent per entry: first each category's top entry, then the rest in category order, so a large
     category never removes itself or the categories after it. ``searchable`` (the session can call
-    ``session_search``) lets the trailer name the tool."""
-    ranked = {
+    ``session_search``) lets the trailer name the tool. ``touched`` are the paths the compaction's tool calls
+    named themselves (most recent first); the ``files`` regex only sees message text, so those go last."""
+    ranked: dict[str, list[str]] = {
         label: [_render_entry(v, n) for v, n in _ranked(label, pattern, text, [e for e in carried if e.label == label])[:cap]]
         for label, pattern, cap in _ANCHOR_PATTERNS
     }
+    fresh: list[str] = []
+    for value in [*reversed(list(touched)), *(e.value for e in carried if e.label == _TOUCHED_LABEL)]:
+        if value not in fresh:
+            fresh.append(value)
+    ranked[_TOUCHED_LABEL] = fresh[:_TOUCHED_CAP]
     admitted: dict[str, list[str]] = {label: [] for label in ranked}
     used = 0
     slots = [(i, label, value) for label, values in ranked.items() for i, value in enumerate(values)]
@@ -169,7 +222,7 @@ def build_anchor_index(text: str, *, searchable: bool = True, carried: Sequence[
 
 _ANCHOR_TRAILER_LEAD = "\n(Exact identifiers from the compacted region — use these verbatim"
 _ANCHOR_TRAILER_SEARCH = ", and as session_search query anchors to recover their full context.)"
-_LABELS = frozenset(label for label, _, _ in _ANCHOR_PATTERNS)
+_LABELS = frozenset(label for label, _, _ in _ANCHOR_PATTERNS) | {_TOUCHED_LABEL}
 
 
 def _listed_values(label: str, body: str) -> list[str]:

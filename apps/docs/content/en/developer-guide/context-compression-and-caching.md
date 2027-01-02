@@ -739,7 +739,11 @@ two things carried from the previous summary:
   `error: <value>` line of its own, because an error message may contain the `, `
   that separates the values of other categories. The 7,000-character budget is
   spent per entry: first each category's top entry, then the rest. A large category
-  never removes itself or the categories after it.
+  never removes itself or the categories after it. The `touched` category has no
+  regex: it lists, most recent first, the exact paths the compacted tool calls
+  named in their own path arguments (`path`, `file_path`, …), which the `files`
+  regex cannot see when the file was never echoed in text or its extension is
+  outside the list; carried `touched` entries keep their order behind the new ones.
 - **The oldest quote** (the opening brief). It renders under
   `[SENT BEFORE AN EARLIER SUMMARY]`, so any later change the narrative records
   wins over it. Other earlier asks are carried by the narrative, so the quotes stay

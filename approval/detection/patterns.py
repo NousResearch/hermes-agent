@@ -90,6 +90,11 @@ _CREDENTIAL_UPLOAD_DESCRIPTION = "upload a secret or credential file via curl/wg
 # flag, so a long run that never reaches the subcommand fails in linear time instead of holding the
 # GIL for minutes (#129281). Whole groups still backtrack to expose the target flag or verb.
 _GLOBAL_FLAGS = r'(?:-\S++(?:\s++(?!-\S)\S++)?\s++)*'
+# `docker|podman [options] [container|compose] [options] run|create|exec`, read without giving anything back: an option
+# value is never one of the group or verb words, so each start has one parse and a long option run stays linear.
+_CONTAINER_OPTIONS = r'(?:-\S++(?:\s++(?!-\S|(?:container|compose|run|create|exec)\s)\S++)?+\s++)*+'
+_CONTAINER_START = (r'\b(?:docker|podman)(?:-compose)?\s+(?:' + _CONTAINER_OPTIONS + r'(?:container|compose)\s++){0,3}+'
+                    + _CONTAINER_OPTIONS + r'(?:run|create|exec)\b')
 # macOS: /etc, /var, /tmp, /home are symlinks to /private/*, so /private/etc/sudoers would bypass a plain
 # "/etc/" check. Match both forms.
 _MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
@@ -797,6 +802,14 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker(?:-compose|\s+compose)\s+' + _GLOBAL_FLAGS + r'rm\b', "docker compose rm (container destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'volume\s+(?:rm|remove|prune)\b', "docker/podman volume rm/prune (volume data destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'(?:container\s+prune|system\s+(?:prune|reset))\b', "docker/podman container/system prune, podman system reset (deletes stopped containers and unused data)"),
+    # A privileged container (or a privileged exec into one) has the host's devices and capabilities, unlike any other
+    # container start. The option is read up to the end of the same command (quoted values are skipped whole). The read
+    # also stops at the next start written without options, which is judged by itself, so a text of repeated starts
+    # costs linear time; a stop with options in it could take `--privileged` along (`-v x:/var/lib/docker --privileged
+    # img run`) and is left out on purpose.
+    (_CONTAINER_START + r'(?:(?!\b(?:docker|podman)(?:-compose)?\s+(?:(?:container|compose)\s+)?(?:run|create|exec)\b)[^\n;&|"\']'
+     r'|"[^"]*"|\'[^\']*\')*?(?<!\S)--privileged(?![\w-]|=["\']?(?:false|f|0)["\']?(?![^\s;&|)<>`"\']))',
+     "docker/podman run/create/exec --privileged (container with host-level access)"),
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),

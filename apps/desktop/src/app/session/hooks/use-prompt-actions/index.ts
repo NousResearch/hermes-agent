@@ -1116,7 +1116,7 @@ export function usePromptActions({
             // accepted steer joins this one after its running tool.
             if (mode === 'steer') {
               flushStreamDeltas(id)
-              updateSessionState(id, state => sealAcceptedCorrection(state, messageId, { keepRunningTools: true }))
+              updateSessionState(id, state => sealAcceptedCorrection(state, messageId))
             } else {
               moveOptimisticMessageToEnd()
             }

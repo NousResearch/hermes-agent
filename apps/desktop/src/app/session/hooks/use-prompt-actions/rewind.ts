@@ -835,11 +835,12 @@ function sealKeepingRunningTools(messages: ChatMessage[], streamId: null | strin
 }
 
 /** An accepted correction's reserved bubble becomes the arrival boundary: the
- *  output already on screen stays above it, everything after streams below. */
+ *  output already on screen stays above it, everything after streams below.
+ *  No correction stops a tool, a redirect included: the gateway cancels only a
+ *  model request, and during a tool it waits for the result like a steer. */
 export function sealAcceptedCorrection<State extends LiveStreamState>(
   state: State,
-  messageId: string | undefined,
-  { keepRunningTools = false } = {}
+  messageId: string | undefined
 ): State {
   const index = state.messages.findIndex(candidate => candidate.id === messageId)
 
@@ -850,7 +851,7 @@ export function sealAcceptedCorrection<State extends LiveStreamState>(
 
   const sealed = sealLiveStream(
     { ...state, messages: state.messages.filter(candidate => candidate.id !== messageId) },
-    { keepRunningTools }
+    { keepRunningTools: true }
   )
 
   return { ...sealed, messages: [...sealed.messages, state.messages[index]] }

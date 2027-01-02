@@ -8,6 +8,7 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
+  $draftSavedElsewhere,
   adoptGoneSessionDraft,
   adoptNewSessionDraft,
   advanceMainDraftGeneration,
@@ -42,6 +43,7 @@ import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-
 import { $portalShell } from '@/store/shell-variant'
 import { trackUnsentInput } from '@/store/unsent-input'
 
+import { previewRestoredImages } from '../../hooks/use-composer-actions'
 import { type ComposerStoreWriter, createComposerStoreWriter } from '../composer-store-writer'
 import {
   cloneAttachments,
@@ -248,7 +250,7 @@ export function useComposerDraft({
 
   // The uncertain send this draft was restored from, while the text is still exactly that send.
   const draftRetryRef = useRef<ComposerDraftRetry | undefined>(undefined)
-  const pendingDraftPersistRef = useRef<{ scope: string | null; text: string } | null>(null)
+  const pendingDraftPersistRef = useRef<{ attachments: ComposerAttachment[]; scope: string | null; text: string } | null>(null)
   const draftPersistTimerRef = useRef<number | undefined>(undefined)
   const activeQueueSessionKeyRef = useRef(activeQueueSessionKey)
   activeQueueSessionKeyRef.current = activeQueueSessionKey
@@ -643,7 +645,10 @@ export function useComposerDraft({
       })
     }
 
+    // Before the files: their listener saves them with the text they came with.
+    draftRef.current = text
     attachmentScope.$attachments.set(cloneAttachments(attachments))
+    previewRestoredImages(attachmentScope.$attachments.get(), attachmentScope.updateIfCurrent)
     paintDraft(text, false, preserveFocusedCaret)
   }
 
@@ -681,12 +686,14 @@ export function useComposerDraft({
     }
 
     const pending = pendingDraftPersistRef.current
+    // Taken now: by the time the timer fires the composer may show a queued row's files.
+    const attachments = attachmentScope.$attachments.get()
 
-    if (pending && pending.scope === scope && pending.text === text) {
+    if (pending && pending.scope === scope && pending.text === text && pending.attachments === attachments) {
       return
     }
 
-    const entry = { scope, text }
+    const entry = { attachments, scope, text }
     pendingDraftPersistRef.current = entry
     window.clearTimeout(draftPersistTimerRef.current)
     draftPersistTimerRef.current = window.setTimeout(() => {
@@ -700,7 +707,7 @@ export function useComposerDraft({
       }
 
       pendingDraftPersistRef.current = null
-      stashOwnEdits(scope, text)
+      stashOwnEdits(scope, text, attachments)
     }, DRAFT_PERSIST_DEBOUNCE_MS)
   }
 
@@ -729,6 +736,35 @@ export function useComposerDraft({
 
   const scheduleDraftPersistRef = useRef(scheduleDraftPersist)
   scheduleDraftPersistRef.current = scheduleDraftPersist
+
+  // A file added or removed with no keystroke after it is saved too. A layout effect, so a composer
+  // being replaced stops listening before the next one loads its own draft into the shared store.
+  useLayoutEffect(
+    () => attachmentScope.$attachments.listen(() => scheduleDraftPersistRef.current(draftRef.current)),
+    [attachmentScope]
+  )
+
+  // Files another window attached, removed or sent show here too, unless this one has its own change.
+  useEffect(
+    () =>
+      $draftSavedElsewhere.listen(saved => {
+        const baseline = savedDraftRef.current
+        const live = attachmentScope.$attachments.get()
+
+        if (saved?.key !== draftKey(draftScopeRef.current) || queueEditRef.current || !isSavedDraft(baseline, baseline.text, live)) {
+          return
+        }
+
+        const { attachments } = takeSessionDraft(draftScopeRef.current)
+
+        if (!isSavedDraft(baseline, baseline.text, attachments)) {
+          savedDraftRef.current = savedDraft(baseline.text, attachments)
+          attachmentScope.$attachments.set(attachments)
+          previewRestoredImages(attachments, attachmentScope.updateIfCurrent)
+        }
+      }),
+    [attachmentScope, queueEditRef]
+  )
 
   // Read the editor's current plain text into draftRef + composer state. This
   // closes the "queued rAF flush hasn't run yet" window so scope-swap/pagehide
@@ -1104,7 +1140,7 @@ export function useComposerDraft({
   // The handler never cancels the unload.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    const flushPendingDraftPersist = () => {
+    const flushPendingDraftPersist = (event?: Event) => {
       const scope = draftScopeRef.current
       const editing = queueEditStateRef.current
 
@@ -1116,8 +1152,10 @@ export function useComposerDraft({
 
       // Only this window's own unsaved edits: an untouched editor may still
       // show a draft another window has since sent, and must not restore it.
-      // Text alone: attachments are memory-only and close with the window.
-      if (latestText === savedDraftRef.current.text) {
+      // On unmount, text alone: the next composer may have loaded its chat's files into the shared store.
+      const attachments = attachmentScope.$attachments.get()
+
+      if (event ? isSavedDraft(savedDraftRef.current, latestText, attachments) : latestText === savedDraftRef.current.text) {
         return
       }
 
@@ -1133,7 +1171,7 @@ export function useComposerDraft({
       window.removeEventListener('pagehide', flushPendingDraftPersist)
       flushPendingDraftPersist()
     }
-  }, [syncDraftFromEditor])
+  }, [attachmentScope, syncDraftFromEditor])
 
   return {
     activeQueueSessionKeyRef,

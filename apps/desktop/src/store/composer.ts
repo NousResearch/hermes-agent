@@ -7,6 +7,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { forgetSentImageSource } from '@/lib/sent-image-sources'
 import { persistString, storedString } from '@/lib/storage'
 
+import { storedAttachments, withStoredAttachments } from './composer-draft-attachments'
 import {
   adoptLegacyEdits,
   compactDraftStash,
@@ -276,7 +277,7 @@ export const mainComposerScope = createComposerAttachmentScope($composerAttachme
 
 // Per-thread draft stash for the decoupled composer. Session lifecycle never
 // touches this — only ChatBar's scope swap reads/writes it. Text mirrors to
-// localStorage; attachments are memory-only (blobs, upload state).
+// localStorage, with a reference to each attachment that can be attached again.
 export const SESSION_DRAFTS_STORAGE_KEY = 'hermes:composer-drafts:v3'
 
 export const NEW_SESSION_DRAFT_KEY = '__new__'
@@ -386,10 +387,14 @@ if (typeof window !== 'undefined' && hasDraftStash()) {
   }
 }
 
+/** The draft another window just saved. Every window showing that chat holds its files, so a composer
+ *  that kept the old ones would save a sent file again, or drop one attached there. */
+export const $draftSavedElsewhere = atom<{ key: string } | null>(null)
+
 const draftsBySession = new Map<string, SessionDraft>(
   [...persistedDrafts]
     .filter((entry): entry is [string, StashEntry & { text: string }] => entry[1].text !== null)
-    .map(([key, { text }]) => [key, { attachments: [], text }])
+    .map(([key, { attachments = [], text }]) => [key, { attachments, text }])
 )
 
 // Drafts of chats that are not on screen; each mounted composer reports its own.
@@ -478,7 +483,7 @@ function publishDraftTitle(key: string, title: string): void {
  * in the HUD is simply gone when you return to the app.
  *
  * Merge, don't clobber: only entries saved after this window's own copy move,
- * and attachments (memory-only, so no other window can have seen or sent them)
+ * and attachments no window can store (so no other can have seen or sent them)
  * stay put. An image-only draft is still a draft. An entry this window saved
  * later than storage now shows was overwritten from another window's stale
  * copy, so it is written back rather than taken as sent elsewhere.
@@ -488,7 +493,7 @@ export function reloadPersistedDrafts(): void {
 }
 
 function applyStoredDraft(key: string, entry: StashEntry): void {
-  const attachments = draftsBySession.get(key)?.attachments ?? []
+  const attachments = withStoredAttachments(draftsBySession.get(key)?.attachments ?? [], entry.attachments)
 
   if (entry.text !== null) {
     draftsBySession.set(key, { attachments, text: entry.text })
@@ -502,7 +507,7 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
 }
 
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
-function syncPersistedDrafts(local?: { key: string; text: string | null }): void {
+function syncPersistedDrafts(local?: Omit<StashEntry, 'at'> & { key: string }): void {
   const stored = readDraftStash()
   const merged: StashEntries = new Map()
   let rewrite = Boolean(local)
@@ -512,7 +517,12 @@ function syncPersistedDrafts(local?: { key: string; text: string | null }): void
     const mine = persistedDrafts.get(key)
 
     if (newerEntry(theirs, mine)) {
-      applyStoredDraft(key, theirs!)
+      // This window's own save, made after it, is already in the map.
+      if (key !== local?.key) {
+        applyStoredDraft(key, theirs!)
+        $draftSavedElsewhere.set({ key })
+      }
+
       merged.set(key, theirs!)
     } else if (newerEntry(mine, theirs) && !(mine!.text === null && !theirs)) {
       merged.set(key, mine!)
@@ -525,7 +535,11 @@ function syncPersistedDrafts(local?: { key: string; text: string | null }): void
   if (local) {
     // Later than every entry any window has saved, whatever the wall clock
     // says, so the save wins the merge everywhere and the cap never evicts it.
-    merged.set(local.key, { at: nextStashStamp(merged, Date.now()), text: local.text })
+    merged.set(local.key, {
+      at: nextStashStamp(merged, Date.now()),
+      attachments: local.attachments,
+      text: local.text
+    })
   }
 
   persistedDrafts = rewrite ? compactDraftStash(merged, MAX_PERSISTED_DRAFTS, Date.now()) : merged
@@ -615,12 +629,14 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
     $restoredDraftNotice.set(null)
   }
 
-  const saved = draftsBySession.get(key)?.text || null
+  const draft = draftsBySession.get(key)
+  const stored = storedAttachments(draft?.attachments ?? [])
+  const saved = draft?.text || (stored.length ? '' : null)
   const previous = persistedDrafts.get(key)
 
   // Clearing a draft this window never saw saved has nothing to clear.
-  if (saved !== null || previous?.text) {
-    syncPersistedDrafts({ key, text: saved })
+  if (saved !== null || (previous && previous.text !== null)) {
+    syncPersistedDrafts({ attachments: stored.length ? stored : undefined, key, text: saved })
   }
 
   publishDraftTitle(key, deriveDraftTitle(text))

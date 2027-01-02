@@ -5,10 +5,15 @@ import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { oversizedPasteBytes, pasteSizeLabel, pasteTitlePreview } from '@/app/chat/composer/large-paste'
 import type { LibraryPick } from '@/app/library/library-attach'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { useI18n } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
-import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
+import {
+  DesktopFileMissingError,
+  isDesktopFsRemoteMode,
+  readDesktopFileDataUrlLocalFirst,
+  selectDesktopPaths
+} from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
 import { bufferedClip, droppedMediaKind, isGatewayStagedKind, type MediaAttachmentKind, mediaAttachmentKind } from '@/lib/media-attachments'
 import { isMessagingSource } from '@/lib/session-source'
@@ -96,6 +101,29 @@ async function queuedAttachmentPreview(filePath: string): Promise<{ previewUrl: 
   )
 
   return task
+}
+
+/** A draft saved by an earlier page brings back an image's path, not its thumbnail: read the file
+ *  again. One that is gone shows the chip's failed state, before the message is sent. */
+export function previewRestoredImages(attachments: readonly ComposerAttachment[], patch: ComposerActionsScope['updateIfCurrent']) {
+  for (const attachment of attachments) {
+    const { kind, path, previewUrl: shown, thumbnailUrl: thumbnail, uploadState } = attachment
+
+    if (kind !== 'image' || !path || shown || thumbnail || uploadState) {
+      continue
+    }
+
+    void queuedAttachmentPreview(path).then(
+      ({ previewUrl, thumbnailUrl }) => patch(attachment, thumbnailUrl ? { thumbnailUrl } : { previewUrl }),
+      error => {
+        if (error instanceof DesktopFileMissingError || isDesktopFsRemoteMode()) {
+          patch(attachment, { uploadState: 'error' })
+        }
+
+        notifyError(error, translateNow('desktop.imagePreviewFailed'))
+      }
+    )
+  }
 }
 
 /**

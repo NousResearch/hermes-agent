@@ -33,11 +33,14 @@
  * receipt is never adopted.
  */
 
+import type { StoredAttachment } from './composer-draft-attachments'
+
 export const DRAFT_STASH_STORAGE_KEY = 'hermes:composer-drafts:v4'
 
-/** `text: null` marks a draft cleared at `at` (sent, emptied). */
+/** `text: null` marks a draft cleared at `at` (sent, emptied); `''` is a draft of attachments alone. */
 export interface StashEntry {
   at: number
+  attachments?: StoredAttachment[]
   text: string | null
 }
 
@@ -45,7 +48,7 @@ export type StashEntries = Map<string, StashEntry>
 
 interface StoredStash {
   cleared?: Record<string, number>
-  drafts?: Record<string, { at?: number; text?: string }>
+  drafts?: Record<string, { at?: number; attachments?: StoredAttachment[]; text?: string }>
   /** `false`: the legacy list could not be written with this stash, so it is not a copy of it. */
   mirrored?: boolean
 }
@@ -108,8 +111,10 @@ export function readDraftStash(): StashEntries {
     }
 
     for (const [key, draft] of Object.entries(stored.drafts ?? {})) {
-      if (typeof draft?.text === 'string' && draft.text) {
-        entries.set(key, { at: Number(draft.at) || 0, text: draft.text })
+      const attachments = Array.isArray(draft?.attachments) ? draft.attachments : undefined
+
+      if (typeof draft?.text === 'string' && (draft.text || attachments?.length)) {
+        entries.set(key, { at: Number(draft.at) || 0, attachments, text: draft.text })
       }
     }
   } catch {
@@ -209,7 +214,7 @@ function legacyChanges(entries: StashEntries, legacyKey: string): Map<string, st
   for (const key of new Set([...entries.keys(), ...legacy.keys()])) {
     const theirs = legacy.get(key)?.text ?? null
 
-    if (theirs !== (entries.get(key)?.text ?? null)) {
+    if (theirs !== (entries.get(key)?.text || null)) {
       changes.set(key, theirs)
     }
   }
@@ -279,7 +284,7 @@ function writeLegacyList(entries: StashEntries, legacyKey: string): boolean {
   const texts: Record<string, string> = {}
 
   for (const [key, entry] of [...entries].sort(([, a], [, b]) => a.at - b.at)) {
-    if (entry.text !== null) {
+    if (entry.text) {
       texts[key] = entry.text
     }
   }
@@ -316,7 +321,7 @@ export function writeDraftStash(entries: StashEntries, legacyKey: string): boole
     if (entry.text === null) {
       cleared[key] = entry.at
     } else {
-      drafts[key] = { at: entry.at, text: entry.text }
+      drafts[key] = { at: entry.at, attachments: entry.attachments, text: entry.text }
     }
   }
 

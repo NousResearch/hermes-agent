@@ -154,3 +154,50 @@ it("the unsent new chat of a second app window outlives that window", async () =
     window.history.replaceState(null, '', '/')
   }
 })
+
+const NOTES = {
+  detail: 'notes.txt',
+  id: 'file:notes',
+  kind: 'file' as const,
+  label: 'notes.txt',
+  path: '/home/me/notes.txt',
+  refText: '@file:notes.txt'
+}
+
+const PHOTO = {
+  detail: '/home/me/photo.png',
+  id: 'image:photo',
+  kind: 'image' as const,
+  label: 'photo.png',
+  occurrenceId: 'occurrence-1',
+  path: '/home/me/photo.png'
+}
+
+it("brings each chat's files back after a reload by reference only, and none once the message is sent", async () => {
+  stashSessionDraft(ALPHA, 'see attached', [
+    { ...NOTES, attachedSessionId: 'runtime-1', titlePreview: 'file contents' },
+    { ...PHOTO, attachedSessionId: 'runtime-1', label: 'up.png', path: '/gateway/up.png', thumbnailUrl: 'data:image/png;base64,AA' }
+  ])
+  // Files with no text are a draft too.
+  stashSessionDraft(GAMMA, '', [{ ...PHOTO, id: 'image:other', previewUrl: 'blob:other', uploadState: 'error' }])
+
+  const reloaded = await reopen()
+  expect(reloaded.takeSessionDraft(ALPHA)).toEqual({ attachments: [NOTES, PHOTO], text: 'see attached' })
+  expect(reloaded.takeSessionDraft(GAMMA)).toEqual({ attachments: [{ ...PHOTO, id: 'image:other' }], text: '' })
+
+  reloaded.clearSessionDraft(ALPHA)
+  reloaded.clearSessionDraft(GAMMA)
+  const after = await reopen()
+  expect(after.takeSessionDraft(ALPHA).attachments).toEqual([])
+  expect(after.takeSessionDraft(GAMMA).attachments).toEqual([])
+})
+
+it('drops the files of a draft another window sent', async () => {
+  stashSessionDraft(ALPHA, 'see attached', [NOTES])
+  await otherWindowWritesFrom(snapshotStorage(), other => {
+    expect(other.takeSessionDraft(ALPHA).attachments).toEqual([NOTES])
+    other.clearSessionDraft(ALPHA)
+  })
+
+  expect(takeSessionDraft(ALPHA)).toEqual({ attachments: [], text: '' })
+})

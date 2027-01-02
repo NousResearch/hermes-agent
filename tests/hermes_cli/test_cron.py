@@ -1,6 +1,7 @@
 """Tests for hermes_cli.cron command handling."""
 
 import argparse
+import os
 import time
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone, UTC
@@ -393,11 +394,143 @@ def test_cron_tick_invokes_scheduler_tick_verbose_and_headless(monkeypatch):
     refused, never spawned for."""
     calls = []
     monkeypatch.setattr("cron.scheduler.tick",
-                        lambda verbose=False, headless=False: calls.append((verbose, headless)))
+                        lambda verbose=False, headless=False, **_kw: calls.append((verbose, headless)))
 
     cron_cli.cron_tick()
 
     assert calls == [(True, True)]
+
+
+def _age_marker(jobs, name, seconds, pid=None):
+    stamp = str(time.time() - seconds)
+    text = stamp if pid is None else f"{stamp} {pid}"
+    (jobs._current_cron_store().cron_dir / name).write_text(text, encoding="utf-8")
+
+
+def test_clean_one_shot_tick_stamps_success_and_clears_the_old_error(tmp_path, monkeypatch):
+    """With an external scheduler no gateway ticks, so only this command can refresh the markers."""
+    from cron import jobs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    jobs.record_ticker_error("OSError: earlier failure")
+
+    assert cron_cli.cron_tick() == 0
+
+    assert jobs.get_ticker_success_age() < 60
+    assert jobs.get_ticker_last_error() is None
+    assert jobs.get_ticker_heartbeat_age() is None  # a finished command is not a live ticker
+
+
+def test_failed_one_shot_tick_records_why_and_keeps_the_last_success(tmp_path, monkeypatch):
+    from cron import jobs
+
+    def _fail(**_kw):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.scheduler.tick", _fail)
+    jobs.record_ticker_success()
+    _age_marker(jobs, "ticker_last_success", 7200)
+
+    assert cron_cli.cron_tick() == 1
+
+    assert "Too many open files" in jobs.get_ticker_last_error()
+    assert jobs.get_ticker_success_age() >= 7200
+
+
+def test_one_shot_tick_that_finds_the_lock_taken_is_not_a_success(tmp_path, monkeypatch):
+    """A hung earlier tick keeps the lock, so every later crontab tick returns without scanning."""
+    from cron import jobs, scheduler
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(scheduler, "_acquire_tick_lock", lambda _path: None)
+
+    assert cron_cli.cron_tick() == 0
+
+    assert jobs.get_ticker_success_age() is None
+
+
+def test_one_shot_tick_reports_an_unwritable_lock_file(tmp_path, monkeypatch):
+    from cron import jobs, scheduler, store_health
+
+    def _denied(_path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(store_health, "_degraded", {})
+    monkeypatch.setattr(scheduler, "_acquire_tick_lock", _denied)
+
+    assert cron_cli.cron_tick() == 0
+
+    assert jobs.get_ticker_success_age() is None
+    assert "Permission denied" in jobs.get_ticker_last_error()
+
+
+def test_one_shot_tick_records_a_corrupt_job_store(tmp_path, monkeypatch):
+    from cron import jobs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "cron").mkdir()
+    (tmp_path / "cron" / "jobs.json").write_text("{ not json", encoding="utf-8")
+
+    with pytest.raises(RuntimeError):
+        cron_cli.cron_tick()
+
+    assert jobs.get_ticker_success_age() is None
+    assert "RuntimeError" in jobs.get_ticker_last_error()
+
+
+def test_yielded_one_shot_tick_records_nothing(tmp_path, monkeypatch):
+    from cron import jobs
+    from cron.scheduler import CronTickYielded
+
+    def _yield(**_kw):
+        raise CronTickYielded("boot", "disk")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.scheduler.tick", _yield)
+
+    assert cron_cli.cron_tick() == 1
+
+    assert jobs.get_ticker_success_age() is None
+    assert jobs.get_ticker_last_error() is None
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_one_shot_tick_leaves_a_live_tickers_markers_alone(tmp_path, monkeypatch, fails):
+    """A gateway whose own ticks keep failing must not look healthy after one clean manual tick."""
+    from cron import jobs
+
+    def _tick(*, on_scanned, **_kw):
+        if fails:
+            raise OSError(24, "Too many open files")
+        on_scanned()
+        return 0
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.scheduler.tick", _tick)
+    jobs.record_ticker_heartbeat(success=True)  # stamped with this live pid
+    _age_marker(jobs, "ticker_last_success", 7200)
+    jobs.record_ticker_error("PermissionError: the gateway's own failure")
+
+    cron_cli.cron_tick()
+
+    assert jobs.get_ticker_success_age() >= 7200
+    assert jobs.get_ticker_last_error() == "PermissionError: the gateway's own failure"
+
+
+def test_one_shot_tick_records_when_the_heartbeat_is_stale(tmp_path, monkeypatch):
+    """A stopped ticker's leftover heartbeat does not own the markers, and stays stale."""
+    from cron import jobs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    jobs.record_ticker_heartbeat()
+    _age_marker(jobs, "ticker_heartbeat", 7200, pid=os.getpid())
+
+    assert cron_cli.cron_tick() == 0
+
+    assert jobs.get_ticker_success_age() < 60
+    assert jobs.get_ticker_heartbeat_age() >= 7200
 
 
 def test_cron_create_failure_returns_nonzero(monkeypatch, capsys):

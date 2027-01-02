@@ -334,17 +334,38 @@ def _job_warnings(job: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _record_one_shot_tick(error: Optional[str] = None) -> None:
+    """Persist how a one-shot tick ended, for the last-success metric and `cron status`.
+
+    A live ticker owns these markers: a clean manual tick must not clear the error of a gateway whose
+    own ticks keep failing. The heartbeat is never written, since this process is about to exit.
+    """
+    from cron.jobs import (
+        clear_ticker_error, get_ticker_heartbeat_age, record_ticker_error, record_ticker_success,
+        ticker_heartbeat_writer_alive)
+    if _ticker_age_is_fresh(get_ticker_heartbeat_age()) and ticker_heartbeat_writer_alive():
+        return
+    if error is not None:
+        record_ticker_error(error)
+        return
+    record_ticker_success()
+    clear_ticker_error()
+
+
 def cron_tick():
     """Run due jobs once and exit (external-scheduler mode: a system crontab calls this).
 
     No gateway runs here by definition, and none is started: agent jobs are skipped with a logged
     reason until the gateway is up (headless surfaces refuse rather than spawn)."""
     from cron.scheduler import CronTickYielded, tick
+    from cron.store_health import degraded_record
     from hermes_cli.observability.shared_metrics_process import begin_process
 
     begin_process("cron")
     try:
-        tick(verbose=True, headless=True)
+        # Success is stamped from the scan, not from the return: a tick that found the lock taken or
+        # the store unwritable returns 0 as well.
+        tick(verbose=True, headless=True, on_scanned=_record_one_shot_tick)
     except CronTickYielded as exc:
         # Inert for a one-shot CLI (no boot fingerprint); report cleanly rather than traceback.
         print(color(f"✗ {exc}", Colors.YELLOW))
@@ -355,9 +376,15 @@ def cron_tick():
         # Real lock-acquisition failures (EMFILE, EACCES) propagate; they are not contention.
         # For the one-shot CLI surface, report cleanly instead of dumping a traceback; the gateway ticker
         # loop handles its own retry. See #87644.
+        _record_one_shot_tick(f"{type(exc).__name__}: {exc}")
         print(color(f"✗ Cron tick failed: {exc}", Colors.RED))
         print("  Check `hermes cron status` and the gateway log for details.")
         return 1
+    except Exception as exc:
+        _record_one_shot_tick(f"{type(exc).__name__}: {exc}")  # e.g. an unreadable jobs.json
+        raise
+    if (outage := degraded_record()) is not None:
+        _record_one_shot_tick(outage.error)
     return 0
 
 

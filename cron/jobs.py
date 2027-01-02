@@ -1306,7 +1306,12 @@ def record_ticker_heartbeat(success: bool = False) -> None:
     # drops one also ended the ticker it vouched for. The next tick rewrites them.
     _write_marker("ticker_heartbeat", f"{time.time()} {os.getpid()}", ".hb_", fsync=False)
     if success:
-        _write_marker("ticker_last_success", str(time.time()), ".hb_", fsync=False)
+        record_ticker_success()
+
+
+def record_ticker_success() -> None:
+    """Stamp the last clean tick without claiming a live ticker loop, which is what the heartbeat says."""
+    _write_marker("ticker_last_success", str(time.time()), ".hb_", fsync=False)
 
 
 def _read_marker_fields(name: str) -> list[str]:

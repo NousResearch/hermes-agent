@@ -182,7 +182,7 @@ def test_a_shell_copy_that_stops_half_way_never_loses_the_original(root, monkeyp
         ops._atomic_write(str(conf), "port=9090\n")
     (root / "a").chmod(0o555)
     try:
-        done = subprocess.run(["sh", "-c", scripts[0]], input="port=9090\n", capture_output=True, encoding="utf-8",
+        done = subprocess.run(["sh", "-c", scripts[0]], check=False, input="port=9090\n", capture_output=True, encoding="utf-8",
                               env={"PATH": f"{shims}:{os.environ['PATH']}", "TMPDIR": str(staging)})
     finally:
         (root / "a").chmod(0o755)

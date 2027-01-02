@@ -3,6 +3,7 @@ import { Dialog as DialogPrimitive } from 'radix-ui'
 import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 
 import { CloudSignInPendingStrip } from '@/app/settings/cloud-sign-in-pending'
+import { LocalAgentRecovery, useLocalAgentHeld } from '@/components/local-agent/local-agent-recovery'
 import { $firstRunRemoteSetupOpen } from '@/components/shell-modal-hosts'
 import { Button } from '@/components/ui/button'
 import { DialogCloseButton } from '@/components/ui/dialog'
@@ -251,7 +252,8 @@ function recoveryPresentation(
   boot: DesktopBootState,
   config: DesktopConnectionConfig | null,
   remoteOnly: boolean,
-  reauth: RemoteReauth | null
+  reauth: RemoteReauth | null,
+  localHeld: boolean
 ) {
   const copy = t.boot.failure
   const failureCopy: LocalBootFailureCopy = config?.mode === 'ssh'
@@ -274,7 +276,7 @@ function recoveryPresentation(
     return { failureCopy, title: copy.cloudDownTitle, description: copy.cloudDownDescription }
   }
 
-  const description = remoteOnly
+  const description = remoteOnly && !localHeld
     ? (config?.envOverride ? t.settings.gateway.envOverrideTitle : t.install.remoteSetupDesc)
     : copy.description
 
@@ -305,6 +307,7 @@ function recoveryActionsForHost(input: RecoveryActionsInput, remoteOnly: boolean
 export function BootFailureOverlay() {
   const boot = useStore($desktopBoot)
   const remoteOnly = window.hermesDesktop?.remoteOnlyBackend === true
+  const localHeld = useLocalAgentHeld()
   const editingRemote = useStore($firstRunRemoteSetupOpen)
   const onboarding = useStore($desktopOnboarding)
   const { t } = useI18n()
@@ -593,7 +596,7 @@ export function BootFailureOverlay() {
 
   const copy = t.boot.failure
 
-  const { failureCopy, title, description } = recoveryPresentation(t, boot, connectionConfig, remoteOnly, remoteReauth)
+  const { failureCopy, title, description } = recoveryPresentation(t, boot, connectionConfig, remoteOnly, remoteReauth, localHeld && !remoteFailure)
 
   const label = signInLabel(remoteReauth, {
     identityProvider: copy.identityProvider,
@@ -699,6 +702,8 @@ export function BootFailureOverlay() {
             </div>
             {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
           </div>
+
+          {remoteOnly && <LocalAgentRecovery onRecovered={() => void retry()} />}
 
           <CloudSignInPendingStrip copy={t.settings.gateway} pending={cloudBrowserPending} />
 

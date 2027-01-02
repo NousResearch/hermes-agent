@@ -1,0 +1,19 @@
+name: memorysync
+title: MemorySync
+repo: https://github.com/memorysyncio/memorysync-plugins
+sha: 8c41d4e4c02cad4668ff30de976a8e95b766c896
+subdir: hermes
+version: "1.1.3"
+description: "MemorySync memory provider — keeps the lasting facts from what you say, adds the ones that fit before each reply, and gives the agent tools to search, save and delete them. The same memory works in Claude, Cursor, Codex, VS Code and your own apps. Maintained by MemorySync. Disclosure — every message you write, the entries Hermes writes to MEMORY.md and USER.md, and what the memory tools save or search go to api.memorysync.io (or the base_url you set) with your API key, user ID, profile name, session ID and the name of the messaging app; model replies and tool output are not sent; no telemetry."
+maintainer: memorysyncio
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://docs.memorysync.io/guides/hermes-agent
+image: https://raw.githubusercontent.com/memorysyncio/memorysync-plugins/8c41d4e4c02cad4668ff30de976a8e95b766c896/assets/hermes-banner.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MEMORYSYNC_API_KEY

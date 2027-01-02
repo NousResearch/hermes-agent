@@ -17,8 +17,10 @@ export interface ServerRequestContext {
   request: ScopedServerRequest
   /** The session the request names ('' when unscoped). */
   sessionId: string
-  /** The named session is the one on screen. */
+  /** The named session is the primary chat or the chat tab in front. */
   isActiveSession: boolean
+  /** The named session is the primary chat, whichever chat is in front. */
+  isPrimarySession: boolean
 }
 
 export type Handler = (ctx: ServerRequestContext) => void

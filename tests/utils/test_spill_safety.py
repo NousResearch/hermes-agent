@@ -90,6 +90,25 @@ def test_refuses_dangling_symlink(tmp_path):
     assert not (tmp_path / "does-not-exist.txt").exists()
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("kind", [pytest.param("symlink", marks=pytest.mark.require_symlinks), "junction"])
+def test_refuses_dangling_link_on_windows(tmp_path, kind):
+    """Windows has no O_NOFOLLOW, and O_EXCL alone creates the missing target of a link."""
+    missing = tmp_path / "does-not-exist"
+    target = tmp_path / "spill.txt"
+    if kind == "symlink":
+        target.symlink_to(missing)
+    else:
+        import _winapi
+
+        missing.mkdir()
+        _winapi.CreateJunction(str(missing), str(target))
+        missing.rmdir()
+    with pytest.raises(FileExistsError):
+        write_text_exclusive(target, "x")
+    assert not missing.exists()
+
+
 @pytest.mark.require_symlinks
 def test_overwrite_removes_symlink_not_its_target(tmp_path):
     victim = tmp_path / "victim.txt"

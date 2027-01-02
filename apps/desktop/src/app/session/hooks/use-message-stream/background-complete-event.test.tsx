@@ -52,6 +52,23 @@ describe('background.complete event', () => {
     expect(stream.text(OTHER_SID)).toBe('[bg bg_1]\nfor the other chat')
   })
 
+  it('leaves one quiet line for a result the backend marked silent, live and on replay', () => {
+    const payload = Object.freeze({ task_id: 'bg_quiet', text: '[SILENT] No changes detected.', silent: true })
+    emit('background.complete', payload)
+    emit('background.complete', { task_id: 'bg_visible', text: 'The marker is [SILENT]' })
+    act(() => stream.handleEvent({ payload, replayed: true, session_id: SID, type: 'background.complete' }))
+
+    expect(stream.state(SID).messages.map(message => message.id)).toEqual([
+      'background-complete-bg_quiet',
+      'background-complete-bg_visible'
+    ])
+    expect(stream.state(SID).messages[0]).toMatchObject({
+      parts: [{ text: 'Background task finished: bg_quiet' }],
+      processNotice: true
+    })
+    expect(stream.text()).toBe('[bg bg_visible]\nThe marker is [SILENT]')
+  })
+
   it('appends without a task-id header when the backend omits the id', () => {
     emit('background.complete', { text: 'the answer' })
 

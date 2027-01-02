@@ -12,7 +12,7 @@ _HSPACE = re.compile(r"[ \t]+")
 # line ("<uri>\nDone"), and same-line spaces only join base64-length chunks ("check <uri> now").
 _MAX_WRAPPED_LINE = 128
 _MIN_INLINE_WRAP_TOKEN = 32
-_PROMPT_METADATA_KEYS = frozenset({"withheld_prompt", "typed_ask"})
+_PROMPT_METADATA_KEYS = frozenset({"withheld_prompt", "typed_ask", "job_prompt"})
 
 
 def _scan_data_image_end(text: str, start: int) -> int:

@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 import { mountTypeFor } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { resolveDesktopHermesHome } from '../../../apps/desktop/electron/data-paths.mjs'
 import { applyBundleEnvironment } from '../../../apps/desktop/scripts/bundle-env.mjs'
-import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForChatReady } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
+import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForLaunchedChat } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readBundledBundleEnvFromStamp, readInstallationCommit, reusedDesktopBuildCommit } from '../../../tests-js/scripts/desktop-smoke-process.ts'
 import { _electron, type ElectronApplication, type Page, z } from '../../../tests-js/scripts/e2e-driver-deps.ts'
 import { validateMockUrl, writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config.ts'
@@ -187,7 +187,7 @@ async function backendConnection(page: Page): Promise<{ baseUrl: string; mode?: 
   )
 }
 
-function redact(text: string): string {
+export function redact(text: string): string {
   return text.replace(/([?&](?:token|ticket|key)=)[^&\s"']+/gi, '$1[redacted]')
     .replace(/((?:authorization|api[_ -]?key|token|secret|password)\s*[:=]\s*)(?:Bearer\s+)?[^\s,"']+/gi, '$1[redacted]')
 }
@@ -230,7 +230,7 @@ export function settleSourceDesktopRuntime(options: SmokeOptions, launch: Launch
   }
 }
 
-async function gracefulClose(app: ElectronApplication): Promise<void> {
+export async function gracefulClose(app: ElectronApplication): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([app.close(), new Promise<never>((_resolve, reject): void => {
@@ -342,9 +342,12 @@ function readyTimeoutMs(options: SmokeOptions): number {
   return options.appimage && options.phase === 'installed' ? 240_000 : 120_000
 }
 
-/** The whole launch-to-ready budget: the chat-ready wait plus a minute for window pick and identity reads. */
-export function launchToReadyMs(options: SmokeOptions): number {
-  return readyTimeoutMs(options) + 60_000
+/** The most a launch may take while its boot progress keeps rising; one that stops gets readyTimeoutMs from there. */
+const ADVANCING_BOOT_MAX_MS = 300_000
+
+/** The whole launch-to-ready budget: the longest chat-ready wait plus a minute for window pick and identity reads. */
+export function launchToReadyMs(): number {
+  return ADVANCING_BOOT_MAX_MS + 60_000
 }
 
 /**
@@ -353,7 +356,7 @@ export function launchToReadyMs(options: SmokeOptions): number {
  * them pending forever, so the leg would sit until the job cap. Race the
  * launch-to-ready phase against one deadline that names where it stuck.
  */
-async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => string): Promise<T> {
+export async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([work, new Promise<never>((_resolve, reject): void => {
@@ -366,7 +369,7 @@ async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => stri
 }
 
 /** Failure evidence that cannot hang: the renderer shot is bounded and macOS also captures the native screen, where modals live. */
-async function captureFailureScreens(page: Page | undefined, out: string, phase: string): Promise<void> {
+export async function captureFailureScreens(page: Page | undefined, out: string, phase: string): Promise<void> {
   if (page) { await page.screenshot({ path: path.join(out, `desktop-chat-${phase}-failed.png`), timeout: 10_000 }).catch((): void => {}) }
   if (process.platform === 'darwin') {
     spawnSync('/usr/sbin/screencapture', ['-x', path.join(out, `desktop-screen-${phase}-failed.png`)], { timeout: 15_000 })
@@ -384,7 +387,7 @@ async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
 export async function runInstalledDesktopSmoke(
   options: SmokeOptions,
   launchApp: LaunchElectron = (launch) => _electron.launch(launch),
-  readyDeadlineMs: number = launchToReadyMs(options),
+  readyDeadlineMs: number = launchToReadyMs(),
 ): Promise<void> {
   const out = options.out
   fs.mkdirSync(out, { recursive: true })
@@ -440,7 +443,7 @@ export async function runInstalledDesktopSmoke(
       stage = 'preparing the window for input'
       await prepareWindowForInput(launched, picked)
       stage = 'waiting for the chat to become ready'
-      await waitForChatReady(picked, readyTimeoutMs(options), {
+      await waitForLaunchedChat(picked, { stallMs: readyTimeoutMs(options), maxMs: ADVANCING_BOOT_MAX_MS }, {
         discoverySplash: options.phase === 'relaunch' ? 'forbid' : 'dismiss',
         onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
       })

@@ -35,11 +35,12 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queue_slash_turn, queued_text
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
-from hermes_cli.cli_stream_mixin import CLIStreamMixin
+from hermes_cli.cli_stream_mixin import CLIStreamMixin, expand_paste_references
+from hermes_cli.cli_stream_output import worker_output
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
 from hermes_cli.cli_voice_mixin import CLIVoiceMixin
@@ -240,6 +241,7 @@ except Exception:
 import threading
 import queue
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.duration_format import format_duration_compact
 
 
 def _lazy_shim(module: str, name: str, alias: str | None = None):
@@ -251,21 +253,6 @@ def _lazy_shim(module: str, name: str, alias: str | None = None):
 
     shim.__name__ = shim.__qualname__ = alias or name
     return shim
-
-
-def format_duration_compact(*args, **kwargs):
-    seconds = float(args[0] if args else kwargs.get("seconds", 0.0))
-    if seconds < 60:
-        return f"{seconds:.0f}s"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"{minutes:.0f}m"
-    hours = minutes / 60
-    if hours < 24:
-        remaining_min = int(minutes % 60)
-        return f"{int(hours)}h {remaining_min}m" if remaining_min else f"{int(hours)}h"
-    days = hours / 24
-    return f"{days:.1f}d"
 
 
 # model id -> shortest configured alias (process-lifetime cache; config is read once).
@@ -306,23 +293,7 @@ def _reverse_alias_for_display(model_name: str) -> str:
     return _REVERSE_ALIAS_CACHE.get(model_name, model_name)
 
 
-def format_token_count_compact(*args, **kwargs):
-    value = int(args[0] if args else kwargs.get("value", 0))
-    abs_value = abs(value)
-    if abs_value < 1_000:
-        return str(value)
-
-    sign = "-" if value < 0 else ""
-    units = ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K"))
-    for threshold, suffix in units:
-        if abs_value >= threshold:
-            scaled = abs_value / threshold
-            text = f"{scaled:.{2 if scaled < 10 else 1 if scaled < 100 else 0}f}"
-            if "." in text:
-                text = text.rstrip("0").rstrip(".")
-            return f"{sign}{text}{suffix}"
-
-    return f"{value:,}"
+format_token_count_compact = _lazy_shim("agent.usage_pricing", "format_token_count_compact")
 
 
 realign_markdown_tables = _lazy_shim("agent.markdown_tables", "realign_markdown_tables")
@@ -698,10 +669,6 @@ _strip_leaked_bracketed_paste_wrappers = _lazy_shim(
 )
 
 
-# OSC sequences (e.g. OSC-8 links): pt's ANSI parser strips the ESC but leaks the payload as text.
-_OSC_ESCAPE_RE = re.compile(r"\x1b\][\s\S]*?(?:\x07|\x1b\\)")
-
-
 def _looks_like_slash_command(text: str) -> bool:
     """``/help`` yes, ``/Users/x/file.md`` no: a command's first word has no further ``/``."""
     if not text or not text.startswith("/"):
@@ -739,6 +706,7 @@ def _session_skill_commands(cli) -> dict:
 
 
 build_skill_invocation_message = _lazy_shim("agent.skill_commands", "build_skill_invocation_message")
+revoked_command_notice = _lazy_shim("agent.skill_commands", "revoked_command_notice")
 build_preloaded_skills_prompt = _lazy_shim("agent.skill_commands", "build_preloaded_skills_prompt")
 
 
@@ -930,8 +898,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if self._active_session_lease is not None:
             return True
         try:
-            from hermes_cli.active_sessions import format_refusal_stderr, try_acquire_active_session
+            from hermes_cli.active_sessions import format_refusal_stderr, shared_session_ids, try_acquire_active_session
 
+            if self.session_id in shared_session_ids:
+                return True
             lease, message = try_acquire_active_session(
                 session_id=self.session_id,
                 surface=surface,
@@ -1143,7 +1113,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "undo": ("_cmd_undo", True), "save": ("save_conversation", True), "skills": ("_cmd_skills", True),
         "platforms": ("_cmd_platforms", True), "status": ("_show_session_status", False),
         "context": ("_show_context_breakdown", True),
-        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
+        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_cmd_yolo", True),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
         "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
@@ -1154,6 +1124,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_yolo(self, cmd: str) -> None:
+        from approval.yolo import parse_yolo_arg
+        try:
+            enabled = parse_yolo_arg(cmd.partition(" ")[2])
+        except ValueError as usage:
+            _cprint(f"  {usage}")
+            return
+        self._toggle_yolo(*(() if enabled is None else (enabled,)))
 
     def _cmd_mcp(self) -> None:
         load_tools = load_server_tools
@@ -1312,6 +1291,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _run_plugin_slash_command(self, base_cmd: str, user_args: str):
         from hermes_cli import gateway_plugin_commands
+        user_args = expand_paste_references(user_args)  # free text here: the command name is already resolved
         answered = gateway_plugin_commands.run(self, base_cmd.lstrip("/"), user_args)
         if answered:
             return answered  # ran beside the plugin's hooks, tools and MCP servers in the gateway, or GONE
@@ -1334,7 +1314,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _queue_skill_message(self, msg) -> None:
         if hasattr(self, '_pending_input'):
-            self._pending_input.put(msg)
+            queue_slash_turn(self, queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
 
     def _run_skill_bundle_command(self, base_cmd: str, bundle_info: dict, user_instruction: str) -> None:
         """``/<bundle>`` loads several skills at once (bundles win over same-named skills)."""
@@ -1379,7 +1359,9 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if msg:
             self._queue_loaded_skills(msg, _t("cli.skills.loading_skill", name=skill_info['name']), None)
         else:
-            ChatConsole().print(f"[bold red]{_t('cli.skills.skill_load_failed', command=base_cmd)}[/]")
+            from rich.markup import escape
+            reason = revoked_command_notice(base_cmd) or _t('cli.skills.skill_load_failed', command=base_cmd)
+            ChatConsole().print(f"[bold red]{escape(reason)}[/]")
 
     def _expand_slash_prefix(self, cmd_original: str, cmd_lower: str, skill_commands, skill_bundles) -> bool:
         """Unique-prefix expansion against built-in COMMANDS + skill commands/bundles (agrees with tab-completion)."""
@@ -1392,6 +1374,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             return True
         all_known = set(COMMANDS) | set(skill_commands) | set(skill_bundles)
         matches = [c for c in all_known if c.startswith(typed_base)]
+        if typed_base not in all_known and revoked_command_notice(typed_base):
+            matches = []  # the notice below, not a longer command that starts the same way
         if len(matches) > 1:
             if typed_base in matches:
                 matches = [typed_base]
@@ -1433,6 +1417,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         except Exception:
             pass
 
+    @worker_output
     def _on_reasoning(self, reasoning_text: str):
         """Callback for intermediate reasoning display during tool-call loops."""
         if not reasoning_text:
@@ -1534,7 +1519,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 if self._tui_multiline_shortcuts:
                     _enable_extended_enter_keys(app.output)
                 self._pet_start_anim()
-                app.run()
+                from hermes_cli.cli_typeahead import replay_on_start
+                app.run(pre_run=lambda: replay_on_start(app))
         except (EOFError, KeyboardInterrupt, BrokenPipeError):
             pass
         except (KeyError, OSError) as _stdin_err:
@@ -1564,15 +1550,18 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
 def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget, verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills):
     """Resolve the toolset list (explicit / coding posture / platform default), construct HermesCLI, and start the background skills preload."""
+    # Three distinct launch cases, and an empty pick is one of them: an absent flag (None) resolves the
+    # default; ``-t ""`` / an empty list is an explicit "no toolsets" (a script's sandbox guard: the agent
+    # must not act in the world); names pick exactly those. Testing falsiness folded the middle into the
+    # first, so a guard written as ``-t ""`` silently ran the full default bundle.
+    explicit_toolsets = isinstance(toolsets, (str, list, tuple))
     toolsets_list = None
-    if isinstance(toolsets, str) and toolsets:
-        toolsets_list = [t.strip() for t in toolsets.split(",")]
-    elif isinstance(toolsets, (list, tuple)) and toolsets:
-        # Fire may pass multiple --toolsets as a tuple
-        toolsets_list = []
-        for t in toolsets:
-            toolsets_list.extend([x.strip() for x in t.split(",")] if isinstance(t, str) else [str(t)])
-    elif not toolsets:
+    if explicit_toolsets:
+        toolsets_list = [name.strip()
+                         for entry in ([toolsets] if isinstance(toolsets, str) else toolsets)
+                         for name in (entry.split(",") if isinstance(entry, str) else [str(entry)])
+                         if name.strip()]
+    else:
         # Coding posture inside a code workspace, else the profile default the gateway resolves (its
         # platform resolver reads plugin toolsets, which only the gateway loads: adopted when the session
         # opens). Neither is a pick: this list only feeds the display.
@@ -1608,10 +1597,10 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
         if emit_partial_update_hint(e):
             sys.exit(1)
         raise
-    if not toolsets:
-        cli._explicit_toolsets = False  # the gateway resolves the default and coding posture itself
-    # Only a typed -t is checked against a resumed session's frozen toolsets.
-    cli._typed_toolsets = toolsets_list if toolsets else None
+    # An empty pick is a pick: the gateway must see ``toolsets: []``, not resolve the profile default.
+    cli._explicit_toolsets = explicit_toolsets
+    # Only a typed -t is checked against a resumed session's frozen toolsets (an empty pick included).
+    cli._typed_toolsets = toolsets_list if explicit_toolsets else None
 
     # skills.auto_load rides the same background preload as -s; --ignore-rules skips it with
     # the rest of the auto-injected context. Resolved here (not lazily in the agent) so the
@@ -1717,7 +1706,8 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
             return info
         global _active_worktree
         _active_worktree = info
-        os.environ["TERMINAL_CWD"] = info["path"]
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(info["path"])
         atexit.register(_cleanup_worktree, info)
         # GC stale worktrees AFTER _setup_worktree so they never race on git's worktree
         # metadata (the new tree is immune: <24h age gate + live pid lock); then repack

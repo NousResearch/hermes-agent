@@ -58,6 +58,8 @@ _UPDATE_CONSUMER_LANES = {
     "e2e-desktop-update": ("e2e_desktop_update",),
     "remote-backends": ("remote_backends",),
     "catalog-tests": ("catalog",),
+    "plugin-catalog-ci": ("plugin_catalog",),
+    "agent-catalog-ci": ("agent_catalog",),
 }
 
 

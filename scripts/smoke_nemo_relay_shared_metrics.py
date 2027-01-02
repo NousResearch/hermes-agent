@@ -574,6 +574,8 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
         or snapshot["dimensions"]["compression_prepare_ahead"] != "on"
         # The smoke home is a root profile with no group chats yet.
         or snapshot["dimensions"]["group_chat_count_bucket"] != "0"
+        # The smoke home collects without sending, so it is in no feature test.
+        or snapshot["dimensions"]["experiment_routine_offer"] != "none"
     ):
         raise AssertionError(f"Unexpected install snapshot: {snapshot}")
     [session] = by_name["hermes.session.count"]

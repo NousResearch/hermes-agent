@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
+import { settleConfirm } from '@/store/confirm'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
 import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $updateOverlayOpen, $updateRunningWork } from '@/store/updates'
 import { deferred } from '@/test/deferred'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
@@ -96,9 +98,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
+  settleConfirm(false)
   $shellChoice.set(null)
   $connection.set(null)
-  cleanup()
   vi.clearAllMocks()
 })
 
@@ -365,6 +368,46 @@ describe('ConnectionsRegistrySection', () => {
     expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
   })
 
+  it('offers the Portal picker instead of Local or a dashboard URL when adding a Cloud agent on Light', async () => {
+    list.mockResolvedValue({ ...registry, primary: 'homelab', connections: [registry.connections[1]] })
+    const cloud = { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) }
+    Object.assign(window.hermesDesktop!, { remoteOnlyBackend: true, cloud })
+    render(<ConnectionsRegistrySection />)
+    fireEvent.click(await screen.findByText('Add connection'))
+    expect(screen.queryByRole('button', { name: 'Local' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes Cloud' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' }))
+    expect(await screen.findByText('No cloud machines yet')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('http://homelab.lan:9119')).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('shows Agent tools only on a tool-only SSH machine row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          agentToolsOnly: true,
+          host: 'hass.lan',
+          id: 'hass',
+          kind: 'ssh',
+          label: 'Home Assistant',
+          tokenPreview: null,
+          tokenSet: false
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('Home Assistant')
+    expect(screen.getByText('Agent tools only')).toBeTruthy()
+    expect(checkHermesUpdate.mock.calls.some(([, owner]) => owner?.connectionId === 'hass')).toBe(false)
+  })
+
   it('disables Local on create while the managed entry exists', async () => {
     render(<ConnectionsRegistrySection />)
 
@@ -423,6 +466,17 @@ describe('ConnectionsRegistrySection', () => {
 
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('switch', { name: en.settings.connections.launchModeTitle })).toBeTruthy()
+  })
+
+  it('a failed SSH test shows its reason in the notice, not folded behind Details', async () => {
+    const g = en.settings.gateway
+    test.mockResolvedValueOnce({ error: `Tailscale SSH ${'x'.repeat(250)}`, reachable: false, sshError: 'interactive-auth' })
+    render(<ConnectionsRegistrySection />)
+
+    const [, remoteTest] = await screen.findAllByRole('button', { name: en.settings.connections.testConnection })
+    fireEvent.click(remoteTest)
+
+    await waitFor(() => expect($notifications.get()[0]?.message).toBe(g.sshErrInteractiveAuth))
   })
 
   it('sorts a large registry and searches names and endpoints', async () => {
@@ -641,6 +695,93 @@ describe.each([
       redesign ? 'Every machine is up to date.' : en.settings.connections.updateAllNothing
     )
     expect(updateAll).not.toHaveBeenCalled()
+  })
+
+  it('says how to update a machine that runs in a container, alone or beside one it updates', async () => {
+    $shellChoice.set(redesign)
+    $notifications.set([])
+    const studio = { ...registry.connections[1], id: 'studio', label: 'Studio', url: 'http://studio.lan:9119' }
+    const instruction = 'Runs in a container, such as Docker: pull a newer image and recreate it'
+    let studioBehind = 0
+    list.mockResolvedValue({ ...registry, connections: [...registry.connections, studio] })
+    checkHermesUpdate.mockImplementation(async (force, owner) => ({
+      ...(await fleetCheck(force, owner)),
+      ...(owner?.connectionId === 'homelab' && {
+        behind: null as never,
+        can_apply: false,
+        install_method: 'managed-runtime',
+        message: 'Hermes updates are managed outside this dashboard in containerized environments.' as never,
+        update_available: false
+      }),
+      ...(owner?.connectionId === 'studio' && { behind: studioBehind, current_version: '1.0.2' })
+    }))
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    await waitFor(() => expect($notifications.get()).not.toHaveLength(0))
+    expect($notifications.get().map(({ message, title }) => ({ message, title }))).toEqual([
+      { message: instruction, title: 'Homelab' }
+    ])
+    expect(updateAll).not.toHaveBeenCalled()
+
+    studioBehind = 2
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(`v1.0.2 · ${instruction}`)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
+    await waitFor(() =>
+      expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+        onlyTargets: [{ id: 'studio', target: connectionTargetKey(studio) }]
+      })
+    )
+  })
+
+  it('opens the update dialog when running work stopped the update of this device', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({
+      ok: true,
+      results: [
+        {
+          activeWork: [{ kind: 'chat' }],
+          connectionId: 'local',
+          kind: 'local',
+          label: 'This device',
+          ok: false,
+          reason: 'active-work',
+          skipped: true
+        }
+      ]
+    })
+    const apply = vi.fn()
+    Object.assign(window.hermesDesktop, { updates: { apply, check: vi.fn() } })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
+
+    await waitFor(() => expect($updateRunningWork.get()).toHaveLength(1))
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ message: en.settings.connections.updateSkippedRunningWork, title: 'This device' })
+    )
+    // Asking again could answer differently, and install.
+    expect(apply).not.toHaveBeenCalled()
+    $updateOverlayOpen.set(false)
+    $updateRunningWork.set([])
   })
 
   it('says a machine pointed elsewhere after the dialog was not updated', async () => {

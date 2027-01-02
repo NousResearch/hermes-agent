@@ -62,8 +62,9 @@ def test_dispatched_child_prompt_matches_depth_capability(
     prompt = kwargs["ephemeral_system_prompt"]
     depth = parent_depth + 1
     can_delegate = enabled and depth < max_depth
-    assert child._delegate_depth == depth
-    assert child._delegate_role == ("orchestrator" if can_delegate else "leaf")
+    identity = kwargs["child_identity"]  # bound at construction
+    assert identity.depth == depth
+    assert identity.role == ("orchestrator" if can_delegate else "leaf")
     assert ("delegation" in kwargs["enabled_toolsets"]) == can_delegate
     assert ("CAN spawn your own subagents" in prompt) == can_delegate
     # Neither sibling note may teach a nonexistent model-controlled role knob.

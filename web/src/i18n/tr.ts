@@ -149,6 +149,7 @@ export const tr: Translations = {
     noMatch: "Aramanızla eşleşen oturum yok",
     startConversation: "Burada görmek için bir konuşma başlatın",
     noMessages: "Mesaj yok",
+    showEarlier: "Önceki mesajları göster",
     untitledSession: "Başlıksız oturum",
     deleteSession: "Oturumu sil",
     confirmDeleteTitle: "Oturum silinsin mi?",
@@ -217,7 +218,6 @@ export const tr: Translations = {
 
   models: {
     modelsUsed: "Kullanılan Modeller",
-    estimatedCost: "Tahmini Maliyet",
     tokens: "token",
     sessions: "oturum",
     avgPerSession: "ort/oturum",
@@ -799,6 +799,12 @@ export const tr: Translations = {
     logTruncated: "(son 100 KB gösteriliyor — tam günlük şurada: ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `${name} için önceki oturumunuz hâlâ kullanılıyor.`,
+    keep: "Koru",
+    signOut: "Oturumu kapat",
+    signedOut: (name: string) => `${name} oturumu kapatıldı.`,
+  },
   channelsCatalog: {
     title: "Kurulabilir",
     hint: "Hermes eklenti kataloğundaki mesajlaşma platformları. Birini kurmak eklentisini ekler ve etkinleştirir, ardından kurulumunu açar.",
@@ -806,6 +812,8 @@ export const tr: Translations = {
     badgeVerified: "Doğrulanmış",
     disclosure: "Açıklama:",
     lazyInstallsOff: "Otomatik eklenti kurulumu kapalı (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Bu eklenti, kurulu olmayan ${module} Python paketine ihtiyaç duyuyor. Eklentiyi güncelleyin veya yeniden kurun, ardından ağ geçidini yeniden başlatın.`,
+    pluginNotLoaded: "Bu eklenti yüklenemedi. Nedeni için ağ geçidi günlüğüne bakın.",
     run: "Çalıştırın:",
     install: "Kur",
     installing: "Kuruluyor…",

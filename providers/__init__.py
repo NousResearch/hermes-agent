@@ -51,6 +51,7 @@ from typing import Any
 
 from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugins import get_bundled_plugins_dir
+from home_retirement import on_retire
 from providers.base import ProviderProfile
 from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
@@ -64,6 +65,7 @@ _ALIASES: dict[str, str] = {}
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
 _BUNDLED: dict[str, ProviderProfile] = {}
+_BUNDLED_FOLDERS: dict[str, str] = {}  # bundled profile name -> the folder of the package that registered it
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
 # Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
 _REGISTRY_GENERATION = 0
@@ -118,9 +120,15 @@ class _HomeLayer:
     trees: dict[str, tuple[str, str]] = field(default_factory=dict)
     owner: dict[str, str] = field(default_factory=dict)
     publications: dict[str, _HomeLayer] = field(default_factory=dict)
+    # versioned module name -> every provider name and alias that tree registered when it was loaded, also once a
+    # folder of the same label replaced it (``user_provider_package``)
+    published_names: dict[str, frozenset[str]] = field(default_factory=dict)
     # plugin module base name -> the package directory last loaded under it: a scan that no longer loads it
     # (removed, disabled, recalled, or its parent plugin is off) disposes of it
     packages: dict[str, Path] = field(default_factory=dict)
+    # plugin module base name -> its package directory, for the packages the last scan found without their
+    # ``__init__.py``: rebuilt by every scan, reported as load errors on top of ``errors``
+    incomplete: dict[str, Path] = field(default_factory=dict)
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -226,6 +234,70 @@ def provider_source(name: str) -> str | None:
     if canonical in layer.registry:
         return "user"
     return _SOURCES.get(canonical)
+
+
+def user_provider_package(name: str) -> Path | None:
+    """The ``$HERMES_HOME`` package that alone publishes *name* in the bound home, else None.
+
+    None too while anything else Hermes loaded uses *name* as a provider's name or alias, whichever of them is
+    live: the saved logins under it may be the other one's. Raises ``PermissionError`` when a folder that shares the
+    package's label has code Hermes did not load as it is now: nobody knows whether that publishes *name*."""
+    from providers.plugin_reload import tree_fingerprint
+
+    layer = _home_layer()
+    with _HOME_LAYERS_LOCK:
+        owner = layer.owner.get(name, "")
+        package = layer.packages.get(owner)
+        contested = name in _REGISTRY or name in _ALIASES or any(
+            name in staged.registry or name in staged.aliases
+            for base, staged in layer.publications.items() if base != owner)
+    if package is None or contested:
+        return None
+    twin = _same_label_folder(package) if owner == _user_module_name(package.name, _bound_home_layer()[2]) else None
+    if twin is None:
+        return package
+    # One of the two replaced the other's publication, so go by what the twin registered when it was loaded.
+    names = layer.published_names.get(f"{owner}_{tree_fingerprint(twin)}")
+    if names is None:
+        raise PermissionError(
+            f"The folder {'/'.join(twin.parts[-2:])} has the same name as this package and its code is not loaded, so "
+            f"Hermes cannot tell whether it also publishes {name!r}. Remove that folder, or fix it and restart Hermes")
+    return None if name in names else package
+
+
+def _same_label_folder(package: Path) -> Path | None:
+    """The other folder that loads under the label of *package*, a folder of its own in ``plugins/`` or
+    ``plugins/model-providers/``. None when Hermes would load no provider code from it."""
+    if package.parent.name == "model-providers":
+        twin = package.parent.parent / package.name
+        return twin if (twin / "__init__.py").exists() and _declares_model_provider_kind(twin) else None
+    twin = package.parent / "model-providers" / package.name
+    return twin if (twin / "__init__.py").exists() else None
+
+
+def package_folder(directory: Path, *, companion: bool) -> str:
+    """The name saved logins keep for the package in *directory*, a resolved path, so a linked folder counts by its
+    target: the folder, or ``<plugin>/<folder>`` for a *companion*, a package inside a plugin."""
+    return f"{directory.parent.name}/{directory.name}" if companion else directory.name
+
+
+def publisher_folder(name: str) -> str | None:
+    """The ``package_folder`` of the package whose profile Hermes runs for *name* in the bound home.
+
+    When several packages publish *name*, it is the one that is live. Empty for a publisher without a plugin folder
+    (a pip entry point); None when nothing publishes *name*."""
+    if not _discovered:
+        _discover_providers()
+    layer, _, key = _bound_home_layer()
+    if not _discovery_active():
+        _home_layer()
+    canonical = layer.aliases.get(name) or _ALIASES.get(name, name)  # as ``get_provider_profile`` resolves it
+    base = layer.owner.get(canonical, "")
+    if (package := layer.packages.get(base)) is not None:
+        return package_folder(package.resolve(), companion=base != _user_module_name(package.name, key))
+    if _SOURCES.get(canonical) == "bundled" and canonical not in layer.registry:
+        return _BUNDLED_FOLDERS.get(canonical, "")
+    return "" if canonical in layer.registry or canonical in _REGISTRY else None
 
 
 # ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →
@@ -613,9 +685,9 @@ def _manifest_field(plugin_dir: Path, key: str, *, recover: bool = True) -> str 
         except (OSError, UnicodeError):
             return None
         from hermes_yaml import YAMLError
-        from utils import fast_safe_load
+        from pm.plugin_declarations import parsed_manifest
         try:
-            data = fast_safe_load(text)
+            data = parsed_manifest(text)
         except YAMLError:
             data = None  # malformed third-party manifest: the line scan below recovers the field
         if isinstance(data, dict):
@@ -652,36 +724,57 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
     """
     token = _REGISTRATION_TARGET.set(layer)
     _SCANNING_HOME.depth = getattr(_SCANNING_HOME, "depth", 0) + 1
-    live: set[str] = set()
+    live: dict[str, Path] = {}
+    incomplete: dict[str, Path] = {}
     try:
         user_dir = _user_plugins_dir()
         if user_dir is not None:
             for child in sorted(user_dir.iterdir()):
                 if child.is_dir() and not child.name.startswith(("_", ".")):
-                    _scan_package(layer, child, child.name, key, live)
+                    _scan_package(layer, child, child.name, key, live, incomplete)
         installed_dir = _installed_plugins_dir()
         if installed_dir is not None:
             for child in sorted(installed_dir.iterdir()):
                 if not child.is_dir() or child.name.startswith(("_", ".")) or child.name == "model-providers":
                     continue
                 if _declares_model_provider_kind(child):
-                    _scan_package(layer, child, child.name, key, live)
+                    _scan_package(layer, child, child.name, key, live, incomplete)
                     continue
                 for companion in _companion_packages(layer, child):
-                    _scan_package(layer, companion, f"{child.name}/{companion.name}", key, live)
-        for base_name in layer.packages.keys() - live:
+                    _scan_package(layer, companion, f"{child.name}/{companion.name}", key, live, incomplete)
+        # A half-written update is no removal: like a failed import, the previous version keeps serving.
+        kept = {base for base, path in incomplete.items() if _same_package(layer.packages.get(base), path)}
+        for base_name in layer.packages.keys() - live.keys() - kept:
             _dispose_package(layer, base_name)
+        layer.incomplete = {base: path for base, path in incomplete.items() if base not in live}
     finally:
         _REGISTRATION_TARGET.reset(token)
         _SCANNING_HOME.depth -= 1
 
 
-def _scan_package(layer: _HomeLayer, plugin_dir: Path, label: str, home_key: str, live: set[str]) -> None:
-    """Load one ``$HERMES_HOME`` provider package under its *label* and record it in *live* when it may serve."""
-    if _import_plugin_dir(plugin_dir, "user", home_key=home_key, label=label):
-        base_name = _user_module_name(label, home_key)
-        layer.packages[base_name] = plugin_dir
-        live.add(base_name)
+def _scan_package(layer: _HomeLayer, plugin_dir: Path, label: str, home_key: str, live: dict[str, Path],
+                  incomplete: dict[str, Path]) -> None:
+    """Load one ``$HERMES_HOME`` provider package under its *label* and record it in *live* when it may serve, or in
+    *incomplete* when its code is missing. ``plugins/`` and ``plugins/model-providers/`` can both hold the label:
+    the directory it was last loaded from is the one whose missing code counts."""
+    from providers.plugin_reload import tree_fingerprint
+
+    loaded = _import_plugin_dir(plugin_dir, "user", home_key=home_key, label=label)
+    base_name = _user_module_name(label, home_key)
+    if loaded:
+        live[base_name] = plugin_dir
+        # A failed import also counts as loaded: the previous version keeps serving, and stays its own directory's.
+        owner, tree = layer.packages.get(base_name), layer.trees.get(base_name)
+        if owner is None or tree is None or _same_package(owner, plugin_dir) or tree[0] == tree_fingerprint(plugin_dir):
+            layer.packages[base_name] = plugin_dir
+    elif loaded is None and (base_name not in incomplete or _same_package(layer.packages.get(base_name), plugin_dir)):
+        incomplete[base_name] = plugin_dir
+
+
+def _same_package(loaded: Path | None, plugin_dir: Path) -> bool:
+    """Whether a label's *loaded* directory is *plugin_dir*. The home in front of it is not compared: a linked
+    profile's changes when the link is renamed."""
+    return loaded is not None and loaded.parts[-2:] == plugin_dir.parts[-2:]
 
 
 def _companion_packages(layer: _HomeLayer, plugin_dir: Path) -> list[Path]:
@@ -722,6 +815,10 @@ def _discovery_active() -> bool:
     return _discovering or getattr(_SCANNING_HOME, "depth", 0) > 0
 
 
+def _has_manifest(plugin_dir: Path) -> bool:
+    return any((plugin_dir / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
+
+
 def _plugin_disabled(plugin_dir: Path) -> bool:
     """Whether ``plugins.disabled`` names this plugin, so its import-time code never runs (#137671).
     Names mirror ``gate_manifest``: the manifest name, the dir, and ``model-providers/<dir>``."""
@@ -756,16 +853,34 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
     return True
 
 
+def _home_digest(home_key: str) -> str:
+    return hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
+
+
+@on_retire
+def _drop_home_layer(home_key: str) -> None:
+    from hermes_cli.plugin_host_profiles import forget_hosted_profiles
+    from providers.plugin_reload import forget_home
+
+    with _HOME_LAYERS_LOCK:
+        layer = _HOME_LAYERS.pop(home_key, None)
+    if layer is not None:
+        for plugin_dir in layer.packages.values():
+            forget_hosted_profiles(plugin_dir)
+        forget_home(_home_digest(home_key))
+
+
 def _user_module_name(label: str, home_key: str) -> str:
     """*label*: the package directory name, or ``<plugin>/<dir>`` for a package shipped inside a plugin."""
-    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
+    digest = _home_digest(home_key)
     # The slug is only for reading: ``kit/route``, ``kit__route`` and ``kit-route`` are different packages.
     package = hashlib.sha1(label.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{package}_{re.sub(r'[^0-9A-Za-z]+', '_', label)}"
 
 
-def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool:
-    """Import a single plugin directory so it self-registers; False when its gates keep it out.
+def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool | None:
+    """Import a single plugin directory so it self-registers; False when it is gone or its gates keep it out,
+    None when it is an installed plugin whose code is missing.
 
     ``source`` is "bundled" or "user"; it is recorded per registered profile (``_SOURCES``).
     """
@@ -773,10 +888,13 @@ def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", lab
         if (layer := _REGISTRATION_TARGET.get()) is not None:
             layer.errors.pop(plugin_dir.name, None)  # disabling is not a failed import
         return False
-    if not (plugin_dir / "__init__.py").exists():
+    incomplete = not (plugin_dir / "__init__.py").exists()
+    if incomplete and (source == "bundled" or not _has_manifest(plugin_dir)):
         return False
     if source != "bundled" and _plugin_recalled(plugin_dir):
         return False
+    if incomplete:
+        return None
     if source == "bundled":
         # A stable import path (``plugins.model_providers.<name>``) so relative imports work.
         _exec_plugin_module(plugin_dir, source, f"plugins.model_providers.{plugin_dir.name.replace('-', '_')}")
@@ -887,12 +1005,14 @@ def _note_load_result(plugin_dir: Path, exc: BaseException | None) -> None:
 
 def plugin_load_error(plugin: str) -> str:
     """The error the bound home's provider plugin dir *plugin* raised on its last import, else ``""``."""
-    return _home_layer().errors.get(plugin, "")
+    return plugin_load_errors().get(plugin, "")
 
 
 def plugin_load_errors() -> dict[str, str]:
-    """Every bound-home provider plugin dir whose last import raised, mapped to its error."""
-    return dict(_home_layer().errors)
+    """Every bound-home provider plugin dir whose last import raised or whose code is missing, mapped to its error."""
+    layer = _home_layer()
+    return layer.errors | {path.name: f"incomplete plugin: {path / '__init__.py'} is missing"
+                           for path in layer.incomplete.values()}
 
 
 def _discover_entry_point_providers() -> None:
@@ -1093,6 +1213,7 @@ def _discover_bundled_providers() -> None:
     try:
         for child in _bundled_plugin_dirs():
             _import_plugin_dir(child, "bundled")
+            _BUNDLED_FOLDERS.update({name: child.name for name in _BUNDLED.keys() - _BUNDLED_FOLDERS.keys()})
     finally:
         _BUNDLED_IMPORT.reset(token)
 

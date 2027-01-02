@@ -3,6 +3,7 @@ import shlex
 import sys
 from types import SimpleNamespace
 
+from hermes_constants import get_hermes_home
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 from terminal_backends.process_registry import process_registry
@@ -32,7 +33,7 @@ def test_owner_process_list_keeps_processes_spawned_before_a_rotating_compressio
     store = _rotated_store(tmp_path)
     procs = []
     with store:
-        authority = SimpleNamespace(persistence=store, sessions={
+        authority = SimpleNamespace(persistence=store, profile_id=get_hermes_home(), sessions={
             'tip': SimpleNamespace(route=_ROUTE, source=None),
             'elsewhere': SimpleNamespace(route=_FOREIGN_ROUTE, source=None)})
         try:

@@ -13,6 +13,8 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $portalNonExplicitShelfSessions, setPortalNonExplicitShelfSessions } from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { $stalledSessionIds, clearAllSessionStates, publishSessionState } from '@/store/session-states'
@@ -65,10 +67,12 @@ const subagent = (status: SubagentProgress['status']): SubagentProgress => ({
 
 function AgentChats({
   activeSessionId = null,
+  owner,
   searching = false,
   sessions = chats
 }: {
   activeSessionId?: null | string
+  owner?: string
   searching?: boolean
   sessions?: SessionInfo[]
 }) {
@@ -80,7 +84,7 @@ function AgentChats({
         <SimplifiedSessionList
           activeSessionId={activeSessionId}
           ambiguousIds={new Set()}
-          cap={{ limit: AGENT_CHAT_CAP, onToggle: () => setShowAll(!showAll), showAll }}
+          cap={{ limit: AGENT_CHAT_CAP, onToggle: () => setShowAll(!showAll), owner, showAll }}
           onArchiveSession={noop}
           onBranchSession={noop}
           onDeleteSession={noop}
@@ -155,6 +159,7 @@ function PagedAgentChats({
 
 beforeEach(() => {
   clearAllSessionStates()
+  $portalNonExplicitShelfSessions.set({})
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
   $activeGatewayProfile.set('default')
   $selectedStoredSessionId.set(null)
@@ -305,9 +310,46 @@ describe('computeAgentChatLimits', () => {
     })
     expect(limits.a).toBe(AGENT_CHAT_CAP + 1)
   })
+
+  it.each([400, 480, 560, 640, 720])('never hands out more rows than %ipx hold, fold rows included', height => {
+    for (const folders of [[4], [4, 4], [5, 25, 25], [2, 4, 9]]) {
+      const openAgents = [
+        { count: 25, key: 'loose' },
+        ...folders.map((count, i) => ({ count, folder: true, key: `folder-${i}` }))
+      ]
+      const limits = computeAgentChatLimits({
+        agentsViewportHeight: height,
+        availableHeight: height,
+        collapsedAgentCount: 0,
+        groupRows: 0,
+        machineCount: 1,
+        openAgents,
+        pinnedRows: 0
+      })
+      const drawn = (rows: (key: string) => number) =>
+        openAgents.reduce((sum, { count, key }) => sum + Math.min(count, rows(key)) + (count > rows(key) ? 1 : 0), 0)
+      // 69px card, 40px machine and 8px buffer around 40px rows; below that every list still gets its floor.
+      const budget = Math.floor((height - 69 - 40 - 8) / 40)
+      const floor = drawn(key => (openAgents.find(list => list.key === key)!.count === 4 ? 4 : AGENT_CHAT_CAP))
+
+      expect(drawn(key => limits[key]!)).toBeLessThanOrEqual(Math.max(budget, floor))
+    }
+  })
 })
 
 describe("an agent card's chats", () => {
+  it.each([null, 'remote-gw'])('keeps a running chat of the agent on %s whose row names no machine', connectionId => {
+    const owner = { connectionId, profile: 'default' }
+    const rows = chats.map(row => ({ ...row, connection_id: undefined }))
+    $apiRequestScope.set({ connectionId: 'remote-gw', profile: 'default' })
+    setPortalNonExplicitShelfSessions(owner, [{ ...rows[4]!, is_running: true }])
+    render(<AgentChats owner={agentSidebarKey(owner)} sessions={rows} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4'])
+    cleanup()
+    render(<AgentChats owner={agentSidebarKey({ ...owner, connectionId: 'third' })} sessions={rows} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+  })
+
   it('shows the three most recent, then Show more, then Show less', () => {
     render(<AgentChats />)
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])

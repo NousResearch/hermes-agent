@@ -9,6 +9,8 @@ depend on the registry being populated should use it explicitly or via
 """
 
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
@@ -201,3 +203,28 @@ def _isolate_file_tool_state():
     redact._ENV_POLICY_BY_HOME.clear()
     redact._CONFIG_POLICY_BY_HOME.clear()
     assert not ledger._path_locks, f"leaked path locks after test: {list(ledger._path_locks)}"
+
+
+@pytest.fixture
+def schema_server():
+    """Loopback server that records every request and serves a string schema."""
+    requests = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            body = b'{"type": "string"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", requests
+    server.shutdown()
+    server.server_close()

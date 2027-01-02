@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { compareRuns, mergeReports, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
+import { comparePairedRuns, compareRuns, mergeReports, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
 
 describe('desktop perf same-VM comparator', () => {
   it('flags the #165125 multitab regression (13.3ms / 1 slow -> 39.9ms / 133 slow)', () => {
@@ -332,13 +332,91 @@ describe('desktop perf same-VM comparator', () => {
     expect(idleRows).toEqual({
       idle_mounts: 'REGRESSED',
       idle_renders: 'REGRESSED',
-      longtask_max_ms: 'REGRESSED'
+      longtask_max_ms: 'info'
     })
     const scrollRows = Object.fromEntries(regressed.scenarios[1].rows.map(r => [r.metric, r.status]))
     expect(scrollRows).toEqual({
       composer_renders: 'REGRESSED',
       scroll_renders: 'REGRESSED'
     })
+  })
+
+  it('shows single-sample max metrics as info and cancels a one-sided paired tail', () => {
+    // Same code on both sides. Base run 1 and head run 2 each caught one long task;
+    // the paired medians are 0 (max) and +0.1 ms (p99), so neither is a regression.
+    const run = (p99, max) => ({ results: [{ metrics: { frame_p99_ms: p99, longtask_max_ms: max }, name: 'scroll' }] })
+    const base = [run(16.7, 60), run(16.8, 0), run(16.9, 0)]
+    const head = [run(16.6, 58), run(36.0, 53), run(16.9, 0)]
+
+    const comparison = comparePairedRuns(base, head)
+    const rows = Object.fromEntries(comparison.scenarios[0].rows.map(r => [r.metric, r]))
+
+    expect(comparison.regressed).toBe(false)
+    expect(rows.longtask_max_ms.status).toBe('info')
+    expect(rows.longtask_max_ms.base).toBe(0)
+    expect(rows.longtask_max_ms.head).toBe(53)
+    expect(rows.frame_p99_ms.status).toBe('ok')
+  })
+
+  it('flags a genuine uniform p99 shift across paired scroll runs', () => {
+    const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
+    // The scroll lane's frames sit near 60 ms; a real ~+27% regression is 60 -> 76 ms.
+    const base = [60, 60, 60]
+    const head = [76, 76, 76]
+
+    const comparison = comparePairedRuns(base.map(run), head.map(run))
+
+    expect(comparison.regressed).toBe(true)
+    expect(comparison.scenarios[0].rows[0].status).toBe('REGRESSED')
+  })
+
+  it('keeps a 12 ms paired scroll p99 delta below the observed-noise floor', () => {
+    const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
+    const base = [60, 61, 59]
+    const head = [72, 73, 71]
+
+    const comparison = comparePairedRuns(base.map(run), head.map(run))
+
+    expect(comparison.regressed).toBe(false)
+    expect(comparison.scenarios[0].rows[0].delta).toBe(12)
+    expect(comparison.scenarios[0].rows[0].status).toBe('ok')
+  })
+
+  it('flags a real longtasks_over_50 jump but not a single extra task', () => {
+    const run = value => ({ results: [{ metrics: { longtasks_over_50: value }, name: 'scroll' }] })
+    const status = head => comparePairedRuns([run(0), run(0), run(0)], head.map(run)).scenarios[0].rows[0].status
+
+    expect(status([3, 3, 3])).toBe('REGRESSED')
+    expect(status([1, 1, 1])).toBe('ok')
+  })
+
+  it('judges paired deltas, not independently subtracted medians', () => {
+    const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
+    // Unpaired medians are 50 -> 68 (+18 ms, +36%): subtracting them would flag. The
+    // per-pair deltas are [0, +18, 0], a median of 0, so the paired rule stays ok.
+    const base = [50, 50, 90]
+    const head = [50, 68, 90]
+
+    const comparison = comparePairedRuns(base.map(run), head.map(run))
+    const row = comparison.scenarios[0].rows[0]
+
+    expect(row.base).toBe(50)
+    expect(row.head).toBe(68)
+    expect(row.delta).toBe(0)
+    expect(row.status).toBe('ok')
+    expect(comparison.regressed).toBe(false)
+  })
+
+  it("still gates multitab's reveal_max_ms instead of treating it as informational", () => {
+    const comparison = compareRuns(
+      { results: [{ metrics: { reveal_max_ms: 165 }, name: 'multitab' }] },
+      { results: [{ metrics: { reveal_max_ms: 800 }, name: 'multitab' }] }
+    )
+    const row = comparison.scenarios[0].rows[0]
+
+    expect(row.status).toBe('REGRESSED')
+    expect(row.status).not.toBe('info')
+    expect(comparison.regressed).toBe(true)
   })
 
   it('keeps an exact floating-point floor boundary ok in both directions (9.1 -> 16.1 vs 16.2)', () => {

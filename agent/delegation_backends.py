@@ -15,12 +15,15 @@ agent's session id.
 
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from agent.delegation_registry import DEFAULT_BACKEND, _registry, backend_status, configured_backend
 from agent.provider_registry import lower_key
+
+logger = logging.getLogger(__name__)
 
 _rebuild_requests: set[str] = set()
 _lock = threading.Lock()
@@ -67,6 +70,23 @@ def saved_backend() -> str:
     """``delegation.backend`` as config.yaml has it now: what a tool build reads."""
     from agent.subagents.config import _load_config
     return configured_backend(_load_config())
+
+
+def offered_task_parameters() -> dict[str, dict[str, Any]]:
+    """The per-task parameters a tool build would add to ``delegate_task`` now, from the function that adds them;
+    empty when it would add none. Unlike a tool build it never sweeps for plugins: a backend no loaded
+    plugin registered, ``default`` included, offers nothing."""
+    from agent.subagents.config import _load_config
+    from agent.subagents.routes import schema_extension
+    config = _load_config()
+    name = configured_backend(config)
+    if _registry.get_provider(name) is None:  # the bundled default too: it declares none
+        return {}
+    try:
+        return schema_extension(config)[0]
+    except Exception:  # health: allow BLE001 -- a tool build that raises falls back to the static schema (tools/registry.py)
+        logger.warning("delegation backend %s: its task parameters could not be read", name, exc_info=True)
+        return {}
 
 
 def _delegate_def(tools: Any) -> Any:

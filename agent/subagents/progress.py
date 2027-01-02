@@ -10,6 +10,7 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.steer_notice import missed_steer_note, missed_steer_of, without_missed_steer_note
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -65,13 +66,32 @@ def _format_duration(seconds: Any) -> str:
 
 def format_subagent_failure_line(
     goal: Optional[str], status: Optional[str], error: Any = None, duration_seconds: Any = None,
-    failure_reason: Any = None,
+    failure_reason: Any = None, missed_steer: Optional[str] = None,
 ) -> str:
     """One clean, human-readable line describing a failed subagent, rendered directly to the user (CLI spinner
     echo, gateway platform notice). Says what happened and what to do next; never the raw exception when the
     child loop classified the failure, e.g.
     ``⚠️ Subagent failed — "research competitor pricing" after 12s: the model it was given was not found at the
     AI model service. Details: /agents, or ask me to retry with a smaller task.``"""
+    line = _failure_line(goal, status, error, duration_seconds, failure_reason)
+    # The steer the child accepted after its last delivery boundary is its own sentence after the outcome: the
+    # error clip and the classified gloss must never drop it, and it must never stand in for the reason.
+    return f"{line} {missed_steer_note(missed_steer)}" if missed_steer else line
+
+
+def format_subagent_complete_failure(goal: Optional[str], preview: Any, event: dict[str, Any]) -> str:
+    """The failure line for a failed ``subagent.complete`` event (CLI tree echo, gateway notice). The event's
+    ``summary``/``preview`` text ends with the missed-steer note for text consumers; the reason is read from the
+    text before it, and the note comes from the typed ``missed_steer`` field."""
+    steer = missed_steer_of(event)
+    error = without_missed_steer_note(event.get("summary"), steer) or without_missed_steer_note(preview, steer)
+    return format_subagent_failure_line(
+        goal, event.get("status"), error=error, duration_seconds=event.get("duration_seconds"),
+        failure_reason=event.get("failure_reason"), missed_steer=steer,
+    )
+
+
+def _failure_line(goal: Optional[str], status: Optional[str], error: Any, duration_seconds: Any, failure_reason: Any) -> str:
     goal_label = (goal or "").strip().replace("\n", " ")
     if len(goal_label) > 60:
         goal_label = goal_label[:57] + "..."
@@ -399,10 +419,7 @@ class _ChildProgressRelay:
             from gateway.warning_notifications import render_notification
             parent = self.parent_scope
             render_notification(
-                lambda: self._tree_line(format_subagent_failure_line(
-                    self.goal_label, kwargs.get("status"), error=kwargs.get("summary") or preview,
-                    duration_seconds=kwargs.get("duration_seconds"), failure_reason=kwargs.get("failure_reason"),
-                )),
+                lambda: self._tree_line(format_subagent_complete_failure(self.goal_label, preview, kwargs)),
                 platform=getattr(parent, "_notification_platform", getattr(parent, "platform", "cli")),
                 user_config=getattr(parent, "_notification_config", None),
             )
@@ -485,3 +502,15 @@ def delegate_spinner_label(function_args: dict) -> str:
         return f"🔀 delegating {len(tasks)} tasks · (/agents to monitor)"
     goal_preview = (function_args.get("goal") or "")[:30]
     return f"🔀 {goal_preview} · (/agents to monitor)" if goal_preview else "🔀 delegating · (/agents to monitor)"
+
+
+def stalled_error_text(event_record: dict[str, Any]) -> str:
+    """Human wording for a force-finalized stall. This string reaches the user (CLI timeline, Desktop
+    async-result card), so it names the task, how long it was silent, and what to do — no issue
+    numbers or worker internals (those stay in the log line and the stall_* metadata)."""
+    goal = " ".join(str(event_record.get("goal") or "").split())
+    label = f'Background task "{goal[:120]}"' if goal else "The background task"
+    quiet = float(event_record.get("_stall_quiet_seconds") or 0)
+    silence = f" after {round(quiet / 60)} min of no progress" if quiet >= 60 else ""
+    return (f"{label} stopped responding{silence} and was cancelled. Nothing else was affected; "
+            "ask me to run it again if you still need it.")

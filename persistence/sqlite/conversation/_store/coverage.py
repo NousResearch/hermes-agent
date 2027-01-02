@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Collection
 from typing import Any, Optional
-from session_rules.turns import MESSAGE_UID, message_uid_or_none
+from session_rules.turns import _DB_PERSISTED_MARKER, MESSAGE_UID, message_uid_or_none
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
@@ -305,6 +305,17 @@ def _carried_tail_slots(carried: dict[int, int], compacted_count: int, tail_coun
     return sum(1 for index in carried.values() if index >= compacted_count - int(tail_count))
 
 
+def _edited_tail_slots(conn, clone_ids: list[int], compacted_messages: list[dict[str, Any]], tail_count: int,
+                       carried: dict[int, int]) -> int:
+    """How many carried tail dicts name a row in *clone_ids*: the row was edited after the load, so the edit
+    is cloned and the dict has no summarized original for the positional rewind to take."""
+    uids = {row[0] for chunk in _id_chunks(clone_ids) for row in conn.execute(
+        f"SELECT {MESSAGE_UID} FROM messages WHERE id IN ({_placeholders(chunk)})", chunk)} - {None}
+    claimed = set(carried.values())
+    return sum(1 for index in range(max(0, len(compacted_messages) - int(tail_count)), len(compacted_messages))
+               if index not in claimed and message_uid_or_none(compacted_messages[index]) in uids)
+
+
 def _resolve_carried_row_ids(
     holder: StoreHolder, conn, session_id: str, carried_messages: list[dict[str, Any]], replacements: list[dict[str, Any]],
 ) -> list[int]:
@@ -369,17 +380,40 @@ def _matching_active_ids(
     """Active row ids whose stored role and content equal *message*. Empty when it was never persisted.
 
     Only rows at or below *watermark*: the compressor held its history at the snapshot, so a later
-    equal row is another surface's append and must stay live as concurrent tail.
+    equal row is another surface's append and must stay live as concurrent tail. An unpersisted turn
+    never claims a row with another uid: that is another message, whatever its text.
     """
     content = message.get("content")
     if not isinstance(content, str):
         return []
     stored = _encode_content(_loaded_view_content(message.get("role", "unknown"), content))
     bound = watermark is not None
+    uid = None if message.get(_DB_PERSISTED_MARKER) else message_uid_or_none(message)
     return [int(row["id"]) for row in conn.execute(
-        "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND content = ?"
+        f"SELECT id, {MESSAGE_UID} FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND content = ?"
         f"{' AND id <= ?' if bound else ''}",
-        (session_id, message.get("role"), stored, *((int(watermark),) if bound else ()))).fetchall()]
+        (session_id, message.get("role"), stored, *((int(watermark),) if bound else ()))).fetchall()
+        if uid is None or row[MESSAGE_UID] in (None, "", uid)]
+
+
+def _identity_named_ids(conn, session_id: str, message: dict[str, Any], watermark: Optional[int]) -> Optional[list[int]]:
+    """The live rows *message* names by its ``message_uid``, or None when it names none and text must decide.
+
+    Repeated text cannot tell a held row from one another surface appended after the load; the uid can.
+    The dict may be another rendering of its row (gateway timestamps, a pruned result), so the load-time
+    snapshot says whether the row is still the version it was loaded from. ``[]`` when it is not: the
+    row was edited after the load and stays live, with the edit.
+    """
+    from persistence.sqlite.conversation._store.transcript_repair import transcript_row_snapshot
+
+    uid, snapshot = message_uid_or_none(message), message.get(DB_ROW_SNAPSHOT)
+    rows = [] if uid is None else conn.execute(
+        f"SELECT * FROM messages WHERE session_id = ? AND {MESSAGE_UID} = ? AND active = 1 AND id <= ?",
+        (session_id, uid, 2**63 - 1 if watermark is None else int(watermark))).fetchall()
+    if not rows:
+        return None
+    return [int(row["id"]) for row in rows
+            if not isinstance(snapshot, str) or snapshot == transcript_row_snapshot(row) or _same_payload(row, message)]
 
 
 def _matching_retired_ids(
@@ -482,14 +516,14 @@ def _proved_coverage(
     Failing to name it means the watermark path, which archives the rows the compressor
     saw, including ones whose ids were stripped. A marker-less miss is an unpersisted
     turn: it names nothing, and it is not a reason to abandon the ids we do have.
-    Several active rows with the same content are ambiguous, so that also abandons,
+    A dict's ``message_uid`` names its row first (``_identity_named_ids``); text decides only without one.
+    Several active rows with the same content are then ambiguous, so that also abandons,
     and so does a merged dict whose run cannot be named.
     The second set holds only merges the caller could not count: a dict that lists its
     own ``_absorbed_row_ids`` is already counted in ``tail_count``.
     """
     if covered_ids is None:
         return None
-    from session_rules.turns import _DB_PERSISTED_MARKER
     from persistence.sqlite.conversation._store.rules import ABSORBED_ROW_IDS
     from session_rules.turns import MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW
 
@@ -518,6 +552,10 @@ def _proved_coverage(
         run = _merged_user_run(holder, conn, session_id, message, watermark)
         if run is None or (message.get(MERGED_DURABLE_ROWS) and not run):
             return None
+        named = None if run else _identity_named_ids(conn, session_id, message, watermark)
+        if named is not None:
+            proved.extend(named)
+            continue
         matches = [] if run else _matching_active_ids(holder, conn, session_id, message, watermark)
         if len(matches) > 1 or (
                 message.get(_DB_PERSISTED_MARKER) and len(matches) != 1 and not run):

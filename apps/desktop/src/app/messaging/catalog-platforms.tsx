@@ -46,6 +46,29 @@ function BadgePill({ badge }: { badge: MessagingCatalogPlatform['badge'] }) {
   )
 }
 
+/** What the catalog discloses about a platform: its first sentence, and the rest on expand. An older
+ *  backend sends only the first sentence. */
+function CatalogDisclosure({ className, row }: { className: string; row: MessagingCatalogPlatform }) {
+  const { t } = useI18n()
+
+  const lead = (
+    <>
+      <span className="font-medium">{t.messaging.catalog.disclosure}</span> {row.disclosure}
+    </>
+  )
+
+  if (row.disclosure_more) {
+    return (
+      <details className={className}>
+        <summary className="cursor-pointer">{lead}</summary>
+        <p>{row.disclosure_more}</p>
+      </details>
+    )
+  }
+
+  return row.disclosure ? <p className={className}>{lead}</p> : null
+}
+
 export function CatalogPlatformRow({
   active,
   onSelect,
@@ -169,6 +192,7 @@ export function CatalogPlatformDetail({
       const warning = result.warnings?.join('\n')
       notify({
         kind: warning ? 'warning' : 'success',
+        durationMs: warning ? 0 : undefined,
         title: c.installed(target.title),
         message: warning || c.installedDetail
       })
@@ -207,11 +231,7 @@ export function CatalogPlatformDetail({
             />
           </div>
           <p className="msg-sheet-desc">{row.summary}</p>
-          {row.disclosure && (
-            <p className="msg-sheet-help">
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
-            </p>
-          )}
+          <CatalogDisclosure className="msg-sheet-help" key={row.name} row={row} />
         </header>
 
         <div className="msg-sheet-body">
@@ -268,11 +288,7 @@ export function CatalogPlatformDetail({
             <span className={CAPTION}>{c.notInstalled}</span>
           </div>
           <p className={cn('mt-1', CAPTION)}>{row.summary}</p>
-          {row.disclosure && (
-            <p className={cn('mt-1', CAPTION)}>
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
-            </p>
-          )}
+          <CatalogDisclosure className={cn('mt-1', CAPTION)} key={row.name} row={row} />
         </div>
       </header>
 

@@ -13,14 +13,19 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
+from .transport import post_frame
 
 if TYPE_CHECKING:
     _served_profile_homes: set[Path]
+    _live_transports: set[Any]
+    _live_transports_lock: threading.Lock
+    _stdio_is_rpc_channel: bool
 
+    def _active_config_path() -> Path: ...
     def profile_name_for_home(home: Path) -> str | None: ...
     def _launch_home() -> Path: ...
     def _event_frame(event_type: str, session_id: str, payload: dict) -> dict: ...
@@ -163,9 +168,13 @@ def _files_sig(paths) -> tuple:
 def _skin_sig() -> tuple[str, float | None]:
     """(active skin name, its user-file mtime). Built-ins have no file, so only
     their name moves; a user skin's mtime lets an in-place color edit repaint too."""
+    from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.skin_engine import configured_skin_name
 
-    name = configured_skin_name(_load_cfg())
+    config: dict = {}
+    with contextlib.suppress(Exception):  # as _load_cfg, without copying every served home's config twice a second
+        config = load_user_config_effective(_active_config_path(), want_deepcopy=False)
+    name = configured_skin_name(config)
     try:
         return name, (_watcher_home() / "skins" / f"{name}.yaml").stat().st_mtime
     except OSError:
@@ -257,7 +266,7 @@ def _write_skin_frame(peers: list, payload: dict) -> None:
         frame = _event_frame("skin.changed", "", payload)
         for peer in peers:
             with contextlib.suppress(Exception):
-                peer.write(frame)
+                post_frame(peer, frame)
 
 
 def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], list], launch: Path) -> None:
@@ -312,6 +321,7 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
     will see no change.
     """
+    global _last_skin_sig
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
@@ -331,6 +341,8 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
                 continue
             payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
             first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
+            if resolved == launch_resolved and _last_skin_sig is None:
+                _last_skin_sig = sig
             if not _off_stock(payload):
                 continue
             if first_sight:
@@ -439,6 +451,37 @@ _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 
 
 _MTIME_FALLBACK = "mtime-fallback"
+# All profiles share one watcher thread. Opening the reader can hit a lock before the first query.
+_WATCH_READ_TIMEOUT_S = 0.05
+
+# watched home -> (its ``(st_dev, st_ino)``, the store scope built then)
+_watched_scopes: dict[str, tuple[tuple[int, int], Any]] = {}
+
+
+def _watched_store(root: Path) -> Path | None:
+    """The file holding ``root``'s session store, or None for a provider without one. Building the scope walks every
+    component of the path for links, and two watches ask for every served home twice a second: the scope is reused
+    while ``root`` still leads to the folder it was built for and the folder it names is still that one."""
+    from persistence_assembly import profile_scope, store_location
+    key = str(root)
+    try:
+        st = os.stat(root)
+    except OSError:
+        _watched_scopes.pop(key, None)
+        return store_location(profile_scope(home=root))
+    identity = (st.st_dev, st.st_ino)
+    known = _watched_scopes.get(key)
+    if known is not None and known[0] == identity:
+        folder = known[1].profile_dir
+        with contextlib.suppress(OSError):
+            if str(folder) == key or os.path.samestat(os.stat(folder), st):
+                return store_location(known[1])
+    scope = profile_scope(home=root)
+    if st.st_ino:  # 0: the filesystem reports no file id
+        if len(_watched_scopes) >= _RESOLVED_PATHS_MAX:
+            _watched_scopes.clear()
+        _watched_scopes[key] = (identity, scope)
+    return store_location(scope)
 
 
 def _db_identity(db_path: Path):
@@ -457,7 +500,8 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
     read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
     fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
     identity = _db_identity(db_path)
-    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    real = Path(os.path.realpath(db_path)) if os.path.islink(db_path) else db_path  # SQLite keeps the WAL beside it
+    mtime = _newest_mtime_ns((db_path, real.with_name(f"{real.name}-wal")))
     cache_key = str(db_path)
     cached = cache.get(cache_key)
     if cached is not None and cached[0] == (identity, mtime):
@@ -481,13 +525,13 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
 def _session_rows_sig(db_path: Path, mtime):
     from persistence_assembly import open_persistence_reader
 
-    with open_persistence_reader(db_path) as persistence:
-        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=0.05)
+    with open_persistence_reader(db_path, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
+        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
         if revision is not None:
             # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
             # file's identity is part of what it means.
             return ("revision", _db_identity(db_path), revision), False
-        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
+        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
         # the old mtime contract so any move still wakes the sidebar instead of silently never broadcasting.
@@ -592,6 +636,7 @@ def _reset_change_notice_state() -> None:
     _change_notice_log.reset()
     _change_backoff.clear()
     _resolved_paths_cache.clear()
+    _watched_scopes.clear()
     _watched_homes_cache = None
 
 
@@ -603,12 +648,11 @@ def _sessions_sig():
     change signal. Hashing only those rows avoids false Desktop refreshes from
     unrelated state.db writes such as gateway heartbeats.
     """
-    from persistence_assembly import profile_scope, store_location
     from tui_gateway.change_notice_log import ProfileSessionSig
 
     sigs: dict[str, ProfileSessionSig] = {}
     for profile, root in _watched_profile_homes().items():
-        location = store_location(profile_scope(home=root))
+        location = _watched_store(root)
         db_identity = None if location is None else _db_identity(location)
         content_sig = None if location is None else _session_db_content_sig(location)
         sigs[profile] = ProfileSessionSig(
@@ -761,28 +805,30 @@ def _pairing_roots(home: Path) -> list:
     return roots
 
 
-# Newest outbox-envelope mtime EVER seen (monotone): a drain empties the outbox,
+# Newest outbox-envelope mtime EVER seen per served home (monotone): a drain empties the outbox,
 # and falling back to None would fire a spurious pending event after every drain.
-_bot_relay_outbox_seen = 0
+_bot_relay_outbox_seen: dict[Path, int] = {}
 
 
 def _bot_relay_outbox_sig():
-    """Newest mtime across pending bot-relay outbox envelopes (monotone). Written by the AGENT
-    process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
+    """Newest mtime across pending bot-relay outbox envelopes (monotone), per served home. Written by the
+    AGENT process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
+    Every served home counts: a Desktop reaches all of a machine's profiles over one connection.
 
     Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
     a different process that never touches this gateway's transports — so the files are the only shared
     signal, exactly like the pairing store. See #92760, #93091.
     """
-    global _bot_relay_outbox_seen
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
     from bots.relay import OUTBOX_DIR, relay_root
-    with contextlib.suppress(OSError):
-        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
-            if entry.name.endswith(".json"):
-                _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
-    return _bot_relay_outbox_seen or None
+    homes = {_resolve_path_cached(home): home for home in (*_served_skin_roots(), _watcher_home())}
+    for resolved, home in homes.items():
+        with contextlib.suppress(OSError):
+            for entry in (relay_root(home) / OUTBOX_DIR).iterdir():
+                if entry.name.endswith(".json") and (mtime := _watcher_mtime_ns(entry)):
+                    _bot_relay_outbox_seen[resolved] = max(_bot_relay_outbox_seen.get(resolved, 0), mtime)
+    return dict(_bot_relay_outbox_seen) or None
 
 
 def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
@@ -793,7 +839,7 @@ def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
         return room_change_rows(target, placement=placement), False
     from persistence_assembly import open_persistence_reader
 
-    with open_persistence_reader(target) as persistence:
+    with open_persistence_reader(target, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
         return room_change_rows(persistence, placement=placement), False
 
 
@@ -810,15 +856,15 @@ def _groups_sig() -> dict:
     from functools import partial
 
     from gateway.hosted_rooms import default_db_path
-    from persistence_assembly import profile_scope, store_location
+    from hermes_constants import get_hermes_home
     from tui_gateway.hosted_room_service import live_room_services
     services = live_room_services()
     # Each file with how it is read: a served home's own store, the install's shared room store through the
     # active home, and each room service's store through its own handle; a store with no file is skipped.
     stores = {_resolve_path_cached(Path(path)): reader for path, reader in (
         *((location, (location, "profile"))
-          for location in (store_location(profile_scope(home=root)) for root in _watched_homes())),
-        (default_db_path(), (store_location(profile_scope()), "shared")),
+          for location in map(_watched_store, _watched_homes())),
+        (default_db_path(), (_watched_store(get_hermes_home()), "shared")),
         *((service.db_path, (service.store, service.placement)) for service in services)) if reader[0] is not None}
     rooms: dict[str, list] = {}
     for store, (target, placement) in stores.items():
@@ -875,6 +921,20 @@ def _groups_changed_payload(before: dict, after: dict) -> dict:
     scope = {} if "" in moved else {"room_ids": sorted(moved)}
     from tui_gateway.event_replay import replay_epoch
     return {**scope, "broadcast_id": f"{replay_epoch()}:{next(_groups_broadcast_count)}"}
+
+
+def _plugins_sig() -> tuple:
+    """Every installed plugin that brings its own page, by the stat of its manifest and page, for each home this
+    gateway serves. An app runs a copy of that page, so it has to hear when a terminal or the daily auto-update
+    replaced the original."""
+    found = []
+    for home in _served_skin_roots():
+        with contextlib.suppress(OSError):  # no plugins folder yet, or one being swapped: the next probe reads it
+            for package in sorted(os.scandir(home / "plugins"), key=lambda entry: entry.name):
+                pages = _files_sig([Path(package.path, "desktop", "plugin.js"), Path(package.path, "plugin.js")])
+                if pages:
+                    found.append((package.path, pages, _files_sig([Path(package.path, "plugin.yaml")])))
+    return tuple(found)
 
 
 def _platforms_sig():
@@ -941,6 +1001,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
     "platforms.changed": (2.0, _platforms_sig, dict),
+    "plugins.changed": (2.0, _plugins_sig, dict),
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
@@ -962,7 +1023,11 @@ _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, 
 # ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
 _PROBE_COST_BACKOFF_FACTOR = 20.0
 _MAX_PROBE_BACKOFF_S = 60.0
-_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0, "plugins.changed": 10.0}
+
+# Watches that act beyond the broadcast, so they run with nobody connected: ``skills.changed`` retires this process's
+# command catalogs, and ``groups.changed`` reads the stores ``_wake_room_drivers`` wakes a room's driver from.
+_UNATTENDED_WATCHES = frozenset({"skills.changed", "groups.changed"})
 
 _change_sigs: dict[str, Any] = {}
 _change_checked_at: dict[str, float] = {}
@@ -996,6 +1061,10 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
     """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed.
     *clock* returns the current monotonic time (the probe's cost is ``finish - start``)."""
     started = clock()
+    if event == "sessions.changed" and event in _change_sigs:
+        floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
+        if started - _change_broadcast_at.get(event, -floor) < floor:
+            return  # nothing read now could be sent: still due, so the first tick after the window opens reads once
     try:
         sig = sig_fn()
     except Exception:  # health: allow BLE001 -- a failing signature probe must never kill the shared change-watcher thread or skip sibling watches
@@ -1043,12 +1112,17 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         _broadcast_global_event(event, payload)
 
 
-def _broadcast_watched_changes(now: float | None = None) -> None:
+def _broadcast_watched_changes(now: float | None = None, *, attended: bool = True) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
-    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop).
+
+    Not *attended* (no client to send to): a seeded broadcast-only watch rests. It keeps its last signature, so the
+    first pass after a client connects reports whatever moved meanwhile."""
     clock = time.monotonic if now is None else (lambda: now)
     for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
+        if not attended and event in _change_sigs and event not in _UNATTENDED_WATCHES:
+            continue
         check_now = clock()
         due_interval = _due_watch_interval(event, interval)
         if check_now - _change_checked_at.get(event, -due_interval) < due_interval:
@@ -1075,6 +1149,22 @@ def _push_approval_mode_changes() -> None:
 _skin_watcher_started = False
 
 
+def _has_broadcast_client() -> bool:
+    """Whether ``_broadcast_global_event`` would reach anyone."""
+    with _live_transports_lock:
+        return bool(_live_transports) or _stdio_is_rpc_channel
+
+
+def _watch_pass() -> None:
+    """One tick of the change watcher. A failed skin pass or wake must never end its thread: every push (skin,
+    sessions, groups...) runs on it."""
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
+        _broadcast_skin_if_changed()
+    _broadcast_watched_changes(attended=_has_broadcast_client())
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
+        _wake_room_drivers()
+
+
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
@@ -1085,18 +1175,16 @@ def _ensure_skin_watcher() -> None:
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
     with contextlib.suppress(OSError, RuntimeError):
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()
-    _note_skin_broadcast()  # seed the baseline so only a real change repaints
+    # Seed the launch home's baseline so only a real change repaints. This runs in the first socket's
+    # profile scope: a sibling's would leave it unset, and the first tick would announce the launch skin.
+    if _last_skin_sig is None:
+        _under_home(str(_launch_home()), _note_skin_broadcast)
+    _note_skin_broadcast()
 
     def _loop() -> None:
         while True:
             time.sleep(0.5)
-            # A failed skin pass or wake must never end this thread: every push (skin, sessions,
-            # groups...) runs on it.
-            with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
-                _broadcast_skin_if_changed()
-            _broadcast_watched_changes()
-            with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
-                _wake_room_drivers()
+            _watch_pass()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
 
 

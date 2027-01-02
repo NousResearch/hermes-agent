@@ -5,6 +5,7 @@ import {
   createQuickEntrySubmitRelay,
   DEFAULT_QUICK_ENTRY_SHORTCUT,
   type GlobalShortcutLike,
+  parseQuickEntrySettingsPatch,
   parseQuickEntryShortcut,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
@@ -209,6 +210,23 @@ describe('sanitizeQuickEntrySettings', () => {
 
   it('treats a non-boolean enabled as off (only `true` opts in once present)', () => {
     expect(sanitizeQuickEntrySettings({ enabled: 'yes' }).enabled).toBe(false)
+  })
+})
+
+describe('parseQuickEntrySettingsPatch', () => {
+  const current = { enabled: true, shortcut: 'CommandOrControl+Alt+Q' }
+
+  it('rejects an invalid edit instead of replacing the saved shortcut with the default', () => {
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'A' })).toBeNull()
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'Alt+' })).toBeNull()
+  })
+
+  it('normalizes a new shortcut and preserves the saved one on a toggle', () => {
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'ctrl+k' })).toEqual({
+      enabled: true,
+      shortcut: 'Control+K'
+    })
+    expect(parseQuickEntrySettingsPatch(current, { enabled: false })).toEqual({ ...current, enabled: false })
   })
 })
 

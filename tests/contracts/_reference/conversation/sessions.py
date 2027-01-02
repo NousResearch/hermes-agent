@@ -130,6 +130,7 @@ def blank_session_row(session_id: str, *, lineage_kind: Any, model_config: Optio
         "last_activity_at": None,
         "last_activity_description": None,
         "last_activity_provenance": None,
+        "turn_started_at": None,
         "project_id": None,
     }
     for field in _SPEC_FIELDS:
@@ -284,10 +285,12 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             last_activity_at=row["last_activity_at"],
             last_activity_description=row["last_activity_description"],
             last_activity_provenance=row["last_activity_provenance"],
+            turn_started_at=row["turn_started_at"] if row["ended_at"] is None else None,
             compression_fallback_streak=row.get("compression_fallback_streak", 0),
             compression_ineffective_count=row.get("compression_ineffective_count", 0),
             compression_recovery_deadline=row.get("compression_recovery_deadline"),
             compression_overload_streak=row.get("compression_overload_streak", 0),
+            compression_count=row.get("compression_count", 0),
             profile_name=row.get("profile_name"),
             transport_profile=row.get("transport_profile"),
             archived=bool(row["archived"]),
@@ -326,11 +329,19 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             epoch(newest_imported_timestamp(self._backend, scope, row["session_id"])),
         )
 
-    def _last_active(self, scope: ProfileScope, row: Mapping[str, Any]) -> Optional[float]:
-        """The newest trusted ``_activity_stamps``, else a trusted ``started_at``; None when no cell is trusted."""
+    def _activity_and_message_times(
+        self, scope: ProfileScope, row: Mapping[str, Any],
+    ) -> tuple[Optional[float], Optional[float]]:
+        """The newest trusted activity for sorting, and the newest message for the read watermark."""
         sid = row["session_id"]
-        trusted = [instant for stamp in self._activity_stamps(scope, row) if (instant := stored_instant(stamp, session_id=sid, field="last_active")) is not None]
-        return epoch(max(trusted) if trusted else stored_instant(row["started_at"], session_id=sid, field="started_at"))
+        activity, *messages = (stored_instant(stamp, session_id=sid, field="last_active")
+                               for stamp in self._activity_stamps(scope, row))
+        newest = max((stamp for stamp in messages if stamp is not None), default=None)
+        active = max((stamp for stamp in (activity, newest) if stamp is not None), default=None)
+        return epoch(active or stored_instant(row["started_at"], session_id=sid, field="started_at")), epoch(newest)
+
+    def _last_active(self, scope: ProfileScope, row: Mapping[str, Any]) -> Optional[float]:
+        return self._activity_and_message_times(scope, row)[0]
 
     def _lineage_ids(self, table: dict[str, dict[str, Any]], session_id: str) -> list[str]:
         """The connected component over compression-fork edges containing ``session_id``."""
@@ -422,6 +433,12 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             from sqlite3 import IntegrityError
 
             raise PermanentStoreError("FOREIGN KEY constraint failed") from IntegrityError("FOREIGN KEY constraint failed")
+        if spec.parent_session_id is not None and config.get("_branched_from") == spec.parent_session_id:
+            # A new branch starts with the signed thinking its parent retired (it replays the copied transcript).
+            from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as key
+            parent_config = table[spec.parent_session_id]["model_config"]
+            if key in parent_config:
+                config = {key: copy.deepcopy(parent_config[key]), **config}
         row = blank_session_row(spec.session_id, lineage_kind=spec.lineage_kind, model_config=config)
         for field in (*_SPEC_FIELDS, *_SEAM_FIELDS, "user_id"):
             row[field] = getattr(spec, field)
@@ -515,11 +532,11 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         row = self._table(scope).get(session_id)
         if row is None or row["ended_at"] is not None:
             return
-        row["ended_at"] = _now()
-        row["end_reason"] = reason
+        row.update(ended_at=_now(), end_reason=reason, turn_started_at=None)
         advance_conversation_generation(self._backend, scope, str(session_id), reason)
 
     def reopen(self, session_id: SessionId) -> None:
+        from ..authority.admissions_rows import reopen_row
         from .transcript_store import RESET_END_REASONS
 
         scope = self._backend.scope
@@ -533,8 +550,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
                 if _legacy_reset_child(row, child):
                     child["model_config"]["_reset_from"] = row["session_id"]
                     sync_lineage_markers(child)
-        row["ended_at"] = None
-        row["end_reason"] = None
+        reopen_row(authority_state(self._backend, scope).snapshot, table, row)
         self._unarchive_auto_archived_lineage(table, str(session_id))
 
     def retire_undrained_queue_rows(self, session_id: SessionId) -> int:
@@ -559,8 +575,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             row = self._table(scope).get(session_id)
             if row is None or (row["ended_at"] is not None and row["end_reason"] not in RECOVERABLE_END_REASONS):
                 return False
-            row["ended_at"] = _now()
-            row["end_reason"] = reason
+            row.update(ended_at=_now(), end_reason=reason, turn_started_at=None)
             advance_conversation_generation(self._backend, scope, str(session_id), reason)
         except Exception:
             return False
@@ -579,6 +594,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         self, session_id: SessionId, *, provenance: str, patience_s: Optional[float] = None
     ) -> Optional[str]:
         # Reference writes never wait for admission, so every patience admits at once; the first attempt runs even when the deadline has passed.
+        from ..authority.admissions_rows import reopen_row
+
         scope = self._backend.scope
         if not session_id:
             return None
@@ -591,8 +608,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             if not is_explicit_close_reason(reason) or self._has_continuation_child(table, str(session_id)):
                 return None
             # One atomic transition under the lock: the stamp cleared is exactly the stamp read.
-            row["ended_at"] = None
-            row["end_reason"] = None
+            reopen_row(authority_state(self._backend, scope).snapshot, table, row)
             return str(reason)
 
     def touch_activity(
@@ -602,6 +618,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         *,
         description: Optional[str] = None,
         provenance: Optional[str] = None,
+        turn_started_at: Optional[float] = None,
     ) -> None:
         scope = self._backend.scope
         if not session_id:
@@ -618,6 +635,14 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             row["last_activity_at"] = stamp
             row["last_activity_description"] = bound_activity_description(description)
             row["last_activity_provenance"] = normalize_activity_provenance(provenance)
+            if turn_started_at is not None and row["ended_at"] is None:
+                claimed = self._running_claim_started_at(scope, str(session_id))
+                row["turn_started_at"] = turn_started_at if claimed is None else claimed
+
+    def _running_claim_started_at(self, scope: ProfileScope, session_id: str) -> Optional[float]:
+        from ..authority.admissions_rows import running_claim_started_at
+
+        return running_claim_started_at(authority_state(self._backend, scope).snapshot, self._table(scope), session_id)
 
     def clear_activity_labels(self, session_id: SessionId) -> None:
         scope = self._backend.scope
@@ -628,11 +653,12 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             if row is None:
                 return
             provenance = row["last_activity_provenance"]
-            if not row["last_activity_description"] and (not provenance or provenance == ACTIVITY_PROVENANCE_UNKNOWN):
+            if not row["last_activity_description"] and (not provenance or provenance == ACTIVITY_PROVENANCE_UNKNOWN) and row["turn_started_at"] is None:
                 return
             # The stamp stays: idle and watchdog clocks are continuous across the clear.
             row["last_activity_description"] = ""
             row["last_activity_provenance"] = ACTIVITY_PROVENANCE_UNKNOWN
+            row["turn_started_at"] = self._running_claim_started_at(scope, str(session_id)) if row["ended_at"] is None else None
 
     # ── reads ─────────────────────────────────────────────────────────────
 

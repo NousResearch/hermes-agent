@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import time
 
+from agent.model_metadata import estimate_tokens_rough
 from agent.turn_author import parse_turn_author
 
 from gateway.session_contract import SessionActor, SessionRef
@@ -17,6 +18,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
+from bots.dm_delivery import MESSAGE_MAX_CHARS
 from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
 from bots.live_delivery import _TERMINAL, _delivery_id, _read, bot_chat_target
 logger = logging.getLogger(__name__)
@@ -27,7 +29,7 @@ from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_recei
 _CANONICAL_RECEIPT_STATUSES = frozenset({
     'canonical', 'queued', 'claimed', 'ambiguous', 'settled', 'failed', 'cancelled',
 })
-_BOT_DM_MAX_CHARS = 16200
+_BOT_DM_MAX_CHARS = MESSAGE_MAX_CHARS + 200
 _PRODUCER_MAX_CHARS = 1024 * 1024
 
 
@@ -578,6 +580,11 @@ def _retry_eligible(authority, record):
     saved = admission_result(store, record['admission_id'])
     if saved is None:
         return False
+    # A message larger than the model's window fails on an empty chat too: its retry would only reset
+    # the fresh chat again, dropping whatever ran there in between.
+    window = saved['result'].get('context_length') or 0
+    if window and estimate_tokens_rough(record['message']) >= window:
+        return False
     from bots.failure_reasons import RETRY_NONE, result_retry_action
     return result_retry_action(saved['result']) != RETRY_NONE
 
@@ -821,7 +828,7 @@ def _delivery_params(authority, actor, params):
     """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
     delivery's full identity, validated the same way for both verbs."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'presentation'}:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -839,6 +846,13 @@ def _delivery_params(authority, actor, params):
         raise AuthorityRefusal('invalid_params')
     author = parse_turn_author(params.get('author'))
     if params.get('author') is not None and (not isinstance(params['author'], dict) or author is None):
+        raise AuthorityRefusal('invalid_params')
+    # ``notice`` paints the row as Hermes's own background result, so only the trusted local producer
+    # may declare it: cron's Bot Chat report and its deferred drain, which dial the local control
+    # socket (its interactive grant is ``session:operator``) and name no author. A DM, peer or
+    # relayed, always paints as its sender's words.
+    if notification.get('presentation') == 'notice' and (
+            author is not None or 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('invalid_params')
     return home, key, message, author, category
 
@@ -906,7 +920,7 @@ async def _deliver(connection, params):
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
                 raise _pin_conflict(authority, ref, live, entry, pinned)
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
-                                notification_category=category)
+                                notification_category=category, presentation=params.get('presentation'))
         except AuthorityRefusal as exc:
             raise await _held_by_another_writer(home, key, exc) or exc
 
@@ -994,9 +1008,12 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result'):
+                 notification_category='result', presentation=None):
     from gateway.session_automation import automation_notification_metadata
-    notification = automation_notification_metadata({'notification_category': notification_category})
+    # ``presentation`` (cron's ``notice``) is display only: stored on the receipt for the retry, never
+    # part of the delivery's identity (``_require_same_delivery``).
+    notification = automation_notification_metadata({'notification_category': notification_category,
+                                                     **({'presentation': presentation} if presentation else {})})
     path = root / f'{key}.json'
     event = MessageEvent(text=message, source=live.source, internal=True,
         message_id='bot:' + key, metadata={'gateway_session_key': live.route,

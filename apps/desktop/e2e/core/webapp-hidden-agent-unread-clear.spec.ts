@@ -9,9 +9,18 @@ import { composer, coreAppEnv, REPO_ROOT, webappLaunchLink, withWebapp, writePro
 
 const AGENT_PROFILE = 'ops-bot'
 const BOT_CHAT_ID = 'e2e-ops-bot-chat-1'
+/** Its Bot Chat is never opened here, so the gateway holds no read for it and only the button clears its marker. */
+const UNOPENED_PROFILE = 'night-bot'
+const UNOPENED_BOT_CHAT_ID = 'e2e-night-bot-chat-1'
 const VISIBLE_CHAT_ID = 'e2e-ops-visible-1'
+const UNOPENED_VISIBLE_CHAT_ID = 'e2e-night-visible-1'
 
-function seedSecondaryProfileSessions(profileHome: string, env: Record<string, string>) {
+function seedSecondaryProfileSessions(
+  profileHome: string,
+  env: Record<string, string>,
+  botChatId: string,
+  visibleChatId: string
+) {
   const python = process.env.HERMES_E2E_PYTHON || 'python3'
   const script = `
 import sys
@@ -41,7 +50,7 @@ with open_persistence(profile_scope(home=home)) as db:
     ])
 `
 
-  execFileSync(python, ['-c', script, profileHome, BOT_CHAT_ID, VISIBLE_CHAT_ID], {
+  execFileSync(python, ['-c', script, profileHome, botChatId, visibleChatId], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     env,
@@ -51,9 +60,15 @@ with open_persistence(profile_scope(home=home)) as db:
 
 test('HADESK-460: Hidden agents unread clears after opening canonical Bot Chat or clicking Mark all as read', async () => {
   await withWebapp('hidden-agent-unread-clear', async (sandbox, provider, browser) => {
-    const profileDir = path.join(sandbox.hermesHome, 'profiles', AGENT_PROFILE)
-    writeProviderHome(profileDir, provider.url)
-    seedSecondaryProfileSessions(profileDir, coreAppEnv(sandbox))
+    for (const [profile, botChatId, visibleChatId] of [
+      [AGENT_PROFILE, BOT_CHAT_ID, VISIBLE_CHAT_ID],
+      [UNOPENED_PROFILE, UNOPENED_BOT_CHAT_ID, UNOPENED_VISIBLE_CHAT_ID]
+    ]) {
+      const profileDir = path.join(sandbox.hermesHome, 'profiles', profile)
+      writeProviderHome(profileDir, provider.url)
+      seedSecondaryProfileSessions(profileDir, coreAppEnv(sandbox), botChatId, visibleChatId)
+    }
+
     seedUiPreferences(
       sandbox.hermesHome,
       {
@@ -73,18 +88,21 @@ test('HADESK-460: Hidden agents unread clears after opening canonical Bot Chat o
     })
 
     await context.addInitScript(
-      ({ botChatId, profile }) => {
+      ({ botChatId, hidden, profile }) => {
         if (sessionStorage.getItem('e2e-hadesk-460-seeded')) {
           return
         }
 
         sessionStorage.setItem('e2e-hadesk-460-seeded', '1')
         localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
-        localStorage.setItem('hermes.desktop.hiddenSidebarAgents.v1', JSON.stringify([`[null,"${profile}"]`]))
+        localStorage.setItem(
+          'hermes.desktop.hiddenSidebarAgents.v1',
+          JSON.stringify(hidden.map(name => `[null,"${name}"]`))
+        )
         localStorage.setItem('hermes.desktop.hiddenSidebarAgentsExpanded.v1', 'true')
         localStorage.setItem('hermes.desktop.unreadFinishedSessions', JSON.stringify({ [profile]: [botChatId] }))
       },
-      { botChatId: BOT_CHAT_ID, profile: AGENT_PROFILE }
+      { botChatId: BOT_CHAT_ID, hidden: [AGENT_PROFILE, UNOPENED_PROFILE], profile: AGENT_PROFILE }
     )
 
     try {
@@ -92,9 +110,13 @@ test('HADESK-460: Hidden agents unread clears after opening canonical Bot Chat o
       await page.goto(webappLaunchLink(sandbox))
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
 
-      const hiddenRow = page.locator('.portal-hidden-row', {
-        has: page.locator('.portal-agent-name', { hasText: new RegExp(`^${AGENT_PROFILE}$`) })
-      })
+      const hiddenRowOf = (profile: string) =>
+        page.locator('.portal-hidden-row', {
+          has: page.locator('.portal-agent-name', { hasText: new RegExp(`^${profile}$`) })
+        })
+
+      const hiddenRow = hiddenRowOf(AGENT_PROFILE)
+      const unopenedRow = hiddenRowOf(UNOPENED_PROFILE)
 
       await expect(hiddenRow).toBeVisible({ timeout: 60_000 })
       await expect(hiddenRow).toHaveAttribute('data-attention', 'unread', { timeout: 15_000 })
@@ -143,7 +165,8 @@ test('HADESK-460: Hidden agents unread clears after opening canonical Bot Chat o
       await expect(hiddenRow).not.toHaveAttribute('data-attention', 'unread')
 
       // Flow B: with another chat focused, a persisted hidden-agent marker surviving reload surfaces
-      // Mark all as read and clears cleanly across reload.
+      // Mark all as read and clears cleanly across reload. Flow A read ops-bot's Bot Chat on the gateway,
+      // which retires any marker for it on the next roster read, so this takes the agent never opened.
       await page.getByRole('button', { name: 'New chat', exact: true }).click()
       await expect(page.getByText('Welcome to Hermes')).toBeVisible({ timeout: 15_000 })
 
@@ -151,25 +174,25 @@ test('HADESK-460: Hidden agents unread clears after opening canonical Bot Chat o
         ({ botId, profile }) => {
           localStorage.setItem('hermes.desktop.unreadFinishedSessions', JSON.stringify({ [profile]: [botId] }))
         },
-        { botId: BOT_CHAT_ID, profile: AGENT_PROFILE }
+        { botId: UNOPENED_BOT_CHAT_ID, profile: UNOPENED_PROFILE }
       )
       await page.reload()
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
-      await expect(hiddenRow).toBeVisible({ timeout: 60_000 })
-      await expect(hiddenRow).toHaveAttribute('data-attention', 'unread', { timeout: 15_000 })
+      await expect(unopenedRow).toBeVisible({ timeout: 60_000 })
+      await expect(unopenedRow).toHaveAttribute('data-attention', 'unread', { timeout: 15_000 })
 
       const markAll = page.getByRole('button', { name: 'Mark all as read' })
       await expect(markAll).toBeVisible({ timeout: 15_000 })
       await markAll.click()
 
-      await expect(hiddenRow).not.toHaveAttribute('data-attention', 'unread', { timeout: 15_000 })
-      await expect(hiddenRow.locator('.portal-hidden-dot')).toHaveCount(0)
+      await expect(unopenedRow).not.toHaveAttribute('data-attention', 'unread', { timeout: 15_000 })
+      await expect(unopenedRow.locator('.portal-hidden-dot')).toHaveCount(0)
       await expect(markAll).toHaveCount(0)
 
       await page.reload()
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
-      await expect(hiddenRow).toBeVisible({ timeout: 60_000 })
-      await expect(hiddenRow).not.toHaveAttribute('data-attention', 'unread')
+      await expect(unopenedRow).toBeVisible({ timeout: 60_000 })
+      await expect(unopenedRow).not.toHaveAttribute('data-attention', 'unread')
     } finally {
       await context.close()
     }

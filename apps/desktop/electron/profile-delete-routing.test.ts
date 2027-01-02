@@ -2,15 +2,31 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
+import { resolveRegistryLocalRoute } from './connection-registry'
 import {
   assertLocalProfileCanStart,
   decideProfileDeleteAction,
   dispatchConnectionScopedProfileDelete,
+  type LocalProfileDeleteDeps,
   localProfilePoolKeys,
+  prepareLocalProfileDelete,
   ProfileDeletionGate,
   profileNameFromDeleteRequest,
   resolveRouteProfile
 } from './profile-delete-routing'
+
+test('registry local route: a This device mutation always takes the forced-local child, never the primary', () => {
+  // An explicit This device profile DELETE dispatches unprofiled. Delegating follows the primary's cached
+  // descriptor, which can still be another host after the registry primary moved back to This device
+  // (config reads local, cache reads remote): the DELETE would remove that host's same-named profile.
+  const local = { delegate: false, poolKey: 'conn:local::default' }
+
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true }), local)
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, globalRemote: true }), local)
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, profileRemoteOverride: true }), local)
+  // Control: every other caller keeps the byte-identical delegation for a local route.
+  assert.deepEqual(resolveRegistryLocalRoute(null, {}), { delegate: true, poolKey: 'default' })
+})
 
 // ---------------------------------------------------------------------------
 // profileNameFromDeleteRequest
@@ -248,6 +264,31 @@ test('non-identity connection DELETE tears down the logical pool and deletes the
   ])
 })
 
+test('This device DELETE dispatches pinned to this machine; a remote source keeps its own route', async () => {
+  const scopes: Record<string, unknown> = {}
+
+  for (const kind of ['local', 'ssh']) {
+    await dispatchConnectionScopedProfileDelete(
+      { connectionId: kind === 'local' ? 'local' : 'build-host', method: 'DELETE', path: '/api/profiles/worker' },
+      {
+        ...deps,
+        acquire: () => () => undefined,
+        connectionKind: () => kind,
+        dispatch: async (routeProfile, scope) => {
+          assert.equal(routeProfile, null)
+          scopes[kind] = scope
+
+          return 'deleted'
+        },
+        prepareLocal: async () => undefined,
+        teardownConnection: async () => undefined
+      }
+    )
+  }
+
+  assert.deepEqual(scopes, { local: { thisDeviceOnly: true }, ssh: { thisDeviceOnly: false } })
+})
+
 test('connection-scoped default DELETE rejects before gate, preparation, teardown, or dispatch', async () => {
   const events: string[] = []
 
@@ -314,4 +355,31 @@ test('connection-scoped invalid-name DELETE rejects before gate, preparation, te
   )
 
   assert.deepEqual(events, [])
+})
+
+// ---------------------------------------------------------------------------
+// prepareLocalProfileDelete
+// ---------------------------------------------------------------------------
+
+function localDeleteDeps(events: string[]): LocalProfileDeleteDeps {
+  return {
+    ...deps,
+    teardownPoolBackendAndWait: async profile => {
+      events.push(`teardown-pool:${profile}`)
+    },
+    teardownPrimaryBackendAndWait: async () => {
+      events.push('teardown-primary')
+    },
+    writeActiveDesktopProfile: profile => {
+      events.push(`write-active:${profile}`)
+    }
+  }
+}
+
+test('prepareLocalProfileDelete re-homes to default and stops every backend of the primary profile', async () => {
+  const events: string[] = []
+  const request = { method: 'DELETE', path: '/api/profiles/primary-profile' }
+
+  assert.equal(await prepareLocalProfileDelete(request, localDeleteDeps(events)), 'primary-profile')
+  assert.deepEqual(events, ['write-active:default', 'teardown-primary', 'teardown-pool:primary-profile'])
 })

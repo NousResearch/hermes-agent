@@ -4,6 +4,7 @@ export const frClarify: Partial<ClarifyCopy> = {
   notReady: "La demande de clarification n'est pas encore prête",
   gatewayDisconnected: "La Gateway Hermes n'est pas connectée",
   sendFailed: "Impossible d'envoyer la réponse de clarification",
+  alreadyClosed: 'Cette question était déjà fermée. Hermes n’a peut-être pas utilisé votre réponse. Envoyez-la en message si elle compte encore.',
   loadingQuestion: 'Chargement de la question…',
   other: 'Autre (saisissez votre réponse)',
   placeholder: 'Saisissez votre réponse…',

@@ -109,6 +109,13 @@ def reset_session_activity_persist_window(agent: Any) -> None:
         agent._session_activity_last_persist_mono = 0.0
 
 
+def start_turn_clock(agent: Any) -> None:
+    """The admitted turn starts now. Every heartbeat until ``_reset_activity_labels_after_turn`` sends this one start,
+    and the next is written through at once: the 60s window may still be the previous turn's."""
+    agent._turn_started_at = time.time()
+    reset_session_activity_persist_window(agent)
+
+
 def build_activity_snapshot(
     *,
     last_activity_at: Optional[float],

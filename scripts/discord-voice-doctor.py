@@ -97,10 +97,13 @@ def check_packages():
 
     # Optional: local STT
     try:
-        import faster_whisper
-        check("faster-whisper (local STT)", True)
-    except ImportError:
-        warn("faster-whisper (local STT)", "not installed — local STT unavailable")
+        from speech.transcription.tinyasr import engine_path
+        if engine_path() is None:
+            warn("local speech-to-text", "not installed; run `hermes pm install hermes-asr`")
+        else:
+            check("local speech-to-text", True)
+    except ImportError as exc:
+        warn("local speech-to-text", str(exc))
 
     # Optional: TTS providers
     try:

@@ -18,9 +18,9 @@
 #
 # The swap's interruption points (mac_swap order):
 #   before-stage  stopped before the copy        -> old, nothing staged
-#   mid-stage     killed during ditto            -> old, partial .new
-#   staged        copied, before the first mv    -> old, complete .new
-#   aside         between the two renames        -> NO app, .old + .new
+#   mid-stage     killed during ditto            -> old, partial staged copy
+#   staged        copied, before the first mv    -> old, complete staged copy
+#   aside         between the two renames        -> NO app, .old + staged copy
 #   installed     after the second mv, before rm -> new, complete .old
 #   mid-cleanup   killed during `rm -rf .old`    -> new, partial .old
 #   complete      control: never interrupted     -> new, nothing left
@@ -62,13 +62,13 @@ swap_st_stopped() { # pid -> 0 iff the process is stopped (job-control stop)
 # wreck. 0 = the kill landed where the cell says; 1 = it did not (retryable);
 # 2 = the swap never reached the step (a hard failure).
 swap_st_interrupt() { # root pause-at mode
-  local root="$1" pause="$2" mode="$3" t pid i deadline s sentinels
+  local root="$1" pause="$2" mode="$3" t n pid i deadline s sentinels
   rm -rf "$root"
   mkdir -p "$root/Applications" "$root/hermes-agent/apps/desktop/release/mac-arm64" || return 2
   cp -R "$SWAP_ST_ROOT/old.app" "$root/Applications/Hermes.app" || return 2
   cp -R "$SWAP_ST_ROOT/new.app" "$root/hermes-agent/apps/desktop/release/mac-arm64/Hermes.app" || return 2
   INSTALL_ROOT="$root/hermes-agent" RELAUNCH_TARGET="$root/Applications/Hermes.app"
-  t="$RELAUNCH_TARGET"
+  t="$RELAUNCH_TARGET" n="$(mac_stage_dir "$RELAUNCH_TARGET")/Hermes.app"
   if [ "$mode" = none ]; then
     ( FINAL_CODE=0 APP_REBUILD_FAILED=0; mac_swap ) </dev/null >/dev/null 2>&1
     return 0
@@ -92,7 +92,7 @@ swap_st_interrupt() { # root pause-at mode
   case "$mode" in
     mid-stage)  # resume into the copy; kill as soon as the staged dir exists
       kill -CONT -- "-$pid"
-      while [ ! -e "$t.new" ] && [ ! -e "$t.old" ] && [ "$SECONDS" -lt "$deadline" ]; do :; done ;;
+      while [ ! -e "$n" ] && [ ! -e "$t.old" ] && [ "$SECONDS" -lt "$deadline" ]; do :; done ;;
     mid-cleanup)  # resume into `rm -rf .old`; kill once it has deleted anything
       # Builtin tests only (no fork per poll): a dozen files spread over the
       # tree, whichever the rm reaches first.
@@ -108,7 +108,7 @@ swap_st_interrupt() { # root pause-at mode
   kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   case "$mode" in
     mid-stage)  # the staged copy must be there and incomplete
-      [ -d "$t.new" ] && [ "$(swap_st_digest "$t.new")" != "$SWAP_ST_NEW" ] || return 1 ;;
+      [ -d "$n" ] && [ "$(swap_st_digest "$n")" != "$SWAP_ST_NEW" ] || return 1 ;;
     mid-cleanup)  # the aside copy must be there and partly deleted
       [ -d "$t.old" ] && [ "$(swap_st_digest "$t.old")" != "$SWAP_ST_OLD" ] || return 1 ;;
   esac
@@ -127,12 +127,12 @@ swap_st_shape() { # dir complete-digest complete-word -> complete-word | old | n
 }
 
 swap_st_state() { # target -> the wreck's shape before recovery, for the cell's precondition
-  echo "target=$(swap_st_shape "$1" "$SWAP_ST_OLD" old) old=$(swap_st_shape "$1.old" "$SWAP_ST_OLD" complete) new=$(swap_st_shape "$1.new" "$SWAP_ST_NEW" complete)"
+  echo "target=$(swap_st_shape "$1" "$SWAP_ST_OLD" old) old=$(swap_st_shape "$1.old" "$SWAP_ST_OLD" complete) new=$(swap_st_shape "$(mac_stage_dir "$1")/Hermes.app" "$SWAP_ST_NEW" complete)"
 }
 
 swap_st_cell() { # cell pause-at mode expected-wreck expected-bundle
   local cell="$1" pause="$2" mode="$3" want_state="$4" want="$5"
-  local root="$SWAP_ST_ROOT/$1" t attempt rc state got leftover r before log_lines
+  local root="$SWAP_ST_ROOT/$1" t attempt rc state got leftover before log_lines
   SWAP_ST_CELL="$cell"
   t="$root/Applications/Hermes.app"
   for attempt in 1 2 3 4 5; do
@@ -155,10 +155,7 @@ swap_st_cell() { # cell pause-at mode expected-wreck expected-bundle
     *) swap_st_fail "the target is neither the complete old nor the complete new bundle after recovery ($state)"; return ;;
   esac
   [ "$got" = "$want" ] || { swap_st_fail "recovered to the $got bundle, expected $want ($state)"; return; }
-  leftover=""
-  for r in .old .new .hermes-update-old .hermes-update-new; do
-    [ ! -e "$t$r" ] || leftover="$leftover $t$r"
-  done
+  leftover="$(cd "$root/Applications" && ls -A | grep -vx Hermes.app)"
   [ -z "$leftover" ] || { swap_st_fail "left after recovery:$leftover"; return; }
 
   before="$(swap_st_listing "$root/Applications")"
@@ -169,6 +166,29 @@ swap_st_cell() { # cell pause-at mode expected-wreck expected-bundle
   [ "$(wc -l < "$LOG")" -eq "$log_lines" ] \
     || { swap_st_fail "a second recovery was not a no-op: $(tail -n 1 "$LOG")"; return; }
   echo "ok   [$cell] $state -> $got bundle (attempt $attempt)"
+  rm -rf "$root"
+}
+
+# Spotlight can keep the name a bundle was copied under, so that name must be the final one.
+swap_st_staged_name() {
+  local root="$SWAP_ST_ROOT/staged-name" copy="$MAC_DITTO" staged
+  SWAP_ST_CELL=staged-name
+  # shellcheck disable=SC2016  # the shim's own "$1" "$2"
+  printf '#!/bin/sh\necho "$2" > "%s/staged"\nexec "%s" "$1" "$2"\n' "$SWAP_ST_ROOT" "$copy" > "$SWAP_ST_ROOT/record"
+  chmod +x "$SWAP_ST_ROOT/record"
+  MAC_DITTO="$SWAP_ST_ROOT/record"
+  swap_st_interrupt "$root" "" none || { swap_st_fail "could not run the swap"; return; }
+  MAC_DITTO="$copy"
+  staged="$(cat "$SWAP_ST_ROOT/staged" 2>/dev/null)"
+  [ "${staged##*/}" = Hermes.app ] || { swap_st_fail "the new bundle was staged as '${staged##*/}'"; return; }
+  # hermes_cli/macos_app_swap clears this folder when the hand-off dies after installing.
+  [ "$staged" = "$root/Applications/.Hermes.app.update-new/Hermes.app" ] \
+    || { swap_st_fail "staged outside the folder the CLI clears: $staged"; return; }
+  [ "$(swap_st_digest "$root/Applications/Hermes.app")" = "$SWAP_ST_NEW" ] \
+    || { swap_st_fail "the new bundle was not installed"; return; }
+  [ "$(ls -A "$root/Applications")" = Hermes.app ] \
+    || { swap_st_fail "left beside the app: $(ls -A "$root/Applications")"; return; }
+  echo "ok   [staged-name] staged as Hermes.app"
   rm -rf "$root"
 }
 
@@ -196,6 +216,7 @@ swap_selftest() {
   swap_st_cell installed     installed  kill         "target=new old=complete new=absent"      new
   swap_st_cell mid-cleanup   installed  mid-cleanup  "target=new old=partial new=absent"       new
   swap_st_cell complete      ""         none         "target=new old=absent new=absent"        new
+  swap_st_staged_name
 
   if [ -n "$SWAP_ST_FAILED" ]; then
     echo "swap self-test FAILED:$SWAP_ST_FAILED (fixture kept at $SWAP_ST_ROOT)"

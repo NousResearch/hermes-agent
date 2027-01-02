@@ -55,8 +55,8 @@ def test_tool_call_failure_names_recorded_http_rejection(monkeypatch, run_inline
 
     server = SimpleNamespace(name="quota")
     monkeypatch.setattr(handlers, "_trust_gate_check", lambda *a, **k: None)
-    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda name: None)
-    monkeypatch.setattr(handlers, "_acquire_call_server", lambda name, timeout: (server, None))
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda name, tool: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda name, timeout, **_kwargs: (server, None))
     monkeypatch.setattr(handlers, "_tool_call_scope", _noop_scope)
     monkeypatch.setattr(handlers, "_track_inflight_rpc", _noop_scope)
     monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", _call_tool)

@@ -31,9 +31,18 @@ import {
   formatFreshThreadRoomContext,
   GROUP_PROMPT_HEADER_PREFIX
 } from './group-round-prompt'
+import { slugifyProfileName } from './labels'
 import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
-import type { Attachment, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
+import { ID } from './shared'
+import type {
+  Attachment,
+  GroupApprovalJob,
+  GroupMember,
+  GroupPrompt,
+  GroupPromptQuestion,
+  ProfileRoute
+} from './types'
 
 /** "(pass)" (loosely: pass / (pass) / pass.) or empty = the member stayed silent. */
 export function isGroupPassText(text: unknown) {
@@ -170,7 +179,19 @@ interface GroupPendingApproval {
   choices?: string[]
   command?: unknown
   description?: unknown
+  jobs?: unknown
   request_id?: string
+}
+
+/** A batched schedule card's job rows, as the member's snapshot lists them; none for a command card. */
+function approvalJobs(approval: GroupPendingApproval): GroupApprovalJob[] | undefined {
+  const jobs = Array.isArray(approval.jobs)
+    ? approval.jobs.filter(
+        (job): job is GroupApprovalJob => !!job && typeof job === 'object' && Number.isInteger(job.index)
+      )
+    : []
+
+  return jobs.length ? jobs : undefined
 }
 
 /** The `session.resume` fields the room engine reads off a member's hidden
@@ -734,7 +755,14 @@ export function syncGroupClarify(
       : {
           ...base,
           kind: 'approval',
-          question: typeof approval.description === 'string' ? approval.description : '',
+          // The room card has no ticks: it lists every job, and an allow keeps every one it listed.
+          jobs: approvalJobs(approval),
+          question: [
+            typeof approval.description === 'string' ? approval.description : '',
+            ...(approvalJobs(approval) ?? []).map(job => `${job.index}. ${job.summary || job.name || ''}`)
+          ]
+            .filter(Boolean)
+            .join('\n'),
           command: typeof approval.command === 'string' ? approval.command : '',
           // The server precomputes the choice set from allow_permanent
           // (once/session/always/deny); fall back to the minimal pair.
@@ -744,6 +772,8 @@ export function syncGroupClarify(
               : ['once', 'deny']
         }
   })
+  // Absent on an older desktop.
+  host.paneNeedsUser?.(`plugin-workspace:${ID}:group:${slugifyProfileName(group)}`)
 
   return true
 }
@@ -815,6 +845,39 @@ export function renameGroupClarify(oldName: string, newName: string) {
   }
 }
 
+/** `approval.respond` for a room card: a batched schedule card's allow names every job it listed (the
+ *  gateway refuses an allow of a job list without `include`). */
+export function approvalRespondParams(entry: Extract<GroupPrompt, { kind: 'approval' }>, choice: string) {
+  const include = choice !== 'deny' ? entry.jobs?.map(job => job.index) : undefined
+
+  return {
+    session_id: entry.sessionId || undefined,
+    request_id: entry.requestId,
+    choice,
+    ...(include?.length ? { include } : {})
+  }
+}
+
+const CLARIFY_ACTIVITY_EVERY_MS = 5_000
+let lastClarifyActivity = { at: 0, id: '' }
+
+/** Someone is filling in a member's question card: the member's gateway starts the question's timeout
+ *  again. Sent at most every few seconds; an older gateway refuses it and keeps its timeout. */
+export function touchGroupClarify(entry: GroupPrompt, member: GroupMember | undefined) {
+  const now = Date.now()
+  const recent = lastClarifyActivity.id === entry.requestId && now - lastClarifyActivity.at < CLARIFY_ACTIVITY_EVERY_MS
+
+  if (!member || !entry.sessionId || recent) {
+    return
+  }
+
+  lastClarifyActivity = { at: now, id: entry.requestId }
+  void requestForBot(member, 'clarify.activity', {
+    request_id: entry.requestId,
+    session_id: entry.sessionId
+  }).catch(() => undefined)
+}
+
 /** Answer a member's pending prompt from the room. The prompt was mirrored
  *  from the member's resume snapshot (`open_requests` / `pending_approval`), so
  *  this window never held the live server request: answer through RPCs routed
@@ -842,11 +905,7 @@ export async function answerGroupClarify(
       await requestForBot(
         member,
         'approval.respond',
-        {
-          session_id: entry.sessionId || undefined,
-          request_id: entry.requestId,
-          choice: typeof answers === 'string' && answers ? answers : 'deny'
-        },
+        approvalRespondParams(entry, typeof answers === 'string' && answers ? answers : 'deny'),
         { timeoutMs: APPROVAL_RESPOND_TIMEOUT_MS }
       )
     } else {

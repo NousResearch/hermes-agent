@@ -126,7 +126,15 @@ async def export_session(connection, ref, params):
 
 
 async def session_history(connection, ref, params):
-    """Main's ``session.history``: the display transcript of the conversation's current physical row (compression tip or local receipt entry), ancestors included, each row with its durable ``row_id``; Desktop's edit resolves its turn by it. Rows outside the live set (ancestors, and the rows an in-place compaction archived) carry ``archived: true``: shown, never live. The rows follow the display lineage, as ``session.attach``'s do: every live row stays, and so does every row main returned that the display lineage shows; the rows main never returned fill what those leave of ``RESUME_HISTORY_BYTES`` (``session.attach``'s budget), newest first, and the first message carries ``archived_truncated: true`` when older ones were left out."""
+    """Return the display transcript for the current tip or local receipt entry.
+
+    Within the resume cap, stores supporting display history mark non-live rows
+    (including those archived in place) with ``archived: true``. Keep the live
+    rows and budget extra archive rows newest first. ``archived_truncated`` on
+    the first message signals a cut by bytes, not the over-cap fallback. That
+    fallback retains the old lineage read without archive markers. Desktop uses
+    the durable ``row_id`` to address edits.
+    """
     _, ref = _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
     authority = connection.authority
     from gateway.session_local_recovery import transcript_target
@@ -214,6 +222,35 @@ _ROLLBACK_FIELDS = {'list': {'session_id', 'profile', 'undo_since', 'undo_messag
 _SESSION_DIFF_BYTES = 4 * 1024 * 1024
 
 
+def checkpoint_access(authority, live, ref):
+    """What a checkpoint verb works on, as a callable for its worker thread: the manager under the
+    session's frozen policy, the frozen launch cwd, and why host checkpoints are off limits (or None)."""
+    from gateway.session_policy import policy_for_source
+    policy = policy_for_source(authority.runner, live.source)
+    if policy is None:
+        raise AuthorityRefusal('permission_denied')
+    from gateway.session_ancillary import physical_target
+    task_id = physical_target(authority, ref)
+    from gateway.run import _checkpoint_agent_kwargs
+    kwargs = _checkpoint_agent_kwargs(policy.config(authority, secrets=False))
+    terminal = json.loads(policy.terminal_json)
+
+    def access():
+        from agent.checkpoints.manager import CheckpointManager
+        mgr = CheckpointManager(enabled=bool(kwargs['checkpoints_enabled']), **{
+            key[len('checkpoint_'):]: value for key, value in kwargs.items() if key.startswith('checkpoint_')})
+        # Host checkpoints are not a container-backed session's tree (main's _container_checkpoint_refusal),
+        # classified under the session's frozen terminal policy, not the owner's ambient one.
+        from agent.runtime_scope import bind_terminal_policy
+        from terminal_backends.terminal_scope import reset_terminal_scope
+        token = bind_terminal_policy(terminal, profile_home=authority.profile_id)
+        try:
+            return mgr, policy.cwd, mgr.unsupported_backend_reason(task_id)
+        finally:
+            reset_terminal_scope(token)
+    return access
+
+
 async def rollback(connection, ref, params, *, kind):
     """``/rollback [list] | diff <n|hash> | <n|hash> [file]`` and ``/diff session``: main's ``rollback.*`` over this
     session's checkpoints (the shared ``<profile>/checkpoints`` store, keyed by the frozen launch cwd).
@@ -233,37 +270,17 @@ async def rollback(connection, ref, params, *, kind):
         raise AuthorityRefusal('invalid_params')
     live, ref = _live_ref(connection, ref, params, fields, 'session:read' if kind != 'restore' else 'session:control')
     authority = connection.authority
-    from gateway.session_policy import policy_for_source
-    policy = policy_for_source(authority.runner, live.source)
-    if policy is None:
-        raise AuthorityRefusal('permission_denied')
+    access = checkpoint_access(authority, live, ref)
     file_path = params.get('file_path') or ''
     if kind == 'restore' and not file_path and authority._handle(ref).execution_state != 'idle':
         # Main refuses a full-history rollback mid-turn; a file-scoped restore only touches disk.
         raise AuthorityRefusal('session_busy')
-    from gateway.session_ancillary import physical_target
-    task_id = physical_target(authority, ref)
-    from gateway.run import _checkpoint_agent_kwargs
-    kwargs = _checkpoint_agent_kwargs(policy.config(authority, secrets=False))
-    terminal = json.loads(policy.terminal_json)
 
     def run() -> dict:
-        from agent.checkpoints.manager import CheckpointManager
         from tui_gateway.checkpoints import _resolve_checkpoint_hash
-        mgr = CheckpointManager(enabled=bool(kwargs['checkpoints_enabled']), **{
-            key[len('checkpoint_'):]: value for key, value in kwargs.items() if key.startswith('checkpoint_')})
-        cwd = policy.cwd
+        mgr, cwd, refusal = access()
         if not mgr.enabled and kind in ('list', 'session_diff'):
             return {'enabled': False, 'checkpoints': []} if kind == 'list' else {'enabled': False}
-        # Host checkpoints are not a container-backed session's tree (main's _container_checkpoint_refusal),
-        # classified under the session's frozen terminal policy, not the owner's ambient one.
-        from agent.runtime_scope import bind_terminal_policy
-        from terminal_backends.terminal_scope import reset_terminal_scope
-        token = bind_terminal_policy(terminal, profile_home=authority.profile_id)
-        try:
-            refusal = mgr.unsupported_backend_reason(task_id)
-        finally:
-            reset_terminal_scope(token)
         if kind == 'list':
             # The TUI renders ``message``; the manager calls it ``reason``.
             listed = {'enabled': True, 'checkpoints': [

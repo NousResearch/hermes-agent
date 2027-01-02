@@ -692,7 +692,7 @@ def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
     if _task_field(task, "claim_lock"):
         return []
     assignee = _task_field(task, "assignee") or ""
-    if not assignee.strip():
+    if not assignee.strip() or (cfg.get("_graph") or {}).get("waiting_for"):  # its turn on a shared directory
         return []
 
     # Most recent event that put the task into ready; with none (old task /

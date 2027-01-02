@@ -2,6 +2,7 @@ import type { ModelOptionProvider } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { providerSettingsRoute } from '@/app/settings/provider-settings-route'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,6 +15,7 @@ import { connectsWithApiKey } from '@/lib/model-options'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
+import { useSetupTargetName } from '@/store/connection-names'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $setupReadyTick } from '@/store/live-sync'
@@ -70,7 +72,7 @@ export {
 } from './providers'
 
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
-import { captureOnboardingScope, requestOnboardingGateway } from '@/store/onboarding-scope'
+import { captureOnboardingScope, type OnboardingScope, requestOnboardingGateway } from '@/store/onboarding-scope'
 
 interface DesktopOnboardingOverlayProps {
   enabled: boolean
@@ -254,7 +256,9 @@ export function DesktopOnboardingOverlay({
 
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
-    if (reduce) {
+    // Manual provider modals (Settings / Add provider / Reconnect) close immediately
+    // like native dialogs instead of stalling on the first-run dissolve choreography.
+    if (reduce || onboarding.manual) {
       void confirmOnboardingModel(ctx)
 
       return
@@ -424,14 +428,16 @@ export function DesktopOnboardingOverlay({
   const freeTierIntro = onboarding.freeTierReady && !onboarding.manual && flow.status === 'idle'
   const ready = freeTierIntro || onboarding.manual || (enabled && onboarding.configured === false)
   const showPicker = !freeTierIntro && (flow.status === 'idle' || flow.status === 'success')
-  // The final "you're in" screen drops the card chrome and floats centered on
-  // the surface — same bare, cinematic treatment as the connecting overlay.
-  const bare = ready && (freeTierIntro || (!showPicker && flow.status === 'confirming_model'))
+  // The free-tier welcome stays unframed (`bare`); the model confirmation uses a
+  // compact bordered card (`compact`) that fades out together with its contents.
+  const bare = ready && freeTierIntro
+  const compact = ready && !showPicker && flow.status === 'confirming_model'
 
   return (
-    <OnboardingSurface bare={bare} leaving={leaving} manual={onboarding.manual}>
+    <OnboardingSurface bare={bare} compact={compact} leaving={leaving} manual={onboarding.manual}>
       {showPicker || !ready ? <Header page={!onboarding.manual} /> : null}
       <div className="onboarding-body grid gap-3 p-5">
+        <SetupTarget pinned={Boolean(onboarding.targetScope)} scope={scope} />
         {reason ? <ReasonNotice reason={reason} /> : null}
         {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
         {ready ? (
@@ -444,7 +450,7 @@ export function DesktopOnboardingOverlay({
           ) : showPicker ? (
             <Picker ctx={ctx} />
           ) : (
-            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={finalizeOnboarding} />
+            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} manual={onboarding.manual} onBegin={finalizeOnboarding} />
           )
         ) : (
           <Preparing boot={boot} />
@@ -539,6 +545,18 @@ export function FreeTierReadyPanel({
       </div>
     </div>
   )
+}
+
+/** "Applies to research (Studio)": the agent whose accounts, keys and endpoints this sheet writes. */
+function SetupTarget({ pinned, scope }: { pinned: boolean; scope: OnboardingScope }) {
+  const { t } = useI18n()
+  const name = useSetupTargetName(scope.connectionId, scope.profile)
+
+  return pinned && name ? (
+    <p className="text-[0.8125rem] leading-5 text-(--ui-text-tertiary)" data-slot="onboarding-target">
+      {t.settings.profileScope.appliesTo} <span className="font-medium text-foreground">{name}</span>
+    </p>
+  ) : null
 }
 
 // The launch reason is a prompt ("why am I seeing this"), not an error. Only
@@ -686,7 +704,9 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
       dismissFirstRunOnboarding()
     }
 
-    window.location.hash = '#/settings?tab=providers&pview=local'
+    window.location.hash = manual
+      ? `#${providerSettingsRoute(ctx.scope ?? {}, { view: 'local' })}`
+      : '#/settings?tab=providers&pview=local'
   }
 
   return (

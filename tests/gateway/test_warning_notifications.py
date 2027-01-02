@@ -81,7 +81,7 @@ def test_warning_opt_out_preserves_other_delivery(tmp_path, monkeypatch, platfor
         ("lifecycle", "↻ Switched to fallback: secondary (provider)"),
         ("lifecycle", "Content filter terminated stream; switching to fallback..."),
         ("lifecycle", "🔐 Authentication failed and could not be refreshed — switching to fallback provider..."),
-        ("lifecycle", "ℹ️ Estimated cost of these empty attempts: ~$1.25"),
+        ("lifecycle", "ℹ️ These empty attempts sent 1,250 input tokens"),
         ("lifecycle", "⏳ Your Nous account has hit its rate limit; it resets in 1m."),
         ("lifecycle", "📐 Compression could not reduce the request further — removed retained vision payloads and retrying..."),
     ]

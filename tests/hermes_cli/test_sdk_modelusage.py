@@ -33,6 +33,7 @@ def price(model, usage):
     if billed is None:
         return None
     return {"amount_usd": billed, "status": "estimated", "label": f"~${billed}",
+            "breakdown": {"input": 0.2, "cache_read": 0.05},
             "notes": (f"{model} {usage.input_tokens}/{usage.cache_read_tokens}", f"pid {os.getpid()}")}
 
 
@@ -90,7 +91,8 @@ def test_provider_hooks_price_report_and_shape_requests(
             pid = _pid(cost.notes)
             assert (pid != os.getpid()) == (mode == "host")
             assert cost == CostResult(amount_usd=Decimal("0.25"), status="estimated", source="provider_cost_api",
-                                      label="~$0.25", notes=("m1 10/4", f"pid {pid}"))
+                                      label="~$0.25", notes=("m1 10/4", f"pid {pid}"),
+                                      breakdown=(("input", Decimal("0.2")), ("cache_read", Decimal("0.05"))))
             fallback = estimate_usage_cost("m1", CanonicalUsage(input_tokens=10), provider="meter")
             assert fallback.source != "provider_cost_api" and f"pid {pid}" not in fallback.notes
 

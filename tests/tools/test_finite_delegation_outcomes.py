@@ -97,8 +97,8 @@ def harness(monkeypatch, tmp_path):
         return child
 
     monkeypatch.setattr(dt, "_build_child_agent", build_child)
-    monkeypatch.setattr("agent.subagents.config._load_config", dict)
-    monkeypatch.setattr(dt, "_get_max_concurrent_children", lambda: 2)
+    # delegate_task takes its concurrency from the one delegation section it reads.
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_concurrent_children": 2})
     monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
     monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 4)
     monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *_a, **_k: {

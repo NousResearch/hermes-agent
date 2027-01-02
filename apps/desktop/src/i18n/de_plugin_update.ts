@@ -18,8 +18,19 @@ export const dePluginUpdate: PluginUpdateTranslations = {
       `${name} kann diesen Ordner nicht verwenden: Er enthält Hermes-Einstellungen, Schlüssel oder Plugin-Daten. Wählen Sie einen Ordner, der sie nicht enthält.`,
     loadFailed: (name: string) => `Die für ${name} freigegebenen Ordner konnten nicht geladen werden.`
   },
+  leftoverAccess: {
+    title: 'Gespeicherter Zugriff ist noch vorhanden',
+    message: (name: string, ids: string) =>
+      `${name} wurde entfernt, aber für ${ids} ist noch Zugriff auf Ordner oder Seiten gespeichert. Kein installiertes Plugin nutzt ihn, soweit bekannt.`,
+    uncertain: 'Er könnte zu einem anderen Plugin gehören.',
+    clear: 'Zugriff löschen',
+    cleared: 'Gespeicherter Zugriff gelöscht.',
+    clearFailed: 'Der gespeicherte Zugriff konnte nicht gelöscht werden'
+  },
   updateToPin: sha => `Auf ${sha} aktualisieren`,
   updateFailed: name => `${name} konnte nicht aktualisiert werden`,
+  updateDesktopHalfFailed: (name, reason) =>
+    `${name} wurde in Hermes aktualisiert, aber die Seite in dieser App nicht: ${reason}`,
   updated: name =>
     `${name} wurde auf den aktuellen Katalog-Pin aktualisiert. Starten Sie das Gateway neu, damit es wirksam wird.`,
   updateConsentTitle: (name: string) => `${name} fordert mehr an`,

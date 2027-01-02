@@ -18,6 +18,7 @@
               "type": "boolean"
             },
             "question": {
+              "description": "Self-contained: briefly state any findings or plan the user needs to answer. Never refer to text above: they may not see it.",
               "type": "string"
             }
           },

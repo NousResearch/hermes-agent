@@ -1,4 +1,5 @@
 import { compactNumber, promptCacheLive, promptCacheNextChangeMs, promptCacheTimeLeft } from '@hermes/shared'
+import { clipEndUnits } from '@hermes/shared/text-clip'
 import { useEffect, useState } from 'react'
 
 import { StableText } from '@/components/chat/stable-text'
@@ -26,12 +27,12 @@ export function compactPath(path: string, max = 44): string {
   const segments = trimmed.split('/').filter(Boolean)
 
   if (segments.length < 2) {
-    return `…${trimmed.slice(-(max - 1))}`
+    return `…${clipEndUnits(trimmed, max - 1)}`
   }
 
   const tail = segments.slice(-2).join('/')
 
-  return tail.length + 2 >= max ? `…${tail.slice(-(max - 1))}` : `…/${tail}`
+  return tail.length + 2 >= max ? `…${clipEndUnits(tail, max - 1)}` : `…/${tail}`
 }
 
 export function contextBar(percent: number | undefined, width = 10): string {

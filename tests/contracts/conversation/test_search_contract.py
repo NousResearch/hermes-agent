@@ -86,7 +86,15 @@ def test_query_syntax_phrases_prefixes_and_operators(backend, scope_a):
         assert set(ids(backend, scope_a, query)) == named(lex, expected), query
 
 
-@pytest.mark.parametrize("query", ["", "   ", ":::", "OR", "AND NOT", '""', "(^~)", "((((", "a OR NOT b", "-quick", "quick.", "fox -brown",
+def test_a_full_stop_or_backtick_never_changes_what_a_query_finds(backend, scope_a):
+    lex = seed_rows(backend, scope_a, "lex", LEXICON)
+    # CONTRACT: full stops ending the query and backticks around a word are no part of it; a dotted word stays a phrase.
+    for query, expected in {"quick fox.": [0, 4, 14], "quick fox..\n": [0, 4, 14], "`quick` fox": [0, 4, 14],
+                            "my-app.config.ts.": [1], "P2.2.": [13], '"quick brown fox".': [0]}.items():
+        assert set(ids(backend, scope_a, query)) == named(lex, expected), query
+
+
+@pytest.mark.parametrize("query", ["", "   ", ":::", "OR", "AND NOT", '""', "(^~)", "((((", "a OR NOT b", "-quick", "quick. fox", "fox -brown",
                                    "\x00quick", "\x000\x00", "quick AND AND fox", "and"])
 def test_text_with_nothing_searchable_or_rejected_syntax_matches_nothing(backend, scope_a, query):
     store_a = backend.open(scope_a)
@@ -203,6 +211,40 @@ def test_long_cjk_text_matches_substrings_of_indexed_rows(backend, scope_a):
     assert set(ids(backend, scope_a, "桂林")) == {rows[2], rows[6], rows[7], child, *seeded.values()}
 
 
+def test_cjk_search_prefers_rows_with_every_word_and_finds_words_that_are_apart(backend, scope_a):
+    rows = seed_rows(backend, scope_a, "cjk-words", [
+        ("user", "我们讨论了项目的预算问题"), ("user", "项目今天开会"), ("user", "这个项目延期"), ("user", "数据库的迁移方案"),
+        ("user", "数据整理"), ("user", "新しいＡＰＩキー"), ("tool", "数据库的迁移日志", "terminal"),
+    ])
+    found = lambda query, **kwargs: [rows.index(i) for i in ids(backend, scope_a, query, **kwargs)]
+    # CONTRACT: several short words rank rows by how many they hold, once per word; a date sort stays newest first.
+    assert found("项目 预算") == found("项目 项目 预算") == [0, 2, 1]
+    assert found("项目 NOT 预算") == [2, 1, 0]
+    assert found("项目 预算", limit=1) == [0] and found("项目 预算", sort=SearchSort.NEWEST, limit=1) == [2]
+    # CONTRACT: text that matches nothing as written is retried by its character pairs over indexed rows; quoted text is not.
+    assert found("数据库迁移") == [3] and found("项目预算", sort=OLDEST) == [0]
+    assert found('"数据库迁移"') == found("数据库迁移 OR 会议记录") == found("数据分析") == found("数据库迁移v2") == []
+    # CONTRACT: full-width letters match in either case.
+    assert found("ａｐｉキー") == found("ＡＰＩキー") == [5]
+
+
+def test_cjk_retry_and_rank_treat_punctuation_as_a_boundary_and_need_every_word(backend, scope_a):
+    rows = seed_rows(backend, scope_a, "cjk-marks", [
+        ("user", "明日の天気は晴れです"), ("user", "数据库的迁移 config.yaml"), ("user", "数据库迁移方案已完成"), ("user", "ＡＰＩ数据库的部署"),
+        ("user", "项目的预算"), ("user", "项目？！"),
+    ])
+    found = lambda query, **kwargs: [rows.index(i) for i in ids(backend, scope_a, query, **kwargs)]
+    # CONTRACT: punctuation is never a required word, part of a pair or a ranked word.
+    assert found("明日の天気は？") == [0] and found("「数据库迁移」") == found("数据库迁移！") == [2, 1]
+    assert found("项目 预算 ？ ！", limit=1) == [4]
+    # CONTRACT: every word counts by itself, whatever separates them, and in either full-width case.
+    assert found("数据库迁移方案 预算表") == found("数据库迁移方案、预算表") == []
+    assert found("ａｐｉ数据库部署") == [3]
+    # CONTRACT: a filename is a word like any other; quoted CJK text and quoted phrases stay exact.
+    assert found("数据库迁移 config.yaml") == [1]
+    assert found('"数据库迁移" config.yaml') == found('数据库迁移 "yaml config"') == []
+
+
 # ── search_messages: filters, order and paging ────────────────────────────────
 
 
@@ -246,6 +288,10 @@ def test_session_scope_and_rows_that_left_one_session(backend, scope_a):
     for roles, expected in ((["user", "assistant"], rows["user"]), (["tool"], rows["tool"])):
         assert set(ids(backend, scope_a, "scopeterm", role_filter=roles, compacted_in_session="own")) == set(expected)
     assert live not in ids(backend, scope_a, "scopeterm", role_filter=["user"], compacted_in_session="own")
+    # CONTRACT: it matches text as written; the retry by character pairs is for the ordinary search.
+    apart = seed("own", "user", "数据库的迁移", timestamp=T0 + 1, visibility=RowVisibility.COMPACTION_ARCHIVED)
+    assert ids(backend, scope_a, "数据库迁移") == ids(backend, scope_a, "数据库的迁移", compacted_in_session="own") == [apart]
+    assert ids(backend, scope_a, "数据库迁移", compacted_in_session="own") == []
     # CONTRACT: the original stays reachable once its rewritten copy is itself compaction-archived.
     seed("own", "tool", "scopeterm second body", timestamp=T0 + 8, tool_name="terminal",
          visibility=RowVisibility.REWOUND, message_uid="u-gone")
@@ -256,6 +302,35 @@ def test_session_scope_and_rows_that_left_one_session(backend, scope_a):
     # CONTRACT: message_storage_state marks exactly the superseded originals.
     states = {i: store_a.messages.message_storage_state(i) for i in (original, live, archived, *second)}
     assert {i for i, s in states.items() if s.superseded} == {original, *second}
+
+
+def test_unchanged_copies_that_left_one_session_count_once(backend, scope_a):
+    store_a = backend.open(scope_a)
+    for sid in ("own", "near"):
+        store_a.search.seed_session(sid, source="cli", started_at=T0)
+    hidden, archived, live = RowVisibility.REWOUND, RowVisibility.COMPACTION_ARCHIVED, RowVisibility.ACTIVE
+
+    def put(uid, *copies, sid="own", role="tool"):
+        return [store_a.search.seed_message(sid, role, text, timestamp=T0 + 1, visibility=vis, message_uid=uid, tool_calls=calls)
+                for vis, text, calls in ((*copy, ())[:3] for copy in copies)]
+
+    whole, stub = "copyterm whole", "copyterm stub"
+    # CONTRACT: compacted_in_session returns the earliest archived copy of equal rows, else the earliest rewound one.
+    demoted = put("demoted", (hidden, whole), (hidden, whole), (live, stub))
+    head = put("head", (archived, whole), (archived, whole))
+    mixed = put("mixed", (hidden, whole), (archived, whole), (archived, stub))
+    # CONTRACT: equal text under another uid or in another session is another message; an undone row stays out.
+    other, near = put("other", (archived, whole)), put("mixed", (archived, whole), sid="near")
+    put("undone", (hidden, whole), (hidden, whole))
+    carried = put("carried", (hidden, whole), (archived, whole))
+    want = [demoted[0], head[0], *mixed[1:], *other, carried[1]]
+    assert sorted(ids(backend, scope_a, "copyterm", role_filter=["tool"], compacted_in_session="own")) == sorted(want)
+    assert ids(backend, scope_a, "copyterm", role_filter=["tool"], compacted_in_session="near") == near
+    assert len(ids(backend, scope_a, "copyterm", role_filter=["tool"], session_ids=["own"], include_inactive=True)) == 13
+    # CONTRACT: copies whose tool calls differ are different rows.
+    calls = [({"id": "c", "type": "function", "function": {"name": "terminal", "arguments": arg}},) for arg in ("{}", '{"a": 1}')]
+    pair = put("calls", *((archived, "callterm", c) for c in calls), role="assistant")
+    assert sorted(ids(backend, scope_a, "callterm", role_filter=["assistant"], compacted_in_session="own")) == pair
 
 
 def test_source_role_and_session_start_filters(backend, scope_a):

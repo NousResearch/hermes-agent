@@ -5,7 +5,7 @@
  */
 import { host } from '@hermes/plugin-sdk'
 
-import { botFriendlyNames, botHandle, botMentionTag, mentionNameForms } from './data'
+import { $lastRoster, botFriendlyNames, botHandle, botMentionTag, botRosterKey, mentionNameForms } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
 import {
   $groupChats,
@@ -337,7 +337,7 @@ function maskQuotedAndCodeSpans(value: string): string {
       continue
     }
 
-    const opened = line.match(/^\s*(`{3,}|~{3,})/)
+    const opened = line.match(/^\s*(`{3,}(?![^`]*`)|~{3,})/)
 
     if (opened) {
       fence = opened[1]
@@ -914,8 +914,12 @@ export function sendToGroupChat(
   // Refresh the durable room roster on every send. This backfills rooms made
   // by older Desktop builds and keeps the gateway mirror complete even when
   // members overlap across multiple groups.
+  // What was certain when the person sent stays so, whatever this message adds to the log.
+  const live = new Set($lastRoster.get().filter(bot => !bot.ghost).map(botRosterKey))
+  const certain = new Set(members.filter(member => !member.unproven).map(botRosterKey).filter(key => live.has(key)))
+
   updateGroupChat(group, (room: GroupChatRoom) => {
-    room.members = durableGroupChatMembers(members)
+    room.members = durableGroupChatMembers(members).map(member => (certain.has(botRosterKey(member)) ? { ...member, placed: true } : member))
 
     return room
   })

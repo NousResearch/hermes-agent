@@ -86,18 +86,13 @@ def settled_outcome(execution_id: str) -> Optional[str]:
     return terminal[0] if terminal else None
 
 
-def _due_delivery_incident(job: dict, *, has_lane: bool) -> Optional[str]:
-    """Open or refresh the job's lane-keyed delivery incident; its id when a notice is due.
+def _delivery_incident_id(job: dict) -> str:
+    """Open or refresh the job's lane-keyed delivery incident.
 
     The signature is the lane, not the adapter's error text (retry-after counts and receipt keys
-    vary per run and would mint a new incident each time, #112746). For these incidents
-    ``alerted`` means a notice was queued: it is stamped then, not when the notice lands, so two
-    refusals queued behind each other cannot both find the incident un-notified. A notice is due
-    while the incident is ``detected`` (none queued yet, including refusals seen before any lane
-    existed) or ``alerted`` past ``cron.failure_repeat_alert_hours``; an operator-``closed`` one
-    stays quiet. A target that refuses every run costs one notice per cooldown, not one per tick."""
-    from cron.incidents import DELIVERY_FAILURE_TYPE, get_incident, set_incident_state, upsert_incident
-    from cron.scheduler import _repeat_alert_withheld
+    vary per run and would mint a new incident each time, #112746).
+    """
+    from cron.incidents import DELIVERY_FAILURE_TYPE, upsert_incident
 
     lane = job.get("deliver") or "local"
     if isinstance(lane, (list, tuple)):
@@ -105,14 +100,7 @@ def _due_delivery_incident(job: dict, *, has_lane: bool) -> Optional[str]:
     incident_id, _ = upsert_incident(
         job["id"], f"output delivery to {lane} failed", job_name=job.get("name"),
         failure_type=DELIVERY_FAILURE_TYPE)
-    if not has_lane:
-        return None
-    incident = get_incident(incident_id) or {}
-    state = incident.get("state")
-    if state == "detected" or (state == "alerted" and not _repeat_alert_withheld(incident)):
-        set_incident_state(incident_id, "alerted")
-        return incident_id
-    return None
+    return incident_id
 
 
 def _send_notice_now(notice_id: str) -> None:
@@ -196,13 +184,15 @@ def record_delivery_result(
             resolve_delivery_incidents(job["id"])
             return
         lane, built = _notice_lane(job)
-        incident_id = _due_delivery_incident(job, has_lane=lane is not None)
-        if incident_id is None or lane is None:
-            logger.info("Cron delivery %s: no failure notice (no lane other than the refused "
-                        "target, or the incident was already raised)", execution_id)
+        incident_id = _delivery_incident_id(job)
+        if lane is None:
+            logger.info("Cron delivery %s: no failure notice (no lane other than the refused target)",
+                        execution_id)
             return
         from agent.redact import redact_sensitive_text
         from cron.delivery_queue import enqueue
+        from cron.incidents import enqueue_delivery_notice_if_due
+        from cron.scheduler import _repeat_alert_withheld
         from cron.scheduler_failure_copy import delivery_failed_notice
 
         notice_id = f"{execution_id}:delivery-failure"
@@ -220,7 +210,13 @@ def record_delivery_result(
             # history (cron/AGENTS.md). A lane only filtered of refused explicit targets keeps
             # the job's own attach_to_session.
             notice_job["attach_to_session"] = False
-        enqueue(notice_id, notice_job, content, for_failure=True)
+        if not enqueue_delivery_notice_if_due(
+            incident_id, repeat_withheld=_repeat_alert_withheld,
+            enqueue_notice=lambda: enqueue(notice_id, notice_job, content, for_failure=True),
+        ):
+            logger.info("Cron delivery %s: no failure notice (the incident was already raised)",
+                        execution_id)
+            return
         if direct:
             _send_notice_now(notice_id)
     except Exception:

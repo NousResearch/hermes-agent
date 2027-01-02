@@ -12,6 +12,8 @@ validation — reused, not duplicated.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -564,6 +566,53 @@ def test_refusing_lane_notifies_once_per_incident_not_once_per_run(run_env, monk
     run_env["transport"]["success"] = False
     s.run_one_job(dict(job))
     assert len(notices()) == 2
+
+
+def test_failed_notice_enqueue_does_not_consume_delivery_incident_cooldown(run_env):
+    from cron import delivery_queue, incidents
+    from cron.delivery_outcome import record_delivery_result
+
+    job = {"id": "notice-queue-failure", "deliver": "slack:report", "failure_deliver": "slack:alerts"}
+    path = delivery_queue.queue_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir()  # A real SQLite open failure, while the incident database remains writable.
+    record_delivery_result(job, "first", "transport refused")
+    after_failure = incidents.list_incidents()[0]
+
+    path.rmdir()
+    record_delivery_result(job, "second", "transport refused")
+    record_delivery_result(job, "third", "transport refused")
+
+    assert after_failure["state"] == "detected"
+    assert after_failure["alerted_at"] is None
+    assert delivery_queue.get_status("first:delivery-failure") is None
+    assert delivery_queue.get_status("second:delivery-failure")["status"] == "pending"
+    assert delivery_queue.get_status("third:delivery-failure") is None
+    assert incidents.list_incidents()[0]["state"] == "alerted"
+    assert not run_env["send"]
+
+
+def test_concurrent_delivery_failures_admit_only_one_notice(run_env):
+    from cron import delivery_queue, incidents
+    from cron.delivery_outcome import record_delivery_result
+
+    job = {"id": "concurrent-notice", "deliver": "slack:report", "failure_deliver": "slack:alerts"}
+    start = Barrier(2, timeout=5)
+
+    def refuse(execution_id):
+        start.wait()
+        record_delivery_result(job, execution_id, "transport refused")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(refuse, execution_id) for execution_id in ("one", "two")]
+        for future in futures:
+            future.result(timeout=10)
+
+    notices = [delivery_queue.get_status(f"{execution_id}:delivery-failure")
+               for execution_id in ("one", "two")]
+    assert [row["status"] for row in notices if row] == ["pending"]
+    assert incidents.list_incidents()[0]["state"] == "alerted"
+    assert not run_env["send"]
 
 
 @pytest.mark.parametrize("home", ["alerts", "report"])

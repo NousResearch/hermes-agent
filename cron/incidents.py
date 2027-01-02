@@ -18,7 +18,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from cron import executions as _executions
 from hermes_constants import get_hermes_home
@@ -243,6 +243,32 @@ DELIVERY_FAILURE_TYPE = "delivery_failed"
 """``failure_type`` of a lane-keyed incident for a run whose result the platform refused
 (``cron.delivery_outcome``). The run itself may have succeeded, so a successful run does not
 resolve it; only a later clean send does (``resolve_delivery_incidents``)."""
+
+
+def enqueue_delivery_notice_if_due(
+    incident_id: str, *, repeat_withheld: Callable[[dict[str, Any]], bool],
+    enqueue_notice: Callable[[], object],
+) -> bool:
+    """Admit one delivery-failure notice per cooldown and stamp only after queue admission.
+
+    Lock the incident across the due check and the durable enqueue, including across processes.
+    An enqueue exception leaves its previous state and timestamp intact. The callback must only
+    persist the notice, never attempt the external send while this ledger transaction is held.
+    """
+    with _transaction() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM cron_incidents WHERE id=?", (incident_id,)).fetchone()
+        if row is None or row["failure_type"] != DELIVERY_FAILURE_TYPE:
+            return False
+        state = row["state"]
+        if state != "detected" and (state != "alerted" or repeat_withheld(dict(row))):
+            return False
+        enqueue_notice()
+        conn.execute(
+            "UPDATE cron_incidents SET state='alerted', alerted_at=? WHERE id=?",
+            (_hermes_now().isoformat(), incident_id),
+        )
+        return True
 
 
 def close_incidents_for_recovered_job(job_id: str) -> int:

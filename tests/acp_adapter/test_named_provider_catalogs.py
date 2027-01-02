@@ -254,6 +254,7 @@ class TestModelStateIncludesNamedProviders:
             for m in models.available_models
             if m.model_id == "custom:bedrock-mantle:openai.gpt-5.5"
         )
+        assert named.name == "AWS Bedrock Mantle · openai.gpt-5.5"
         assert "AWS Bedrock Mantle" in (named.description or "")
 
     def test_configured_provider_inventory_row_uses_custom_choice_id(self):

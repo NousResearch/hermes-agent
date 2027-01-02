@@ -11,7 +11,7 @@ import logging
 import os
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
+from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider, provider_identity
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str
@@ -391,6 +391,38 @@ def named_custom_provider_config_path(requested_provider: str, config: dict[str,
     the runtime routes *requested_provider* through, else None. Reads no credential."""
     found = _select_named_custom_provider(requested_provider, config=config, resolve_credentials=False)
     return found[1] if found else None
+
+
+def startup_pin_entry_path(pin: str, config: dict[str, Any]) -> Optional[tuple]:
+    """Config path of the user's own named entry a pinned ``model.provider`` routes to, else None.
+
+    Asks the runtime's named-entry resolver instead of comparing provider names, so a
+    ``providers:`` entry named after a built-in alias (``glm`` for zai) and a legacy
+    ``custom_providers:`` entry named ``custom`` both count as the pin's own endpoint. An entry
+    without an effective URL (tuning-only block, blank ``api:``) is not an endpoint.
+    """
+    if pin in _rp()._ENTRY_BYPASSING_NAMES:
+        return None
+    found = _select_named_custom_provider(pin, config=config, resolve_credentials=False)
+    return found[1] if found and _clean(found[0].get("base_url")) else None
+
+
+def startup_pin_holds(pin: str, prefixed: str, config: dict[str, Any]) -> bool:
+    """Whether a pinned ``model.provider`` keeps a vendor-prefixed ``model.default`` whole.
+
+    The prefix stays in the model id when it names a different provider than the pin (#125578),
+    and when the pin is the user's own configured entry while the prefix does not resolve back
+    to that entry (#179812). Bare ``custom`` with no configured endpoint and ``auto`` pin nothing.
+    """
+    identity = provider_identity(pin)
+    if not identity or identity == "auto":
+        return False
+    path = startup_pin_entry_path(pin, config)
+    if pin == "custom" and path is None and not custom_endpoint_source():
+        return False  # the OpenRouter rung, not a pinned endpoint
+    if identity != provider_identity(prefixed):
+        return True
+    return path is not None and path != startup_pin_entry_path(prefixed, config)
 
 
 def custom_provider_config_path_for_url(base_url: Any, config: dict[str, Any]) -> Optional[tuple]:

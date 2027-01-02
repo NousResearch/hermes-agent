@@ -321,3 +321,39 @@ def test_bare_custom_pin_with_a_providers_custom_endpoint_holds(monkeypatch):
         "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
         user_providers={"custom": {"base_url": "http://127.0.0.1:9/v1"}})
     assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+
+
+def test_startup_route_bare_custom_pin_holds_with_a_legacy_custom_entry(monkeypatch):
+    """A ``custom_providers:`` entry named ``custom`` is a configured endpoint for a bare
+    ``custom`` pin, just like ``providers.custom``: the prefixed model id stays whole (#179812)."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
+        custom_providers=[{"name": "custom", "base_url": "http://127.0.0.1:9/v1"}])
+    assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+    # Without that entry the bare pin is still the OpenRouter rung: the prefix routes on.
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
+        custom_providers=[{"name": "other", "base_url": "http://127.0.0.1:9/v1"}])
+    assert (route.model, route.provider) == ("zai-org/GLM-5.3-Flash", "huggingface")
+
+
+def test_startup_route_builtin_alias_pin_holds_for_the_user_entry(monkeypatch):
+    """``providers.glm`` owns the ``glm`` pin: a ``zai:`` default stays whole instead of going
+    to the built-in provider the alias decodes to (#179812)."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "zai:glm-4.5", pinned_provider="glm",
+        user_providers={"glm": {"base_url": "http://127.0.0.1:9/v1"}})
+    assert (route.model, route.provider) == ("zai:glm-4.5", "")
+    # The pin's own name as the prefix names that entry: the prefix is dropped, the pin stays.
+    route = model_switch.resolve_startup_model_route(
+        "glm:glm-4.5", pinned_provider="glm",
+        user_providers={"glm": {"base_url": "http://127.0.0.1:9/v1"}})
+    assert (route.model, route.provider) == ("glm-4.5", "glm")
+    # A tuning-only block with no endpoint keeps the built-in route.
+    route = model_switch.resolve_startup_model_route(
+        "zai:glm-4.5", pinned_provider="glm",
+        user_providers={"glm": {"stale_timeout_seconds": 600}})
+    assert (route.model, route.provider) == ("glm-4.5", "zai")

@@ -686,10 +686,16 @@ def _is_auth_error(exc: BaseException) -> bool:
     return getattr(exc.response, "status_code", None) == 401 if isinstance(exc, http_types) else True
 
 
+# What a Streamable-HTTP server ANSWERS with once it dropped our session (#13383), so these count even
+# inside a JSON-RPC error reply.
 _SESSION_EXPIRED_MARKERS: tuple = (
     "invalid or expired session", "expired session", "session expired", "session not found",
-    "unknown session", "session terminated", "closedresourceerror", "closed resource",
-    "transport is closed", "connection closed", "broken pipe", "end of file")
+    "unknown session", "session terminated")
+# Network-error names describe only OUR side of the pipe: a server that answered with a JSON-RPC error
+# proved the transport alive, so "broken pipe" in that reply is the tool's own failure text.
+_TRANSPORT_CLOSED_MARKERS: tuple = (
+    "closedresourceerror", "closed resource", "transport is closed", "connection closed", "broken pipe",
+    "end of file")
 
 # The TS SDK's Streamable-HTTP session gate answers a session id a restarted server no longer knows
 # (README session example) or never initialized (its transport) with HTTP 400 and exactly these JSON-RPC
@@ -705,6 +711,7 @@ def _is_session_expired_error(exc: BaseException) -> bool:
     refresh. Every node ``_iter_exception_nodes`` reaches is inspected so an InterruptedError anywhere overrides
     transport markers; the chain walk matters because SDK wrappers raise a generic RuntimeError *from* a
     message-less ClosedResourceError."""
+    from tools.mcp.lost_reply import written_by_server  # health: allow PLC0415 -- lost_reply imports this module
     # AnyIO stream exceptions are often message-less, so type checks complement marker matching.
     transport_error_types = tuple(_optional_types("anyio", "BrokenResourceError", "ClosedResourceError", "EndOfStream"))
     found = False
@@ -714,11 +721,12 @@ def _is_session_expired_error(exc: BaseException) -> bool:
         # Messages vary across SDK versions/servers: a narrow allow-list of stable substrings avoids false positives.
         msg = str(current).lower()
         err_code = getattr(getattr(current, "error", None), "code", None)
+        markers = _SESSION_EXPIRED_MARKERS + (() if written_by_server(current) else _TRANSPORT_CLOSED_MARKERS)
         found = (
             found
             or err_code == 404
             or isinstance(current, transport_error_types)
-            or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+            or any(m in msg for m in markers)
         )
     return found
 

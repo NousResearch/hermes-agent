@@ -16,7 +16,7 @@ from tests.gateway.fixtures.storage_handles import storage_handle
 
 LINK = "https://discord.com/channels/1/100200300400500600"
 OPENER = (f"investigate this @url:`{LINK}`\n\n--- Attached Context ---\n\n"
-          f"@url:`{LINK}` (83 tokens)\nQR code login is now ready")
+          f"🌐 @url:`{LINK}` (83 tokens)\nQR code login is now ready")
 PROGRESS = "The thread is about restarting the gateway without dropping work."
 ANSWER = "The gateway can restart without dropping sessions, and the fix is merged."
 

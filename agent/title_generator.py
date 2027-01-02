@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 
 from agent.auxiliary_client import call_llm
 from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
+from agent.context_references import strip_context_footers
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
 from session_rules.reference_labels import label_without_leading_references
@@ -61,8 +62,8 @@ _FOLLOWUP_OPENER_CHARS = 400
 _FOLLOWUP_LABEL = "\n\nWhat the assistant found so far:\n"
 _MAX_PROGRESS_TITLES = 3
 _PASTE_PREVIEW_LABEL = "\n\nPasted content:\n"
-# Footers the @-reference expander appends below the typed text (agent/context_references.py).
-_CONTEXT_FOOTER_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context) ---\n.*", re.DOTALL)
+# Footers the @-reference expander appends below the typed text are stripped with the
+# shared agent.context_references.strip_context_footers (single source, next to its producer).
 # The folder in a generated attachment note (``[Image attached at: /home/me/shot.png]``): the title model needs
 # to know that a file came along and its name, not where it is stored.
 _ATTACHMENT_FOLDER_RE = re.compile(
@@ -337,7 +338,7 @@ def _attachment_only_opener(message: str) -> bool:
     """True when nothing but context references (and their expansion footer)
     remain — a manual-attach opener with no typed request and no paste
     preview has no topic of its own to title (#92068)."""
-    residual = _CONTEXT_REFERENCE_TOKEN_RE.sub("", _CONTEXT_FOOTER_RE.sub("", message))
+    residual = _CONTEXT_REFERENCE_TOKEN_RE.sub("", strip_context_footers(message))
     return not residual.strip()
 
 
@@ -369,7 +370,7 @@ def build_title_input(user_message: str, title_preview: str | None = None) -> st
         return message[:MAX_TITLE_INPUT_CHARS]
     # The titler sees the message AFTER @-reference expansion, so the generated ref drags a
     # warnings/attached-context footer along; the preview already carries the topic, so drop it.
-    message = _CONTEXT_FOOTER_RE.sub("", message).strip()
+    message = strip_context_footers(message).strip()
     # A paste-only opener is just the generated `@file:` ref: the preview IS the topic, so it
     # leads (derive_title takes the first line, and a file path is not a title).
     if _attachment_only_opener(message):
@@ -664,8 +665,8 @@ class TitleReply:
 def _followup_title_input(user_message: str, found: str) -> str:
     """The typed opener without its attachments (a login page is noise by now, and an opener that is only an
     attachment is a file path), then what the agent said."""
-    typed = "" if _attachment_only_opener(user_message) else _CONTEXT_FOOTER_RE.sub(
-        "", _summarize_user_message(user_message)).strip()[:_FOLLOWUP_OPENER_CHARS]
+    typed = "" if _attachment_only_opener(user_message) else strip_context_footers(
+        _summarize_user_message(user_message)).strip()[:_FOLLOWUP_OPENER_CHARS]
     return (typed + _FOLLOWUP_LABEL + found.strip())[:MAX_TITLE_INPUT_CHARS]
 
 

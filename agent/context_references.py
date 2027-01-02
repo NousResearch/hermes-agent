@@ -174,6 +174,129 @@ class ContextReferenceResult:
     blocked: bool = False
 
 
+# Footers ``preprocess_context_references_async`` appends below the typed text. Consumers
+# that must see only the user's typed words (titles, reactions, compaction) strip them with
+# :func:`strip_context_footers`; the recognizer lives next to its producer so they cannot drift.
+# Structural recognition (adopted from #177118): only blocks matching the producer's shape are
+# stripped, so a quoted ``--- Attached Context ---`` example — or a typed turn after it — stays.
+_WARNINGS_FOOTER_HEADER = "--- Context Warnings ---"
+_ATTACHED_FOOTER_HEADER = "--- Attached Context ---"
+# Block headers the producer emits: 📄 file / 🧾 git diff / 📎 binary stub / 📁 folder / 🌐 url / 📌 plugin.
+_ATTACHED_BLOCK_PREFIXES = ("📄 ", "🧾 ", "📎 ", "📁 ", "🌐 ", "📌 ")
+_FENCED_BLOCK_PREFIXES = ("📄 ", "🧾 ")
+_TRAILING_IMAGE_REF_RE = re.compile(r'^@image:(?:"[^"\n]+"|\x27[^\x27\n]+\x27|`[^`\n]+`|\S+)$')
+
+
+def _is_trailing_image_run(lines: list[str], start: int) -> bool:
+    """True when ``lines[start:]`` contains only ``@image:<ref>`` lines (and optional blank lines)."""
+    seen = False
+    for line in lines[start:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not _TRAILING_IMAGE_REF_RE.fullmatch(stripped):
+            return False
+        seen = True
+    return seen
+
+
+def _is_footer_start(lines: list[str], idx: int) -> bool:
+    """True when ``lines[idx]`` starts a real expansion footer rather than a literal prose mention."""
+    line = lines[idx]
+    if line == _WARNINGS_FOOTER_HEADER:
+        return idx + 1 < len(lines) and lines[idx + 1].startswith("- ")
+    if line == _ATTACHED_FOOTER_HEADER:
+        probe = idx + 1
+        while probe < len(lines) and not lines[probe].strip():
+            probe += 1
+        return probe < len(lines) and lines[probe].startswith(_ATTACHED_BLOCK_PREFIXES)
+    return False
+
+
+def _consume_fenced_block(lines: list[str], start: int) -> int:
+    """Advance past a ``📄`` / ``🧾`` header and its fenced code block (respecting inner labeled fences)."""
+    n = len(lines)
+    if start + 1 >= n or not lines[start + 1].startswith("```"):
+        return start + 1
+    depth = 1
+    idx = start + 2
+    while idx < n and depth > 0:
+        line = lines[idx]
+        if line.startswith("```"):
+            depth += 1 if line[3:].strip() else -1
+        idx += 1
+    return idx
+
+
+def _consume_attached_block(lines: list[str], start: int) -> int:
+    """Advance past one expansion block emitted by ``preprocess_context_references_async``."""
+    n = len(lines)
+    head = lines[start]
+    if head.startswith(_FENCED_BLOCK_PREFIXES):
+        return _consume_fenced_block(lines, start)
+    if head.startswith(("📎 ", "📁 ")):
+        idx = start + 1
+        while idx < n and lines[idx].strip() and not _TRAILING_IMAGE_REF_RE.fullmatch(lines[idx].strip()):
+            idx += 1
+        return idx
+    idx = start + 1
+    while idx < n and not _is_footer_start(lines, idx) and not _is_trailing_image_run(lines, idx):
+        idx += 1
+    return idx
+
+
+def _skip_footer_section(lines: list[str], idx: int) -> int:
+    """Consume one ``--- Context Warnings ---`` or ``--- Attached Context ---`` section starting at *idx*."""
+    n = len(lines)
+    if lines[idx] == _WARNINGS_FOOTER_HEADER:
+        idx += 1
+        while idx < n and lines[idx].startswith("- "):
+            idx += 1
+        return idx
+    idx += 1
+    while idx < n:
+        probe = idx
+        while probe < n and not lines[probe].strip():
+            probe += 1
+        if probe < n and lines[probe].startswith(_ATTACHED_BLOCK_PREFIXES):
+            idx = _consume_attached_block(lines, probe)
+            continue
+        break
+    return idx
+
+
+def strip_context_footers(text: str) -> str:
+    """Return *text* without ``--- Context Warnings ---`` / ``--- Attached Context ---`` footers.
+
+    Only strips blocks matching the producer's structure (leaving literal prose mentions and
+    quoted examples untouched) and preserves content that follows a footer, such as
+    ``@image:<path>`` persistence lines or consecutive user turns merged into the same row.
+    """
+    if _WARNINGS_FOOTER_HEADER not in text and _ATTACHED_FOOTER_HEADER not in text:
+        return text
+    lines = text.split("\n")
+    n = len(lines)
+    kept: list[str] = []
+    idx = 0
+    while idx < n:
+        if idx > 0 and _is_footer_start(lines, idx):
+            while kept and not kept[-1].strip():
+                kept.pop()
+            idx = _skip_footer_section(lines, idx)
+            probe = idx
+            while probe < n and not lines[probe].strip():
+                probe += 1
+            if probe >= n:
+                break
+            if kept and not _is_footer_start(lines, probe) and not _TRAILING_IMAGE_REF_RE.fullmatch(lines[probe].strip()):
+                kept.append("")
+            idx = probe
+            continue
+        kept.append(lines[idx])
+        idx += 1
+    return "\n".join(kept).rstrip()
+
+
 UrlFetcher = Callable[[str], str | Awaitable[str]] | None
 Expansion = tuple[str | None, str | None]  # (warning, block) — exactly one side is set
 

@@ -13,7 +13,9 @@
  * claims the key.
  */
 
-import { isLetterKey } from './preview-guest-escape'
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { isLetterKey } from '../../shared/src/letter-key'
+
 import { isPageChord, type PageKey } from './preview-guest-keys'
 
 export const GUEST_FIND_CHANNEL = 'hermes:page-find'

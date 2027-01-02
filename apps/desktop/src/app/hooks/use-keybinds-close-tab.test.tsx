@@ -104,6 +104,14 @@ describe('close-tab chord over a focused terminal', () => {
     expect(mocks.closeActiveTerminal).not.toHaveBeenCalled()
   })
 
+  it('leaves the chord to an interactive terminal on a non-Latin layout', () => {
+    // Russian: the W key types 'ц'.
+    const event = pressCloseChord(focusedTerminal(true), { key: 'ц' })
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(mocks.closeActiveTerminal).not.toHaveBeenCalled()
+  })
+
   it('keeps close-tab for a read-only agent terminal', () => {
     const event = pressCloseChord(focusedTerminal(false))
 

@@ -34,6 +34,14 @@ afterEach(() => {
 })
 
 describe('handleComposerFocusChord', () => {
+  it('focuses the composer on a layout whose letters are not Latin', async () => {
+    // Russian: the L key types 'д'.
+    const event = chordEvent({ code: 'KeyL', key: 'д' })
+
+    expect(await focusRequests(event)).toEqual(['main'])
+    expect(event.defaultPrevented).toBe(true)
+  })
+
   it('focuses the active composer on the bare chord and swallows the key', async () => {
     const event = chordEvent()
 

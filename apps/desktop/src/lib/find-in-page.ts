@@ -1,3 +1,5 @@
+import { isLetterKey } from '@hermes/shared/letter-key'
+
 import { isImeComposing } from './ime'
 
 // Pure logic for the find-in-page bar (⌘F). Kept out of the component so the
@@ -42,6 +44,8 @@ export type FindBarKeyAction = 'close' | 'next' | 'previous' | null
 
 /** The subset of a keyboard event the matcher needs — works for DOM and React events. */
 export interface FindBarKeyEvent {
+  /** Physical key, for layouts whose letters are not Latin. */
+  code?: string
   key: string
   shiftKey?: boolean
   metaKey?: boolean
@@ -83,8 +87,8 @@ export function findBarKeyAction(event: FindBarKeyEvent, options: { inInput?: bo
   }
 
   // `event.key` for the G key is 'g' unshifted and 'G' with Shift held, so
-  // compare case-insensitively and read direction from `shiftKey` alone.
-  if (mod && event.key.toLowerCase() === 'g') {
+  // the match ignores case and direction comes from `shiftKey` alone.
+  if (mod && isLetterKey(event, 'g')) {
     return event.shiftKey ? 'previous' : 'next'
   }
 

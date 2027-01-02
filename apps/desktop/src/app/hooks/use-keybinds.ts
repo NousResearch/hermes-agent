@@ -1,5 +1,6 @@
 import '../chat/composer/held-key'
 
+import { isLetterKey } from '@hermes/shared/letter-key'
 import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
@@ -865,7 +866,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         // browser tab's ⌃⌘W is the close chord itself, not ^W.
         if (
           actionId === 'view.closeTab' &&
-          event.key.toLowerCase() === 'w' &&
+          isLetterKey(event, 'w') &&
           hasWordEraseModifier(event) &&
           !event.altKey &&
           !event.shiftKey &&

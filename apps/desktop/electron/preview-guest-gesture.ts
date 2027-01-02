@@ -1,5 +1,8 @@
 import type { WebContents, WebFrameMain } from 'electron'
 
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { isLetterKey } from '../../shared/src/letter-key'
+
 /**
  * The user's last press in an in-app Browser page, and who may spend it (GHSA-9f4c-93c8-jc8g).
  *
@@ -130,7 +133,7 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     } else {
       saw('key', isActivatingKey(input), `key ${input.code}`, input.key === 'Enter' || input.key === ' ')
 
-      if ((input.control || input.meta) && !input.alt && !input.isAutoRepeat && input.key.toLowerCase() === 'p') {
+      if ((input.control || input.meta) && !input.alt && !input.isAutoRepeat && isLetterKey(input, 'p')) {
         printKeyAt = Date.now()
       }
     }

@@ -1,4 +1,5 @@
 import { isAgentToolsOnlyConnection } from '@hermes/shared'
+import { isLetterKey } from '@hermes/shared/letter-key'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -146,7 +147,7 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
           className={cn('min-w-52 max-w-72', searchable && 'w-72 overflow-hidden p-0')}
           collisionPadding={8}
           onKeyDownCapture={event => {
-            if (searchable && (event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'f') {
+            if (searchable && (event.metaKey || event.ctrlKey) && isLetterKey(event.nativeEvent, 'f')) {
               event.preventDefault()
               event.stopPropagation()
               // The app-level keybind sees the chord at window capture before

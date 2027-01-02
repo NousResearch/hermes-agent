@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 import hermes_yaml as yaml
-from agent.skill_utils import EXCLUDED_SKILL_DIRS
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, parse_frontmatter
 
 logger = logging.getLogger("tools.skills_hub")
 
@@ -204,6 +204,21 @@ def _parse_frontmatter(content: str) -> dict:
         return parsed if isinstance(parsed, dict) else {}
     except yaml.YAMLError:
         return {}
+
+
+_NAME_KEY_RE = re.compile(r"^name[ \t]*:[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", re.MULTILINE)
+
+
+def with_frontmatter_name(content: str, name: str) -> str:
+    """*content* with its declared ``name:`` set to *name* and every other byte kept. A SKILL.md that
+    declares none is returned as is: it already goes by its folder. ValueError when it cannot be set. Read with
+    the skill loader's parser, which unlike the hub's still finds a name in broken YAML."""
+    if "name" not in (declared := parse_frontmatter(content)[0]) or declared["name"] == name:
+        return content
+    renamed = _NAME_KEY_RE.sub(f"name: {name}", content, count=1)
+    if parse_frontmatter(renamed)[0] != {**declared, "name": name}:
+        raise ValueError(f"The name in this skill's SKILL.md cannot be changed to {name!r}. Install it without --name.")
+    return renamed
 
 
 def _hermes_tags(fm: dict) -> Any:

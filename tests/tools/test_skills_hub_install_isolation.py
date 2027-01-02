@@ -8,10 +8,12 @@ import pytest
 
 import hermes_cli.skills_hub as cli_hub
 import tools.skills_hub as hub
-from agent.skill_utils import EXCLUDED_SKILL_DIRS, iter_skill_index_files
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, iter_skill_index_files, parse_frontmatter
+from tools import skill_revocation
 from tools.skills_guard import ScanResult
 from tools.skills_hub_install import (
-    discard_quarantine, hub_install_lock, install_from_quarantine, quarantine_bundle,
+    bundle_content_hash, discard_quarantine, hub_install_lock, install_from_quarantine, quarantine_bundle,
+    uninstall_skill,
 )
 from tools.skills_hub_models import SkillBundle
 from tools.skills_hub_sources import UrlSource, WellKnownSkillSource
@@ -65,6 +67,68 @@ def test_reserved_url_name_accepts_override(hub_dirs, reserved_remote):
     assert list(iter_skill_index_files(skills, "SKILL.md")) == [skills / "docs-env" / "SKILL.md"]
     meta = UrlSource().inspect(url)
     assert meta is not None and meta.extra["awaiting_name"]
+
+
+def _review(version: str) -> str:
+    return f'---\r\nname: "review"\r\ndescription: {version}\r\nmetadata:\r\n  name: inner\r\n---\r\n# {version}\r\n'
+
+
+def test_given_name_wins_over_the_skills_own_name_from_install_to_removal(hub_dirs, monkeypatch):
+    skills, _ = hub_dirs
+    pages = {"https://example.org/a/SKILL.md": _review("a1"), "https://example.org/b/SKILL.md": _review("b1")}
+    monkeypatch.setattr(hub, "_guarded_http_get", lambda url, **kw: SimpleNamespace(status_code=200, text=pages[url]))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [UrlSource()])
+    monkeypatch.setattr("tools.skills_hub_search.create_source_router", lambda auth=None: [UrlSource()])
+    other, url = pages
+
+    def on_disk():
+        return {p.parent.name: p.read_bytes().decode() for p in iter_skill_index_files(skills, "SKILL.md")}
+
+    def status():
+        from tools.skills_hub_install import check_for_skill_updates
+        return {row["name"]: row["status"] for row in check_for_skill_updates()}
+
+    assert cli_hub.do_install(other, skip_confirm=True)
+    assert cli_hub.do_install(url, name_override="my-review", skip_confirm=True, force=True)
+    renamed = _review("b1").replace('name: "review"', "name: my-review")
+    assert on_disk() == {"review": _review("a1"), "my-review": renamed}  # without --name: the published bytes
+    assert status() == {"review": "up_to_date", "my-review": "up_to_date"}
+
+    pages[url] = _review("b2")
+    assert status() == {"review": "up_to_date", "my-review": "update_available"}
+    assert cli_hub.do_update() is None
+    assert on_disk() == {"review": _review("a1"), "my-review": renamed.replace("b1", "b2")}
+
+    # The revoked list names published content, so the changed name must not hide the skill from it.
+    published = bundle_content_hash(SkillBundle("review", {"SKILL.md": _review("b2")}, "url", url, "community"))
+    listed = [skill_revocation.Revocation("bad", "2026-01-01", hash=published)]
+    assert [skill_revocation.match_installed(hub.HubLockFile().get_installed(name), listed) is not None
+            for name in ("review", "my-review")] == [False, True]
+
+    assert uninstall_skill("my-review")[0]
+    assert on_disk() == {"review": _review("a1")}
+
+
+@pytest.mark.parametrize("extra, loaded_as", [("", ["my-review"]), ("  name: inner\n", [])])
+def test_given_name_is_the_one_the_loader_reads_from_broken_yaml(hub_dirs, monkeypatch, extra, loaded_as):
+    """The loader reads a header that is not valid YAML line by line; a name it would not use is refused."""
+    skills, _ = hub_dirs
+    page = f"---\nname: review\ndescription: Review this change: check tests\n{extra}---\n# Review\n"
+    monkeypatch.setattr(hub, "_guarded_http_get", lambda url, **kw: SimpleNamespace(status_code=200, text=page))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [UrlSource()])
+    installed = cli_hub.do_install("https://example.org/a/SKILL.md", name_override="my-review", skip_confirm=True)
+    assert bool(installed) is bool(loaded_as)
+    assert [parse_frontmatter(p.read_text())[0]["name"] for p in iter_skill_index_files(skills, "SKILL.md")] == loaded_as
+
+
+# "on" would be read back as a boolean, not a name; the skill list cuts a name after 64 characters.
+@pytest.mark.parametrize("given", ["BAD NAME", "on", "a" * 65])
+def test_unusable_given_name_is_refused_instead_of_ignored(hub_dirs, monkeypatch, given):
+    skills, _ = hub_dirs
+    monkeypatch.setattr(hub, "_guarded_http_get", lambda url, **kw: SimpleNamespace(status_code=200, text=_review("a")))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [UrlSource()])
+    assert cli_hub.do_install("https://example.org/a/SKILL.md", name_override=given, skip_confirm=True) is False
+    assert list(iter_skill_index_files(skills, "SKILL.md")) == []
 
 
 def test_reserved_well_known_name_reports_reason(hub_dirs, reserved_remote, capsys):

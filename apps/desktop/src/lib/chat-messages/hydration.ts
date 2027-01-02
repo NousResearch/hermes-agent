@@ -560,6 +560,19 @@ function messageInterrupted(metadata: SessionMessage['display_metadata']): boole
 const resumesTurnField = (message: SessionMessage): Pick<ChatMessage, 'resumesTurn'> =>
   message.display_kind === 'auto_continue' ? { resumesTurn: true } : {}
 
+/** The stopped mark of an interrupted row: `interrupted`, plus who stopped it when the row names one. */
+function stoppedFields(metadata: SessionMessage['display_metadata']): Pick<ChatMessage, 'interrupted' | 'stopCause'> {
+  const parsed = parseDisplayMetadata(metadata)
+
+  if (parsed?.interrupted !== true) {
+    return {}
+  }
+
+  const cause = parsed.stop_cause
+
+  return { interrupted: true, ...(typeof cause === 'string' && cause ? { stopCause: cause } : {}) }
+}
+
 function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard'> {
   if (message.display_kind !== 'plugin_card') {
     return {}
@@ -599,9 +612,7 @@ function foldIntoToolBubble(
   Object.assign(bubble, runtimeFooterField(message))
   foldReactions(bubble, message, parts)
 
-  if (messageInterrupted(message.display_metadata)) {
-    bubble.interrupted = true
-  }
+  Object.assign(bubble, stoppedFields(message.display_metadata))
 }
 
 function messageReactions(metadata: SessionMessage['display_metadata']): MessageReaction[] {
@@ -910,7 +921,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const bubble = activeAssistantIndex === null ? undefined : result[activeAssistantIndex]
 
     if (bubble?.role === 'assistant') {
-      bubble.interrupted = true
+      Object.assign(bubble, stoppedFields(message.display_metadata))
       stoppedBubble = bubble
     }
   }
@@ -1132,7 +1143,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...runtimeFooterField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
-      ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
+      ...(message.role === 'assistant' ? stoppedFields(message.display_metadata) : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
       ...failedTurnRetryField(message, reply, result, messages, index),
       ...contentRefused

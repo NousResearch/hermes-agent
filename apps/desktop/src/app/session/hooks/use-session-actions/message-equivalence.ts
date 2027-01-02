@@ -64,6 +64,8 @@ const COMPARED_FIELDS = [
   'interrupted',
   // Hides the stopped mark of a reply the next turn went on with.
   'continued',
+  // Names who stopped it on the stopped mark.
+  'stopCause',
   // Starts a work-fold stretch, so the answer before it stays out of the fold.
   'afterHiddenPrompt',
   // Not painted, but the view's copy can seed session state again (resume
@@ -202,6 +204,8 @@ const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside', 
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.pluginCard?.cardId !== b.pluginCard?.cardId ||
+  // The stopped mark's wording.
+  a.stopCause !== b.stopCause ||
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
 // Structured display descriptors — the error card (errorSurface) and the

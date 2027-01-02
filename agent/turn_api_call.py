@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.error_classifier import FailoverReason
-from agent.interrupt_control import note_model_dispatch
+from agent.interrupt_control import note_model_dispatch, stopped_display_metadata
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
@@ -241,7 +241,7 @@ def handle_api_interrupt(
     elif _partial:
         append_message(messages, {
             "role": "assistant", "content": _partial, "finish_reason": "interrupted",
-            "display_metadata": {"interrupted": True},
+            "display_metadata": stopped_display_metadata(agent),
         })
         final_response = _partial
         # The endpoint answered and the transcript keeps the reply: the Codex Persistent updates it carried stay

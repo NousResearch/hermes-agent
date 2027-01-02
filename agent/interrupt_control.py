@@ -38,6 +38,14 @@ def interrupt_issuer(agent) -> Optional[str]:
     return str(reason).strip().replace(" ", "_")
 
 
+def stopped_display_metadata(agent) -> dict:
+    """``display_metadata`` for the row that closes an interrupted turn. A system producer's slug
+    rides along as ``stop_cause``, so a reopened chat never books a restart or a watchdog as the
+    user's Stop; a human stop (any ``USER_INTERRUPT_REASONS``) carries no cause."""
+    cause = interrupt_issuer(agent)
+    return {"interrupted": True, **({"stop_cause": cause} if cause else {})}
+
+
 def _hard_stop_event(agent):
     return getattr(agent, "_hard_interrupt_requested", None)
 
@@ -577,11 +585,13 @@ class InterruptControlMixin:
         )
 
         def _publish_interrupt_state() -> None:
-            # A shutdown stop never relabels a user Stop already pending (the user's Stop wins): the turn
-            # records the first cause, so it is not announced as interrupted by the restart. A pending
-            # redirect (a mid-request correction) is not a Stop: the restart drops it and is the cause.
-            if not (tool_reason == _REASON_GATEWAY_SHUTDOWN and getattr(self, "_interrupt_requested", False)
-                    and getattr(self, "_tool_interrupt_reason", None) in USER_INTERRUPT_REASONS):
+            # A system stop (a restart, a watchdog, a timeout) never relabels a user Stop already pending: the
+            # turn records the first cause. A pending redirect (a mid-request correction) is not a Stop: the
+            # restart drops it and is the cause.
+            pending = getattr(self, "_tool_interrupt_reason", None) if getattr(self, "_interrupt_requested", False) else None
+            if not (tool_reason and tool_reason not in USER_INTERRUPT_REASONS
+                    and (pending == _REASON_HARD_STOP
+                         or tool_reason == _REASON_GATEWAY_SHUTDOWN and pending in USER_INTERRUPT_REASONS)):
                 self._interrupt_message = message
                 self._tool_interrupt_reason = tool_interrupt_reason
             self._interrupt_requested = True

@@ -1,0 +1,89 @@
+"""Shared start: the skills and files a task names open its child's first message, the same bytes for every sibling."""
+
+import json
+import threading
+
+from tests.agent.subagents.test_delegate_after import MARK, _first_turn, _parent
+from tests.fakes.fake_llm_provider import Text, ToolCall
+
+def test_siblings_start_with_one_identical_block_and_a_repeat_load_sends_nothing_again(tmp_path):
+    from agent.subagents.spawn import delegate_task
+
+    spec = tmp_path / "spec.md"
+    spec.write_text("SPEC-LINE-1\napi_key=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD\n", encoding="utf-8")
+
+    first, sibling_sent, overlapped = threading.Lock(), threading.Event(), []
+
+    def responder(record):
+        messages = record["body"]["messages"]
+        done = sum(m["role"] == "tool" for m in messages)
+        if done == 0:
+            if first.acquire(blocking=False):
+                overlapped.append(sibling_sent.wait(1.0))  # the first child's reply has not begun yet
+            else:
+                sibling_sent.set()
+            return ToolCall("skill_view", {"name": "team-rules"})
+        return ToolCall("read_file", {"path": str(spec)}) if done == 1 else Text("done")
+
+    shared = {"skills": ["team-rules"], "files": [str(spec)]}
+    with _parent(responder, tmp_path) as (parent, srv):
+        out = json.loads(delegate_task(tasks=[{"goal": f"review module number {i}", "context": f"own context {i}", **shared}
+                                              for i in range(3)], parent_agent=parent))
+        requests = srv.main_requests()
+
+    assert [r["status"] for r in out["results"]] == ["completed"] * 3
+    assert overlapped == [False], "siblings wait until the first one's request filled the cache"
+    firsts = [_first_turn(r) for r in requests if not any(m["role"] == "tool" for m in r["messages"])]
+    assert len(firsts) == 3
+    blocks = {text.partition("CONTEXT:\n")[0] for text in firsts}
+    assert len(blocks) == 1, "every sibling must open with the same bytes"
+    block = blocks.pop()
+    assert MARK in block and "SPEC-LINE-1" in block
+    assert "abcdefghijklmnopqrstuvwxyz0123456789" not in block  # read_file's secret masking applies
+    assert sorted(t[len(block):] for t in firsts) == [
+        f"CONTEXT:\nown context {i}\n\nTASK:\nreview module number {i}" for i in range(3)]
+    repeats = [m["content"] for r in requests for m in r["messages"] if m["role"] == "tool"]
+    assert repeats and all('"unchanged"' in t for t in repeats), "a child must not receive the material a second time"
+
+
+def test_the_shared_block_has_its_own_cache_breakpoint_whatever_context_follows():
+    from agent.prompt_caching import apply_anthropic_cache_control
+    from agent.subagents.progress import child_task_message
+
+    block = "SHARED MATERIAL:\n" + "y" * 3000 + "\n\n"
+    planned = [apply_anthropic_cache_control([{"role": "system", "content": "sys"},
+                                              {"role": "user", "content": child_task_message("do it", ctx, block)}])[1]["content"]
+               for ctx in ("context one", "context two")]
+    assert planned[0][0] == planned[1][0] and planned[0][0]["text"] == block and "cache_control" in planned[0][0]
+
+
+def test_material_that_cannot_be_given_whole_refuses_the_call_before_any_request(tmp_path):
+    from agent.subagents.registry import list_active_subagents
+    from agent.subagents.spawn import delegate_task
+
+    long_file = tmp_path / "long.txt"
+    long_file.write_text("line\n" * 5000, encoding="utf-8")
+    good = {"goal": "a task that is fine", "skills": ["team-rules"]}
+    with _parent([], tmp_path) as (parent, srv):
+        refused = json.loads(delegate_task(tasks=[
+            good, {"goal": "needs a missing skill", "skills": ["no-such-skill"]},
+            {"goal": "needs a huge file", "files": [str(long_file), str(tmp_path / "gone.md")]}], parent_agent=parent))
+        assert srv.main_requests() == []
+        assert list_active_subagents() == [] and parent._active_children == []
+        assert json.loads(delegate_task(tasks=[good], parent_agent=parent))["results"][0]["status"] == "completed"
+    for named in ("no-such-skill", "long.txt", "5000 lines", "gone.md", "No subagent was started"):
+        assert named in refused["error"]
+
+
+def test_a_waiting_tasks_file_its_source_never_wrote_stops_it_and_what_waits_for_it(tmp_path):
+    from agent.subagents.spawn import delegate_task
+
+    tasks = [{"goal": "build the feature now"},
+             {"goal": "review what was built", "after": ["0"], "files": [str(tmp_path / "never.txt")]},
+             {"goal": "fix what the review found", "after": ["1"]}]
+    with _parent(lambda record: Text("built"), tmp_path) as (parent, srv):
+        out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))["results"]
+        assert len(srv.main_requests()) == 1, "only the build may reach the model"
+    assert out[0]["status"] == "completed" and out[1]["status"] != "completed"
+    assert "never.txt" in out[1]["error"]
+    assert out[2]["not_started"] is True and "task 1 (review what was built)" in out[2]["error"]

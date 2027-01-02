@@ -30,11 +30,11 @@ from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
-from agent.subagents import after
+from agent.subagents import after, shared_start
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
-    _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
+    _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, seed_child_cwd, _validate_child_output_schema,
 )
 from agent.subagents.config import (
     _get_max_concurrent_children,
@@ -538,6 +538,7 @@ def _run_single_child(
             if getattr(child, "_delegate_run_origin", None) == "auto":
                 entry["unstarted_auto"] = True
             return run.settle(run.finish_failed(entry, run.close_steering(), preview=cancelled, summary=cancelled))
+        shared_start.load(child)
         result, failure_entry, _child_close_deferred = run.await_child()
         if failure_entry is not None:
             return run.settle(failure_entry)
@@ -669,6 +670,17 @@ def _build_children(
     return children, None
 
 
+def _prepare_shared_start(shared: list[Any], children: list[tuple], parent_agent: Any) -> Optional[str]:
+    """Load what the tasks asked to start with; the error that refuses the call, or None."""
+    if not any(shared):
+        return None
+    for i, _, child in children:
+        child._delegate_shared = shared[i]
+    parent_task_id = getattr(parent_agent, "_current_task_id", None)
+    return shared_start.prepare(children, lambda child: bool(after.of(child)),
+                                lambda child: seed_child_cwd(child, child._subagent_id, parent_task_id))
+
+
 def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credentials_cfg: Optional[dict[str, Any]],
                 parent_agent: Any, requested: dict[str, Any]) -> tuple[list[Any], Optional[str]]:
     """Per-task routes: an internal caller's explicit ``credentials_cfg`` (e.g. /review → auxiliary.review) owns
@@ -796,6 +808,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:
+        shared, err = shared_start.coerce(task_list)
+    if not err:
         waits, err = after.resolve(task_list, parent_agent)
     if not err:
         # One route per task from the active delegation provider (delegation.backend), or from credentials_cfg
@@ -850,6 +864,14 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     if err:
         return tool_error(err)
     after.attach(waits, task_list, children, refused)
+    if err := _prepare_shared_start(shared, children, parent_agent):
+        if (charged := getattr(parent_agent, "_oneshot_children_spawned", None)) is not None:
+            parent_agent._oneshot_children_spawned = charged - len(runnable)  # nothing ran: the corrected call may
+        entries = [{**_fabricated_entry(i, "error", err, None), "not_started": True} for i, _, _ in children]
+        for _, _, child in children:
+            _release_unstarted_child(parent_agent, child, err)
+        _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
+        return tool_error(err)
     if admission is not None:  # from here on children may start: a lost reply must not respawn them
         try:
             admission.note_delegation(live_deleg_id)

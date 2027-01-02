@@ -86,7 +86,7 @@ Keep schemas forgiving: require only the fields you will actually read. Tasks wi
 ## How Subagent Context Works
 
 :::warning[Critical: Subagents Know Nothing]
-Subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from what the parent agent puts in the `delegate_task` call: `goal`, `context`, and the results of the tasks named in `after` (below).
+Subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from what the parent agent puts in the `delegate_task` call: `goal`, `context`, and the `skills`, `files` and `after` described below.
 :::
 
 One exception: when the parent has a resolved workspace directory, every subagent's system prompt embeds that workspace's **project context files** (`.hermes.md` > AGENTS.md chain > CLAUDE.md > `.cursorrules` — the same discovery and priority as the main agent's system prompt, each file capped at `context_file_max_chars` or 20,000 characters when that is unset; SOUL.md is excluded). Subagents working in a repo operate under the repo's own conventions without having to rediscover them.
@@ -112,6 +112,23 @@ delegate_task(
 
 The subagent's first message is your context followed by the goal. Its system prompt instructs it to complete the task and provide a structured summary of what it did, what it found, any files modified, and any issues encountered.
 
+### Shared start: skills and files every subagent needs
+
+A task can name `skills` and `files` its subagent should begin with. Hermes loads them and puts them at the very start of the subagent's first message, so it does not spend its first turns loading them:
+
+```python
+delegate_task(tasks=[
+    {"goal": "Review the parser",  "skills": ["code-review"], "files": ["docs/spec.md"]},
+    {"goal": "Review the lexer",   "skills": ["code-review"], "files": ["docs/spec.md"]},
+    {"goal": "Review the printer", "skills": ["code-review"], "files": ["docs/spec.md"]},
+])
+```
+
+- **Name the same list in every task that needs it.** Those subagents then start with identical bytes, and the provider's prompt cache serves the block to all of them after the first. Hermes lets the first one start and holds the others until its reply begins (at most 30 seconds, or `delegation.prefix_stagger_seconds` when that is set). Different tasks may name different material; a subagent on another model, profile or tool set works the same and simply does not share the cache.
+- **The normal rules apply.** A skill goes through `skill_view` and a file through `read_file`, as the subagent itself would call them: same guards, secret masking and notices. A repeated load in the subagent answers "unchanged" instead of sending the text again.
+- **Nothing is cut quietly.** A missing skill or file, a file too long for one `read_file` call, or material larger than half of what the subagent's model holds before it compacts refuses the whole call before anything starts, and the error names each problem.
+- Files are read when the subagent starts. The block stays in the subagent's context through compression.
+
 ### Start after: one task waits for another
 
 `after` names the tasks a task waits for: their numbers in the same call, counted from 0, or the `subagent_id` of a subagent that is still running. When all of them complete, the task starts at once with their results in its context. The parent does not have to take a turn in between.
@@ -119,7 +136,7 @@ The subagent's first message is your context followed by the goal. Its system pr
 ```python
 delegate_task(tasks=[
     {"goal": "Build the exporter in src/export.py"},
-    {"goal": "Review the exporter; list concrete bugs", "after": ["0"]},
+    {"goal": "Review the exporter; list concrete bugs", "after": ["0"], "files": ["src/export.py"]},
     {"goal": "Fix what the review found",               "after": ["1"]},
 ])
 ```
@@ -129,7 +146,7 @@ delegate_task(tasks=[
 - The parent still receives every result. With `delegation.independent_completions`, each group's result arrives when that group is done.
 - `action="list"` shows a waiting task as `waiting` with `waiting_for`. Stopping it, or stopping everything, cancels it. Waiting takes no concurrency slot, but waiting tasks do count toward the number of tasks one call may have.
 - A circle, an unknown name or a subagent that already finished refuses the call before anything starts.
-- Waiting tasks live in the running process: a restart ends them like any other unfinished subagent.
+- Files named by a waiting task are checked when it starts, since the task before it may be the one writing them. Waiting tasks live in the running process: a restart ends them like any other unfinished subagent.
 
 ### Check receipts: what the subagent actually ran
 
@@ -164,7 +181,7 @@ Delivery follows the same routing as user-attached images (`agent.image_input_mo
 - **Vision-capable child model** — the images arrive as native multimodal content on the child's first turn: local files are embedded as data URLs (subject to the same read guard as every other file read), remote and `data:` URLs pass through verbatim. The child sees the actual pixels.
 - **Non-vision child model** — the goal gains `[Image attached at: <path>]` hint lines and the child is told to inspect them with `vision_analyze`.
 
-Forwarding is best-effort: unreadable paths are skipped with a log line, and any failure in the image plumbing falls back to the plain text goal — it can never break a spawn. Images are for things the child must *see*; put text file paths in `context` as usual.
+Forwarding is best-effort: unreadable paths are skipped with a log line, and any failure in the image plumbing falls back to the plain text goal — it can never break a spawn. Images are for things the child must *see*; name text files in `files`.
 
 ## Practical Examples
 

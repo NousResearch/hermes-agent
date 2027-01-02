@@ -1030,6 +1030,19 @@ def _checkpointing(inner: Any, checkpoint: Any) -> Any:
     return _cb
 
 
+def seed_child_cwd(child: Any, child_task_id: str, parent_task_id: Optional[str],
+                   resumed: Optional[dict[str, Any]] = None) -> None:
+    """Start the child's terminal and file tools where the parent's own terminal is (a *resumed* child: where it
+    stopped), in the parent's container."""
+    from agent.subagents.routes import child_profile_scope
+    with _quiet("Child cwd seed failed: %s"):
+        from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
+        start = resumed["cwd"] if resumed else tool_session_cwd(parent_task_id)
+        with child_profile_scope(child):
+            record_session_cwd(child_task_id, start)
+        register_container_alias(child_task_id, parent_task_id)
+
+
 @dataclass
 class _ChildRun:
     """State of one child run, shared by every phase of ``_run_single_child``.
@@ -1103,12 +1116,7 @@ class _ChildRun:
         # action='continue': the child picks up where it stopped (its last cwd, its own worktree), not the parent's.
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
-        with _quiet("Child cwd seed failed: %s"):
-            from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
-            parent_cwd = tool_session_cwd(self.parent_task_id)  # where the parent's own terminal is
-            with child_profile_scope(self.child):
-                record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd)
-            register_container_alias(self.child_task_id, self.parent_task_id)
+        seed_child_cwd(self.child, self.child_task_id, self.parent_task_id, resumed)
 
         if resumed is not None:
             self.worktree_info = resumed.get("worktree")
@@ -1217,8 +1225,10 @@ class _ChildRun:
         # it, so the rebuilt child keeps the cache breakpoint its first run wrote.
         _history = getattr(child, "_delegate_continue_history", None)
         resume = {"conversation_history": _history} if isinstance(_history, list) else {}
+        from agent.subagents import shared_start
         from agent.subagents.progress import child_task_message
-        _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
+        shared = shared_start.of(child)
+        _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None), shared.block if shared else "")
         task_text = self.goal if resume else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 

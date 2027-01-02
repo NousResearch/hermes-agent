@@ -15,7 +15,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
-from agent.subagents import after
+from agent.subagents import after, shared_start
 from agent.subagents.background import (
     ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child,
 )
@@ -66,6 +66,8 @@ class _Batch:
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
     detached_only: bool = False
+    # Holds children that start with the same shared material until the first of them warmed the provider's cache.
+    shared_gate: Any = None
     # Optional dispatch-receipt admission handle; notified once a unit is positively submitted.
     admission: Any = None
 
@@ -180,10 +182,12 @@ def _start_child(batch: _Batch, unit_gate: Any, honor_parent_interrupt: bool, i:
                  child: Any) -> dict[str, Any]:
     """Run one child once the tasks it waits for completed and its cache group's first child is under way, and tell
     the tasks waiting for it how it ended."""
-    gate = None if after.of(child) else unit_gate
+    gate = batch.shared_gate if shared_start.of(child) else None if after.of(child) else unit_gate
     entry: dict[str, Any] = {"status": "error", "error": "it crashed"}
     try:
         if why := after.wait(child):
+            if gate is not None:
+                gate.release(child)
             from agent.subagents.spawn import _stopped_before_start
             entry = _stopped_before_start(i, child, batch.parent_agent, why)
         elif gate is None:
@@ -249,7 +253,8 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
         from agent.subagents.config import _get_prefix_stagger_seconds
         from agent.subagents.prefix_gate import PrefixCacheGate
         # A child that waits for another (``after``) leads and follows nobody here: its source may be in this group.
-        gate = PrefixCacheGate.for_children([c for c in batch.children if not after.of(c[2])], _get_prefix_stagger_seconds())
+        gate = PrefixCacheGate.for_children(
+            [c for c in batch.children if not (shared_start.of(c[2]) or after.of(c[2]))], _get_prefix_stagger_seconds())
         run = partial(_start_child, batch, gate, honor_parent_interrupt)
         futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in batch.children}
         pending = set(futures)
@@ -797,6 +802,9 @@ def _run_batch(batch: _Batch, background: bool) -> str:
         batch.task_list, subagents=len(batch.children), depth=getattr(batch.parent_agent, "_delegate_depth", 0) + 1,
     )
     _register_queued(batch)
+    from agent.subagents.config import _get_prefix_stagger_seconds
+    from agent.subagents.prefix_gate import PrefixCacheGate
+    batch.shared_gate = PrefixCacheGate.for_shared_start(batch.children, _get_prefix_stagger_seconds())
     try:
         if batch.detached_only or (background and not session_joins_delegation(batch.parent_agent)):
             return _dispatch_background(batch)

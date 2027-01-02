@@ -160,9 +160,15 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                         "images": _p(
                             "array",
                             "Images this child must SEE: local file paths or http(s) URLs — e.g. a "
-                            "screenshot the user sent, a design mock, a chart. Text files: put paths in 'context'.",
+                            "screenshot the user sent, a design mock, a chart. Text files go in 'files'.",
                             items={"type": "string"},
                             maxItems=_MAX_TASK_IMAGES,
+                        ),
+                        "skills": _p("array", "Skills loaded into this child at start.", items={"type": "string"}),
+                        "files": _p(
+                            "array",
+                            "Text files, likewise. Tasks with identical skills and files share one prompt cache.",
+                            items={"type": "string"},
                         ),
                         "after": _p(
                             "array",

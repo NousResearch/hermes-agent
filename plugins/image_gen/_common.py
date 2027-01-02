@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+from contextlib import closing
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from agent.image_gen_provider import (
@@ -233,6 +236,93 @@ def cache_url_best_effort(
         return url
 
 
+# Job metadata and error details don't carry pictures. Each requested inline result can
+# contain a 100 MiB image (the saver's limit), ~134 MiB as base64, plus JSON escaping.
+_JSON_BYTES = 1024 * 1024
+_INLINE_IMAGE_JSON_BYTES = 144 * 1024 * 1024
+
+
+class ResponseTooLarge(ValueError):
+    """A generation response would exceed the budget for this request."""
+
+
+_JSON_ESCAPE = re.compile(rb"\\(?:\\|/|u([0-9a-fA-F]{4}))")
+_BASE64_BYTES = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+
+
+def _compact_image_escape(match: re.Match[bytes]) -> bytes:
+    escape = match[0]
+    if escape == b"\\/":
+        return b"/"
+    if digits := match[1]:
+        value = int(digits, 16)
+        if value < 128 and value in _BASE64_BYTES:
+            return bytes([value])
+    return escape
+
+
+def _compact_image_json(chunks: Iterable[bytes]) -> Iterable[bytes]:
+    r"""Budget optional JSON escapes like \/ and \u002B as one base64 character."""
+    pending = b""
+    for chunk in chunks:
+        chunk = pending + chunk
+        pending = b""
+        # Keep a split escape for the next chunk. Paired backslashes encode literal text.
+        start = chunk.rfind(b"\\", -5)
+        if start >= 0 and (start == len(chunk) - 1 or chunk[start + 1] == ord("u")):
+            prefix = chunk[:start]
+            if (start - len(prefix.rstrip(b"\\"))) % 2 == 0:
+                chunk, pending = prefix, chunk[start:]
+        yield _JSON_ESCAPE.sub(_compact_image_escape, chunk) if b"\\" in chunk else chunk
+    if pending:
+        yield pending
+
+
+def _read_body(response: Any, inline_images: int) -> bytes:
+    limit = _JSON_BYTES + inline_images * _INLINE_IMAGE_JSON_BYTES
+    with closing(response), BytesIO() as body:
+        try:
+            declared = int(response.headers.get("Content-Length", "0"))
+        except ValueError:
+            declared = 0
+        # A JSON Unicode escape can occupy six wire bytes per base64 character.
+        if not response.headers.get("Content-Encoding") and declared > (6 * limit if inline_images else limit):
+            raise ResponseTooLarge(f"response body exceeds {limit} bytes")
+        # iter_content yields decompressed bytes, including when there's no length header.
+        chunks = response.iter_content(chunk_size=64 * 1024)
+        if inline_images:
+            chunks = _compact_image_json(chunks)
+        for chunk in chunks:
+            if body.tell() + len(chunk) > limit:
+                raise ResponseTooLarge(f"response body exceeds {limit} bytes")
+            body.write(chunk)
+        return body.getvalue()
+
+
+def discard_redirect_body(response: Any, **kwargs: Any) -> None:
+    """Requests otherwise buffers every intermediate body, even with stream=True."""
+    if response.is_redirect:
+        response.close()
+        response._content = b""
+        response._content_consumed = True
+
+
+def read_response(response: Any, *, inline_images: int = 0) -> None:
+    """Buffer a streamed requests response before any provider reads .json() or .text."""
+    failed = response.status_code >= 400
+    try:
+        content = _read_body(response, 0 if failed else inline_images)
+    except ResponseTooLarge as exc:
+        if not failed:
+            raise
+        # Keep HTTP status handling (auth, 429, retryable polls) without reading the rest.
+        content = str(exc).encode()
+    # Populate requests' own cache so the provider's encoding and error parsers still work.
+    response._content = content
+    response._content_consumed = True
+    response.raise_for_status()
+
+
 def requests_error_message(response: Any, exc: Exception) -> str:
     """``error.message`` from an HTTP error body, else the first 300 chars of it."""
     try:
@@ -245,7 +335,7 @@ def requests_error_message(response: Any, exc: Exception) -> str:
 class HttpFailure:
     """One failed ``post_json`` attempt as ``(error, error_type)``. ``kind`` ∈ http / timeout /
     unreachable (DNS failure or refused connection: nothing was sent) / connection (dropped
-    after connecting) / request / invalid_json; ``message`` = HTTP error text or decode error;
+    after connecting) / request / invalid_json / too_large; ``message`` = HTTP error text or decode error;
     ``status`` / ``response`` are set for ``http`` only."""
 
     kind: str
@@ -288,7 +378,7 @@ def _never_connected(exc: Exception) -> bool:
 def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], timeout: Any, label: str,
     error_message: Callable[[Any, Exception], str] = requests_error_message,
-    catch_request_exception: bool = False,
+    catch_request_exception: bool = False, inline_images: int = 1,
 ) -> tuple[Optional[Any], Optional[HttpFailure]]:
     """POST ``payload`` → ``(json_body, None)`` or ``(None, failure)``. ``timeout`` goes to ``requests``
     verbatim (message reports the read component); ``error_message(response, exc)`` extracts the
@@ -297,8 +387,11 @@ def post_json(
 
     read_timeout = timeout[1] if isinstance(timeout, tuple) else timeout
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=timeout)
-        response.raise_for_status()
+        response = requests.post(url, headers=headers, json=payload, timeout=timeout, stream=True,
+                                 hooks={"response": discard_redirect_body})
+        read_response(response, inline_images=inline_images)
+    except ResponseTooLarge as exc:
+        return None, HttpFailure("too_large", f"{label} {exc}", "invalid_response")
     except requests.HTTPError as exc:
         resp = exc.response
         status = resp.status_code if resp is not None else 0

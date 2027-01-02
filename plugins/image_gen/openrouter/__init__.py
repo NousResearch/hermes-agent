@@ -687,7 +687,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             f"{base_url}/images/generations", headers=headers, payload=payload,
             timeout=(min(_IMAGE_API_CONNECT_TIMEOUT, timeout), timeout), label=self._display,
             error_message=lambda resp, exc: _extract_image_api_error(resp, str(exc)),
-            catch_request_exception=True)
+            catch_request_exception=True, inline_images=payload.get("n", 1))
         if failure is not None:
             if failure.kind != "http":
                 return _fail(failure.error, failure.error_type, retryable=failure.kind == "timeout")

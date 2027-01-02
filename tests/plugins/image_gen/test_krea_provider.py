@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -299,7 +300,7 @@ class TestGenerateErrors:
 
         resp = req_lib.Response()
         resp.status_code = 401
-        resp._content = b'{"error": {"message": "Invalid API key"}}'
+        resp.raw = BytesIO(b'{"error": {"message": "Invalid API key"}}')
         resp.headers["Content-Type"] = "application/json"
         resp.raise_for_status = MagicMock(
             side_effect=req_lib.HTTPError(response=resp)
@@ -337,7 +338,7 @@ class TestGenerateErrors:
         else:
             resp = req_lib.Response()
             resp.status_code = 200 if failure == "invalid_json" else failure
-            resp._content = b"not json" if failure == "invalid_json" else b'{"error": "nope"}'
+            resp.raw = BytesIO(b"not json" if failure == "invalid_json" else b'{"error": "nope"}')
             resp.raise_for_status = MagicMock(side_effect=None if failure == "invalid_json" else req_lib.HTTPError(response=resp))
             post = patch("plugins.image_gen.krea.requests.post", return_value=resp)
 
@@ -451,7 +452,7 @@ class TestPollRetryPolicy:
 
         resp = req_lib.Response()
         resp.status_code = status
-        resp._content = b'{"error": "boom"}'
+        resp.raw = BytesIO(b'{"error": "boom"}')
         resp.headers["Content-Type"] = "application/json"
         resp.raise_for_status = MagicMock(
             side_effect=req_lib.HTTPError(response=resp)
@@ -540,7 +541,7 @@ class TestManagedGateway:
 
         resp = req_lib.Response()
         resp.status_code = 429
-        resp._content = b'{"error": {"message": "maximum number of concurrent jobs"}}'
+        resp.raw = BytesIO(b'{"error": {"message": "maximum number of concurrent jobs"}}')
         resp.headers["Content-Type"] = "application/json"
         resp.raise_for_status = MagicMock(side_effect=req_lib.HTTPError(response=resp))
 

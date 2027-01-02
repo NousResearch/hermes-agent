@@ -23,8 +23,9 @@ import requests
 from agent.secret_scope import get_secret
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, save_url_image, success_response
 from plugins.image_gen._common import (
-    ErrorFn, HttpFailure, StaticImageGenProvider, collect_source_images, error_factory, load_image_gen_config,
-    post_json, prompt_required_error, resolve_static_model)
+    ErrorFn, HttpFailure, ResponseTooLarge, StaticImageGenProvider, collect_source_images, discard_redirect_body,
+    error_factory,
+    load_image_gen_config, post_json, prompt_required_error, read_response, resolve_static_model)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,7 @@ _POLL_FAILURES: dict[str, tuple[str, Callable[[str, Any], str]]] = {
     "http": ("api_error", lambda job_id, detail: f"Krea poll failed ({detail}) for job {job_id}"),
     "timeout": ("timeout", lambda job_id, detail: f"Krea poll timed out for job {job_id}: {detail}"),
     "invalid_json": ("invalid_response", lambda job_id, detail: f"Krea poll returned invalid JSON: {detail}"),
+    "too_large": ("invalid_response", lambda job_id, detail: f"Krea poll {detail}"),
     "deadline": ("timeout", lambda job_id, detail: (
         f"Krea job {job_id} did not complete within "
         f"{int(_POLL_TIMEOUT_SECONDS)}s (last status: {detail or 'unknown'})")),
@@ -217,7 +219,7 @@ def _poll_krea_job(
 
     With ``on_error(kind, detail)`` (main path) a fatal poll failure returns that callback's
     result; without it (best-effort Enhance) failures only log. ``kind`` ∈ ``http`` (detail =
-    status) / ``timeout`` / ``invalid_json`` / ``deadline`` (detail = last status seen).
+    status) / ``timeout`` / ``invalid_json`` / ``too_large`` / ``deadline`` (detail = last status seen).
     """
     job_url = f"{base_url}/jobs/{job_id}"
     headers = _headers(auth_token, managed=False, json_body=False)
@@ -236,8 +238,11 @@ def _poll_krea_job(
         time.sleep(interval)
         interval = min(interval * _POLL_BACKOFF, _POLL_MAX_INTERVAL)
         try:
-            resp = requests.get(job_url, headers=headers, timeout=30)
-            resp.raise_for_status()
+            resp = requests.get(job_url, headers=headers, timeout=30, stream=True,
+                                hooks={"response": discard_redirect_body})
+            read_response(resp)
+        except ResponseTooLarge as exc:
+            return give_up("too_large", exc, "Krea enhance poll failed for job %s: %s", job_id, exc)
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 0
             if not enhance:
@@ -301,8 +306,8 @@ def _enhance_image(
     try:
         resp = requests.post(
             f"{base_url}{_ENHANCE_PATH}", headers=_headers(auth_token, managed=managed, json_body=True),
-            json=payload, timeout=30)
-        resp.raise_for_status()
+            json=payload, timeout=30, stream=True, hooks={"response": discard_redirect_body})
+        read_response(resp)
         job_id = (resp.json() or {}).get("job_id")
     except Exception as exc:
         logger.warning("Krea Enhance submit failed: %s", exc)
@@ -413,7 +418,7 @@ def _submit_job(
     submit_body, failure = post_json(
         f"{base_url}{model_path}",
         headers=_headers(auth_token, managed=managed, json_body=True),
-        payload=payload, timeout=30, label="Krea", error_message=_submit_error_message)
+        payload=payload, timeout=30, label="Krea", error_message=_submit_error_message, inline_images=0)
     if failure is not None:
         def submit_fail(error: str, error_type: str) -> dict[str, Any]:
             return {**fail(error, error_type), "fallback_eligible": _fallback_eligible(failure)}

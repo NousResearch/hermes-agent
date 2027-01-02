@@ -901,7 +901,9 @@ def build_or_headers(or_config: dict | None = None) -> dict:
     ``openrouter.response_cache``; ``HERMES_OPENROUTER_CACHE_TTL`` (1-86400 s) overrides
     ``openrouter.response_cache_ttl``. ``or_config=None`` reads from disk.
     """
-    headers = dict(_OR_HEADERS_BASE)
+    from hermes_cli.product_identity import product_name, website_url
+
+    headers = {**_OR_HEADERS_BASE, "HTTP-Referer": website_url(), "X-Title": product_name()}
     if or_config is None:
         try:
             from hermes_cli.config import load_config_readonly
@@ -929,7 +931,10 @@ _NVIDIA_NIM_CLOUD_HEADERS = {"X-BILLING-INVOKE-ORIGIN": "HermesAgent"}
 
 def build_nvidia_nim_headers(base_url: str | None) -> dict:
     """Return NVIDIA NIM cloud attribution headers for build.nvidia.com traffic."""
-    return dict(_NVIDIA_NIM_CLOUD_HEADERS) if base_url_host_matches(str(base_url or ""), "integrate.api.nvidia.com") else {}
+    if not base_url_host_matches(str(base_url or ""), "integrate.api.nvidia.com"):
+        return {}
+    from hermes_cli.product_identity import user_agent_prefix
+    return {"X-BILLING-INVOKE-ORIGIN": user_agent_prefix("HermesAgent")}
 
 
 # Vercel AI Gateway attribution (HTTP-Referer → referrerUrl, X-Title → appName).
@@ -937,7 +942,8 @@ from hermes_cli.version_info import hermes_user_agent
 
 
 def _ai_gateway_headers() -> dict[str, str]:
-    return {"HTTP-Referer": "https://hermes-agent.nousresearch.com", "X-Title": "Hermes Agent",
+    from hermes_cli.product_identity import product_name, website_url
+    return {"HTTP-Referer": website_url(), "X-Title": product_name(),
             "User-Agent": hermes_user_agent("HermesAgent")}
 
 # Nous Portal attribution tags, built per call. They come from agent.portal_tags so the client=

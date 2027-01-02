@@ -450,7 +450,9 @@ def hermes_user_agent(product: str = "hermes-cli") -> str:
     release from git, so a module-level read made every Hermes start pay that walk whether or not
     it ever sent the request.
     """
-    return f"{product}/{get_version_info().base_version}"
+    from hermes_cli.product_identity import user_agent
+
+    return user_agent(product, get_version_info().base_version)
 
 
 def get_code_identity(refresh: bool = False) -> dict:

@@ -1487,7 +1487,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if not watchdog.start():
             return False
         self._systemd_watchdog = watchdog
-        watchdog.ready("Hermes Gateway running")
+        from hermes_cli.product_identity import startup_label
+        watchdog.ready(f"{startup_label()} running")
         return True
 
     async def _stop_systemd_watchdog(self) -> None:

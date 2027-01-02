@@ -218,8 +218,9 @@ APPROVAL_TIMED_OUT_NOTICE = (
 
 
 def ea_header_text() -> str:
-    """Localized ``EA_HEADER_TEXT``."""
-    return ea_t("gateway.exec_approval.header")
+    """Localized ``EA_HEADER_TEXT``, or the deployment's configured approval header."""
+    from hermes_cli.product_identity import configured
+    return configured("HERMES_APPROVAL_HEADER", "approval_header") or ea_t("gateway.exec_approval.header")
 
 
 def ea_reason_label_text() -> str:

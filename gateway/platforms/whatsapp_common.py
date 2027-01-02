@@ -23,6 +23,8 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_wsecret
 )
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
+from hermes_cli.product_identity import reply_prefix
+from hermes_cli.product_identity import reply_prefix
 from gateway.platforms.helpers import MD_LINK_LABEL, link_label_and_url
 
 
@@ -63,7 +65,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
     ALLOW_ALL_ENV_PREFIX = "WHATSAPP"
     supports_code_blocks = True  # WhatsApp renders fenced code blocks (monospace)
 
-    DEFAULT_REPLY_PREFIX: str = "☤ *Hermes Agent*\n────────────\n"
+    DEFAULT_REPLY_PREFIX: str = reply_prefix()
 
     _OUTBOUND_INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u2060\u2063\ufeff]")
     _OUTBOUND_ODD_SPACE_RE = re.compile(r"[\u00a0\u1680\u180e\u2000-\u200a\u202f\u205f\u3000]")

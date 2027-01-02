@@ -10,6 +10,8 @@ provenance never leaks into this compatibility tag.
 from __future__ import annotations
 
 from contextvars import ContextVar
+
+from hermes_cli.product_identity import client_tag, product_tag
 from typing import List, Optional
 
 # Ambient conversation id (ATTRIBUTION value, sent as ``conversation=<id>``).
@@ -73,7 +75,7 @@ def get_conversation_context() -> Optional[str]:
 def hermes_client_tag() -> str:
     """``client=hermes-client-v<MAJOR>.<MINOR>.<PATCH>`` from canonical runtime identity."""
     from hermes_cli.version_info import get_version_info
-    return f"client=hermes-client-v{get_version_info().base_version}"
+    return f"client={client_tag()}-v{get_version_info().base_version}"
 
 
 def conversation_tag(session_id: str) -> str:
@@ -88,7 +90,7 @@ def nous_portal_tags(session_id: str | None = None) -> list[str]:
     The ambient conversation context (lineage ROOT id) wins over the explicit
     ``session_id``, a fallback for callers outside any agent turn.
     """
-    tags = ["product=hermes-agent", hermes_client_tag()]
+    tags = [product_tag(), hermes_client_tag()]
     effective = get_conversation_context() or session_id
     if effective:
         tags.append(conversation_tag(effective))

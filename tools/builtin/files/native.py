@@ -14,6 +14,7 @@ import os
 import secrets
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
@@ -37,9 +38,22 @@ NO_TEMP_SHELL_ERROR = ("[ -n \"$tmp\" ] || { [ -w \"$d\" ] || printf 'Permission
 # its own (`docker run -v f:/work/f`). The shell writer then stages the content in the temp folder and copies it over.
 STAGE_ELSEWHERE_SHELL = ("[ -n \"$tmp\" ] || [ -w \"$d\" ] || [ ! -f \"$t\" ] || [ ! -w \"$t\" ] || "
                          "tmp=\"$(mktemp \"${TMPDIR:-/tmp}/.hermes-copy.XXXXXX\" 2>/dev/null || true)\"; ")
-SWAP_SHELL = ("case \"${tmp##*/}\" in .hermes-copy.*) r=copy;; *) r=\"$(mv -f \"$tmp\" \"$t\" 2>&1)\" && r= || r=\"${r:-$t could not be replaced}\";; esac; "
-              "if [ -n \"$r\" ]; then { [ -f \"$t\" ] && [ -w \"$t\" ]; } || { printf '%s' \"$r\"; exit 1; }; "
-              "cat \"$tmp\" > \"$t\"; rm -f \"$tmp\"; fi; ")
+# In place only for a staged copy or a swap refused for these reasons (``_REFUSED``, in the C locale; the message also
+# names files, so only its end is compared). The original is saved first: a copy that stops half-way must not lose it.
+SWAP_SHELL = (
+    'r=copy; case "${tmp##*/}" in .hermes-copy.*) ;; '
+    '*) r="$(LC_ALL=C mv -f "$tmp" "$t" 2>&1)" && r= || r="${r:-$t could not be replaced}";; esac; '
+    'case "$r" in "") ;; '
+    'copy|*": Permission denied"|*": Operation not permitted"|*": Device or resource busy"|*": Resource busy"'
+    '|*": Read-only file system") '
+    '{ [ -f "$t" ] && [ -w "$t" ]; } || { printf "%s" "$r"; exit 1; }; '
+    'old="$(mktemp "${TMPDIR:-/tmp}/.hermes-old.XXXXXX")"; '
+    """trap 'rm -f "$tmp" "$old"' EXIT; """
+    'cat "$t" > "$old"; '
+    'if ! cat "$tmp" > "$t"; then if cat "$old" > "$t"; then printf "%s: write failed, original restored" "$t"; '
+    """else trap 'rm -f "$tmp"' EXIT; printf "%s may be damaged, original saved at %s" "$t" "$old"; fi; exit 1; fi; """
+    'rm -f "$tmp" "$old";; '
+    '*) printf "%s" "$r"; exit 1;; esac; ')
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -157,6 +171,9 @@ def uses_changed_link(path: str, links: Mapping[str, bool]) -> bool:
     return False
 
 
+_REFUSED = (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EROFS)  # the file cannot be replaced; it may still be writable
+
+
 def _overwrite(target: str, data: bytes) -> None:
     with open(target, "r+b") as fh:
         fh.write(data)
@@ -166,14 +183,19 @@ def _overwrite(target: str, data: bytes) -> None:
 def _write_in_place(target: str, data: bytes, refused: OSError) -> None:
     """Write into ``target`` itself when it cannot be replaced (``refused``) but this user may write it. Not atomic,
     so the old content is put back if the new one does not fit."""
-    if refused.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EROFS) or not os.path.isfile(target) or not os.access(target, os.W_OK):
+    if refused.errno not in _REFUSED or not os.path.isfile(target) or not os.access(target, os.W_OK):
         raise refused
     old = Path(target).read_bytes()
     try:
         _overwrite(target, data)
-    except OSError:
-        with contextlib.suppress(OSError):
+    except OSError as e:
+        try:
             _overwrite(target, old)
+        except OSError:
+            fd, saved = tempfile.mkstemp(prefix=".hermes-old.")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(old)
+            raise OSError(e.errno, f"{e.strerror or e}; the file may be damaged, original saved at {saved}") from e
         raise
 
 

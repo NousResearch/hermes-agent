@@ -1,9 +1,13 @@
 """Which existing files ``write_file`` and ``patch`` replace, and that a multi-file patch is applied whole or not at
 all when it moves links or files someone else owns."""
 
+import contextlib
 import json
 import os
+import shutil
 import stat
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -157,6 +161,34 @@ def test_a_folder_named_like_the_staged_copy_keeps_modes_and_the_read_only_mark(
     assert "error" in _j(write_file_tool(str(folder / "kept.txt"), "new\n", task_id="perm"))
     assert stat.S_IMODE((folder / "run.sh").stat().st_mode) == 0o755
     assert (folder / "kept.txt").read_text(encoding="utf-8") == "old\n"
+
+
+@not_root
+@pytest.mark.parametrize("shim,ends", [
+    ('case "$1" in */.hermes-copy.*) printf partial; exit 1;; esac; exec {cat} "$@"', "write failed, original restored"),
+    ('case "$1" in */.hermes-copy.*) printf partial; exit 1;; */.hermes-old.*) exit 1;; esac; exec {cat} "$@"', "original saved at"),
+], ids=["restored", "restore-fails-too"])
+def test_a_shell_copy_that_stops_half_way_never_loses_the_original(root, monkeypatch, shim, ends):
+    ops, scripts = ShellFileOperations(LocalEnvironment(cwd=str(root))), []
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    monkeypatch.setattr(ops, "_exec", lambda script, **_: scripts.append(script))
+    conf, shims, staging = root / "a/app.conf", root / "bin", root / "staging"
+    conf.write_text("port=8080\n", encoding="utf-8")
+    for folder in (shims, staging):
+        folder.mkdir()
+    (shims / "cat").write_text("#!/bin/sh\n" + shim.format(cat=shutil.which("cat")) + "\n", encoding="utf-8")
+    (shims / "cat").chmod(0o755)
+    with contextlib.suppress(Exception):
+        ops._atomic_write(str(conf), "port=9090\n")
+    (root / "a").chmod(0o555)
+    try:
+        done = subprocess.run(["sh", "-c", scripts[0]], input="port=9090\n", capture_output=True, encoding="utf-8",
+                              env={"PATH": f"{shims}:{os.environ['PATH']}", "TMPDIR": str(staging)})
+    finally:
+        (root / "a").chmod(0o755)
+    assert done.returncode != 0 and ends in done.stdout, (done.stdout, done.stderr)
+    kept = conf if "restored" in ends else Path(done.stdout.rpartition(" at ")[2])
+    assert kept.read_text(encoding="utf-8") == "port=8080\n"
 
 
 def _foreign(root, someone_elses, name="shared/foreign.txt"):

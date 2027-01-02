@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
 from agent import turn_tool_tally
+from agent.api_error_summary import plain_stream_error_text
 from agent.codex_headers import is_official_codex_base_url
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
@@ -1416,16 +1417,17 @@ def _consume_codex_event_stream(
     assembler.abort_degenerate_args = abort_degenerate_args
     assembler.on_reasoning_started = on_reasoning_started
     try:
-        for event in event_iter:
-            if on_event is not None:
-                try:
-                    on_event(event)
-                except (TimeoutError, InterruptedError):
-                    raise  # watchdog / cancellation control flow must propagate
-                except Exception:
-                    logger.debug("Codex stream on_event hook raised", exc_info=True)
-            if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
-                break
+        with plain_stream_error_text():
+            for event in event_iter:
+                if on_event is not None:
+                    try:
+                        on_event(event)
+                    except (TimeoutError, InterruptedError):
+                        raise  # watchdog / cancellation control flow must propagate
+                    except Exception:
+                        logger.debug("Codex stream on_event hook raised", exc_info=True)
+                if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
+                    break
     except Exception:
         if ended_by_us is None or not ended_by_us() or not assembler.holds_answer():
             raise

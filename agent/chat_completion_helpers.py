@@ -32,6 +32,7 @@ from agent.error_classifier import (
     _extract_status_code, is_cert_verify_failure, server_forbids_retry)
 from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
+from agent.api_error_summary import plain_stream_error_text
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
@@ -257,9 +258,7 @@ def _provider_stream_error_from_json_decode_error(error: json.JSONDecodeError, *
         status_code=None,
         body=_provider_error_body(
             {"code": PROVIDER_STREAM_NON_JSON_ERROR_CODE,
-                "message": safe_text or "Provider stream returned non-JSON SSE data."},
-            None,
-        ),
+                "message": safe_text or "Provider stream returned non-JSON SSE data."}, None),
         raw_text=safe_text,
         headers=headers,
     )
@@ -276,7 +275,8 @@ def _is_provider_stream_empty_frame_error(exc: BaseException) -> bool:
 def _iter_provider_stream_chunks(stream, *, response: Any = None):
     """Yield SDK chunks while translating SDK-level SSE decode failures."""
     try:
-        yield from stream
+        with plain_stream_error_text():
+            yield from stream
     except json.JSONDecodeError as error:
         stream_response = response() if callable(response) else response
         if stream_response is None:

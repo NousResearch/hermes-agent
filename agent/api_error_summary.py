@@ -4,10 +4,11 @@ Entitlement-failure detection, xAI subscription decoration, structured-detail co
 redaction of provider error payloads.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import contextlib
 import functools
 import json
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head
@@ -59,6 +60,30 @@ def html_page_title(text: str) -> Optional[str]:
         return None
     m = re.search(r"<title[^>]*>([^<]+)</title>", text, re.IGNORECASE)
     return " ".join(m.group(1).split()) if m else ""
+
+
+_STREAM_ERROR_TEXT_LIMIT = 1000
+
+
+@contextlib.contextmanager
+def plain_stream_error_text() -> Iterator[None]:
+    """Give an SSE ``{"error": "text"}`` frame its own text as the exception message. The OpenAI SDK reads only
+    ``error.message``, so it raises "An error occurred during streaming" and leaves the text in ``body``, where
+    neither the classifier nor the recovery code that reads ``str(exc)`` looks. An HTML page gives its title only."""
+    try:
+        yield
+    except Exception as raised:
+        exc: Any = raised
+        text = getattr(exc, "body", None)
+        if isinstance(text, str) and _status_of(exc) is None:
+            title = html_page_title(text)
+            text = text.strip() if title is None else title
+            if text and text not in str(exc):
+                text = hidden_head(text, _STREAM_ERROR_TEXT_LIMIT, functools.partial(redact_sensitive_text, force=True))
+                exc.args = (text,)
+                if hasattr(exc, "message"):
+                    exc.message = text
+        raise
 
 
 # Offline DNS failures are wrapped in a generic "Connection error" by SDKs — inspect the chain.

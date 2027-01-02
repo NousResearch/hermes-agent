@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
 from urllib.parse import urlparse, parse_qs, urlunparse
 
+from agent.api_error_summary import plain_stream_error_text
 from agent.served_model import install_llm_response_hook
 from agent.compaction.persistence.locks import compression_call_clock
 from agent.local_prompt_progress import (
@@ -6841,7 +6842,8 @@ def _aggregate_chat_stream(
     acc = _ChatStreamAccumulator(
         model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
     try:
-        consume_chat_stream(chunks, acc, no_progress)
+        with plain_stream_error_text():
+            consume_chat_stream(chunks, acc, no_progress)
     finally:
         _close_chunk_stream(chunks)
     return acc.finish()
@@ -6998,8 +7000,9 @@ async def _aggregate_chat_stream_async(
     acc = _ChatStreamAccumulator(
         model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
     try:
-        async for chunk in chunks:
-            acc.feed(chunk)
+        with plain_stream_error_text():
+            async for chunk in chunks:
+                acc.feed(chunk)
     finally:
         from agent.auxiliary_stream_watchdog import _close_chunk_stream
         pending = _close_chunk_stream(chunks, allow_aclose=True)

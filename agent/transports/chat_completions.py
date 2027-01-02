@@ -129,6 +129,42 @@ def _has_positive_completion_tokens(usage: Any) -> bool:
     return False
 
 
+_PROVIDER_STREAM_SSE_FIELDS = {"event", "data", "id", "retry"}
+
+
+def provider_stream_text_may_be_sse(text: str) -> bool:
+    """Return True while pending text still looks like an SSE control block."""
+    stripped = (text or "").lstrip()
+    if not stripped:
+        return False
+
+    lines = stripped.splitlines()
+    trailing_newline = stripped.endswith(("\n", "\r"))
+    saw_sse_field = False
+
+    for index, raw_line in enumerate(lines):
+        line = raw_line.rstrip("\r")
+        if line == "":
+            continue
+        if line.startswith(":"):
+            saw_sse_field = True
+            continue
+
+        field, sep, _value = line.partition(":")
+        field_name = field.strip().lower()
+        if sep and field_name in _PROVIDER_STREAM_SSE_FIELDS:
+            saw_sse_field = True
+            continue
+
+        is_last_incomplete = index == len(lines) - 1 and not trailing_newline
+        if is_last_incomplete and any(
+            sse_field.startswith(field_name) for sse_field in _PROVIDER_STREAM_SSE_FIELDS):
+            return True
+        return False
+
+    return saw_sse_field
+
+
 def router_timeout_shim_may_follow(text: str) -> bool:
     """True while streamed text is still a prefix of the shim sentinel (hold it back until judged)."""
     return bool(text) and _ROUTER_TIMEOUT_SHIM.startswith(text.lstrip())

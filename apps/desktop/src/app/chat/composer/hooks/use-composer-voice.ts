@@ -893,16 +893,6 @@ export function useComposerVoice({
       setWakeCall(true)
     }
 
-    // A wake-origin start claims the pending first-utterance handoff (owner
-    // gate: the main composer only — a tile composer must never consume the
-    // clip). Peeked above, so an offer aimed at another profile was already left
-    // untouched for its rightful owner.
-    if (offer) {
-      const claimed = takeWakeUtteranceOffer()
-
-      wakeLeaseRef.current = claimed?.lease ?? null
-    }
-
     startCall()
   }, [chatOwnerKey, disabled, startCall, target, voiceConversationActive, voiceStartRequest])
 

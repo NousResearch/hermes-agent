@@ -21,8 +21,9 @@ from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
-    reset_envelope, unwrap_error_list, zero_model_allowance,
+    _from_cause_chain, _status_of, in_flight_credit_hold, is_transport_exception, iter_explicit_causes,
+    parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope, unwrap_error_list,
+    zero_model_allowance,
 )
 
 logger = logging.getLogger(__name__)
@@ -516,18 +517,6 @@ _CONNECTION_MESSAGE_PATTERNS = (
     "fetch failed", "failed to fetch",
     "upstream connect error",
 )
-
-# SSL names keep provider-wrapped SSL errors (chain lost) as transport, not
-# unknown; OpenAI SDK errors are not subclasses of Python builtins.
-_TRANSPORT_ERROR_TYPES = frozenset({
-    "ReadTimeout", "ConnectTimeout", "PoolTimeout", "ConnectError", "RemoteProtocolError",
-    "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
-    "TimeoutError", "ReadError", "ServerDisconnectedError", "ProtocolError",  # urllib3: connection cut mid-body
-    "SSLError", "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLEOFError", "SSLSyscallError",
-    "APIConnectionError", "APITimeoutError",
-})
-# Class-name markers of a status-less SDK transport error (botocore EndpointConnectionError, ...).
-_TRANSPORT_TYPE_MARKERS = ("Connection", "Timeout", "DNS", "SSL")
 
 # Ambiguous disconnects (no status): transient hiccup OR a gateway dropping an
 # oversized request. A large session + one of these → context-overflow path.
@@ -1190,9 +1179,8 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
     # network call): as ``unknown`` it would burn every retry instantly.
     if c.error_type == "RuntimeError" and "consecutive stale attempts" in msg and "aborting this call" in msg:
         return _v(_R.timeout, **_ABORT_FALLBACK)
-    transport = (c.error_type in _TRANSPORT_ERROR_TYPES or any(m in c.error_type for m in _TRANSPORT_TYPE_MARKERS)
-                 or isinstance(c.error, (TimeoutError, ConnectionError, OSError)))
-    return _V_TIMEOUT if transport else None
+    causes = (c.error,) if c.status_code else tuple(iter_explicit_causes(c.error))
+    return _V_TIMEOUT if any(is_transport_exception(exc) for exc in causes) else None
 
 
 def _by_status(c: _Ctx) -> Optional[Verdict]:
@@ -1267,7 +1255,9 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     loop: built-in verdicts leave that hint unset on paths the pool still rotates, so only a hook can veto."""
     extra: dict[str, Any] = {}
     reason = verdict["reason"]
-    if isinstance(c.error, TimeoutError) or "Timeout" in c.error_type or "timed out" in c.msg:
+    causes = (c.error,) if c.status_code else tuple(iter_explicit_causes(c.error))
+    if (any(isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__ for exc in causes)
+            or "timed out" in c.msg):
         extra["transport"] = "timeout"
     elif (reason is _R.timeout and not c.status_code
           or any(p in c.msg for p in _SERVER_DISCONNECT_PATTERNS + _PREMATURE_CLOSE_PATTERNS + _CONNECTION_MESSAGE_PATTERNS)):
@@ -1879,7 +1869,8 @@ def _body_message_candidates(body: dict) -> Iterator[Any]:
 def is_cert_verify_failure(error: Exception) -> bool:
     """True when ``error`` or its cause chain is a failed TLS certificate check."""
     return _from_cause_chain(
-        error, lambda exc: any(p in str(exc).lower() for p in _SSL_CERT_VERIFY_PATTERNS) or None, False)
+        error, lambda exc: type(exc).__name__ == "SSLCertVerificationError"
+        or any(p in str(exc).lower() for p in _SSL_CERT_VERIFY_PATTERNS) or None, False)
 
 
 def _body_of(exc: Any) -> Optional[dict]:

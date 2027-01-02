@@ -12,6 +12,7 @@
     "../relay-shared-metrics",
     "../streaming-tts",
     "../billing-lifecycle",
-    "../trajectory-format"
+    "../trajectory-format",
+    "../agent-learning-loop"
   ]
 }

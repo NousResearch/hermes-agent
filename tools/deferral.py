@@ -18,6 +18,7 @@ The catalog the bridge searches and lists (coverage ranking, the budgeted listin
 from __future__ import annotations
 
 import copy
+import dataclasses
 import functools
 import json
 import logging
@@ -342,6 +343,9 @@ class ToolSearchConfig:
     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
     defer_tools: Optional[frozenset] = None
+    # Tools that never defer (``tools.tool_search.eager``), e.g. a small MCP read tool used
+    # daily (Notion fetch), so the model skips a tool_describe round trip.
+    eager_tools: frozenset = frozenset()
 
     @property
     def effective_defer_tools(self) -> frozenset:
@@ -363,6 +367,7 @@ class ToolSearchConfig:
                 "(e.g. [todo_list, computer_use]; [] keeps every tool eager) - "
                 "using the curated default set.", defer_raw)
             defer_raw = None
+        eager_raw = raw.get("eager")
         return cls(
             enabled=_tri_state(raw.get("enabled", "auto")),
             threshold_pct=max(0.0, min(100.0, _safe_float(raw.get("threshold_pct"), 5.0))),
@@ -372,7 +377,9 @@ class ToolSearchConfig:
             listing=_tri_state(raw.get("listing", "auto")),
             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
-                         if isinstance(defer_raw, (list, tuple, set)) else None))
+                         if isinstance(defer_raw, (list, tuple, set)) else None),
+            eager_tools=(frozenset(str(n).strip() for n in eager_raw if str(n).strip())
+                         if isinstance(eager_raw, (list, tuple, set)) else frozenset()))
 
 
 _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
@@ -404,12 +411,27 @@ def _config_from_loader(loader_name: str) -> ToolSearchConfig:
     """Tool-search config via ``hermes_cli.config.<loader_name>`` (defaults on any failure)."""
     try:
         import hermes_cli.config as _cfg_mod
-        tools_cfg = (getattr(_cfg_mod, loader_name)() or {}).get("tools")
+        raw = getattr(_cfg_mod, loader_name)() or {}
+        tools_cfg = raw.get("tools")
         tools_cfg = tools_cfg if isinstance(tools_cfg, dict) else {}
-        return ToolSearchConfig.from_raw(tools_cfg.get("tool_search"))
+        config = ToolSearchConfig.from_raw(tools_cfg.get("tool_search"))
+        eager_servers = _eager_mcp_toolsets(raw.get("mcp_servers"))
+        if eager_servers:
+            config = dataclasses.replace(config, eager_tools=config.eager_tools | eager_servers)
+        return config
     except Exception as e:
         logger.debug("Failed to load tool-search config: %s", e)
         return ToolSearchConfig.from_raw(None)
+
+
+def _eager_mcp_toolsets(mcp_servers: Any) -> frozenset[str]:
+    """Toolset names (``mcp-<server>``) of servers pinned inline with ``mcp_servers.<name>.defer: false``.
+    Per-server granularity: a small, every-turn server stays in ``tools[]`` while a tool-heavy one keeps
+    deferring. Only an explicit boolean ``False`` pins — a missing or truthy key keeps the default."""
+    if not isinstance(mcp_servers, dict):
+        return frozenset()
+    return frozenset(f"mcp-{name}" for name, entry in mcp_servers.items()
+                     if isinstance(entry, dict) and entry.get("defer") is False)
 
 
 load_config = functools.partial(_config_from_loader, "load_config")
@@ -433,14 +455,16 @@ _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["too
 def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
     """True if a tool is *eligible* for deferral: named in ``defer_tools`` (curated set or
     user override), OR an MCP tool, OR neither core nor a session-gated GUI surface (i.e. a
-    plugin tool). Bridge names never defer."""
+    plugin tool). Bridge names never defer. A tool pinned eager stays eligible: pins shape the
+    tool list a chat starts with (``classify_tools``), and a chat opened before the pin reaches it
+    only through the bridge."""
     if name in BRIDGE_TOOL_NAMES:
         return False
+    toolset = _registry_toolset(name)  # None (unregistered/malformed) never defers
     if defer_tools is not None and name in defer_tools:
         return True
     if name in _core_tool_names():
         return False
-    toolset = _registry_toolset(name)  # None (unregistered/malformed) never defers
     return toolset is not None and (
         toolset.startswith("mcp-") or toolset not in _DIRECT_SURFACE_TOOLSETS)
 
@@ -458,14 +482,15 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
 
 
 def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
-                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                   eager: frozenset[str] = frozenset()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split a tool-defs list into (visible, deferrable); bridge tools are dropped (re-added
-    after classification)."""
+    after classification). ``eager`` tool names and toolsets stay visible."""
     visible: list[dict[str, Any]] = []
     deferrable: list[dict[str, Any]] = []
     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
         if name not in BRIDGE_TOOL_NAMES:
-            (deferrable if is_deferrable_tool_name(name, defer_tools) else visible).append(td)
+            pinned = bool(eager) and (name in eager or _registry_toolset(name) in eager)
+            (deferrable if not pinned and is_deferrable_tool_name(name, defer_tools) else visible).append(td)
     return visible, deferrable
 
 
@@ -631,7 +656,7 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
+    visible, deferrable = classify_tools(incoming, config.effective_defer_tools, config.eager_tools)
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):

@@ -1923,8 +1923,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 # Desktop GUI surface (desktop_ui, project and catalog toolsets)
                 "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog",
                 "show_tip", "desktop_project", "close_terminal",
-                "set_theme", "read_terminal", "read_window_below", "focus_pane",
-            ],
+                "set_theme", "read_terminal", "read_window_below", "focus_pane"],
+            "eager": [],  # tool names, or mcp-<server> for a whole MCP server, always listed in new chats
         },
         # Remote connector discovery/lifecycle through the Nous tool gateway.
         # The flag is the user's off switch; availability additionally requires

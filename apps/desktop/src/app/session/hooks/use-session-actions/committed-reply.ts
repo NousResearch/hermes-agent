@@ -63,9 +63,16 @@ export function settledReplyPastTool(page: ChatMessage[], live: ChatMessage): Ch
   const stored = committedFrom(fold, live)
   const tail = stored && withoutCoveredAssistantPrefix([stored], [live])[0]
 
+  if (!tail || tail === live) {
+    return live
+  }
+
   // The original bubble can address the opening row. Once split, that row
-  // stays with the fold and the answer owns its own receipt id.
-  return tail && tail !== live ? { ...tail, rowId: receipt.final_assistant_row_id } : live
+  // stays with the fold, its reaction too, and the answer owns its own receipt id.
+  const rowId = receipt.final_assistant_row_id
+  const reactedAbove = tail.reactionRowId !== undefined && tail.reactionRowId !== rowId
+
+  return { ...tail, rowId, ...(reactedAbove ? { reactions: undefined, reactionRowId: undefined } : {}) }
 }
 
 /** Text of the response that follows a folded tool round, not the commentary before it. */

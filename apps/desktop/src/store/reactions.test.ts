@@ -150,10 +150,39 @@ describe('toggleMessageReaction session binding', () => {
     expect(rows).toEqual({ [other]: [thumb], [row]: [] })
   })
 
+  it('keeps an agent reaction arriving while a user toggle is pending on a joined reply', async () => {
+    const reply = { id: 'm', role: 'assistant' as const, parts: [], rowId: 2, reactionRowId: 4 }
+    const agent = reaction('👀', 'agent')
+    const mine = reaction('👍', 'user')
+    reactionTestState.activeSessionId.set('runtime')
+    reactionTestState.messages.set([reply])
+    reactionTestState.gateway.request.mockResolvedValueOnce({ row_id: 4, reactions: [mine] as never[] })
+    const pending = toggleMessageReaction({ ...reply, rowId: 4 }, '👍')
+    reactionTestState.messages.set([{ ...reply, reactions: [mine, agent] }])
+    expect(await pending).toBe(true)
+    expect(reactionTestState.messages.get()[0].reactions).toEqual([agent, mine])
+  })
+
   it('still rejects a genuinely new draft with no session identity', async () => {
     await toggleMessageReaction({ id: 'message-1', role: 'assistant', parts: [] }, '❤️')
 
     expect(reactionTestState.requestForOwnedSession).not.toHaveBeenCalled()
     expect(reactionTestState.gateway.request).not.toHaveBeenCalled()
+  })
+
+  it('keeps the reaction another row of a folded reply holds, and says whether the write landed', async () => {
+    const message = { id: 'm1', role: 'assistant' as const, parts: [], rowId: 2, reactionRowId: 2 }
+
+    reactionTestState.activeSessionId.set('runtime')
+    reactionTestState.messages.set([{ ...message, reactions: [reaction('👍', 'user'), reaction('👀', 'agent')] }])
+    reactionTestState.gateway.request.mockResolvedValueOnce({ row_id: 2, reactions: [] })
+
+    expect(await toggleMessageReaction(message, '👍')).toBe(true)
+    expect(reactionTestState.messages.get()[0].reactions).toEqual([reaction('👀', 'agent')])
+
+    reactionTestState.gateway.request.mockRejectedValueOnce(new Error('refused'))
+
+    expect(await toggleMessageReaction(message, '👍')).toBe(false)
+    expect(reactionTestState.messages.get()[0].reactions).toEqual([reaction('👀', 'agent')])
   })
 })

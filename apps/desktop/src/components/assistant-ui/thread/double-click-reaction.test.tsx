@@ -19,7 +19,7 @@ stubThreadEnvironment()
 // paint, which is what the user actually sees on the click.
 vi.mock('@/store/reactions', async importOriginal => ({
   ...(await importOriginal<typeof ReactionsStore>()),
-  toggleMessageReaction: vi.fn(async () => {})
+  toggleMessageReaction: vi.fn(async () => true)
 }))
 
 function Harness() {

@@ -39,6 +39,36 @@ describe('preserveLocalPendingTurnMessages: a settled reply the page does not ho
     expect(parts).toEqual(['check it', 'Checking.', 'tool-call', 'All phases passed.'])
   })
 
+  it('leaves a reaction on the narration with it when the answer is split off', () => {
+    const liked = [{ emoji: '👍', author: 'user' as const, at: 1 }]
+    const reacted = { reactions: liked, reactionRowId: 12 }
+
+    const page = [
+      row('s-u', 'user', 'check it', 11),
+      row('s-a', 'assistant', '', 12, { parts: [textPart('Checking.'), call], ...reacted })
+    ]
+
+    const live = row('assistant-stream-1', 'assistant', '', 12, {
+      pending: false,
+      durableComplete: true,
+      persistedTurn: receipt([11, 12, 13, 14]),
+      parts: [textPart('Checking.'), call, { ...textPart('All phases passed.'), sourceRowId: 14 } as ChatMessagePart],
+      ...reacted
+    })
+
+    const shown = preserveLocalPendingTurnMessages(page, [row('user-1', 'user', 'check it', 11), live])
+
+    expect(shown.map(({ reactions, reactionRowId }) => [reactions, reactionRowId])).toEqual([
+      [undefined, undefined],
+      [liked, 12],
+      [undefined, undefined]
+    ])
+
+    const answered = preserveLocalPendingTurnMessages(page, [{ ...live, reactionRowId: 14 }]).at(-1)
+
+    expect([answered?.reactions, answered?.reactionRowId]).toEqual([liked, 14])
+  })
+
   it('draws the tool call once when the turn opened on it and the page read ends there', () => {
     const user = row('s-u', 'user', 'check it', 11)
     const opened = { id: 's-tools', role: 'assistant', parts: [call] } as ChatMessage

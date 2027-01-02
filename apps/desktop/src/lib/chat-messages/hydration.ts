@@ -574,7 +574,9 @@ const reactedByUser = (reactions: MessageReaction[] = []) => reactions.some(reac
 
 /** A folded row's reactions are the bubble's, one per author, and the next one goes to the right row. */
 function foldReactions(bubble: ChatMessage, message: SessionMessage, parts: ChatMessagePart[]): void {
-  const added = messageReactions(message.display_metadata)
+  const added = messageReactions(message.display_metadata).filter(
+    next => !bubble.reactions?.some(current => current.author === next.author && current.at > next.at)
+  )
   const authors = new Set(added.map(reaction => reaction.author))
 
   if (parts.some(part => part.type === 'text') && (reactedByUser(added) || !reactedByUser(bubble.reactions))) {

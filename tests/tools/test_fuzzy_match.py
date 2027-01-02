@@ -276,6 +276,53 @@ class TestIndentationPreservation:
         compile(out, "<patched>", "exec")
 
 
+class TestUnchangedContextKeepsFileBytes:
+    """A line the edit leaves alone (same in old_string and new_string) keeps the file's own
+    text: models retype context lines, and the retyped form is not what the file holds."""
+
+    # tab-indented, typographic quotes, trailing spaces, an em dash
+    CONTENT = "def greet(name):\n\tmsg = \u2018Hello\u2019   \n\tprint(msg)\n\treturn name \u2014 ok\n"
+    EXPECTED = "def greet(name):\n\tmsg = \u2018Hello\u2019   \n\tprint(msg.upper())\n\treturn name \u2014 ok\n"
+
+    def test_similarity_match_keeps_untouched_lines_verbatim(self):
+        old = "    msg = 'Hello'\n    print(msg)\n    return name - ok"
+        new = "    msg = 'Hello'\n    print(msg.upper())\n    return name - ok"
+        out, count, strategy, err = fuzzy_find_and_replace(self.CONTENT, old, new)
+        assert err is None and count == 1 and strategy == "context_aware"
+        assert out == self.EXPECTED
+
+    def test_unicode_normalized_match_keeps_untouched_lines_verbatim(self):
+        old = "    msg = 'Hello'\n    print(msg)\n    return name -- ok"
+        new = "    msg = 'Hello'\n    print(msg.upper())\n    return name -- ok"
+        out, count, strategy, err = fuzzy_find_and_replace(self.CONTENT, old, new)
+        assert err is None and count == 1 and strategy == "unicode_normalized"
+        assert out == self.EXPECTED
+
+    def test_line_trimmed_match_keeps_trailing_whitespace_of_untouched_lines(self):
+        content = "a = 1   \nb = 2\nc = 3  \n"
+        out, count, strategy, err = fuzzy_find_and_replace(content, "a = 1\nb = 2\nc = 3", "a = 1\nb = 22\nc = 3")
+        assert err is None and count == 1 and strategy == "line_trimmed"
+        assert out == "a = 1   \nb = 22\nc = 3  \n"
+
+    def test_changed_lines_still_take_new_string(self):
+        content = "if x:\n\tfoo()  \n\tbar()\n"
+        out, _, strategy, err = fuzzy_find_and_replace(
+            content, "    foo()\n    bar()", "    foo()\n    baz()")
+        assert err is None and strategy != "exact"
+        assert out == "if x:\n\tfoo()  \n\tbaz()\n"
+
+    def test_repeated_line_keeps_the_kept_copy_not_the_replaced_one(self):
+        """a,a -> b,a: the kept second ``a`` must not take the trailing spaces of the replaced first."""
+        out, count, strategy, err = fuzzy_find_and_replace("a  \na\n", "a\na", "b\na")
+        assert err is None and count == 1 and strategy == "line_trimmed"
+        assert out == "b\na\n"
+
+    def test_repeated_line_kept_first_copy_keeps_its_own_bytes(self):
+        out, _, _, err = fuzzy_find_and_replace("a  \na\n", "a\na", "a\nb")
+        assert err is None
+        assert out == "a  \nb\n"
+
+
 class TestReplaceAll:
     def test_multiple_matches_without_flag_errors(self):
         content = "aaa bbb aaa"
@@ -1008,7 +1055,7 @@ def test_lf_copy_does_not_hide_crlf_copy():
 @pytest.mark.parametrize(("content", "old", "new", "expected"), [
     ("folder=C:\\reports\r\n", "folder=C:\\reports\n", "folder=D:\\reports\n", "folder=D:\\reports\r\n"),
     ("first  \r\nfolder=C:\\reports\r\n", "first\nfolder=C:\\reports", "first\nfolder=D:\\reports",
-     "first\r\nfolder=D:\\reports\r\n"),
+     "first  \r\nfolder=D:\\reports\r\n"),
     ("if ready:\r\n    send()\r\n\r\nfinish()\r\n", "send()\n", "prepare()\nsend()\n",
      "if ready:\r\n    prepare()\r\n    send()\r\n\r\nfinish()\r\n"),
     ("total = 1  \r\nshow()\r\nsubtotal = 1\r\nshow()\r\n", "total = 1\nshow()", "total = 2\nshow()",

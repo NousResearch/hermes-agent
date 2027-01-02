@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
 import shutil
@@ -11,6 +12,8 @@ import uuid
 from contextlib import suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 def _fsync_parent(path: str) -> None:
@@ -64,32 +67,82 @@ def _reject_drive_qualified_parts(parts: list[str], member_name: str) -> None:
         raise ValueError(f"Unsafe archive member path: {member_name}")
 
 
-def make_targz(base: str, root_dir: str, base_dir: str, *, link_source: Optional[Path] = None) -> str:
+def _walk_leaves_root(parts: list[str], at: list[str], links: dict[str, str], following: frozenset[str]) -> bool:
+    """Walk ``parts`` from the archive path ``at`` (updated in place), following ``links``; True once
+    the walk leaves the archive's top-level directory ``at[0]``.
+
+    Gives the verdict of the containment check in :func:`_create_archive_symlinks` without extracting:
+    leaving the root counts even when the path walks back in by the root's name, a missing entry is
+    judged by where it would be, and a link met again while it is being followed stays as it is.
+    """
+    for part in parts:
+        if part == "..":
+            if len(at) == 1:
+                return True
+            at.pop()
+        elif part not in {"", "."}:
+            path = "/".join([*at, part])
+            target = links.get(path)
+            if target is None or path in following:
+                at.append(part)
+                continue
+            target = target.replace("\\", "/")
+            if target.startswith("/") or PureWindowsPath(target).drive:
+                return True
+            if _walk_leaves_root(target.split("/"), at, links, following | {path}):
+                return True
+    return False
+
+
+def _split_links(tree: Path, base_dir: str, source: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The symlinks of ``tree`` as ``{member name: target}``: those an import accepts, those it refuses.
+
+    An absolute link into ``source`` (what ``tree`` was copied from) becomes the matching relative link.
+    """
+    links: dict[str, str] = {}
+    for directory, dirs, files in os.walk(tree):
+        for entry in (Path(directory, name) for name in (*dirs, *files)):
+            if not entry.is_symlink():
+                continue
+            name, target = posixpath.join(base_dir, *entry.relative_to(tree).parts), os.readlink(entry)
+            real = os.path.realpath(target) if os.path.isabs(target) else ""
+            if real == source or real.startswith(source + os.sep):
+                inside = posixpath.join(base_dir, *Path(os.path.relpath(real, source)).parts)
+                target = posixpath.relpath(inside, posixpath.dirname(name))
+            links[name] = target
+    refused = {name: target for name, target in links.items()
+               if _walk_leaves_root(name.split("/")[1:], [base_dir], links, frozenset())}
+    return {name: target for name, target in links.items() if name not in refused}, refused
+
+
+def make_targz(base: str, root_dir: str, base_dir: str, *, link_source: Optional[Path] = None,
+                left_out: Optional[list[str]] = None) -> str:
     """Create ``<base>.tar.gz`` of ``root_dir/base_dir`` in GNU tar format.
 
     Writes to a sibling temp file and renames onto the archive path only after it is fully written
     and fsynced, so a crash after the rename cannot leave a zero-tailed archive in its place.
     ``root_dir/base_dir`` may be a symlink-preserving copy of ``link_source``: an absolute link into
     ``link_source`` (installers link ``lsp/bin/<server>`` that way) is then archived as the matching
-    relative link, since :func:`safe_extract_targz` refuses absolute links.
+    relative link, since :func:`safe_extract_targz` refuses absolute links. A link that
+    leaves the copy is not archived, since that import would refuse the whole archive over it: it is
+    logged, and added to ``left_out`` as ``path -> target``.
     """
     archive_path = f"{base}.tar.gz"
     dest_dir = os.path.dirname(archive_path) or "."
-    source = os.path.realpath(link_source) if link_source is not None else None
+    tree = Path(root_dir) / base_dir
+    kept, refused = _split_links(tree, base_dir, os.path.realpath(link_source)) if link_source is not None else ({}, {})
 
-    def _relative_links(info: tarfile.TarInfo) -> tarfile.TarInfo:
-        if source is not None and info.issym() and os.path.isabs(info.linkname):
-            real = os.path.realpath(info.linkname)
-            if real == source or real.startswith(source + os.sep):
-                inside = posixpath.join(base_dir, *Path(os.path.relpath(real, source)).parts)
-                info.linkname = posixpath.relpath(inside, posixpath.dirname(info.name))
+    def _importable(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
+        if info.name in refused:
+            return None
+        info.linkname = kept.get(info.name, info.linkname)
         return info
 
     fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".archive_", suffix=".tar.gz.tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             with tarfile.open(fileobj=f, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
-                tf.add(str(Path(root_dir) / base_dir), arcname=base_dir, filter=_relative_links)
+                tf.add(str(tree), arcname=base_dir, filter=_importable)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, archive_path)
@@ -98,6 +151,11 @@ def make_targz(base: str, root_dir: str, base_dir: str, *, link_source: Optional
         with suppress(OSError):
             os.unlink(tmp_path)
         raise
+    skipped = [f"{name.partition('/')[2]} -> {target}" for name, target in sorted(refused.items())]
+    if skipped:
+        logger.warning("Left out of %s, links that point outside '%s': %s", archive_path, base_dir, "; ".join(skipped))
+    if left_out is not None:
+        left_out.extend(skipped)
     return archive_path
 
 

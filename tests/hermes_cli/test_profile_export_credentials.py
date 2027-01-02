@@ -633,9 +633,9 @@ def test_export_survives_deeply_nested_json(tmp_path, monkeypatch):
 
 
 @pytest.mark.require_symlinks
-def test_export_keeps_a_link_with_an_unlisted_name_a_link(tmp_path, monkeypatch):
-    """Scrubbing a link would pack a copy of its target, here a file outside the profile. A file
-    inside the profile is scrubbed itself, whatever links to it."""
+def test_export_never_packs_a_copy_of_a_link_with_an_unlisted_name(tmp_path, monkeypatch):
+    """Scrubbing a link would pack a copy of its target, here a file outside the profile. That link
+    is left out, as import refuses it. A file inside the profile is scrubbed itself, whatever links to it."""
     profile_dir = _scrubme(tmp_path, monkeypatch)
     outside = tmp_path / "shared-netrc"
     outside.write_text(f"PROVIDER_API_KEY={_OPAQUE}\nopaque words\n", encoding="utf-8")
@@ -644,10 +644,12 @@ def test_export_keeps_a_link_with_an_unlisted_name_a_link(tmp_path, monkeypatch)
     (profile_dir / "current").symlink_to("prod.env")
 
     with tarfile.open(export_profile("scrubme", str(tmp_path / "out.tar.gz")), "r:gz") as tf:
-        members = {name: tf.getmember(f"scrubme/{name}") for name in ("netrc-link", "prod.env", "current")}
-        scrubbed = tf.extractfile(members["prod.env"]).read()
+        names = tf.getnames()
+        current = tf.getmember("scrubme/current")
+        scrubbed = tf.extractfile("scrubme/prod.env").read()
 
-    assert members["netrc-link"].issym() and members["current"].issym()
+    assert "scrubme/netrc-link" not in names
+    assert current.issym()
     assert _OPAQUE.encode() not in scrubbed
 
 

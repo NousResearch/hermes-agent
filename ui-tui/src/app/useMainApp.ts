@@ -989,6 +989,7 @@ export function useMainApp(gw: GatewayClient) {
     composerRefs,
     composerState,
     gw,
+    scrollRef,
     setLastUserMsg,
     slashRef,
     submitRef,
@@ -1067,7 +1068,6 @@ export function useMainApp(gw: GatewayClient) {
       setVoiceProcessing,
       setVoiceRecording,
       stdout,
-      submitLiteralRef,
       submitRef,
       sys
     ]

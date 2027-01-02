@@ -1,8 +1,9 @@
+import type { ScrollBoxHandle } from '@hermes/ink'
 import type { ShellExecResponse } from '@hermes/shared/gateway-types'
 import { hasInterpolation, INTERPOLATION_RE } from '@hermes/shared/interpolation'
 import { looksLikeSlashCommand, parseSlashCommand } from '@hermes/shared/slash'
 import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
-import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
+import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef } from 'react'
 
 import { STARTUP_QUERY } from '../config/env.js'
 import { TYPING_IDLE_MS } from '../config/timing.js'
@@ -43,6 +44,13 @@ const runsAnotherCommand = (value: string) => {
     slashExpansions(name, $slashCatalog.get()).length === 1
   )
 }
+
+/** Whether sending this shows the newest message again. `/rewind` opens its browser from the place on the
+ *  screen, and Esc returns there. */
+const returnsToLatest = (input: string | QueueItem) =>
+  typeof input !== 'string' ||
+  (Boolean(input.trim()) &&
+    !(looksLikeSlashCommand(input) && findSlashCommand(parseSlashCommand(input).name)?.name === 'rewind'))
 
 const spliceMatches = (text: string, matches: RegExpMatchArray[], results: string[]) =>
   matches.reduceRight((acc, m, i) => acc.slice(0, m.index!) + results[i] + acc.slice(m.index! + m[0].length), text)
@@ -107,7 +115,7 @@ export const captureBusyControl = (): BusyControl => {
 }
 
 export function useSubmission(opts: UseSubmissionOptions) {
-  const { appendMessage, composerActions, composerRefs, composerState, gw, setLastUserMsg, slashRef, submitRef, sys } =
+  const { appendMessage, composerActions, composerRefs, composerState, gw, scrollRef, setLastUserMsg, slashRef, submitRef, sys } =
     opts
 
   const lastEmptyAt = useRef(0)
@@ -351,6 +359,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
   const dispatchSubmission = useCallback(
     (input: string | QueueItem) => {
+      // Only what the user sends goes through here; a queue that drains by itself leaves a reader in place.
+      if (returnsToLatest(input)) {
+        scrollRef?.current?.scrollToBottom()
+      }
+
       if (typeof input !== 'string') {
         return sendQueued(input)
       }
@@ -551,6 +564,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       gw,
       handleBusyInput,
       interpolate,
+      scrollRef,
       send,
       sendQueued,
       shellExec,
@@ -596,19 +610,24 @@ export function useSubmission(opts: UseSubmissionOptions) {
         const doubleTap = now - lastEmptyAt.current < DOUBLE_ENTER_MS
         lastEmptyAt.current = now
 
-        if (doubleTap && live.busy && live.sid) {
-          // Force-send: keep busy when a message is queued so the settle edge
-          // drains it once (no race). Empty queue = plain Stop → 'ready'.
+        if (doubleTap && live.sid) {
           const hasQueued = composerRefs.queueRef.current.length > 0
-          // A confirmed admission has already left the local queue. Double Enter still
-          // advances the owner's FIFO in that case, rather than stopping automation.
-          const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
-        }
+          if (live.busy) {
+            // Force-send: keep busy when a message is queued so the settle edge
+            // drains it once (no race). Empty queue = plain Stop → 'ready'.
+            // A confirmed admission has already left the local queue. Double Enter still
+            // advances the owner's FIFO in that case, rather than stopping automation.
+            const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-        if (doubleTap && live.sid && composerRefs.queueRef.current.length) {
-          const next = composerActions.dequeue(true)
+            if (!userStop) {
+              scrollRef?.current?.scrollToBottom()
+            }
+
+            return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
+          }
+
+          const next = hasQueued ? composerActions.dequeue(true) : undefined
 
           if (next) {
             composerActions.setQueueEdit(null)
@@ -638,7 +657,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       dispatchSubmission(full)
     },
-    [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
+    [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, scrollRef, sys]
   )
 
   submitRef.current = submit
@@ -673,6 +692,8 @@ export interface UseSubmissionOptions {
   composerRefs: ComposerRefs
   composerState: ComposerState
   gw: GatewayClient
+  /** The transcript's scroll box; empty in native mode, where the terminal scrolls. */
+  scrollRef?: RefObject<null | ScrollBoxHandle>
   setLastUserMsg: (value: string) => void
   slashRef: MutableRefObject<SlashHandler>
   submitRef: MutableRefObject<(value: string) => void>

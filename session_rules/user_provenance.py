@@ -86,7 +86,11 @@ def reconcile_merged_display_identity(
     rewind/submit addressing. Drop ``display_kind``, carry the plain row's ``_row_id``,
     retire the marker's own id onto ``_absorbed_row_ids``, and stale the persist marker.
     When both rows carry ``display_kind``, keep the first marker's classification and id.
+    The routes that refused either row's text stay on the merged row.
     """
+    from session_rules.refused_routes import fold_refused_routes
+
+    fold_refused_routes(target, absorbed)
     if target.get("display_kind") and not absorbed.get("display_kind"):
         marker_row_id = target.get("_row_id")
         target.pop("display_kind", None)

@@ -28,6 +28,7 @@ from agent.cache_bounds import publish_lru
 from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
 from agent.agent_init_session import agent_interface
 from agent.message_metadata import merged_user_copy
+from agent.refused_routes import pick_model
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
@@ -1874,16 +1875,14 @@ def switch_model(
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
     the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
     snapshot and re-raises (callers catch)."""
-    old_model = agent.model
-    old_provider = agent.provider
+    old_model, old_provider = agent.model, agent.provider
     # ── Reload credential pool for the new provider (issue #52727) ── Without this,
     # ``recover_with_credential_pool`` sees a ``pool.provider != agent.provider`` mismatch and
     # short-circuits, leaving the new provider with no rotation/recovery on 401/429 and burning the original
     # pool's entries. Only reload when the provider actually changed (or the pool was missing) —
     # re-selecting the same provider must not churn the pool reference. A reload failure is logged +
     # swallowed: the switch itself must still complete.
-    old_norm = (old_provider or "").strip().lower()
-    new_norm = (new_provider or "").strip().lower()
+    old_norm, new_norm = (old_provider or "").strip().lower(), (new_provider or "").strip().lower()
     api_mode, base_url, destination_capabilities = resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
@@ -1930,6 +1929,7 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
+    pick_model(agent)
     agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
     logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
 from agent.i18n_styles import styled
+from agent.refused_routes import forget_refusals
 from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
@@ -274,6 +275,7 @@ class GatewayModelCommandsMixin:
                     _sess_entry.session_id, result.new_model, provider=result.target_provider,
                     base_url=result.base_url, api_mode=result.api_mode,
                 )
+                await asyncio.to_thread(forget_refusals, _store, _sess_entry.session_id, result.new_model)
             except Exception as exc:
                 logger.debug("Failed to persist model switch to DB: %s", exc)
         # Prepended to the next user message (no system messages mid-history). Display form strips
@@ -816,10 +818,14 @@ class GatewayModelCommandsMixin:
         except Exception:
             logger.warning("Failed to clear persisted session model override", exc_info=True)
         shown = default_model or t("gateway.shared.unknown_value")
+        _store = getattr(self, "persistence", None)
+        sessions = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        entry = await sessions.lookup_by_session_key(session_key) if _store is not None else None
+        if entry is not None:  # also with no override to clear: a refusal may be holding the chat on a fallback
+            await asyncio.to_thread(forget_refusals, _store, entry.session_id, default_model)
         if previous is None:
             return t("gateway.model.reset_none", model=shown)
         from hermes_cli.model_switch import format_model_for_display
-        _store = getattr(self, "persistence", None)
         if _store is not None:  # the dashboard's session-model column (#34850)
             try:
                 entry = await self.async_session_store.get_or_create_session(source)

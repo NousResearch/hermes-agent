@@ -124,6 +124,9 @@ def announce_fallback_switch(agent, notice: str) -> None:
 
     Its own ``fallback`` kind: messaging adapters edit one status message per kind in a turn, so on
     the shared ``lifecycle`` kind the next retry or re-prompt line replaced it (Telegram)."""
+    if getattr(agent, "_quiet_fallback_switch", False) is True:
+        logger.info("fallback switch already announced in this conversation: %s", notice)
+        return
     if fallback_notice_hidden(agent):
         logger.info("fallback switch notice not shown on a background wake turn: %s", notice)
         agent._hidden_fallback_notice = notice

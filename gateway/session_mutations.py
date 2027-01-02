@@ -417,7 +417,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             from gateway.session_local_mcp import prepare_editor_mcp
             prepare = prepare or {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
                        'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers, found=editor_found)}[operation]
+            target = prepared['snapshot']['target'] or ref.session_id
             prepared = await prepare(authority, live, params['payload'], prepared)
+            if operation == 'model' and prepared.get('status') == 'noop':
+                # ``/model reset`` on the default: it is asked again even if a refusal was holding the chat on a fallback.
+                from agent.refused_routes import forget_refusals
+                await asyncio.to_thread(forget_refusals, store, target, prepared.get('model'))
             if operation == 'model' and prepared.get('status') == 'noop' and live is not None and live.local_pick:
                 # ``/model reset`` onto the model the chat still runs: the user's choice replaces the local pick.
                 stored = await store.aio.runtime.deferred_pick(ref.session_id)
@@ -479,6 +484,9 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             # Before the projection lets a queued turn run. A rotation's child stores no prompt and builds its own.
             from agent.prompt_refresh import request_refresh_after_compaction
             await asyncio.to_thread(request_refresh_after_compaction, store, result['target_session_id'])
+        if applied and prepared is not None and operation == 'model':
+            from agent.refused_routes import forget_refusals
+            await asyncio.to_thread(forget_refusals, store, prepared['snapshot']['target'] or ref.session_id, result.get('model'))
         if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
             # First, with no await since the commit: no result may find the archived chat still viewed. An
             # exact retry parks nobody, since the user may have reopened the chat meanwhile.

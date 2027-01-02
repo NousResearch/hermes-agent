@@ -8,6 +8,7 @@ itself. ``None`` means no fallback took over, and the site goes on with its own 
 A module no older release had: a process updated in place loads it fresh from disk next to the
 stale ``agent.*`` modules it already holds. So it imports only the standard library and
 ``_refund_api_call``, which every release that has ``agent.compaction.turn.preflight_flow`` defines.
+``agent.refused_routes``, imported on a switch, is as new and loads fresh too.
 """
 
 from __future__ import annotations
@@ -106,8 +107,13 @@ def activate_fallback_transition(
     replace, they are only read once a fallback took over: an exhausted chain never touches them."""
     if not isinstance(resume, FallbackResume):
         raise TypeError(f"resume must be a FallbackResume, got {type(resume).__name__}")
+    from agent.refused_routes import live_route, mark_refused_route
+    reason = activation.get("reason")
+    refused = live_route(agent) if getattr(reason, "value", None) == "content_policy_blocked" else None
     if not agent._try_activate_fallback(**activation):
         return None
+    if refused:
+        mark_refused_route(agent, refused)  # skipped until the refused content leaves the conversation
     if resume in (FallbackResume.OUTER_CONTINUE, FallbackResume.CODEX_STALL_HANDOFF) and not _is_int(api_call_count):
         raise TypeError(f"{resume.name} needs api_call_count as an int, got {type(api_call_count).__name__}")
     if resume is FallbackResume.RESTART_ATTEMPT:

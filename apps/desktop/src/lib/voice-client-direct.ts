@@ -254,6 +254,48 @@ function transcriptFromSttJson(payload: unknown): string {
   return result.text.trim()
 }
 
+// Conservative allowlist for speculative decoding of an already-extracted
+// transcript string (e.g. Bifrost double-encoding). A text-only object is
+// indistinguishable from a minimal nested envelope, so we unwrap it; any
+// unfamiliar key stops unwrapping so dictated literal JSON stays intact.
+const nestedTranscriptFields = new Set([
+  'text',
+  'usage',
+  'logprobs',
+  'language',
+  'languages',
+  'duration',
+  'segments',
+  'words',
+  'task',
+  'model',
+  'finish_reason',
+  'extra_fields',
+  'x_groq'
+])
+
+function hasOnlyNestedTranscriptFields(payload: object): boolean {
+  return Object.keys(payload).every(key => nestedTranscriptFields.has(key))
+}
+
+function isJsonContentType(contentType?: null | string): boolean {
+  const mediaType = (contentType || '').split(';', 1)[0].trim().toLowerCase()
+
+  return (
+    mediaType === 'application/json' ||
+    mediaType === 'text/json' ||
+    /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/.test(mediaType)
+  )
+}
+
+// When no explicit JSON Content-Type is present (e.g. a bare-string/text-plain
+// response or a direct body-only call), treat the outer object as a provider
+// envelope only if all keys are recognized transcription fields (including
+// nullish `error`/`detail` slots already validated by `transcriptFromSttJson`).
+function isRecognizedOuterEnvelope(payload: object): boolean {
+  return Object.keys(payload).every(key => nestedTranscriptFields.has(key) || key === 'error' || key === 'detail')
+}
+
 /**
  * Normalize an OpenAI-compatible transcription HTTP body to spoken text.
  *
@@ -265,10 +307,11 @@ function transcriptFromSttJson(payload: unknown): string {
  * unwrapped instead of dumped into the Desktop composer as raw JSON.
  * Some gateways (observed on Bifrost) double-encode: the outer `{ text }`
  * holds a *string* that is itself a JSON `{ text, usage }` envelope.
- * Unwrap `{ text: <string> }` layers repeatedly (bounded) until the value
- * is no longer a JSON object with a string `text`.
+ * Outer transport-envelope extraction is kept separate from the conservative
+ * nested check so provider metadata (and empty-text silence) still unwraps
+ * while dictated literal JSON stays intact.
  */
-export function transcriptFromOpenAiMultipartBody(body: string): string {
+export function transcriptFromOpenAiMultipartBody(body: string, contentType?: null | string): string {
   const trimmed = String(body || '').trim()
 
   if (!trimmed) {
@@ -285,15 +328,25 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
       return trimmed
     }
 
-    if (parsed && typeof parsed === 'object' && ('text' in parsed || 'error' in parsed || 'detail' in parsed)) {
-      return unwrapNestedTranscript(transcriptFromSttJson(parsed))
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      ('text' in parsed || 'error' in parsed || 'detail' in parsed)
+    ) {
+      const text = transcriptFromSttJson(parsed) // Validate provider errors before considering literal speech.
+
+      if (isJsonContentType(contentType) || isRecognizedOuterEnvelope(parsed)) {
+        return unwrapNestedTranscript(text)
+      }
+
+      return trimmed
     }
   }
 
   return trimmed
 }
 
-/** Inner layers of a double-encoded envelope: only a whole-string `{ text: <string> }` unwraps. */
 function unwrapNestedTranscript(text: string): string {
   let transcript = text
 
@@ -306,13 +359,21 @@ function unwrapNestedTranscript(text: string): string {
       break
     }
 
-    const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
-
-    if (typeof inner !== 'string') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !('text' in parsed) ||
+      typeof parsed.text !== 'string'
+    ) {
       break
     }
 
-    transcript = inner.trim() // an empty inner layer is silence, not JSON
+    if (!hasOnlyNestedTranscriptFields(parsed)) {
+      break
+    }
+
+    transcript = parsed.text.trim() // an empty inner layer is silence, not JSON
   }
 
   return transcript
@@ -397,7 +458,11 @@ export class DirectSttError extends Error {
  * dictation UI in "transcribing" forever — the browser applies no timeout of
  * its own to a POST that never answers.
  */
-async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): Promise<string> {
+async function sttFetch(
+  stt: DirectSttConfig,
+  url: string,
+  { onHeaders, ...init }: RequestInit & { onHeaders?: (headers: Headers) => void }
+): Promise<string> {
   const seconds = sttTimeoutSeconds(stt)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), seconds * 1000)
@@ -424,6 +489,8 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
         modelGone
       )
     }
+
+    onHeaders?.(response.headers)
 
     return body
   } catch (error) {
@@ -497,6 +564,7 @@ export async function transcribeAudioClientDirect(
 
 async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promise<null | string> {
   if (stt.wire === 'openai-multipart') {
+    let contentType: null | string = null
     const form = new FormData()
     form.set('file', audio, sttFileName(audio))
 
@@ -525,10 +593,13 @@ async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promis
     const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${stt.api_key}` },
-      body: form
+      body: form,
+      onHeaders: headers => {
+        contentType = headers.get('content-type')
+      }
     })
 
-    const transcript = transcriptFromOpenAiMultipartBody(body)
+    const transcript = transcriptFromOpenAiMultipartBody(body, contentType)
 
     // Silence hallucination ("thank you" on quiet audio): treat as silence,
     // exactly like the relay endpoint, instead of submitting a phantom turn.

@@ -1272,8 +1272,10 @@ display:
 display:
   runtime_footer:
     enabled: true
-    fields: ["model", "context_pct", "cwd"]   # 支持字段：model、context_pct、cwd
+    fields: ["model", "context_pct", "cwd"]   # 默认字段
 ```
+
+如需在回复中标明会话，可添加 `session_title`、`session_id`、`session_id_short`、`profile`、`platform`（也可写作 `source`）、`chat`、`thread` 或 `topic`。聊天名称缺失时显示聊天 ID。只有在所有接收者都可以看到这些信息时再启用对应字段。
 
 `/footer` 斜杠命令在任何会话中运行时切换此功能。
 

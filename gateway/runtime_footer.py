@@ -19,12 +19,32 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
 
 _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
 _SEP = " · "
+
+
+@dataclass(frozen=True)
+class FooterSession:
+    """Session metadata exposed only by explicitly selected footer fields."""
+
+    session_id: str
+    profile: str
+    platform: str
+    title: str | None = None
+    chat: str | None = None
+    thread_id: str | None = None
+    topic: str | None = None
+
+    def short_id(self) -> str:
+        parts = self.session_id.split("_")
+        if len(parts) >= 3 and parts[0] and parts[-1]:
+            return f"{parts[0]}-{parts[-1][:6]}"
+        return self.session_id[:8]
 
 
 def _home_relative_cwd(cwd: str) -> str:
@@ -86,6 +106,7 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
                           context_length: Optional[int], cwd: Optional[str] = None,
                           turn_seconds: Optional[float] = None,
                           requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                          session: FooterSession | None = None,
                           fields: Iterable[str] = _DEFAULT_FIELDS) -> str:
     """Render the footer line, or "" if no fields have data. Fields whose data is missing (and
     unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots."""
@@ -109,13 +130,26 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
         "latency": lambda: _format_latency(turn_seconds) if turn_seconds is not None and turn_seconds >= 0 else "",
         "cwd": lambda: _home_relative_cwd(cwd or _env_cwd()),
     }
+    if session is not None:
+        renderers.update({
+            "session_title": lambda: session.title or "",
+            "session_id": lambda: session.session_id,
+            "session_id_short": session.short_id,
+            "profile": lambda: session.profile,
+            "platform": lambda: session.platform,
+            "source": lambda: session.platform,
+            "chat": lambda: session.chat or "",
+            "thread": lambda: f"thread:{session.thread_id}" if session.thread_id else "",
+            "topic": lambda: session.topic or "",
+        })
     return _SEP.join(v for field in fields if (render := renderers.get(field)) and (v := render()))
 
 
 def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str | None,
                       model: Optional[str], context_tokens: int, context_length: Optional[int],
                       cwd: Optional[str] = None, turn_seconds: Optional[float] = None,
-                      requested_model: Optional[str] = None, served_model: Optional[str] = None) -> str:
+                      requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                      session: FooterSession | None = None) -> str:
     """Entry point for gateway/run.py: footer text, or "" when disabled / no data. Callers append it
     to the final response themselves, preserving a single blank line of separation.
     ``turn_seconds`` is the caller-measured (``time.monotonic()``) run duration; ``None`` skips the
@@ -126,7 +160,7 @@ def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str |
     return format_runtime_footer(model=model, context_tokens=context_tokens,
                                  context_length=context_length, cwd=cwd, turn_seconds=turn_seconds,
                                  requested_model=requested_model, served_model=served_model,
-                                 fields=cfg.get("fields") or _DEFAULT_FIELDS)
+                                 session=session, fields=cfg.get("fields") or _DEFAULT_FIELDS)
 
 
 class FooteredReply(str):

@@ -76,7 +76,7 @@ async def test_room_config_controls_delivery(monkeypatch, tmp_path, lane, settin
             result["already_sent"] = True
         runner._run_agent = AsyncMock(return_value=result)
         # Even a streaming result must not create a usage-only final.
-        runner._hmwa_runtime_footer_line = lambda *_: "usage footer"
+        runner._hmwa_runtime_footer_line = AsyncMock(return_value="usage footer")
         response = await runner._handle_message_with_agent(event, source, "lane", 1)
         assert bool(response) is not silent
         assert all(call.args[1] != "usage footer" for call in adapter.send.await_args_list)

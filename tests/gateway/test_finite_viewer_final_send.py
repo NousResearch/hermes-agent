@@ -14,6 +14,8 @@ exit 1 while the answer sits in the transcript.
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.run_turn import GatewayTurnMixin
 from gateway.session_finite import finite_turn_scope
 
@@ -60,7 +62,8 @@ def test_nonfinite_turn_still_suppresses():
 
 
 
-def test_finite_turn_reply_carries_no_messaging_footer(monkeypatch):
+@pytest.mark.asyncio
+async def test_finite_turn_reply_carries_no_messaging_footer(monkeypatch):
     """``-z`` prints the completion text as the answer: with ``display.runtime_footer`` on, the
     messaging footer must not become part of it (a finite turn is never ``already_sent`` now, so the
     footer would be appended to the reply itself). A chat turn keeps its footer."""
@@ -69,6 +72,6 @@ def test_finite_turn_reply_carries_no_messaging_footer(monkeypatch):
     monkeypatch.setattr(runtime_footer, "build_footer_line", lambda **kwargs: "FOOTER-139666")
     source = SimpleNamespace(platform=Platform.LOCAL)
     with finite_turn_scope(True):
-        finite = _Harness()._hmwa_runtime_footer_line({"model": "m"}, source, 1.0)
+        finite = await _Harness()._hmwa_runtime_footer_line({"model": "m"}, source, 1.0, "sid")
     assert finite == ""
-    assert _Harness()._hmwa_runtime_footer_line({"model": "m"}, source, 1.0) == "FOOTER-139666"
+    assert await _Harness()._hmwa_runtime_footer_line({"model": "m"}, source, 1.0, "sid") == "FOOTER-139666"

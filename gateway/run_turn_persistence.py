@@ -302,7 +302,7 @@ class GatewayTurnPersistenceMixin:
         display_reasoning = escape_code_fences_for_display(display_reasoning)
         return t("gateway.reasoning.block", reasoning=display_reasoning, response="").rstrip()
 
-    def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds):
+    async def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds, session_id):
         """Runtime-metadata footer for the FINAL message of the turn; off by default
         (display.runtime_footer.enabled=false). Never on a finite (`-z`, `chat -q`) turn: its reply is
         the printed answer itself."""
@@ -312,10 +312,25 @@ class GatewayTurnPersistenceMixin:
         if finite_turn_required() is True or not automatic_notices_allowed(source):
             return ""
         try:
-            from gateway.runtime_footer import build_footer_line as _bfl
-            return _bfl(
-                user_config=_load_gateway_config(),
-                platform_key=_platform_config_key(source.platform), model=agent_result.get("model"),
+            from gateway.runtime_footer import FooterSession, build_footer_line, resolve_footer_config
+
+            config = _load_gateway_config()
+            platform = _platform_config_key(source.platform)
+            footer = resolve_footer_config(config, platform)
+            session = None
+            if footer["enabled"]:
+                title = None
+                if "session_title" in footer["fields"]:
+                    store = self.persistence
+                    if store is not None:
+                        title = await store.aio.sessions.get_title(session_id)
+                session = FooterSession(
+                    session_id=session_id, title=title, profile=source.profile or self._active_profile_name(),
+                    platform=platform, chat=source.chat_name or source.chat_id,
+                    thread_id=source.thread_id, topic=source.chat_topic,
+                )
+            return build_footer_line(
+                user_config=config, platform_key=platform, model=agent_result.get("model"), session=session,
                 context_tokens=agent_result.get("last_prompt_tokens", 0) or 0,
                 context_length=agent_result.get("context_length") or None,
                 cwd=_terminal_scope_cwd(""), turn_seconds=_turn_seconds,
@@ -333,7 +348,7 @@ class GatewayTurnPersistenceMixin:
         A local viewer draws the chat again from the stored rows, so its footer is display metadata on the
         reply's own row (the model never reads it) and shows only when that row took it: live and reopened
         then agree. A turn that stored no finished reply (failed, stopped) has none."""
-        footer = self._hmwa_runtime_footer_line(agent_result, source, turn_seconds)
+        footer = await self._hmwa_runtime_footer_line(agent_result, source, turn_seconds, session_id)
         if not footer or not response or silent:
             return footer, response
         if source.platform == Platform.LOCAL:

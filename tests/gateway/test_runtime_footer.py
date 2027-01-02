@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from gateway.runtime_footer import (
+    FooterSession,
     _model_short,
     build_footer_line,
     format_runtime_footer,
@@ -88,6 +89,17 @@ def test_resolve_platform_can_add_fields_only():
 # ---------------------------------------------------------------------------
 # build_footer_line — top-level entry point used by gateway/run.py
 # ---------------------------------------------------------------------------
+
+
+def test_build_footer_renders_configured_session_metadata():
+    session = FooterSession("20260603_101530_a1b2c3d4", "coder", "telegram",
+                            title="Research notes", thread_id="17585", topic="Reports")
+    fields = ["session_title", "session_id_short", "profile", "source", "thread", "topic", "model"]
+    out = build_footer_line(
+        user_config={"display": {"runtime_footer": {"enabled": True, "fields": fields}}},
+        platform_key="telegram", model="openai/gpt-5.4", context_tokens=25, context_length=100, session=session,
+    )
+    assert out == "Research notes · 20260603-a1b2c3 · coder · telegram · thread:17585 · Reports · gpt-5.4"
 
 
 def test_build_footer_per_platform_off_suppresses():
@@ -263,8 +275,11 @@ def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypat
         row_id = transcript_rows(db, sid)[-1]["id"]
         runner = object.__new__(GatewayRunner)
         runner.session_store = store
-        monkeypatch.setattr(runner, "_hmwa_runtime_footer_line", lambda *_a: "m · 5%", raising=False)
+        db.sessions.set_title(sid, "Reading list")
+        footer = {"enabled": True, "fields": ["session_title", "model", "context_pct"]}
+        monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"display": {"runtime_footer": footer}})
         result = {"final_response": "answer", "completed": True, "already_sent": streamed,
+                  "model": "m", "last_prompt_tokens": 5, "context_length": 100,
                   "persisted_turn": {"final_assistant_row_id": row_id}}
         captured = {"result": {**result, "local_viewer": True}}
         token = execution_result.set(captured)
@@ -280,6 +295,6 @@ def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypat
     row, complete = asyncio.run(check())
     metadata = row["display_metadata"]
     metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
-    assert row["content"] == "answer" and metadata["runtime_footer"] == "m · 5%"
-    assert complete["runtime_footer"] == "m · 5%"
-    assert complete["text"] == "answer\n\nm · 5%"  # an app that predates the field reads it here
+    assert row["content"] == "answer" and metadata["runtime_footer"] == "Reading list · m · 5%"
+    assert complete["runtime_footer"] == "Reading list · m · 5%"
+    assert complete["text"] == "answer\n\nReading list · m · 5%"  # an app that predates the field reads it here

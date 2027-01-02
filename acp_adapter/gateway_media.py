@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import suppress
 
-from hermes_cli.gateway_client import GatewayClientError
+import acp
 
 logger = logging.getLogger(__name__)
 
@@ -64,38 +64,50 @@ async def stage_user_content(content, home=None):
     from gateway.platforms.base import cache_image_from_bytes
     from gateway.session_ingress_media import _ATTACHMENT_LIMIT, _IMAGE_EXT, sniff_image_mime
     texts, attachments = [], []
-    for part in content:
-        if part.get('type') == 'text':
-            texts.append(part['text'])
-            continue
-        url = part['image_url']['url']
-        if len(attachments) >= _ATTACHMENT_LIMIT:
-            raise GatewayClientError('acp_content_invalid')
-        if url.startswith('data:'):
-            try:
-                raw = base64.b64decode(url.partition(',')[2], validate=True)
-            except (binascii.Error, ValueError) as exc:
-                raise GatewayClientError('acp_content_invalid') from exc
-        else:
-            raw = await _fetch_remote_image(url) if url.startswith(('http://', 'https://')) else None
-            if raw is None:
-                texts.append(f"[Image attached: {url}]")
+    try:
+        for part in content:
+            if part.get('type') == 'text':
+                texts.append(part['text'])
                 continue
-        # The sniffed bytes are authoritative for the staged extension and admitted type; the
-        # client's declared type (a file suffix, or image/png by default) is never trusted. A
-        # part admission cannot carry (bmp/svg, over the media cap) degrades to a text note so
-        # the user's text still runs, as main's in-process server did for oversize images.
-        mime = sniff_image_mime(raw)
-        if mime is None:
-            texts.append("[Image omitted: unsupported image format]")
-            continue
-        try:
-            path = cache_image_from_bytes(raw, _IMAGE_EXT[mime])
-        except ValueError as exc:
-            texts.append(f"[Image omitted: {exc}]")
-            continue
-        attachments.append({'path': path, 'mime': mime})
-    return "\n".join(texts), attachments
+            url = part['image_url']['url']
+            if len(attachments) >= _ATTACHMENT_LIMIT:
+                # A named refusal, not an internal error: ACP's image capability is a boolean, so this
+                # error is the only place the client can learn the limit (#180265).
+                raise acp.RequestError(
+                    -32602, f"A message can include up to {_ATTACHMENT_LIMIT} images.")
+            if url.startswith('data:'):
+                try:
+                    raw = base64.b64decode(url.partition(',')[2], validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise acp.RequestError(
+                        -32602, "An attached image could not be decoded (invalid base64 data).") from exc
+            else:
+                raw = await _fetch_remote_image(url) if url.startswith(('http://', 'https://')) else None
+                if raw is None:
+                    texts.append(f"[Image attached: {url}]")
+                    continue
+            # The sniffed bytes are authoritative for the staged extension and admitted type; the
+            # client's declared type (a file suffix, or image/png by default) is never trusted. A
+            # part admission cannot carry (bmp/svg, over the media cap) degrades to a text note so
+            # the user's text still runs, as main's in-process server did for oversize images.
+            mime = sniff_image_mime(raw)
+            if mime is None:
+                texts.append("[Image omitted: unsupported image format]")
+                continue
+            try:
+                path = cache_image_from_bytes(raw, _IMAGE_EXT[mime])
+            except ValueError as exc:
+                texts.append(f"[Image omitted: {exc}]")
+                continue
+            attachments.append({'path': path, 'mime': mime})
+        return "\n".join(texts), attachments
+    except BaseException:
+        # A refused prompt (over the image limit, undecodable image) or cancelled staging must
+        # not leave its already-staged files orphaned in the profile image cache.
+        for attachment in attachments:
+            with suppress(OSError):
+                os.unlink(attachment['path'])
+        raise
 
 
 def submit_fingerprint(session_id, content):

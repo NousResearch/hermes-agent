@@ -84,7 +84,7 @@ class CodexSocket:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._conn: Any = None
-        self._key: Any = None  # everything the handshake fixed: URL, headers (credential included), proxy, TLS
+        self._key: Any = None  # URL, connection-scoped headers (credential included), proxy, TLS
         self._opened_at = self._used_at = 0.0
         self._sent: Optional[_Sent] = None
         self._active: Optional[_SocketStream] = None
@@ -99,13 +99,17 @@ class CodexSocket:
 
     def connection(self, stream: _SocketStream) -> Any:
         """The live connection for ``stream``'s handshake key, reconnecting when it cannot be reused."""
+        url, headers, proxy, ca_cert, ssl_verify = stream.key
+        # Relay gives each request a new traceparent. Send it on the upgrade, but don't
+        # discard the socket's previous_response_id just because the span changed.
+        stable_headers = tuple((name, None if name == "traceparent" else value) for name, value in headers)
+        reuse_key = (url, stable_headers, proxy, ca_cert, ssl_verify)
         previous = self._conn
-        reason = self._stale_reason(previous, stream.key)
+        reason = self._stale_reason(previous, reuse_key)
         if reason is None:
             return previous
         self._drop(previous)
         started = time.monotonic()
-        url, headers, proxy, ca_cert, ssl_verify = stream.key
         tls = httpx.create_ssl_context(resolve_httpx_verify(ca_bundle=ca_cert, ssl_verify=ssl_verify, base_url=url)) \
             if url.startswith("wss:") else None
         # No flow control: a paused reader thread would not notice a shutdown. No keepalive thread: see _PROBE_IDLE.
@@ -115,7 +119,7 @@ class CodexSocket:
             if self._active is not stream:  # aborted during the handshake
                 _shutdown_socket(conn.socket)
                 raise ConnectionError("request aborted while connecting")
-            self._conn, self._key, self._opened_at, self._sent = conn, stream.key, time.monotonic(), None
+            self._conn, self._key, self._opened_at, self._sent = conn, reuse_key, time.monotonic(), None
         logger.info("Codex WebSocket connected in %.2fs (%s)", self._opened_at - started, reason)
         return conn
 

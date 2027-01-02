@@ -140,12 +140,18 @@ def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
 
     A local client's ``no-key-required`` placeholder is the keyless identity, so it maps to the empty slot
     exactly as ``""`` does: the two must share one probe memo and one disk row, or each re-probes (and can
-    never invalidate) the other's entry (#181569).
+    never invalidate) the other's entry (#181569). A :class:`ProbeAuth` already carries the full route
+    selection, so key on its token and headers instead of object identity (#181712).
     """
-    if api_key == "no-key-required":
-        api_key = ""
-    url, slot = endpoint_memo_key(normalized, api_key)
-    headers = _resolve(normalized)[1] if normalized else {}
+    if isinstance(api_key, ProbeAuth):
+        token = "" if api_key.api_key == "no-key-required" else api_key.api_key
+        url, slot = endpoint_memo_key(normalized, token)
+        headers = api_key.headers
+    else:
+        if api_key == "no-key-required":
+            api_key = ""
+        url, slot = endpoint_memo_key(normalized, api_key)
+        headers = _resolve(normalized)[1] if normalized else {}
     return (url, f"{slot}|h:{fingerprint_secret_value(repr(sorted(headers.items())))}") if headers else (url, slot)
 
 

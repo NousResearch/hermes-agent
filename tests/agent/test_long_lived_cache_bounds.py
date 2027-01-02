@@ -54,6 +54,28 @@ def test_local_probe_memo_drops_expired_credentials_on_write(monkeypatch):
     assert [key[-1] for key in mm._LOCAL_CTX_PROBE_CACHE] == [fresh]
 
 
+def test_endpoint_probe_memo_drops_expired_credentials_on_write(monkeypatch):
+    """Rotating credentials add server-type memo slots; publishing a verdict sheds expired ones."""
+    from agent.model_metadata_memo_bounds import remember_endpoint_probe
+
+    monkeypatch.setattr(mm, "_endpoint_probe_path_cache", {})
+    url = "http://127.0.0.1:9"
+    now = 1_000_000.0
+    expired_pos = (url, "old-pos")
+    expired_neg = (url, "old-neg")
+    live_pos = (url, "live-pos")
+    fresh = (url, "fresh")
+    mm._endpoint_probe_path_cache.update({
+        expired_pos: ("lm-studio", now - mm._ENDPOINT_PROBE_TTL_SECONDS - 1),
+        expired_neg: (None, now - mm._ENDPOINT_PROBE_FAILURE_TTL_SECONDS - 1),
+        live_pos: ("ollama", now - mm._ENDPOINT_PROBE_FAILURE_TTL_SECONDS - 1),  # still within positive TTL
+    })
+
+    remember_endpoint_probe(fresh, "llamacpp", now)
+
+    assert set(mm._endpoint_probe_path_cache) == {live_pos, fresh}
+
+
 class _RefreshDuringPop(dict):
     """A memo table whose first ``pop`` of ``key`` runs ``refresh`` on another thread before returning,
     i.e. a concurrent refresh lands between a sweep's paired pops (value, then stamp)."""

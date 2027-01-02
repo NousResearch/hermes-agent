@@ -259,7 +259,8 @@ class TestDetectServerTypeNegativeCaching:
             assert detect_local_server_type("http://remote3:8080/v1") is None
             after_first = client.get.call_count
             # Age the entry past the failure TTL.
-            model_metadata._endpoint_probe_path_cache["http://remote3:8080"] = (
+            (key,) = list(model_metadata._endpoint_probe_path_cache)
+            model_metadata._endpoint_probe_path_cache[key] = (
                 None,
                 _time.monotonic()
                 - model_metadata._ENDPOINT_PROBE_FAILURE_TTL_SECONDS

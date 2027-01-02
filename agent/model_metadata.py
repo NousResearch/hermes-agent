@@ -23,7 +23,7 @@ from agent.model_metadata_cache import (
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
-from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
+from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_endpoint_probe, remember_local_probe
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot, forget_local_probe_memo
@@ -93,7 +93,7 @@ _ENDPOINT_PROBE_TTL_SECONDS = 3600.0
 # verdict was never cached, so every turn re-probed). Short TTL keeps a transient failure (server starting
 # up, key being fixed) recoverable within minutes instead of pinning "undetected" for an hour.
 _ENDPOINT_PROBE_FAILURE_TTL_SECONDS = 300.0
-_endpoint_probe_path_cache: dict[str, tuple] = {}
+_endpoint_probe_path_cache: dict[tuple[str, str], tuple] = {}  # (server_url, auth slot) (#181712)
 # Routable-but-dead endpoints (corp LAN off-VPN) blackhole TCP: once ANY probe paid
 # a full connect timeout, later probes short-circuit for a while.
 _ENDPOINT_BLACKHOLE_TTL_SECONDS = 30.0
@@ -740,16 +740,19 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
         return None
     server_url = _server_root(normalized)
     lmstudio_url = _lmstudio_server_root(normalized)
-    cached = _endpoint_probe_path_cache.get(server_url)
+    effective_key = probe_api_key(api_key, base_url)
+    memo_key = (server_url, probe_memo_key(base_url, effective_key)[1])
+    cached = _endpoint_probe_path_cache.get(memo_key)
     if cached is not None and (time.monotonic() - cached[1]) < (_ENDPOINT_PROBE_TTL_SECONDS if cached[0] is not None else _ENDPOINT_PROBE_FAILURE_TTL_SECONDS):
         return cached[0]
     # Blackholed host: skip the waterfall. Deliberately NOT written to the
     # hour-long verdict cache, which would pin "undetected" after it comes back.
     if _endpoint_blackholed(server_url):
         return None
-    disk_hit = _local_probe_disk_get("server_type", server_url)
+    disk_key = _endpoint_disk_slot(memo_key)
+    disk_hit = _local_probe_disk_get("server_type", disk_key) if disk_key is not None else None
     if isinstance(disk_hit, str):
-        _endpoint_probe_path_cache[server_url] = (disk_hit, time.monotonic())
+        remember_endpoint_probe(memo_key, disk_hit, time.monotonic())
         return disk_hit
     # Most specific first: (name, paths tried until one answers 200, body check). LM Studio answers /api/tags
     # with {"error": ...} and 200, so Ollama's body must carry "models"; older llama.cpp builds have no /v1 prefix.
@@ -761,7 +764,7 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     )
     result: Optional[str] = None
     try:
-        with httpx.Client(timeout=2.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
+        with httpx.Client(timeout=2.0, headers=_auth_headers(effective_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
             for name, urls, check in waterfall:
                 try:
                     for url in urls:
@@ -779,15 +782,12 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     except Exception:
         pass
     # Negative verdict in memory only (never on disk — failures are often transient).
-    _endpoint_probe_path_cache[server_url] = (result, time.monotonic())
-    if result is not None:
-        _local_probe_disk_put("server_type", server_url, result)
+    remember_endpoint_probe(memo_key, result, time.monotonic())
+    if result is not None and disk_key is not None:
+        _local_probe_disk_put("server_type", disk_key, result)
     return result
 
 
-# Cache the negative verdict in memory only (never on disk — a failure is often transient: server starting,
-# key being fixed) so the very next turn does not re-run the whole waterfall against an endpoint that just
-# answered nothing (#89863).
 def _iter_nested_dicts(value: Any):
     if isinstance(value, dict):
         yield value

@@ -42,3 +42,13 @@ def remember_local_probe(cache_key: tuple, result: int, now: float) -> None:
     from agent import model_metadata as mm  # facade seam: tests swap the memo dict there
     drop_expired_pairs(mm._LOCAL_CTX_PROBE_CACHE, mm._LOCAL_CTX_PROBE_TTL_SECONDS, now)
     mm._LOCAL_CTX_PROBE_CACHE[cache_key] = (result, now)
+
+
+def remember_endpoint_probe(memo_key: tuple[str, str], result: str | None, now: float) -> None:
+    """Publish a server-type verdict, shedding expired slots so rotating credentials cannot accumulate."""
+    from agent import model_metadata as mm  # facade seam: tests swap the memo dict there
+    for key, (val, stamp) in list(mm._endpoint_probe_path_cache.items()):
+        ttl = mm._ENDPOINT_PROBE_TTL_SECONDS if val is not None else mm._ENDPOINT_PROBE_FAILURE_TTL_SECONDS
+        if (now - stamp) >= ttl:
+            mm._endpoint_probe_path_cache.pop(key, None)
+    mm._endpoint_probe_path_cache[memo_key] = (result, now)

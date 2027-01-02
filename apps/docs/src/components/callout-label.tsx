@@ -7,5 +7,5 @@ import { calloutLabel } from '@/remark/admonition-labels.mjs';
 export function DefaultCalloutLabel({ type }: { type: string }) {
   const { locale } = useI18n();
   // Docusaurus uppercased its admonition headings; the label text stays lowercase in source.
-  return <span className="uppercase">{calloutLabel(type, locale === 'zh-Hans' ? 'zh-Hans' : 'en')}</span>;
+  return <span className="uppercase">{calloutLabel(type, locale === 'zh-Hans' || locale === 'tr' ? locale : 'en')}</span>;
 }

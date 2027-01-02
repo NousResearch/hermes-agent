@@ -16,10 +16,11 @@ async function assertRedirect(from, to) {
 test('static export bookmarks redirect to the page without index.html', async () => {
   await assertRedirect('/docs/index.html', '/docs');
   await assertRedirect('/docs/zh-Hans/getting-started/installation/index.html', '/docs/zh-Hans/getting-started/installation');
+  await assertRedirect('/docs/tr/getting-started/first-week/index.html', '/docs/tr/getting-started/first-week');
 });
 
-test('retired bundled skills redirect to their replacements in both languages', async () => {
-  for (const docs of ['/docs', '/docs/zh-Hans']) {
+test('retired bundled skills redirect to their replacements in every locale', async () => {
+  for (const docs of ['/docs', '/docs/zh-Hans', '/docs/tr']) {
     const skills = `${docs}/user-guide/skills`;
     const bundled = `${skills}/bundled`;
     for (const id of [
@@ -45,7 +46,7 @@ test('legacy articles move hosts, machine files stay put and articles negotiate 
   assert.equal(moved.status, 301);
   assert.equal(moved.headers.get('location'), 'https://hermesagent.com/docs/user-guide/cli?q=1');
 
-  for (const file of ['sitemap.xml', 'zh-Hans/sitemap.xml', 'llms.txt', 'llms-full.txt']) {
+  for (const file of ['sitemap.xml', 'zh-Hans/sitemap.xml', 'tr/sitemap.xml', 'llms.txt', 'llms-full.txt']) {
     const response = await request(`/docs/${file}`, { host: legacy, accept: 'text/markdown' });
     assert.equal(response.headers.get('x-middleware-next'), '1', file);
   }

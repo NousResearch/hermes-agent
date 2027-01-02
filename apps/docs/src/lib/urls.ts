@@ -1,7 +1,7 @@
 export const SITE_URL = 'https://hermesagent.com';
 export const LEGACY_SITE_URL = 'https://hermes-agent.nousresearch.com';
 export const DOCS_BASE_PATH = '/docs';
-export const LOCALES = ['en', 'zh-Hans'] as const;
+export const LOCALES = ['en', 'zh-Hans', 'tr'] as const;
 
 /** The skills and plugins catalogs moved off /docs; the edge 308s the old hubs here. */
 export const MARKETPLACE_URL = {
@@ -24,8 +24,8 @@ export function splitLocalePath(href: string): { locale: Locale; path: string } 
   const suffix = suffixIndex < 0 ? '' : href.slice(suffixIndex);
   let path = suffixIndex < 0 ? href : href.slice(0, suffixIndex);
   if (hasPrefix(path, DOCS_BASE_PATH)) path = path.slice(DOCS_BASE_PATH.length);
-  const locale = hasPrefix(path, '/zh-Hans') ? 'zh-Hans' : 'en';
-  if (locale === 'zh-Hans') path = path.slice('/zh-Hans'.length);
+  const locale = LOCALES.find((candidate) => candidate !== 'en' && hasPrefix(path, `/${candidate}`)) ?? 'en';
+  if (locale !== 'en') path = path.slice(locale.length + 1);
   return { locale, path: (path || '/') + suffix };
 }
 

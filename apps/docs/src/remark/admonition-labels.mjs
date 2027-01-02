@@ -25,6 +25,14 @@ const LOCALE_LABELS = {
     caution: '警告',
     danger: '危险',
   },
+  tr: {
+    note: 'Not',
+    tip: 'İpucu',
+    info: 'Bilgi',
+    warning: 'Uyarı',
+    caution: 'Dikkat',
+    danger: 'Tehlike',
+  },
 };
 
 /** The default label for an untitled callout, in the locale being viewed. */

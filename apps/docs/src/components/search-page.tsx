@@ -44,6 +44,18 @@ const COPY: Record<Locale, SearchCopy> = {
     resultsFor: (count) => `${count.toLocaleString('zh-Hans')} 条结果`,
     more: '显示更多结果',
   },
+  tr: {
+    label: 'Belgelerde arayın',
+    placeholder: 'Belgelerde arayın',
+    submit: 'Ara',
+    idle: 'Belgelerde arama yapmak için bir sorgu yazın.',
+    loading: 'Aranıyor…',
+    error: 'Arama başarısız oldu — bağlantınızı denetleyip yeniden deneyin.',
+    retry: 'Yeniden dene',
+    empty: (query) => `“${query}” için sonuç bulunamadı.`,
+    resultsFor: (count) => `${count.toLocaleString('tr')} sonuç`,
+    more: 'Daha fazla sonuç göster',
+  },
 };
 
 type Status = 'idle' | 'loading' | 'error' | 'done';

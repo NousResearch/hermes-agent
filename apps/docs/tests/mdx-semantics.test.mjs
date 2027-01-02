@@ -147,6 +147,24 @@ test('zh-Hans unlabeled admonitions show translated default labels', async () =>
   assert.match(important, /<strong>important<\/strong>/);
 });
 
+test('Turkish unlabeled admonitions show translated default labels', async () => {
+  const trComponents = { ...components, DefaultCalloutLabel: ({ type }) => calloutLabel(type, 'tr') };
+  const labels = {
+    note: 'Not',
+    tip: 'İpucu',
+    info: 'Bilgi',
+    warning: 'Uyarı',
+    caution: 'Dikkat',
+    danger: 'Tehlike',
+  };
+  for (const [name, label] of Object.entries(labels)) {
+    const html = await render(`:::${name}\n\nİçerik.\n\n:::`, 'content/tr/getting-started/first-week.md', trComponents);
+    assert.match(html, new RegExp(`<strong>${label}</strong>`), name);
+  }
+  const important = await render(':::important\n\nİçerik.\n\n:::', 'content/tr/getting-started/first-week.md', trComponents);
+  assert.match(important, /<strong>important<\/strong>/);
+});
+
 test('a Chinese route with no zh-Hans source shows the translated label for its English callouts', async () => {
   // Fallback pages compile once from content/en and render on both routes.
   const english = 'content/en/developer-guide/browser-provider-plugin.md';

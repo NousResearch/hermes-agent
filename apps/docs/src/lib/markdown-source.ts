@@ -6,12 +6,12 @@ import { visit } from 'unist-util-visit';
 import { documentSlugs } from './content.mjs';
 import { documentHref } from './document-href.ts';
 import translations from './fragment-translations.json' with { type: 'json' };
-import { canonicalUrl, type Locale } from './urls.ts';
+import { canonicalUrl, LOCALES, type Locale } from './urls.ts';
 
 // Fumadocs stringifies the authored source, not the URLs resolved for HTML.
 export const remarkMarkdownSource: Plugin<[LLMsOptions], Root> = (options) => (tree, file) => {
   const parts = file.path?.split(/[\\/]/) ?? [];
-  const language = parts.includes('zh-Hans') ? 'zh-Hans' : 'en';
+  const language = LOCALES.find((locale) => parts.includes(locale)) ?? 'en';
   const filename = parts.slice(parts.lastIndexOf(language) + 1).join('/');
   const { frontmatter } = file.data;
   const slug = frontmatter instanceof Object && 'slug' in frontmatter ? frontmatter.slug : undefined;

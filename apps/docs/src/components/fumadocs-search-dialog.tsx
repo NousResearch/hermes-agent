@@ -9,8 +9,14 @@ import {
 
 export default function FumadocsDialog(props: SharedProps) {
   const { locale } = useI18n();
-  const chinese = locale === 'zh-Hans';
-  const search = useAlgoliaSearch({ ...fumadocsSearch.options, tag: chinese ? 'zh-Hans' : 'en' });
+  const tag = locale === 'zh-Hans' || locale === 'tr' ? locale : 'en';
+  const search = useAlgoliaSearch({ ...fumadocsSearch.options, tag });
+  const errorText = tag === 'zh-Hans'
+    ? '搜索失败，请检查网络连接后重试。'
+    : tag === 'tr' ? 'Arama başarısız oldu. Bağlantınızı denetleyip yeniden deneyin.' : 'Search failed. Check your connection and try again.';
+  const providerText = tag === 'zh-Hans'
+    ? '搜索服务由 Algolia 提供'
+    : tag === 'tr' ? 'Arama hizmeti Algolia tarafından sağlanır' : 'Search powered by Algolia';
   return (
     <SearchDialog {...props} {...search}>
       <SearchDialogOverlay />
@@ -22,12 +28,12 @@ export default function FumadocsDialog(props: SharedProps) {
         </SearchDialogHeader>
         {search.error ? (
           <p role="alert" className="p-4 text-sm text-fd-error">
-            {chinese ? '搜索失败，请检查网络连接后重试。' : 'Search failed. Check your connection and try again.'}
+            {errorText}
           </p>
         ) : <SearchDialogList />}
         <SearchDialogFooter className="text-end text-xs text-fd-muted-foreground">
           <a href="https://www.algolia.com/" rel="noreferrer noopener">
-            {chinese ? '搜索服务由 Algolia 提供' : 'Search powered by Algolia'}
+            {providerText}
           </a>
         </SearchDialogFooter>
       </SearchDialogContent>

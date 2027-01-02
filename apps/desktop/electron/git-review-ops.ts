@@ -585,7 +585,20 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
 async function reviewStage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', literalPathspec(filePath)] : ['add', '-A'])
+  const git = gitFor(cwd, requireGit(gitBin))
+
+  if (!filePath) {
+    await git.raw(['add', '-A'])
+
+    return { ok: true }
+  }
+
+  // Below a git-ignored folder a plain `add <path>` exits 1 even for a file git tracks; `-u` does not
+  // read ignore rules, but it skips untracked files, such as one that replaced a tracked folder.
+  const pathspec = literalPathspec(filePath)
+  const tracked = (await git.raw(['ls-files', '-z', '--', pathspec])).split('\0').includes(filePath)
+
+  await git.raw(tracked ? ['add', '-u', '--', pathspec] : ['add', '--', pathspec])
 
   return { ok: true }
 }

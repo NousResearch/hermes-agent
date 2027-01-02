@@ -1100,6 +1100,30 @@ test('a review row whose name looks like a glob acts on that file only', async (
   assert.ok(fs.existsSync(path.join(dir, 'new1.txt')))
 })
 
+// `git add <path>` exits 1 below an ignored folder even when it staged a file git tracks.
+test('stage accepts a tracked file inside a git-ignored folder, and still refuses an untracked one', async () => {
+  const dir = makeRepo()
+  const staged = () => execFileSync('git', ['diff', '--cached', '--name-status'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean)
+
+  fs.mkdirSync(path.join(dir, 'out'))
+  fs.writeFileSync(path.join(dir, 'out', 'edited.txt'), 'base\n')
+  fs.writeFileSync(path.join(dir, 'out', 'deleted.txt'), 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'out/\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'tracked output'], { cwd: dir })
+  fs.appendFileSync(path.join(dir, 'out', 'edited.txt'), 'edit\n')
+  fs.rmSync(path.join(dir, 'out', 'deleted.txt'))
+  fs.writeFileSync(path.join(dir, 'out', 'new.txt'), 'new\n')
+
+  await reviewStage(dir, 'out/edited.txt', 'git')
+  assert.deepEqual(staged(), ['M\tout/edited.txt'])
+  await reviewStage(dir, 'out/deleted.txt', 'git')
+  assert.deepEqual(staged(), ['D\tout/deleted.txt', 'M\tout/edited.txt'])
+  await assert.rejects(reviewStage(dir, 'out/new.txt', 'git'), /ignored/)
+  assert.deepEqual(staged(), ['D\tout/deleted.txt', 'M\tout/edited.txt'])
+})
+
 // The index, not a pattern, decides what revert sees: a file that was staged is
 // in it, so `checkout` (not in HEAD) failed and `clean` skipped it — a silent
 // no-op for the row the user confirmed.

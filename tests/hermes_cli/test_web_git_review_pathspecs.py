@@ -8,6 +8,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from hermes_cli import web_git
 
 
@@ -41,3 +43,37 @@ def test_glob_looking_row_names_only_touch_that_file(tmp_path: Path) -> None:
     assert decoy.read_text(encoding="utf-8") == "base\ndecoy edit\n"
     assert not (tmp_path / "new[1].txt").exists()
     assert (tmp_path / "new1.txt").exists()
+
+
+def test_stage_accepts_a_tracked_file_in_an_ignored_folder(tmp_path: Path) -> None:
+    """``git add <path>`` exits 1 below an ignored folder even when it staged a file git tracks."""
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "Test")
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("edited.txt", "deleted.txt"):
+        (out / name).write_text("base\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("out/\n", encoding="utf-8")
+    _git(tmp_path, "add", "-f", "out", ".gitignore")
+    _git(tmp_path, "commit", "-qm", "tracked output")
+    (out / "edited.txt").write_text("base\nedit\n", encoding="utf-8")
+    (out / "deleted.txt").unlink()
+    (out / "new.txt").write_text("new\n", encoding="utf-8")
+
+    web_git.review_stage(str(tmp_path), "out/edited.txt")
+    web_git.review_stage(str(tmp_path), "out/deleted.txt")
+    with pytest.raises(RuntimeError, match="ignored"):
+        web_git.review_stage(str(tmp_path), "out/new.txt")
+
+    staged = _git(tmp_path, "diff", "--cached", "--name-only").split()
+    assert staged == ["out/deleted.txt", "out/edited.txt"]
+
+    # A file that replaced a tracked folder is staged with the folder's removal, not instead of it.
+    (out / "edited.txt").unlink()
+    (out / "new.txt").unlink()
+    out.rmdir()
+    (tmp_path / ".gitignore").unlink()
+    out.write_text("now a file\n", encoding="utf-8")
+    web_git.review_stage(str(tmp_path), "out")
+    assert "out" in _git(tmp_path, "diff", "--cached", "--name-only", "--no-renames").split("\n")

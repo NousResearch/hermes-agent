@@ -386,7 +386,14 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
 
 
 def review_stage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["add", "--", f":(literal){file_path}"] if file_path else ["add", "-A"])
+    if not file_path:
+        _git_ok(cwd, ["add", "-A"])
+        return {"ok": True}
+    literal = f":(literal){file_path}"
+    # Below a git-ignored folder a plain ``add <path>`` exits 1 even for a file git tracks; ``-u`` does not
+    # read ignore rules, but it skips untracked files, such as one that replaced a tracked folder.
+    tracked = file_path in _git_ok(cwd, ["ls-files", "-z", "--", literal]).split("\0")
+    _git_ok(cwd, ["add", *(["-u"] if tracked else []), "--", literal])
     return {"ok": True}
 
 

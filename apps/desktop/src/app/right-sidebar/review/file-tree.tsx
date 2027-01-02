@@ -460,7 +460,9 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
                 className="size-4 rounded text-muted-foreground/70 hover:text-foreground"
                 onClick={event => {
                   event.stopPropagation()
-                  void (file.staged ? unstageReviewFile(file.path) : stageReviewFile(file.path))
+                  void (file.staged ? unstageReviewFile(file.path) : stageReviewFile(file.path)).catch(err =>
+                    notifyError(err, file.staged ? c.unstage : c.stage)
+                  )
                 }}
                 size="icon-xs"
                 variant="ghost"

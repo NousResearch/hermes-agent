@@ -35,12 +35,13 @@ def queue_plugin_notice(agent: Any, plugin_key: str, note: str) -> None:
         setattr(agent, _QUEUED, notes)
 
 
-def pop_plugin_notices(agent: Any) -> str:
-    """Every queued notice, oldest plugin first, and clear the queue."""
+def pop_plugin_notices(agent: Any, prefix: str = "") -> str:
+    """Every queued notice whose key starts with *prefix*, oldest plugin first, taken off the queue."""
     with _LOCK:
-        notes = _queued(agent)
+        queued = _queued(agent)
+        notes = {key: text for key, text in queued.items() if key.startswith(prefix)}
         if notes:
-            setattr(agent, _QUEUED, {})
+            setattr(agent, _QUEUED, {key: text for key, text in queued.items() if key not in notes})
     from agent.redact_secret_sources import redact_secret_source_values
 
     return redact_secret_source_values("\n\n".join(notes.values()))

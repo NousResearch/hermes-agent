@@ -13,6 +13,7 @@ import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from agent.subagents.peers import peer_brief_note
 from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
 from agent.interrupt_compat import request_hard_interrupt
@@ -1122,6 +1123,7 @@ class _ChildRun:
             # the goal message instead (same turn, no system-prompt mutation).
             from agent.subagents.worktree import build_worktree_context_note
             self.goal = self.goal + build_worktree_context_note(self.worktree_info)
+        self.goal += peer_brief_note(self.child)
         self.wall_start = time.time()
         self.parent_reads_snapshot = list(file_state.known_reads(self.parent_task_id)) if self.parent_task_id else []
         with _quiet("Durable subagent record failed: %s"):
@@ -1218,8 +1220,7 @@ class _ChildRun:
         _history = getattr(child, "_delegate_continue_history", None)
         resume = {"conversation_history": _history} if isinstance(_history, list) else {}
         from agent.subagents.progress import child_task_message
-        from agent.subagents.peers import peer_brief_note
-        _brief = child_task_message(self.goal + peer_brief_note(child), getattr(child, "_delegate_context", None))
+        _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
         task_text = self.goal if resume else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 

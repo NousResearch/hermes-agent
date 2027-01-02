@@ -543,6 +543,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `delegation.model` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `delegation.oneshot_max_children` | `2` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `delegation.orchestrator_enabled` | `true` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
+| `delegation.peer_messages` | `false` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `delegation.prefix_stagger_seconds` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `delegation.provider` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `delegation.reasoning_effort` | empty |  |  | [Configuring Models](../user-guide/configuring-models.md) |

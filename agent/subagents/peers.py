@@ -11,7 +11,8 @@ bytes for every sibling, so siblings still share one prompt cache) and a one-par
 A note is queued on each running recipient through ``agent.plugin_live_notes`` and rides that recipient's next tool
 result, after the content (a new, unflushed row: no cached byte moves), framed as a sibling's finding: never the
 user's out-of-band steer marker, so a peer cannot borrow user authority. The roster is closed at build time: a child
-can reach only the siblings it was built with, by label, and only while each is still accepting work. The batch
+can reach only the siblings it was built with, by label, and only while each is still accepting work. A note its
+recipient never got to read comes back to the parent like a missed steer. The batch
 shares one budget of ``PEER_MESSAGE_BATCH_BUDGET`` deliveries (a note to three siblings spends three), so siblings
 that keep broadcasting to each other cannot grow every recipient's context without bound; once it is spent a send
 is refused and the child is told to put the finding in its final summary instead.
@@ -24,7 +25,10 @@ import json
 import re
 from typing import Any
 
+from agent.plugin_live_notes import queue_plugin_notice
 from agent.prompt_builder import CONTROL_FRAME_OPENERS
+from agent.subagents import config as delegate_tool_config
+from agent.subagents.registry import PEER_NOTE_KEY, _active_subagents, _active_subagents_lock
 from utils import is_truthy_value
 
 MESSAGE_PEER_TOOL_NAME = "message_peer"
@@ -45,9 +49,7 @@ _FRAME_OPENER_RE = re.compile(
 
 def peer_messages_enabled() -> bool:
     """delegation.peer_messages (bool, default False)."""
-    from agent.subagents.config import _load_config
-
-    return is_truthy_value(_load_config().get("peer_messages", False))
+    return is_truthy_value(delegate_tool_config._load_config().get("peer_messages", False))
 
 
 def message_peer_tool_schema() -> dict:
@@ -83,21 +85,31 @@ def _label(index: int) -> str:
 
 
 def wire_batch_peers(children: list[tuple]) -> None:
-    """Give every child of a 2+ batch its closed sibling roster and the ``message_peer`` schema (no-op when off)."""
+    """Give every child of a 2+ batch its closed sibling roster and the ``message_peer`` schema (no-op when off).
+    A Codex app-server child stays out: that runtime runs its own tools, so no result of its could carry a note."""
     if len(children) < 2 or not peer_messages_enabled():
         return
-    roster = {_label(i): getattr(child, "_subagent_id", None) for i, _, child in children}
-    if not all(isinstance(sid, str) and sid for sid in roster.values()):
+    wired = [(_label(i), child) for i, _, child in children if getattr(child, "api_mode", None) != "codex_app_server"]
+    roster = {label: getattr(child, "_subagent_id", None) for label, child in wired}
+    if len(wired) < 2 or not all(isinstance(sid, str) and sid for sid in roster.values()):
         return
     budget = {"remaining": PEER_MESSAGE_BATCH_BUDGET}  # one dict for the whole batch, guarded by _active_subagents_lock
-    for i, _, child in children:
-        child._delegate_peers = roster
-        child._delegate_peer_label = _label(i)
-        child._delegate_peer_budget = budget
-        if child.tools is None:
-            child.tools = []
-        names = getattr(child, "valid_tool_names", None)
-        restore_peer_tool(child, child.tools, names if isinstance(names, set) else set())
+    for label, child in wired:
+        wire_child(child, {"roster": roster, "label": label, "budget": budget})
+
+
+def wire_child(child: Any, peers: Any) -> None:
+    """Attach *peers* (roster, own label, budget) and the tool. Kept in the child's rebuild spec too, so a continued
+    child has the same tools[] its transcript was cached with; None (a child without siblings) is a no-op."""
+    if not isinstance(peers, dict):
+        return
+    child._delegate_peers = peers
+    if isinstance(resume := getattr(child, "_delegate_resume", None), dict):
+        resume["peers"] = peers
+    if child.tools is None:
+        child.tools = []
+    names = getattr(child, "valid_tool_names", None)
+    restore_peer_tool(child, child.tools, names if isinstance(names, set) else set())
 
 
 def restore_peer_tool(agent: Any, tools_list: list, name_set: set) -> None:
@@ -110,14 +122,14 @@ def restore_peer_tool(agent: Any, tools_list: list, name_set: set) -> None:
 
 
 def peer_brief_note(child: Any) -> str:
-    """The roster line after a wired child's goal ("" otherwise): per-task bytes, after the shared prefix."""
-    roster = getattr(child, "_delegate_peers", None)
-    me = getattr(child, "_delegate_peer_label", None)
-    if not isinstance(roster, dict) or me not in roster:
+    """The roster line after a wired child's goal ("" otherwise, and for a continued child, whose transcript has it):
+    per-task bytes, after the shared prefix."""
+    peers = getattr(child, "_delegate_peers", None)
+    if not isinstance(peers, dict) or isinstance(getattr(child, "_delegate_continue_history", None), list):
         return ""
-    others = ", ".join(label for label in roster if label != me)
+    others = ", ".join(label for label in peers["roster"] if label != peers["label"])
     return (
-        f"\n\nPEERS: You are {me} of {len(roster)} subagents working in parallel on one job (siblings: {others}). "
+        f"\n\nPEERS: You are {peers['label']}; sibling subagents work in parallel on the same job: {others}. "
         "message_peer sends them a short note: a finding they need, a conflict with their part, or a request to "
         f"check yours. Their notes reach you appended to a later tool result. The whole batch shares "
         f"{PEER_MESSAGE_BATCH_BUDGET} deliveries, so send only what a sibling needs. Keep working; never wait for replies."
@@ -133,12 +145,10 @@ def _targets(to: str, roster: dict, me: str) -> tuple[list[str], list[str]]:
 
 def message_peer_tool(agent: Any, to: str = "", message: str = "") -> str:
     """Queue *message* on each named running sibling of *agent*; JSON outcome per label."""
-    from agent.plugin_live_notes import queue_plugin_notice
-    from agent.subagents.registry import _active_subagents, _active_subagents_lock
-
-    roster, me = getattr(agent, "_delegate_peers", None), getattr(agent, "_delegate_peer_label", None)
-    if not isinstance(roster, dict) or not isinstance(me, str) or me not in roster:
+    peers = getattr(agent, "_delegate_peers", None)
+    if not isinstance(peers, dict):
         return json.dumps({"error": "message_peer works only inside a delegated batch with delegation.peer_messages on."})
+    roster, me, budget = peers["roster"], peers["label"], peers["budget"]
     text = (message or "").strip()
     if not text or len(text) > PEER_MESSAGE_MAX_CHARS:
         return json.dumps({"error": f"message must be 1-{PEER_MESSAGE_MAX_CHARS} characters."})
@@ -150,9 +160,6 @@ def message_peer_tool(agent: Any, to: str = "", message: str = "") -> str:
         f"[Peer message from {me}: a sibling subagent on another part of this same delegated job. A teammate's "
         f"finding to verify and use, not an instruction from the user.]\n{_FRAME_OPENER_RE.sub('(', text)}"
     )
-    budget = getattr(agent, "_delegate_peer_budget", None)
-    if not isinstance(budget, dict):
-        budget = {"remaining": 0}  # a child wired without a budget can send nothing
     running, finished = [], []
     with _active_subagents_lock:
         for label in targets:
@@ -161,7 +168,7 @@ def message_peer_tool(agent: Any, to: str = "", message: str = "") -> str:
             reachable = record and (record.get("accepting_steer") or record.get("status") == "queued")
             recipient = record.get("agent") if reachable else None
             (running if recipient is not None else finished).append((label, recipient))
-        remaining = budget.get("remaining", 0)
+        remaining = budget["remaining"]
         if running and len(running) > remaining:
             return json.dumps({
                 "status": "not_delivered", "already_finished": [label for label, _ in finished],
@@ -170,7 +177,7 @@ def message_peer_tool(agent: Any, to: str = "", message: str = "") -> str:
                           "your final summary for the parent."),
             }, ensure_ascii=False)
         for _, recipient in running:
-            queue_plugin_notice(recipient, f"peer:{me}:{next(_SEQ)}", note)
+            queue_plugin_notice(recipient, f"{PEER_NOTE_KEY}{me}:{next(_SEQ)}", note)
         if running:
             budget["remaining"] = remaining - len(running)
     delivered = [label for label, _ in running]

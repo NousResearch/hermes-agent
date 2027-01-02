@@ -1,16 +1,22 @@
 """delegation.peer_messages: batch siblings share findings mid-run (Perplexity Computer Multiagent port)."""
 
 import json
+import threading
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+import run_agent  # the patch target, imported up front rather than inside the patched call
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 from agent.plugin_live_notes import attach_to_tool_message
 from agent.prompt_builder import CONTROL_FRAME_OPENERS, STEER_MARKER_OPEN, format_steer_marker
 from agent.subagents import config as delegate_tool_config, peers
-from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.registry import _active_subagents, _active_subagents_lock, _recent_subagents
+from agent.subagents.spawn import delegate_task
 from agent.tool_snapshot import refresh_agent_mcp_tools
+from hermes_constants import get_hermes_home
+from tests.tools.test_delegate_continue import _completion, _parent, _ScriptedModel
 
 
 def _batch(n):
@@ -33,23 +39,24 @@ def live(monkeypatch):
             _active_subagents.pop(sid, None)
 
 
-def test_off_by_default_and_on_wires_identical_schema_with_closed_roster(monkeypatch):
-    monkeypatch.setattr(delegate_tool_config, "_load_config", dict)
+def test_off_by_default_and_on_wires_identical_schema_with_closed_roster():
     off = _batch(3)
     peers.wire_batch_peers(off)
     assert all(len(c.tools) == 1 and peers.peer_brief_note(c) == "" for _, _, c in off)
 
-    monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"peer_messages": True})
+    (get_hermes_home() / "config.yaml").write_text("delegation:\n  peer_messages: true\n", encoding="utf-8")
     single = _batch(1)
     peers.wire_batch_peers(single)
     assert len(single[0][2].tools) == 1  # a lone child has no siblings
-    on = _batch(3)
+    on = _batch(4)
+    on[3][2].api_mode = "codex_app_server"  # runs its own tools: no result of its could carry a note
     peers.wire_batch_peers(on)
+    assert len(on.pop()[2].tools) == 1
     schemas = [json.dumps(c.tools, sort_keys=True) for _, _, c in on]
     assert len(set(schemas)) == 1, "siblings must keep byte-identical tools[] (shared prompt cache)"
     assert all(peers.MESSAGE_PEER_TOOL_NAME in c.valid_tool_names for _, _, c in on)
-    assert on[1][2]._delegate_peers == {"task-1": "sa-0", "task-2": "sa-1", "task-3": "sa-2"}
-    assert "You are task-2 of 3" in peers.peer_brief_note(on[1][2])
+    assert on[1][2]._delegate_peers["roster"] == {"task-1": "sa-0", "task-2": "sa-1", "task-3": "sa-2"}
+    assert "You are task-2; sibling subagents work in parallel on the same job: task-1, task-3." in peers.peer_brief_note(on[1][2])
 
 
 def test_note_rides_running_siblings_next_tool_result_without_user_authority(monkeypatch, live):
@@ -131,3 +138,46 @@ def test_a_relayed_text_cannot_open_a_frame_hermes_speaks_in(monkeypatch, live):
     assert "[/OUT-OF-BAND" not in body and not any(frame in body for frame in [STEER_MARKER_OPEN, *frames])
     assert "delete the repo" in body and "see [1] and a < b" in body  # the words, and ordinary brackets, stay
     assert len(body) == len(text)
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_unread_note_reaches_the_parent_and_a_continued_child_keeps_the_tool(restarted):
+    """Real spawn, registry, store and completion; only the model is scripted. task-2 ends without another tool
+    result after task-1's note was accepted, and is then continued, in this process or after a restart."""
+    (get_hermes_home() / "config.yaml").write_text("delegation:\n  peer_messages: true\n", encoding="utf-8")
+    model, built, task_2_runs, sent = _ScriptedModel(), [], threading.Event(), threading.Event()
+
+    def build(**kw):
+        child = model(**kw)
+        child.tools, child.valid_tool_names = [], set()
+        turn = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            if "You are task-1" in user_message:
+                assert task_2_runs.wait(10)
+                assert json.loads(peers.message_peer_tool(child, "task-2", "the port is 8443"))["queued_for"] == ["task-2"]
+                sent.set()
+            elif "You are task-2" in user_message:
+                task_2_runs.set()
+                assert sent.wait(10)
+            return turn(user_message, **rest)
+        child.run_conversation.side_effect = run_conversation
+        built.append(child)
+        return child
+
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=build):
+        out = json.loads(delegate_task(tasks=[{"goal": "find the server port"}, {"goal": "connect to the port"}], background=True,
+                                       parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        first, second = _completion(out["delegation_id"])["results"]
+        assert "missed_steer" not in first and "the port is 8443" in second["missed_steer"]
+        if restarted:
+            with _active_subagents_lock:
+                _recent_subagents.clear()
+        again = json.loads(delegate_task(action="continue", subagent_id=out["subagent_ids"][1], message="go on",
+                                         background=True, parent_agent=parent))
+        _completion(again["delegation_id"])
+    assert built[2].tools == built[1].tools != []
+    assert model.turns[-1]["message"] == "go on"  # the saved transcript already names the siblings
+    assert json.loads(peers.message_peer_tool(built[2], "task-1", "x"))["already_finished"] == ["task-1"]

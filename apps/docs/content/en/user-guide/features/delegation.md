@@ -654,7 +654,7 @@ message_peer(to="task-2", message="Q3 revenue in the 10-K is 4.1M, not the 3.8M 
 → {"status": "queued", "queued_for": ["task-2"], "already_finished": []}
 ```
 
-The note reaches each sibling that is still running, appended to its next tool result and labelled as a sibling's finding (never as a message from you). A sibling that already finished does not get it, and the sender is told so. Children reach only the siblings of their own batch. All siblings keep identical tool lists, so they still share one prompt cache. Start a new session after turning it on.
+The note reaches each sibling that is still running, appended to its next tool result and labelled as a sibling's finding (never as a message from you). A sibling that already finished does not get it, and the sender is told so. When a sibling accepts a note but ends before it could read it, the parent gets the note with that sibling's result. The whole batch shares 64 deliveries (a note to three siblings uses three); a note that no longer fits is refused. Children reach only the siblings of their own batch. A child on the Codex app-server runtime takes no part, because it runs its own tools. All siblings keep identical tool lists, so they still share one prompt cache. Start a new session after turning it on.
 
 ## Live Transcripts
 

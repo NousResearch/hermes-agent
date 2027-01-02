@@ -216,6 +216,24 @@ def progress_floor(messages: Sequence[Row], head_end: int, cut: int, is_summary:
     return floor if raised >= len(messages) or 0 <= last_user < raised else raised
 
 
+def _active_turn_exceeds_budget(
+    messages: Sequence[Row], head_end: int, user_idx: int, anchor: int, ceiling: int, price: Pricer,
+) -> bool:
+    """Allow verbatim replay of an oversized request only when anchoring would stall."""
+    start = anchor
+    if price(user_idx) > ceiling:
+        # Standalone handoffs drop out of the summarizable middle. Keep the request
+        # anchored if there is any other work (including a merged handoff) to fold.
+        if user_idx == head_end or any(
+            _turns._strip_context_summary_handoff_message(messages[i]) is not None
+            for i in range(head_end, user_idx)
+        ):
+            return False
+        # The tool work must exceed the ceiling by itself.
+        start = user_idx + 1
+    return walk_tail_budget(messages, start, ceiling, 0, cut_at_break=False, price=price)[0] > start
+
+
 def plan_compaction_cut(
     messages: Sequence[Row],
     policy: CompactionPolicy,
@@ -268,15 +286,14 @@ def plan_compaction_cut(
     last_user = find_last_user_idx(messages, head_end)
     user_cut = _user_anchored_cut(messages, cut, head_end)
     # ``user_cut < cut`` means the latest real user turn lies inside the compressible region. The bounded exception
-    # (#80449): a text-only, normally sized request whose turn grew tool-call bodies past the soft ceiling rides the
+    # (#80449): a text-only request whose turn grew tool-call bodies past the soft ceiling rides the
     # handoff instead of pinning the whole turn; measured with the walk's own accounting (#84371).
     split = (
         allow_split_turn
         and user_cut < cut
         and _is_text_only_content(messages[last_user].get("content"))
-        and price(last_user) <= soft
         and any(messages[i].get("tool_calls") for i in range(last_user, cut))
-        and walk_tail_budget(messages, user_cut, soft, 0, cut_at_break=False, price=price)[0] > user_cut
+        and _active_turn_exceeds_budget(messages, head_end, last_user, user_cut, soft, price)
     )
     if not split:
         # Under the split, pulling back to an older visible reply would undo the bounded exception.

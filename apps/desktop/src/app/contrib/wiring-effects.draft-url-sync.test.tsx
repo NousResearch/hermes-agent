@@ -151,14 +151,14 @@ describe('useBrowserDraftUrlSync', () => {
     act(() => handle.selectSession('session-1'))
 
     act(() => {
-      newSessionInAgent({ connectionId: 'local', profile: 'hermes-contributor' })
+      void newSessionInAgent({ connectionId: 'local', profile: 'hermes-contributor' })
     })
 
     await waitFor(() => expect(window.location.search).toBe('?profile=hermes-contributor'))
     expect(window.location.hash).toBe('#/')
 
     act(() => {
-      newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
+      void newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
     })
 
     await waitFor(() => expect(window.location.hash).toBe('#/?connection=hosted-services&profile=Reviewer'))
@@ -166,7 +166,7 @@ describe('useBrowserDraftUrlSync', () => {
     expect(handle.location()).toEqual({ pathname: '/', search: '?connection=hosted-services&profile=Reviewer' })
 
     act(() => {
-      newSessionInAgent({ connectionId: 'local', profile: 'default' })
+      void newSessionInAgent({ connectionId: 'local', profile: 'default' })
     })
 
     await waitFor(() => expect(window.location.search).toBe('?profile=default'))
@@ -178,7 +178,7 @@ describe('useBrowserDraftUrlSync', () => {
     mount('/?profile=default#/')
 
     act(() => {
-      newSessionInProfile('work')
+      void newSessionInProfile('work')
     })
 
     await waitFor(() => expect(window.location.search).toBe('?profile=work'))
@@ -190,7 +190,9 @@ describe('useBrowserDraftUrlSync', () => {
 
     const remoteDial = deferred<boolean>()
     ensureGatewayForAgent.mockImplementationOnce(() => remoteDial.promise)
-    act(() => newSessionInAgent({ connectionId: 'hosted', profile: 'reviewer' }))
+    act(() => {
+      void newSessionInAgent({ connectionId: 'hosted', profile: 'reviewer' })
+    })
     await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalled())
 
     await act(async () => {
@@ -207,7 +209,9 @@ describe('useBrowserDraftUrlSync', () => {
 
     const localDial = deferred<boolean>()
     ensureGatewayForAgent.mockImplementationOnce(() => localDial.promise)
-    act(() => newSessionInAgent({ connectionId: 'local', profile: 'work' }))
+    act(() => {
+      void newSessionInAgent({ connectionId: 'local', profile: 'work' })
+    })
     await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledTimes(2))
 
     await act(async () => {
@@ -224,7 +228,7 @@ describe('useBrowserDraftUrlSync', () => {
 
     ensureGatewayForAgent.mockResolvedValueOnce(false)
     act(() => {
-      newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
+      void newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
     })
 
     await act(async () => {
@@ -239,11 +243,11 @@ describe('useBrowserDraftUrlSync', () => {
     ensureGatewayForAgent.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise)
 
     act(() => {
-      newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
+      void newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
     })
     await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledTimes(2))
     act(() => {
-      newSessionInAgent({ connectionId: 'local', profile: 'hermes-contributor' })
+      void newSessionInAgent({ connectionId: 'local', profile: 'hermes-contributor' })
     })
     await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledTimes(3))
 
@@ -271,7 +275,7 @@ describe('useBrowserDraftUrlSync', () => {
     ensureGatewayForAgent.mockImplementationOnce(() => dial.promise)
 
     act(() => {
-      newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
+      void newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
     })
 
     act(() => {
@@ -292,7 +296,7 @@ describe('useBrowserDraftUrlSync', () => {
     mount('/?profile=home#/')
 
     act(() => {
-      newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
+      void newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
     })
 
     await act(async () => {
@@ -309,7 +313,7 @@ describe('useBrowserDraftUrlSync', () => {
 
     ensureGatewayForAgent.mockResolvedValueOnce(false)
     act(() => {
-      newSessionInAgent({ connectionId: 'offline-host', profile: 'ops' })
+      void newSessionInAgent({ connectionId: 'offline-host', profile: 'ops' })
     })
 
     await act(async () => {
@@ -324,7 +328,7 @@ describe('useBrowserDraftUrlSync', () => {
     ensureGatewayForAgent.mockResolvedValueOnce(false)
     ensureGatewayForProfile.mockRejectedValueOnce(new Error('offline'))
     act(() => {
-      newSessionInProfile('broken-profile')
+      void newSessionInProfile('broken-profile')
     })
 
     await act(async () => {

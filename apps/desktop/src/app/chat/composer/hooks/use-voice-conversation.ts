@@ -24,6 +24,7 @@ import { clearVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voi
 import type { SpokenLines } from '@/lib/voice-spoken-lines'
 import { isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
+import type { WakeUtteranceLease } from '@/lib/wake-audio-handoff'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
@@ -51,6 +52,7 @@ import {
   useSpokenReply
 } from './voice-conversation-speech'
 import { type CallPhase, type ConversationStatus, spokenParts, useShownStatus } from './voice-conversation-status'
+import { isTranscribable, METER_FAILURE_LIMIT, offeredWakeLease } from './voice-conversation-take'
 import { type QuietCount, quietOver, quietTakeMs, useQuietCount } from './wake-call-quiet'
 
 interface VoiceConversationOptions {
@@ -92,6 +94,10 @@ interface VoiceConversationOptions {
   /** Awaited right before the mic is opened. Used to let the wake-word listener
    *  fully release the capture device first, so the two never contend. */
   beforeMicOpen?: () => Promise<void> | void
+  /** First-utterance wake handoff, consumed ONCE by the first listening start
+   *  of the conversation (the retained pre-wake PCM replaces that take's mic
+   *  stream). Later turns and explicit starts see null and record normally. */
+  captureLease?: () => WakeUtteranceLease | null
   /** The agent the call was pinned to when it started (null: none pinned, the scope's owner), or
    *  false once the composer no longer resolves to it: that call is ending, so it starts nothing. */
   callOwner?: () => false | null | OwnerScope
@@ -117,10 +123,6 @@ interface Conversation {
 /** How long a barge-triggered interrupt may take to settle before we submit
  *  the captured utterance anyway. */
 const INTERRUPT_SETTLE_TIMEOUT_MS = 5_000
-
-/** A take whose level meter died is sent to STT (the meter can't say whether
- *  it heard speech) unless it is shorter than this. */
-const METER_FAILURE_MIN_CLIP_MS = 750
 
 /** Hermes works on the answer or reads it: speech now interrupts. */
 const turnRuns = (status: ConversationStatus) => status === 'thinking' || status === 'speaking'
@@ -163,25 +165,6 @@ interface SaidWords {
   /** null: still being transcribed. */
   text: null | string
 }
-
-/** `heardSpeech` comes from the level meter alone. When the meter died
- *  (AudioContext device error) it is unknown, not false — let STT judge the
- *  clip instead of silently dropping the turn (#75329). */
-function isTranscribable(result: MicRecording | null, forceTranscribe: boolean): result is MicRecording {
-  if (!result) {
-    return false
-  }
-
-  return (
-    result.heardSpeech ||
-    forceTranscribe ||
-    (Boolean(result.meterFailed) && result.durationMs >= METER_FAILURE_MIN_CLIP_MS)
-  )
-}
-
-/** Back-to-back takes with a dead meter mean the device isn't recovering;
- *  stop and say so rather than re-arm forever. */
-const METER_FAILURE_LIMIT = 2
 
 /** After a bare stop phrase the loop listens this long for more words before
  *  ending the chat: "Stop. Actually, …" is an interruption plus a new request,
@@ -288,6 +271,7 @@ export function useVoiceConversation({
   parkText,
   focusInput,
   beforeMicOpen,
+  captureLease,
   callOwner
 }: VoiceConversationOptions) {
   const { locale, t } = useI18n()
@@ -408,26 +392,24 @@ export function useVoiceConversation({
     speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(spokenLines), timing, beginSpokenLine?.() ?? null)
   })
 
-  const beforeMicOpenRef = useRef(beforeMicOpen)
-
+  const callbacksRef = useRef({ beforeMicOpen, captureLease })
   // The call's quiet limit and how long nobody has spoken. A user still being heard is not quiet.
   const waits = () => statusRef.current === 'listening' && !bargeCapturePendingRef.current && !doubtRef.current
   const quietRef = useRef<QuietCount>({ limitMs: quietLimitMs, since: null })
   useQuietCount(quietRef, { busy, limitMs: quietLimitMs, onEnd: onQuietEnd, waits })
-
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     onInterruptRef.current = onInterrupt
     onSubmitRef.current = onSubmit
     onStopWordRef.current = onStopWord
-    beforeMicOpenRef.current = beforeMicOpen
+    callbacksRef.current = { beforeMicOpen, captureLease }
     enabledRef.current = enabled
     mutedRef.current = muted
     busyRef.current = busy
     statusRef.current = status
     // Whatever changed may let the next words go; a submit just made is known here (`busy`, `status`).
     void sendNextRef.current()
-  }, [beforeMicOpen, busy, enabled, muted, onInterrupt, onStopWord, onSubmit, said, status])
+  }, [beforeMicOpen, captureLease, busy, enabled, muted, onInterrupt, onStopWord, onSubmit, said, status])
 
   // The sentence-by-sentence fallback and the acknowledgement gate poll on timers; neither may
   // outlive the hook (a stray tick hits a torn-down window, and an armed gate unmounted mid-turn
@@ -786,7 +768,7 @@ export function useVoiceConversation({
     }
 
     try {
-      await beforeMicOpenRef.current?.()
+      await callbacksRef.current.beforeMicOpen?.()
     } catch {
       // A pause failure shouldn't block the user's explicit start.
     }
@@ -824,7 +806,8 @@ export function useVoiceConversation({
     let take: ListenTake | null = null
 
     try {
-      const mic = await listener.ensureMic(voiceCopy, current)
+      const lease = offeredWakeLease(callbacksRef.current.captureLease) // the handoff's PCM IS this take
+      const mic = lease ? undefined : await listener.ensureMic(voiceCopy, current)
 
       if (!stillIdle()) {
         return
@@ -839,6 +822,7 @@ export function useVoiceConversation({
       // desktop's tuned 1.25 s.
       await handle.start({
         mic,
+        captureLease: lease,
         silenceLevel: 0.075,
         silenceMs: take.holdMs,
         idleSilenceMs: stopPendingRef.current

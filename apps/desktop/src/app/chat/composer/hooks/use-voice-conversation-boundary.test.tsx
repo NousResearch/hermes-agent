@@ -1,9 +1,11 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { type ChatMessage, collectUnspokenTurnSpeech } from '@/lib/chat-messages'
 import { fakeGainParam } from '@/lib/pcm-player.fixture'
 import { stopVoicePlayback } from '@/lib/voice-playback'
+import type { WakeUtteranceLease } from '@/lib/wake-audio-handoff'
+import { notifyError } from '@/store/notifications'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { useVoiceConversation } from './use-voice-conversation'
@@ -234,4 +236,139 @@ it('resumes listening after a busy turn interrupts detector startup', async () =
 
   await act(async () => hook.rerender({ busy: false }))
   expect(hook.result.current.status).toBe('listening')
+})
+
+// Phase 3 (#131518): the wake handoff's retained PCM is the FIRST take only —
+// single-consumption across the conversation's turns.
+it('hands the wake handoff to the first take only; the next turn records normally', async () => {
+  mocks.mic.start.mockClear()
+  mocks.mic.stop.mockClear()
+
+  const lease = {
+    begin: vi.fn(() => null),
+    cancel: vi.fn(),
+    finish: vi.fn(),
+    generation: 3,
+    onSamples: vi.fn(() => () => undefined),
+    state: 'offered'
+  } as unknown as WakeUtteranceLease
+
+  let handed = false
+
+  const captureLease = vi.fn((): WakeUtteranceLease | null => {
+    if (handed) {
+      return null
+    }
+
+    handed = true
+
+    return lease
+  })
+
+  const transcribe = vi.fn(async () => 'hello there')
+  const onSubmit = vi.fn(async () => undefined)
+
+  const hook = renderHook(() =>
+    useVoiceConversation({
+      busy: false,
+      captureLease,
+      consumePendingResponse: vi.fn(),
+      enabled: true,
+      onSubmit,
+      onTranscribeAudio: transcribe,
+      pendingResponse: () => null
+    })
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+
+  // The leased PCM IS the first recording — it rides the take's start.
+  expect(mocks.mic.start).toHaveBeenCalledTimes(1)
+  expect(mocks.mic.start).toHaveBeenNthCalledWith(1, expect.objectContaining({ captureLease: lease }))
+
+  await act(async () => {
+    hook.result.current.stopTurn()
+  })
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+  expect(transcribe).toHaveBeenCalledTimes(1)
+
+  // The next turn records normally — the handoff was single-consumption.
+  await waitFor(() => expect(mocks.mic.start).toHaveBeenCalledTimes(2))
+  expect(mocks.mic.start).toHaveBeenNthCalledWith(2, expect.objectContaining({ captureLease: undefined }))
+
+  await act(async () => {
+    await hook.result.current.end()
+  })
+})
+
+// The turn cap (voice.max_recording_seconds, 120 s by default — #140482) closes a
+// wake take like any other: what was said so far is sent, not thrown away.
+it('sends a wake take that reaches the turn cap, like every other take', async () => {
+  vi.useFakeTimers()
+  mocks.mic.start.mockClear()
+  mocks.mic.stop.mockClear()
+  vi.mocked(notifyError).mockClear()
+  mocks.mic.stop.mockResolvedValueOnce({
+    audio: new Blob(['clip']),
+    durationMs: 120_000,
+    heardSpeech: true
+  })
+
+  const lease = {
+    begin: vi.fn(() => null),
+    cancel: vi.fn(),
+    finish: vi.fn(),
+    generation: 7,
+    onSamples: vi.fn(() => () => undefined),
+    state: 'offered'
+  } as unknown as WakeUtteranceLease
+
+  let handed = false
+  const captureLease = vi.fn((): WakeUtteranceLease | null => {
+    if (handed) {
+      return null
+    }
+
+    handed = true
+
+    return lease
+  })
+  const transcribe = vi.fn(async () => 'long speech')
+  const onSubmit = vi.fn(async () => undefined)
+
+  const hook = renderHook(() =>
+    useVoiceConversation({
+      busy: false,
+      captureLease,
+      consumePendingResponse: vi.fn(),
+      enabled: true,
+      onSubmit,
+      onTranscribeAudio: transcribe,
+      pendingResponse: () => null
+    })
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+  expect(mocks.mic.start).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120_000)
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  expect(transcribe).toHaveBeenCalledOnce()
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(notifyError).not.toHaveBeenCalled()
+
+  await act(async () => {
+    await hook.result.current.end()
+  })
 })

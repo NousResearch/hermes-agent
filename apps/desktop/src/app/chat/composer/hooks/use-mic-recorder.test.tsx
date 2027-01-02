@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSharedMic } from '@/lib/voice-shared-mic'
+import { WAKE_SAMPLE_RATE, WakeAudioHandoff } from '@/lib/wake-audio-handoff'
 import { $voiceInputDevice } from '@/store/voice-prefs'
 import { fakeSharedMic } from '@/test/fake-shared-mic'
 
@@ -625,5 +626,297 @@ describe('a capture the OS ends under a take', () => {
       recording = await result.current.handle.stop()
     })
     expect(recording).toMatchObject({ audio: expect.any(Blob) })
+  })
+})
+
+// Phase 3 (#131518): the wake handoff's retained PCM IS the first take's mic
+// stream — one continuous segment encoded once, never joined to a MediaRecorder
+// blob and never followed by a second getUserMedia. The handoff here is the
+// REAL one: only the microphone boundary is faked.
+
+const getUserMediaMock = () => navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
+
+async function decodeWav(blob: Blob) {
+  const buf = await blob.arrayBuffer()
+  const view = new DataView(buf)
+  const tag = (offset: number) => String.fromCharCode(...new Uint8Array(buf, offset, 4))
+
+  return {
+    channels: view.getUint16(22, true),
+    samples: new Int16Array(buf, 44),
+    sampleRate: view.getUint32(24, true),
+    tag: [tag(0), tag(8)]
+  }
+}
+
+const ramp = (from: number, count: number) => Int16Array.from({ length: count }, (_, i) => from + i)
+
+async function stopTake(handle: { stop: () => Promise<MicRecording | null> }): Promise<MicRecording | null> {
+  const stops: (MicRecording | null)[] = []
+
+  await act(async () => {
+    stops.push(await handle.stop())
+  })
+
+  return stops.at(-1) ?? null
+}
+
+describe('useMicRecorder leased first-utterance take', () => {
+  it('consumes the retained prefix and continues gaplessly without opening a stream', async () => {
+    const handoff = new WakeAudioHandoff({ retentionSamples: 8, now: () => 0 })
+    handoff.write(ramp(1, 8))
+    const lease = handoff.offer()!
+    // Spoken before the UI started: held for the eventual begin() snapshot.
+    handoff.write(ramp(9, 4))
+
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ captureLease: lease })
+    })
+
+    expect(result.current.recording).toBe(true)
+    // The lease IS the mic: no second getUserMedia while it owns the device.
+    expect(getUserMediaMock()).not.toHaveBeenCalled()
+
+    // Live continuation after begin() joins the prefix with no gap or duplicate.
+    act(() => {
+      handoff.write(ramp(13, 4))
+    })
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(recording).not.toBeNull()
+    expect(recording?.meterFailed).toBe(false)
+    expect(recording?.durationMs).toBeCloseTo((16 / 16_000) * 1000)
+
+    const wav = await decodeWav(recording!.audio)
+
+    expect(wav.tag).toEqual(['RIFF', 'WAVE'])
+    expect(wav.sampleRate).toBe(16_000)
+    expect(wav.channels).toBe(1)
+    expect(Array.from(wav.samples)).toEqual(Array.from(ramp(1, 16)))
+  })
+
+  it('does not count a brief sound inside the pre-wake look-back as speech', async () => {
+    // The look-back is the wake phrase and what was said before it: it is audio
+    // carried for the transcript, never the user's speech. A "Hey Hermes!" with
+    // nothing after it must not become a message, and a loud word before the
+    // phrase must not count as the utterance.
+    const handoff = new WakeAudioHandoff({ retentionSamples: 16_000, now: () => 0 })
+    handoff.write(new Int16Array(15_000))
+    handoff.write(Int16Array.from({ length: 320 }, () => 2000))
+    handoff.write(new Int16Array(680))
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.075,
+        idleSilenceMs: 60_000,
+        silenceMs: 25
+      })
+    })
+
+    expect(result.current.recording).toBe(true)
+    await flush()
+
+    expect(onSilence).not.toHaveBeenCalled()
+
+    const recording = await stopTake(result.current.handle)
+
+    // The sound is in the WAV, but it was not heard as the user's speech.
+    expect(recording?.heardSpeech).toBe(false)
+  })
+
+  it('keeps the wake phrase audio but does not let it end the take as speech', async () => {
+    // Bare "Hey Hermes!": loud phrase in the look-back, then nothing. Counting
+    // the prefix as speech sent the phrase alone as a message.
+    const handoff = new WakeAudioHandoff({ retentionSamples: 8, now: () => 0 })
+    handoff.write(Int16Array.from({ length: 8 }, () => 20_000))
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.05,
+        idleSilenceMs: 60_000,
+        silenceMs: 25
+      })
+    })
+
+    // Trailing silence after begin is post-wake: it accrues on the audio
+    // timeline, but with nobody having spoken it is idle listening, not the
+    // end of a turn.
+    act(() => {
+      handoff.write(new Int16Array(400))
+    })
+    await flush()
+
+    expect(onSilence).not.toHaveBeenCalled()
+
+    const recording = await stopTake(result.current.handle)
+
+    // The phrase is in the audio for the transcript; it is not "speech heard".
+    expect(recording?.heardSpeech).toBe(false)
+  })
+
+  it('a 2 s pause after the phrase does not lose the question that follows', async () => {
+    // The reviewer's failing clip: phrase, 2 s pause, question → the pause used
+    // to end the take and the question was lost (only "Hey Hermes!" sent).
+    const handoff = new WakeAudioHandoff({ retentionSamples: 16_000, now: () => 0 })
+    handoff.write(Int16Array.from({ length: 8000 }, () => 20_000)) // the phrase
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.05,
+        silenceMs: 1_250
+      })
+    })
+
+    // 2 s of quiet AFTER the wake: longer than the 1.25 s end-of-speech hold,
+    // but nobody has spoken yet — the call is still listening, not ending.
+    act(() => {
+      handoff.write(new Int16Array(WAKE_SAMPLE_RATE * 2))
+    })
+    await flush()
+
+    expect(onSilence).not.toHaveBeenCalled()
+
+    // The question arrives and is heard as the user's speech.
+    act(() => {
+      handoff.write(Int16Array.from({ length: 3200 }, () => 20_000))
+    })
+    await flush()
+
+    expect(result.current.recording).toBe(true)
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(recording?.heardSpeech).toBe(true)
+  })
+
+  it('falls back to an ordinary stream acquisition when the lease is already terminal', async () => {
+    const handoff = new WakeAudioHandoff({ now: () => 0 })
+    const lease = handoff.offer()!
+    lease.cancel()
+
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ captureLease: lease })
+    })
+
+    // begin() returned null — the turn still works through the normal path.
+    expect(getUserMediaMock()).toHaveBeenCalledOnce()
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(recording).toMatchObject({ heardSpeech: false, meterFailed: false })
+    expect(recording?.audio.type).toBe('audio/webm')
+  })
+
+  it('cancel() releases a live leased take exactly once', async () => {
+    const onRelease = vi.fn()
+    const handoff = new WakeAudioHandoff({ now: () => 0, onRelease })
+    const lease = handoff.offer()!
+
+    const { result, unmount } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ captureLease: lease })
+    })
+
+    act(() => {
+      result.current.handle.cancel()
+      result.current.handle.cancel()
+    })
+
+    expect(lease.state).toBe('cancelled')
+    expect(onRelease).toHaveBeenCalledOnce()
+    expect(getUserMediaMock()).not.toHaveBeenCalled()
+
+    // Unmount after the cancel must not release (or cancel) anything twice.
+    unmount()
+    expect(onRelease).toHaveBeenCalledOnce()
+  })
+
+  it('meters later continuation chunks in windows too', async () => {
+    const handoff = new WakeAudioHandoff({ retentionSamples: 16, now: () => 0 })
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: 25
+      })
+    })
+
+    // One 20 ms request inside 200 ms of silence: whole-chunk RMS is ~0.059,
+    // below the 0.075 speech threshold; a single metered window hears it.
+    const chunk = new Int16Array(3200)
+    for (let i = 1280; i < 1600; i++) {
+      chunk[i] = 2000
+    }
+
+    act(() => {
+      handoff.write(chunk)
+    })
+    await flush()
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(onSilence).toHaveBeenCalledOnce()
+    expect(recording?.heardSpeech).toBe(true)
+  })
+
+  it('hears the silence that ends a first request longer than a minute', async () => {
+    // The hand-over had a 60 s ceiling of its own: past it no sample reached the
+    // recorder, so the quiet after a long request was never heard and the take ran
+    // on to the turn cap.
+    const handoff = new WakeAudioHandoff({ now: () => 0 })
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ captureLease: lease, onSilence, silenceLevel: 0.075, silenceMs: 1_250 })
+    })
+
+    const write = (seconds: number, level: number) => {
+      for (let i = 0; i < seconds * 10; i++) {
+        handoff.write(new Int16Array(WAKE_SAMPLE_RATE / 10).fill(level))
+      }
+    }
+
+    act(() => write(70, 5_000))
+    await flush()
+    expect(onSilence).not.toHaveBeenCalled()
+
+    act(() => write(2, 0))
+    await flush()
+    expect(onSilence).toHaveBeenCalledOnce()
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(recording?.heardSpeech).toBe(true)
+    expect(recording?.durationMs).toBe(72_000)
   })
 })

@@ -457,7 +457,9 @@ describe('retry belongs to its fresh-draft intent', () => {
     fixture.ensureProfile.mockRejectedValueOnce(new Error('temporarily unavailable'))
     mountActions()
     const view = render(<SwitchChrome />)
-    act(() => newSessionInProfile('ops'))
+    act(() => {
+      void newSessionInProfile('ops')
+    })
     await screen.findByRole('button', { name: 'Retry' })
     const drafts = $freshSessionRequest.get()
     const key = $freshDraftKey.get()

@@ -1,5 +1,7 @@
+import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { WakeAudioHandoff, type WakeUtteranceLease } from '@/lib/wake-audio-handoff'
 import { type ClientWakeCaptureHandle, startClientWakeCapture, WakeFeedError } from '@/lib/wake-client-capture'
 import {
   $gateway,
@@ -64,10 +66,22 @@ export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
 
 /** Active client mic stream for remote wake (capture: client). */
 let clientCapture: ClientWakeCaptureHandle | null = null
+/** Retention + first-utterance handoff for the active capture (one per capture). */
+let activeHandoff: WakeAudioHandoff | null = null
+/** The in-flight offer for the active handoff — duplicates share it. Kept
+ *  through consumption as a re-mint guard: once taken/cancelled the lease is
+ *  owned elsewhere and must never be offered again. */
+let activeOffer: WakeUtteranceOffer | null = null
+/** The transport that armed the active capture: offers, pause/resume/re-arm
+ *  for this wake go here, never to whatever `$gateway` points at later. */
+let captureRequester: WakeRequester | null = null
 /** Bumped by every stop and start: a mic that opens after a newer stop/start is closed, not kept.
  *  Two arms racing (a reconnect and a foreground re-open) each opened a stream, one handle
  *  overwrote the other, and the orphan kept feeding past stop and voice. */
 let captureEpoch = 0
+/** False while an offer awaits consumption: its release (TTL expiry) must
+ *  re-arm the ear. Set once the offer is consumed/cancelled/expired. */
+let offerHandled = true
 /** The client mic failed (refused, dead track, stalled graph, deaf feed): the ear stays off for
  *  this session until the user turns it on again. `wake_word.enabled` stays as saved, so every
  *  passive arm (gateway open, reconnect, end of a voice turn) re-armed a failing mic on a cadence
@@ -80,11 +94,172 @@ let captureHoldEpoch = 0
 /** The mic failed after `hold` was read, and the user has turned the ear on again since. */
 const userReArmedSince = (hold: number) => hold !== captureHoldEpoch && !heldOffByCaptureFailure
 
-/** Stop client-side PCM capture (also called on wake.detected before voice). */
-export function stopClientCapture(): void {
-  captureEpoch += 1
+function teardownCapture(): void {
   clientCapture?.stop()
   clientCapture = null
+  activeHandoff = null
+  activeOffer = null
+  captureRequester = null
+}
+
+/** Stop client-side PCM capture (also called on wake.detected before voice).
+ *  External teardown wins over any pending offer's re-arm. */
+export function stopClientCapture(): void {
+  captureEpoch += 1
+  offerHandled = true
+  const handoff = activeHandoff
+  activeHandoff = null
+  activeOffer = null
+  // Cancelling the handoff fires onRelease → teardownCapture (idempotent).
+  handoff?.cancel()
+  teardownCapture()
+}
+
+/** The route a wake turn belongs to: the listener connection + resolved profile. */
+export interface WakeUtteranceOwner {
+  connectionId: null | string
+  profile: string
+}
+
+/** A valid wake's owner-addressed handoff: the retained pre-event PCM plus a
+ *  single-use lease to the first voice utterance. `generation` keys duplicate
+ *  wake events to the same handoff; `connectionId`/`profile` are the route the
+ *  wake is addressed to (may differ from the active profile), and `ownerKey`
+ *  keys it the same way the composer resolves its chat owner. */
+export interface WakeUtteranceOffer {
+  lease: WakeUtteranceLease
+  generation: number
+  connectionId: null | string
+  profile: string
+  ownerKey: string
+  /** The transport that armed this listener — pause/resume/re-arm for this
+   *  wake go here, never to whatever `$gateway` points at later. */
+  request: WakeRequester
+}
+
+/** Lifecycle of the active client wake handoff, for duplicate-detection and
+ *  owner gating. `absent`: no client handoff (server-local capture or none). */
+export type WakeUtteranceHandoffPhase = 'absent' | 'claimed' | 'offered' | 'recording'
+
+/** The current handoff phase: absent → offered → claimed → recording → absent. */
+export function wakeUtteranceHandoffPhase(): WakeUtteranceHandoffPhase {
+  const offer = activeOffer
+
+  if (!offer) {
+    return 'absent'
+  }
+
+  if (offer.lease.state === 'offered') {
+    return offerHandled ? 'claimed' : 'offered'
+  }
+
+  return offer.lease.state === 'recording-first-utterance' ? 'recording' : 'absent'
+}
+
+/**
+ * A valid wake detected: keep the mic stream alive (stop feeding the detector
+ * only) and lease the retained PCM to the first voice utterance. Returns null
+ * when there is no client handoff to offer (server-local capture, already
+ * recording, or a terminal handoff) — the caller falls back to a plain voice
+ * start. Duplicate wake events get the SAME offer for the same generation.
+ */
+export function offerWakeUtterance(
+  owner: WakeUtteranceOwner = { connectionId: null, profile: 'default' }
+): WakeUtteranceOffer | null {
+  const capture = clientCapture
+  const handoff = activeHandoff
+  const requester = captureRequester
+
+  if (!capture?.active || !handoff || !requester) {
+    return null
+  }
+
+  if (activeOffer) {
+    return !offerHandled && activeOffer.lease.state === 'offered' ? activeOffer : null
+  }
+
+  // The look-back covers the base window plus the measured wake.feed round
+  // trip: the detection event lags what was said by about one feed RTT, and
+  // that lag is exactly the speech the handoff must keep.
+  const lease = handoff.offer(capture.feedRoundTripMs() ?? 0)
+
+  if (!lease) {
+    return null
+  }
+
+  offerHandled = false
+  // Stop detector feeding WITHOUT stopping the track — the handoff needs the
+  // same capture chain to keep producing samples for the first utterance.
+  capture.pauseFeed()
+
+  const connectionId = owner.connectionId ?? null
+  const profile = String(owner.profile ?? '').trim() || 'default'
+
+  activeOffer = {
+    lease,
+    generation: handoff.generation,
+    connectionId,
+    profile,
+    ownerKey: backendScopeKey(connectionId, profile),
+    request: requester
+  }
+
+  return activeOffer
+}
+
+/** Non-consuming look at the pending offer (owner gate before the start
+ *  request latch is burned). */
+export function peekWakeUtteranceOffer(): WakeUtteranceOffer | null {
+  return !offerHandled && activeOffer?.lease.state === 'offered' ? activeOffer : null
+}
+
+/** Single consumption: the voice conversation owns re-arm from here (its end
+ *  runs the config-aware reconcile), so an offer release must not re-arm. */
+export function takeWakeUtteranceOffer(): WakeUtteranceOffer | null {
+  const offer = peekWakeUtteranceOffer()
+
+  if (!offer) {
+    return null
+  }
+
+  offerHandled = true
+
+  return offer
+}
+
+/** Abandon an unconsumed offer (an explicit mic start takes the device): the
+ *  lease cancels, the capture chain releases, and re-arm is the caller's. */
+export function cancelWakeUtteranceOffer(): void {
+  const offer = peekWakeUtteranceOffer()
+
+  if (!offer) {
+    return
+  }
+
+  offerHandled = true
+  activeOffer = null
+  offer.lease.cancel()
+}
+
+/** Abandon a pending offer that no composer will consume (routing/owner
+ *  failure before voice starts): release its capture chain and re-arm the ear
+ *  on the transport that armed it. Returns false when there was no offer. */
+export function releaseWakeUtteranceOffer(): boolean {
+  const offer = peekWakeUtteranceOffer()
+
+  if (!offer) {
+    return false
+  }
+
+  offerHandled = true
+  activeOffer = null
+  // A live home keeps its metadata on re-arm; with no home (direct start)
+  // ride the transport that armed this capture instead of ambient $gateway.
+  const rearm = home ? undefined : offer.request
+  offer.lease.cancel()
+  void resumeWakeAfterVoice(rearm).catch(() => undefined)
+
+  return true
 }
 
 async function maybeStartClientCapture(result: WakeStartResponse | null | undefined): Promise<void> {
@@ -104,6 +279,44 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     return
   }
 
+  // Pin the transport for this capture: feed, error recovery and re-arm must
+  // reach the socket that armed the listener, not whatever `$gateway` points
+  // at after an async hop (profile swap, reconnect). With a home (every real
+  // arm) this is its request; with no socket up yet the lazy requester keeps
+  // the historical fail-honest behavior (feeds fail loudly, #119089).
+  const onScreen = $gateway.get()
+  const pinnedRequester: WakeRequester = home?.request ?? (onScreen ? socketRequester(onScreen) : gatewayRequester)
+  captureRequester = pinnedRequester
+
+  let handoff: WakeAudioHandoff
+
+  handoff = new WakeAudioHandoff({
+    // Exactly-once terminal cleanup: drop buffers, track and context. An
+    // offer nobody consumed (TTL expiry) re-arms the ear; a consumed one is
+    // the voice conversation's to re-arm at its end.
+    onRelease: () => {
+      // A newer capture owns the chain now — its lifecycle is not ours.
+      if (activeHandoff !== handoff) {
+        return
+      }
+
+      const orphaned = !offerHandled
+      offerHandled = true
+      const pinned = captureRequester
+      // A live home keeps its metadata on re-arm; with no home (direct start)
+      // ride the transport that armed this capture instead of ambient $gateway.
+      const rearm = home ? undefined : (pinned ?? undefined)
+      teardownCapture()
+
+      if (orphaned) {
+        void resumeWakeAfterVoice(rearm).catch(() => undefined)
+      }
+    }
+  })
+
+  activeHandoff = handoff
+  offerHandled = true
+
   const failed = (error: Error) => {
     if (epoch !== captureEpoch) {
       return // a newer start or stop owns the mic and the switch now
@@ -118,7 +331,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
       // Still ours on an open socket (feed_audio failing, a hung backend timing out): release the
       // detector so it does not keep the wake lock while this ear shows off. Not another owner's.
       if (owner?.isOpen() !== false && !(error instanceof WakeFeedError && error.reason === 'not_owner')) {
-        void (owner?.request ?? wakeRequester)('wake.stop', {}).catch(() => undefined)
+        void (owner?.request ?? pinnedRequester)('wake.stop', {}).catch(() => undefined)
       }
 
       return
@@ -128,7 +341,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     captureHoldEpoch += 1
 
     // Best-effort: release the server lease this capture held.
-    void (owner?.request ?? wakeRequester)('wake.stop', {})
+    void (owner?.request ?? pinnedRequester)('wake.stop', {})
       .catch(() => undefined)
       .finally(() => {
         if (home === owner) {
@@ -140,7 +353,10 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
   try {
     const capture = await startClientWakeCapture({
       frameLength: result.frame_length,
-      request: wakeRequester,
+      request: pinnedRequester,
+      // Every resampled frame (silence included) feeds the retention ring so
+      // the pre-event window stays gapless through feed-queue drops.
+      onFrame: frame => handoff.write(frame),
       // The continuous PCM chain can die after arming (dead track, stalled
       // graph, sustained silence, refused feeds — #119089). A "listening" ear
       // that can never fire is worse than an honest off state, so mirror the
@@ -833,6 +1049,7 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
 /** Test-only reset. */
 export function resetWakeWordState(): void {
   stopClientCapture()
+  offerHandled = true
   heldOffByCaptureFailure = false
   homeEpoch += 1
   leaveWakeHome()

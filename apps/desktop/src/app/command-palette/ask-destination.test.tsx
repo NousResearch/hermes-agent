@@ -51,7 +51,7 @@ beforeEach(() => {
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
   $sessions.set(chats)
   listAgents(LOCAL, SCOUT, REMOTE)
-  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
 })
 
 afterEach(() => {

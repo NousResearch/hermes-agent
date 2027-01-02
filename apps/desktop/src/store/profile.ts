@@ -1482,7 +1482,7 @@ export function selectProfile(name: string): void {
   // call instead (#79886). Decided now: the source is the one picked from.
   const shouldRememberStartupProfile = remembersProfilePick(target)
 
-  runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
+  void runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
     // The switch landed: the window now works in `target`.
     commitPick()
 
@@ -1541,10 +1541,10 @@ function runRailSwitch(
   onAttempt?: () => void,
   pickIntent?: number,
   forceLegacyRouteOnRetry = false
-): void {
+): Promise<void> {
   const connectionId = profilePickConnectionId(target)
 
-  const attempt = (isRetry = false): void => {
+  const attempt = (isRetry = false): Promise<void> => {
     onAttempt?.()
     const guard = pickIntent === undefined ? null : createPickActivationGuard(pickIntent)
     const activation = connectionId
@@ -1554,7 +1554,7 @@ function runRailSwitch(
         })
       : ensureGatewayProfile(target, isRetry && forceLegacyRouteOnRetry ? { forceLegacyRoute: true } : undefined)
 
-    void trackProfileSwitch(target, activation, () => attempt(true))
+    return trackProfileSwitch(target, activation, () => attempt(true))
       .then(() => {
         if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
           if (pickIntent !== undefined) {
@@ -1586,7 +1586,7 @@ function runRailSwitch(
       })
   }
 
-  attempt()
+  return attempt()
 }
 
 // Whether a pick becomes the profile this window starts in next time.
@@ -1678,7 +1678,7 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
-export function newSessionInProfile(name: string, { byHand = true }: { byHand?: boolean } = {}): void {
+export function newSessionInProfile(name: string, { byHand = true }: { byHand?: boolean } = {}): Promise<void> {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
@@ -1690,7 +1690,7 @@ export function newSessionInProfile(name: string, { byHand = true }: { byHand?: 
   const pickConnectionId = profilePickConnectionId(target)
   const connectionId = pickConnectionId ?? LOCAL_CONNECTION_ID
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(
+  return runRailSwitch(
     target,
     `Failed to open profile "${target}"`,
     async () => {
@@ -1742,7 +1742,7 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 /** Start a draft owned by a specific registry agent. Foreground activation is
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
-export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: { byHand?: boolean } = {}): void {
+export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: { byHand?: boolean } = {}): Promise<void> {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
@@ -1758,7 +1758,7 @@ export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: {
 
   const guard = createPickActivationGuard(intent)
   // #81094: surface the failed dial instead of failing silently.
-  void ensureGatewayAgent(captured.connectionId, captured.profile, {
+  return ensureGatewayAgent(captured.connectionId, captured.profile, {
     beforeActivate: guard.beforeActivate,
     rejectIfNotActivated: true,
     signal: guard.signal

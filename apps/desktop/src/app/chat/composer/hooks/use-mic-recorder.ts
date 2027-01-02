@@ -9,8 +9,13 @@ import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import { createSharedMic, SHARED_MIC_AUDIO, type SharedMic } from '@/lib/voice-shared-mic'
 import { SOUND_GAP_MS, SOUND_LEVEL } from '@/lib/voice-silent-take'
 import { openUncancelled } from '@/lib/voice-talk-over'
+import { encodePcmWavMono, pcmInt16Level, WAKE_SAMPLE_RATE, type WakeUtteranceLease } from '@/lib/wake-audio-handoff'
 
 type BrowserAudioContext = typeof AudioContext
+
+/** Leased PCM meter window: 20 ms at 16 kHz so a short utterance inside a
+ *  multi-second retained prefix is not averaged away by one chunk-level RMS. */
+const LEASE_METER_WINDOW_SAMPLES = Math.max(1, Math.round(WAKE_SAMPLE_RATE / 50))
 
 export interface MicRecorderOptions {
   onLevel?: (level: number) => void
@@ -24,6 +29,10 @@ export interface MicRecorderOptions {
    *  frame, so an adaptive hold can follow the live transcript. */
   silenceMs?: number | (() => number)
   idleSilenceMs?: number
+  /** First-utterance wake handoff: consume the retained PCM instead of
+   *  opening a stream. Single-use — a terminal lease falls back to the
+   *  ordinary start so the turn still works. */
+  captureLease?: WakeUtteranceLease
   /** The level meter first heard speech in this take. */
   onSpeechStart?: () => void
   /** The capture ended under the take with nobody stopping it (device switch,
@@ -69,6 +78,12 @@ interface MicRecorderHandle {
   start: (options?: MicRecorderOptions) => Promise<void>
   stop: () => Promise<MicRecording | null>
   cancel: () => void
+}
+
+/** A live leased take: the wake handoff's PCM IS the mic stream. */
+interface LeasedTake {
+  take: WakeUtteranceLease
+  unsubscribe: () => void
 }
 
 /** "Microphone unsupported" copy. The Webapp opened over plain HTTP from another machine is an
@@ -269,9 +284,32 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   // The capture ended and the recorder is stopping: its take is still on the way to onstop.
   const captureStoppingRef = useRef(false)
   const offCaptureEndRef = useRef<(() => void) | null>(null)
+  const leaseRef = useRef<LeasedTake | null>(null)
+  const leasePcmRef = useRef<Int16Array[]>([])
+  const leaseSamplesRef = useRef(0)
+  /** ALL audio samples in the leased take (prefix + utterance) — the WAV's length. */
+  const leaseAudioSamplesRef = useRef(0)
+  /** Leading samples of the leased snapshot that are the pre-wake look-back:
+   *  kept in the WAV, never metered as speech or silence. */
+  const leasePrefixRef = useRef(0)
 
   const cleanup = () => {
     generationRef.current += 1
+
+    const leased = leaseRef.current
+    leaseRef.current = null
+
+    if (leased) {
+      // Unmount / outer teardown while a leased take is still live: drop the
+      // handoff so its buffers and capture chain release exactly once.
+      leased.unsubscribe()
+      leased.take.cancel()
+    }
+
+    leasePcmRef.current = []
+    leaseSamplesRef.current = 0
+    leaseAudioSamplesRef.current = 0
+    leasePrefixRef.current = 0
     stopMeterRef.current?.()
     stopMeterRef.current = null
     offCaptureEndRef.current?.()
@@ -518,9 +556,117 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     return stream
   }
 
+  /**
+   * Leased-take VAD/silence policy adapter: the meter's semantics driven by
+   *  short raw PCM windows instead of analyser ticks. The level is
+   *  `pcmInt16Level` (the meter's normalized scale, NOT raw int16 RMS), and
+   *  silence accrues on the audio timeline (sample counts) — so a prefix-only
+   *  utterance still counts as speech and ends the take on trailing silence.
+   */
+  const meterLeasedWindow = (frame: Int16Array, options: MicRecorderOptions) => {
+    leaseSamplesRef.current += frame.length
+
+    const level = pcmInt16Level(frame)
+
+    if (document.visibilityState === 'visible') {
+      setLevel(level)
+    }
+
+    options.onLevel?.(level)
+
+    const speechThreshold = options.silenceLevel ?? 0
+
+    if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
+      const frameMs = (frame.length / WAKE_SAMPLE_RATE) * 1000
+      const elapsedMs = (leaseSamplesRef.current / WAKE_SAMPLE_RATE) * 1000
+      // The frame covers [elapsedMs - frameMs, elapsedMs] of audio: quiet
+      // accrues from the frame's START, not from its end, so a whole quiet
+      // frame counts toward the silence hold against the frame before it.
+      const frameStartMs = elapsedMs - frameMs
+
+      if (level >= speechThreshold) {
+        if (!heardSpeechRef.current) {
+          heardSpeechRef.current = true
+          options.onSpeechStart?.()
+        }
+
+        speechStartedAtRef.current ??= Date.now()
+        silenceStartedAtRef.current = null
+
+        return
+      }
+
+      silenceStartedAtRef.current ??= frameStartMs
+      const speechHold = typeof options.silenceMs === 'function' ? options.silenceMs() : options.silenceMs
+      const silenceMs = (heardSpeechRef.current ? speechHold : options.idleSilenceMs) ?? 0
+      const quietSince = heardSpeechRef.current ? (silenceStartedAtRef.current ?? frameStartMs) : 0
+
+      if (silenceMs > 0 && elapsedMs - quietSince >= silenceMs) {
+        silenceTriggeredRef.current = true
+        // Deferred like failMeter: a verdict reached inside start()'s prefix
+        // processing must not re-enter the caller before start() resolves.
+        window.setTimeout(() => options.onSilence?.(), 0)
+      }
+    }
+  }
+
+  const processLeasedChunk = (chunk: Int16Array, options: MicRecorderOptions) => {
+    // Keep the original samples intact for the WAV; meter chronologically in
+    // short windows so a brief request among silence is still heard.
+    leasePcmRef.current.push(chunk)
+    leaseAudioSamplesRef.current += chunk.length
+
+    // The pre-wake look-back (the wake phrase and anything said before it) is
+    // audio, not part of the utterance: it must never count as the user's
+    // speech or as silence. Skipping it keeps a 2 s pause after the phrase
+    // from ending the take, and a bare "Hey Hermes" from becoming a message.
+    let start = 0
+    const prefix = leasePrefixRef.current
+
+    if (prefix > 0) {
+      start = Math.min(prefix, chunk.length)
+      leasePrefixRef.current = prefix - start
+    }
+
+    for (let offset = start; offset < chunk.length; offset += LEASE_METER_WINDOW_SAMPLES) {
+      const frame = chunk.subarray(offset, Math.min(chunk.length, offset + LEASE_METER_WINDOW_SAMPLES))
+      meterLeasedWindow(frame, options)
+    }
+  }
+
   const start: MicRecorderHandle['start'] = async (options = {}) => {
-    if (recorderRef.current) {
+    if (recorderRef.current || leaseRef.current) {
       throw new DOMException('Capture already started', 'AbortError')
+    }
+
+    // First-utterance wake handoff: the retained PCM is the mic stream — no
+    // second getUserMedia, no MediaRecorder, no meter context. `begin()` is
+    // single-use; a terminal lease (TTL expiry, cancel) falls through to the
+    // ordinary start so the turn still works.
+    const lease = options.captureLease
+    const snapshot = lease ? lease.begin() : null
+
+    if (lease && snapshot) {
+      generationRef.current += 1
+      endedTakeRef.current = null
+      heardSpeechRef.current = false
+      speechStartedAtRef.current = undefined
+      meterFailedRef.current = false
+      silenceTriggeredRef.current = false
+      silenceStartedAtRef.current = null
+      leasePcmRef.current = []
+      leaseSamplesRef.current = 0
+      leaseAudioSamplesRef.current = 0
+      leasePrefixRef.current = lease.prefixSamples
+
+      // Subscribe in the same synchronous block as begin() — the handoff is
+      // gapless only for listeners registered there.
+      const unsubscribe = lease.onSamples(chunk => processLeasedChunk(chunk, options))
+      leaseRef.current = { take: lease, unsubscribe }
+      setRecording(true)
+      processLeasedChunk(snapshot, options)
+
+      return
     }
 
     const generation = ++generationRef.current
@@ -633,6 +779,50 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
   const stop: MicRecorderHandle['stop'] = () =>
     new Promise<MicRecording | null>(resolve => {
+      const leased = leaseRef.current
+
+      if (leased) {
+        leaseRef.current = null
+        leased.unsubscribe()
+
+        const chunks = leasePcmRef.current
+        const totalSamples = leaseAudioSamplesRef.current
+        const heardSpeech = heardSpeechRef.current
+        const speechStartedAt = speechStartedAtRef.current
+
+        // Terminal, exactly-once release of the handoff's capture chain.
+        leased.take.finish()
+        cleanup()
+
+        if (!totalSamples) {
+          resolve(null)
+
+          return
+        }
+
+        const merged = new Int16Array(totalSamples)
+        let offset = 0
+
+        for (const chunk of chunks) {
+          merged.set(chunk, offset)
+          offset += chunk.length
+        }
+
+        resolve({
+          // One continuous segment, encoded once — never joined to a
+          // MediaRecorder blob (that pairing produces an invalid file).
+          audio: encodePcmWavMono(merged, WAKE_SAMPLE_RATE),
+          durationMs: (totalSamples / WAKE_SAMPLE_RATE) * 1000,
+          heardSpeech,
+          // The level is computed directly from PCM — there is no meter to
+          // fail, so `heardSpeech` is known rather than blind.
+          meterFailed: false,
+          speechStartedAt
+        })
+
+        return
+      }
+
       const recorder = recorderRef.current
 
       // The capture just ended and the take has not reached onstop yet: wait for it there.
@@ -656,10 +846,17 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     })
 
   const cancel: MicRecorderHandle['cancel'] = () => {
+    const leased = leaseRef.current
     const recorder = recorderRef.current
     const resolver = stopResolverRef.current
     stopResolverRef.current = null
     endedTakeRef.current = null
+
+    if (leased) {
+      leaseRef.current = null
+      leased.unsubscribe()
+      leased.take.cancel()
+    }
 
     if (recorder) {
       recorder.ondataavailable = null

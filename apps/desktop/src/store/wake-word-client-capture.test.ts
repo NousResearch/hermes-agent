@@ -1,22 +1,31 @@
 // Issue #119089: a dead client PCM chain must land the ear in an honest off
 // state with the reason visible — not a "listening" toggle that can never fire.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+// Phase 3 (#131518): the same capture chain now carries the first-utterance
+// handoff — one offer per wake, pinned to the transport that armed the ear,
+// single-use, and never re-minted after consumption.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+type CaptureOptions = {
+  frameLength?: number
+  onError?: (error: Error) => void
+  onFrame?: (frame: Int16Array) => void
+  request: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+}
 
 const capture = vi.hoisted(() => ({
-  options: null as {
-    frameLength?: number
-    onError?: (error: Error) => void
-    request: (method: string, params?: Record<string, unknown>) => Promise<unknown>
-  } | null,
+  calls: [] as CaptureOptions[],
+  options: null as CaptureOptions | null,
+  pauseFeed: vi.fn(),
   stop: vi.fn()
 }))
 
 vi.mock('@/lib/wake-client-capture', async () => ({
   ...(await vi.importActual<Record<string, unknown>>('@/lib/wake-client-capture')),
-  startClientWakeCapture: vi.fn(async (options: typeof capture.options) => {
+  startClientWakeCapture: vi.fn(async (options: CaptureOptions) => {
     capture.options = options
+    capture.calls.push(options)
 
-    return { active: true, stop: capture.stop }
+    return { active: true, feedRoundTripMs: () => 0, pauseFeed: capture.pauseFeed, stop: capture.stop }
   })
 }))
 
@@ -45,13 +54,19 @@ import {
   applyWakeStartResult,
   applyWakeStatus,
   armWakeWord,
+  cancelWakeUtteranceOffer,
+  offerWakeUtterance,
   pauseWakeWord,
+  peekWakeUtteranceOffer,
   releaseWakeForConnectionSwitch,
+  releaseWakeUtteranceOffer,
   resetWakeWordState,
   resumeWakeAfterVoice,
   stopClientCapture,
+  takeWakeUtteranceOffer,
   toggleWakeWord,
   wakeListenerConnectionId,
+  wakeUtteranceHandoffPhase,
   wakeWordProblem,
   wakeWordUnheard
 } from './wake-word'
@@ -59,7 +74,9 @@ import {
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
 beforeEach(() => {
+  capture.calls = []
   capture.options = null
+  capture.pauseFeed.mockClear()
   capture.stop.mockClear()
   resetWakeWordState()
 })
@@ -845,11 +862,11 @@ describe('one mic stream', () => {
   it('keeps one stream when two arms race to open it', async () => {
     // A reconnect re-arm and a foreground re-open can both start the capture; the stream that
     // opens after a newer start must close, or it keeps feeding past stop and voice.
-    const opened: { active: boolean; stop: ReturnType<typeof vi.fn> }[] = []
+    const opened: { active: boolean; pauseFeed: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = []
     const gates: (() => void)[] = []
 
     const racing = async () => {
-      const handle = { active: true, stop: vi.fn() }
+      const handle = { active: true, feedRoundTripMs: () => 0, pauseFeed: vi.fn(), stop: vi.fn() }
       opened.push(handle)
       await new Promise<void>(resolve => gates.push(resolve))
 
@@ -870,5 +887,176 @@ describe('one mic stream', () => {
     expect(opened[1]?.stop).not.toHaveBeenCalled()
     stopClientCapture()
     expect(opened[1]?.stop).toHaveBeenCalled()
+  })
+})
+
+describe('wake handoff offer orchestration (#131518)', () => {
+  const fakeTransport = () => ({
+    request: vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'wake.status') {
+        // Config says the ear belongs OFF — a stale re-arm must respect it.
+        return { available: true, enabled: false, listening: false, phrase: 'hey hermes' }
+      }
+
+      return { stopped: true, method, params }
+    })
+  })
+
+  afterEach(() => {
+    sockets.onScreen = null
+  })
+
+  const arm = async (transport = fakeTransport()) => {
+    sockets.onScreen = transport as never
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await flush()
+
+    return transport
+  }
+
+  it('mints one offer per wake and never re-mints a consumed lease', async () => {
+    await arm()
+
+    const offer = offerWakeUtterance()
+
+    expect(offer).not.toBeNull()
+    // Duplicate wake events share the SAME offer (same generation) instead of
+    // minting a second lease over the same retained PCM.
+    expect(offerWakeUtterance()).toBe(offer)
+    expect(peekWakeUtteranceOffer()).toBe(offer)
+    // Pauses detector feeding WITHOUT stopping the capture chain — the lease
+    // needs the same mic to keep producing the first utterance's samples.
+    expect(capture.pauseFeed).toHaveBeenCalledOnce()
+
+    expect(takeWakeUtteranceOffer()).toBe(offer)
+    // Consumed: peek and take are dry, and the same lease is never offered
+    // again — the voice conversation owns it now.
+    expect(peekWakeUtteranceOffer()).toBeNull()
+    expect(takeWakeUtteranceOffer()).toBeNull()
+    expect(offerWakeUtterance()).toBeNull()
+  })
+
+  it('pins the wake to the transport that armed the ear, not ambient $gateway', async () => {
+    const armTransport = fakeTransport()
+    await arm(armTransport)
+
+    const offer = offerWakeUtterance()
+    expect(offer).not.toBeNull()
+
+    // The socket moves (profile swap / reconnect) after the wake.
+    const other = fakeTransport()
+    sockets.onScreen = other as never
+
+    await offer?.request('wake.resume', {})
+
+    expect(armTransport.request).toHaveBeenCalledWith('wake.resume', {})
+    expect(other.request).not.toHaveBeenCalled()
+  })
+
+  it('re-arms an expired unconsumed offer on the owning transport and respects wake-off', async () => {
+    vi.useFakeTimers()
+    const armTransport = fakeTransport()
+    sockets.onScreen = armTransport as never
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const offer = offerWakeUtterance()
+    expect(offer).not.toBeNull()
+
+    const other = fakeTransport()
+    sockets.onScreen = other as never
+
+    // Nobody consumed the offer — the TTL releases it and the orphaned
+    // handoff re-arms the ear through the transport that armed it.
+    await vi.advanceTimersByTimeAsync(11_000)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(capture.stop).toHaveBeenCalled()
+    expect(armTransport.request).toHaveBeenCalledWith('wake.resume', {})
+    // The reconcile ran, saw enabled:false — the stale re-arm must NOT
+    // restart the listener over an explicit wake-off.
+    expect(armTransport.request).toHaveBeenCalledWith('wake.status', expect.anything())
+    expect(armTransport.request.mock.calls.some(([method]) => method === 'wake.start')).toBe(false)
+    expect(other.request).not.toHaveBeenCalled()
+    expect($wakeWord.get().listening).toBe(false)
+  })
+
+  it('cancelling an offer releases the lease and leaves re-arm to the caller', async () => {
+    const armTransport = fakeTransport()
+    await arm(armTransport)
+
+    const offer = offerWakeUtterance()
+    expect(offer).not.toBeNull()
+
+    cancelWakeUtteranceOffer()
+
+    expect(offer?.lease.state).toBe('cancelled')
+    expect(capture.stop).toHaveBeenCalled()
+    // An explicit start owns re-arm — the offer release itself must not fire
+    // wake.resume (it was handled, not orphaned).
+    expect(armTransport.request).not.toHaveBeenCalledWith('wake.resume', {})
+  })
+
+  it('retires the previous capture on re-arm and its stale onError cannot kill the replacement', async () => {
+    await arm()
+    expect(capture.calls).toHaveLength(1)
+
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await flush()
+
+    // The first capture was retired exactly once; one live chain remains.
+    expect(capture.calls).toHaveLength(2)
+    expect(capture.stop).toHaveBeenCalledTimes(1)
+
+    // A late error from the RETIRED capture must not kill its replacement.
+    capture.calls[0]?.onError?.(new Error('stale failure from a dead chain'))
+
+    expect(capture.stop).toHaveBeenCalledTimes(1)
+    expect($wakeWord.get()).toMatchObject({ listening: true, notice: '' })
+  })
+
+  it('reports absent/offered/claimed/recording handoff phases for duplicate detection', async () => {
+    expect(wakeUtteranceHandoffPhase()).toBe('absent')
+    await arm()
+    expect(wakeUtteranceHandoffPhase()).toBe('absent')
+
+    const offer = offerWakeUtterance()
+    expect(offer).not.toBeNull()
+    expect(wakeUtteranceHandoffPhase()).toBe('offered')
+
+    expect(takeWakeUtteranceOffer()).toBe(offer)
+    expect(wakeUtteranceHandoffPhase()).toBe('claimed')
+
+    expect(offer!.lease.begin()).not.toBeNull()
+    expect(wakeUtteranceHandoffPhase()).toBe('recording')
+
+    offer!.lease.finish()
+    expect(wakeUtteranceHandoffPhase()).toBe('absent')
+  })
+
+  it('carries the wake route as the offer owner and resolves its scope key', async () => {
+    await arm()
+
+    const offer = offerWakeUtterance({ connectionId: 'conn-b', profile: 'Work ' })
+    expect(offer).toMatchObject({ connectionId: 'conn-b', ownerKey: 'conn:conn-b::Work', profile: 'Work' })
+  })
+
+  it('releases a pending offer and re-arms the ear on the owning transport', async () => {
+    const armTransport = fakeTransport()
+    await arm(armTransport)
+    const offer = offerWakeUtterance()
+
+    expect(offer).not.toBeNull()
+    expect(releaseWakeUtteranceOffer()).toBe(true)
+
+    expect(offer?.lease.state).toBe('cancelled')
+    expect(capture.stop).toHaveBeenCalled()
+    await flush()
+    await flush()
+
+    expect(armTransport.request).toHaveBeenCalledWith('wake.resume', {})
+    expect(armTransport.request).toHaveBeenCalledWith('wake.status', expect.anything())
+    expect(armTransport.request.mock.calls.some(([method]) => method === 'wake.start')).toBe(false)
+    expect(releaseWakeUtteranceOffer()).toBe(false)
   })
 })

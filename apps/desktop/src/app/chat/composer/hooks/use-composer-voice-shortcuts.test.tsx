@@ -99,8 +99,11 @@ vi.mock('@/store/gateway', async () => {
 })
 vi.mock('@/store/composer-input-history', () => ({ resetBrowseState: vi.fn() }))
 vi.mock('@/store/wake-word', () => ({
+  cancelWakeUtteranceOffer: vi.fn(() => undefined),
   pauseWakeWord: vi.fn(async () => undefined),
-  resumeWakeAfterVoice: vi.fn(async () => undefined)
+  peekWakeUtteranceOffer: vi.fn(() => null),
+  resumeWakeAfterVoice: vi.fn(async () => undefined),
+  takeWakeUtteranceOffer: vi.fn(() => null)
 }))
 vi.mock('../floating-target', () => ({ pinFloatingComposerCapture: vi.fn(() => undefined) }))
 

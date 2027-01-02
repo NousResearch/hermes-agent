@@ -47,8 +47,8 @@ beforeEach(() => {
     { name: 'default', is_default: true },
     { name: 'research', is_default: false }
   ] as typeof profile.$profiles.value)
-  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
-  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
+  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => Promise.resolve())
 })
 afterEach(() => {
   cleanup()

@@ -519,6 +519,16 @@ Talk to Hermes and hear it back, the same [voice mode](./features/voice-mode.md)
 
 The packaged Windows app, Microsoft Store included, asks once too ("Let Hermes Agent access your microphone?"), and **No** is the preselected answer. Windows does not ask again after that: dictation then says that Windows is blocking the microphone. Open Windows **Settings → Privacy & security → Microphone**, turn on **Hermes Agent**, and try again; no restart is needed. Use that page rather than the registry: on current Windows 11 the `ConsentStore` values can read `Allow` while Windows still refuses the app.
 
+With the [wake word](./features/wake-word.md) armed against a **remote backend** (client capture), the desktop preserves the **first utterance after "Hey Hermes"** — including words spoken before the voice window appears. The microphone keeps streaming through the wake handoff (only the detector stops being fed), and the first voice take is assembled from one continuous recording: a bounded retained window of what the mic heard before the wake event, joined gaplessly to everything after it, encoded once as mono PCM WAV for transcription. There is no need to pause after the phrase, and the wake chime is held back on wake-started turns so it can never become request audio.
+
+Know the boundaries:
+
+- **The look-back is short — about half a second plus the measured `wake.feed` round trip.** Speech spoken before the wake phrase is not transcribed or sent: only the tail of the phrase and the first words after it are kept (never more than three seconds, even on a slow connection).
+- **The short lead-in still rides along.** The wake protocol carries no phrase-end marker, so the "Hey Hermes" tail may appear at the start of the transcript, and it is audio only — it does not count as speech or as silence for ending the take. A pause after the phrase is ordinary listening, so a request that follows a 2 s pause is not lost, and a bare "Hey Hermes!" with nothing after it is not sent as a message.
+- **A first utterance follows the same recording limit as every other turn** (`voice.max_recording_seconds`, 120 seconds by default), and an unconsumed wake handoff expires after 10 seconds.
+- **Later turns record exactly as before**, and an explicit mic click always takes precedence over a pending wake handoff.
+- **Server-local capture has no first-utterance preservation yet.** When the backend captures on its own microphone (local PortAudio), start talking once the voice session opens — the retained-utterance handoff covers client capture only.
+
 ### HUD mode
 
 **⌘/Ctrl+Shift+H** (or the titlebar button) detaches the chat into a chrome-free, always-on-top floating bar that sits over whatever you are working in. The app window steps aside; the HUD keeps your live conversation and a composer. Where you park it is context — the bar's position tells Hermes which app and screen you're asking about, so "this", "here", and "that page" resolve to what's underneath it.

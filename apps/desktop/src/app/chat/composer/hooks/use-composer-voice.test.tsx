@@ -1,12 +1,18 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import type * as Nanostores from 'nanostores'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $apiRequestScope } from '@/api/client'
+import { takeVoiceConversationStart } from '@/store/composer'
+import { $voiceLiveStatus } from '@/store/voice-live'
+import { cancelWakeUtteranceOffer, peekWakeUtteranceOffer, takeWakeUtteranceOffer } from '@/store/wake-word'
 
 import { useComposerVoice } from './use-composer-voice'
 
 const mocks = vi.hoisted(() => ({
   cancelDictation: vi.fn(),
   clearDraft: vi.fn(),
+  conversationLeases: [] as Array<undefined | (() => unknown)>,
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   endConversation: vi.fn(async () => undefined),
   finishDictation: vi.fn(async (): Promise<void> => undefined),
@@ -94,8 +100,11 @@ vi.mock('@/store/voice-prefs', () => ({
 }))
 
 vi.mock('@/store/wake-word', () => ({
+  cancelWakeUtteranceOffer: vi.fn(() => undefined),
   pauseWakeWord: vi.fn(async () => undefined),
-  resumeWakeAfterVoice: vi.fn(async () => undefined)
+  peekWakeUtteranceOffer: vi.fn(() => null),
+  resumeWakeAfterVoice: vi.fn(async () => undefined),
+  takeWakeUtteranceOffer: vi.fn(() => null)
 }))
 
 vi.mock('../focus', () => ({
@@ -113,8 +122,15 @@ vi.mock('./use-auto-speak-replies', () => ({
 }))
 
 vi.mock('./use-voice-conversation', () => ({
-  useVoiceConversation: ({ onSubmit }: { onSubmit: (text: string) => Promise<void> }) => {
+  useVoiceConversation: ({
+    captureLease,
+    onSubmit
+  }: {
+    captureLease?: () => unknown
+    onSubmit: (text: string) => Promise<void>
+  }) => {
     mocks.conversationSubmits.push(onSubmit)
+    mocks.conversationLeases.push(captureLease)
 
     return {
       end: mocks.endConversation,
@@ -171,6 +187,7 @@ describe('useComposerVoice voice submission', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mocks.conversationLeases.length = 0
     mocks.conversationSubmits.length = 0
     mocks.liveAsides.length = 0
     mocks.liveSteers.length = 0
@@ -406,5 +423,182 @@ describe('useComposerVoice voice submission', () => {
     })
 
     expect(onSteer).toHaveBeenCalledWith('Swap Paris for Rome', 'interrupt', { mode: 'live', spoken: true })
+  })
+})
+
+describe('useComposerVoice wake handoff ownership and engine gating', () => {
+  const wakeOffer = (ownerKey = 'default', lease: unknown = { state: 'offered' }) => ({
+    connectionId: null,
+    generation: 1,
+    lease,
+    ownerKey,
+    profile: 'default',
+    request: vi.fn()
+  })
+
+  const renderComposer = () =>
+    renderHook(() =>
+      useComposerVoice({
+        busy: false,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText: vi.fn(),
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'main'
+      })
+    )
+
+  beforeEach(() => {
+    $apiRequestScope.set({ connectionId: null, profile: null })
+    $voiceLiveStatus.set(null)
+    vi.mocked(peekWakeUtteranceOffer).mockReturnValue(null)
+    vi.mocked(takeWakeUtteranceOffer).mockReturnValue(null)
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+    $apiRequestScope.set({ connectionId: null, profile: null })
+    $voiceLiveStatus.set(null)
+    vi.mocked(peekWakeUtteranceOffer).mockReturnValue(null)
+    vi.mocked(takeWakeUtteranceOffer).mockReturnValue(null)
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(false)
+    vi.mocked(cancelWakeUtteranceOffer).mockImplementation(() => undefined)
+  })
+
+  it('claims a wake offer for the matching owner only when the chained take starts', async () => {
+    const lease = { state: 'offered' }
+    let pending: ReturnType<typeof wakeOffer> | null = wakeOffer('default', lease)
+    vi.mocked(peekWakeUtteranceOffer).mockImplementation(() => pending as never)
+    vi.mocked(takeWakeUtteranceOffer).mockImplementation(() => {
+      const taken = pending
+      pending = null
+
+      return taken as never
+    })
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(true)
+
+    const hook = renderComposer()
+    await act(async () => {})
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+    expect(cancelWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(takeWakeUtteranceOffer).not.toHaveBeenCalled()
+
+    const captureLease = mocks.conversationLeases.at(-1)
+
+    expect(captureLease).toBeTypeOf('function')
+    expect(captureLease!()).toBe(lease)
+    expect(takeWakeUtteranceOffer).toHaveBeenCalledOnce()
+    expect(captureLease!()).toBeNull()
+  })
+
+  it('leaves the start request and offer alone when the offer belongs to another owner', async () => {
+    vi.mocked(peekWakeUtteranceOffer).mockReturnValue(wakeOffer('other') as never)
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(true)
+
+    const hook = renderComposer()
+    await act(async () => {})
+
+    expect(hook.result.current.voiceConversationActive).toBe(false)
+    expect(takeVoiceConversationStart).not.toHaveBeenCalled()
+    expect(takeWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(cancelWakeUtteranceOffer).not.toHaveBeenCalled()
+  })
+
+  it('does not claim an offer whose owner does not match the running call', async () => {
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(true)
+
+    const hook = renderComposer()
+    await act(async () => {})
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+    vi.mocked(peekWakeUtteranceOffer).mockReturnValue(wakeOffer('other') as never)
+
+    expect(mocks.conversationLeases.at(-1)!()).toBeNull()
+    expect(takeWakeUtteranceOffer).not.toHaveBeenCalled()
+  })
+
+  it('cancels a matching wake offer when the live engine is selected', async () => {
+    $voiceLiveStatus.set({
+      available: true,
+      engines: {
+        'gpt-live': { available: true, model: 'm', reason: null, source: null, voice: 'v' }
+      },
+      greeting: false,
+      mode: 'gpt-live',
+      model: 'm',
+      reason: null,
+      selected: 'gpt-live',
+      voice: 'v'
+    } as never)
+    let pending: ReturnType<typeof wakeOffer> | null = wakeOffer()
+    vi.mocked(peekWakeUtteranceOffer).mockImplementation(() => pending as never)
+    vi.mocked(takeWakeUtteranceOffer).mockImplementation(() => {
+      const taken = pending
+      pending = null
+
+      return taken as never
+    })
+    vi.mocked(cancelWakeUtteranceOffer).mockImplementation(() => {
+      pending = null
+    })
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(true)
+
+    const hook = renderComposer()
+    await act(async () => {})
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+    expect(cancelWakeUtteranceOffer).toHaveBeenCalledOnce()
+    expect(takeWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(mocks.conversationLeases.at(-1)!()).toBeNull()
+  })
+
+  it("leaves another owner's offer untouched when the live engine starts", async () => {
+    $voiceLiveStatus.set({
+      available: true,
+      engines: {
+        'gpt-live': { available: true, model: 'm', reason: null, source: null, voice: 'v' }
+      },
+      greeting: false,
+      mode: 'gpt-live',
+      model: 'm',
+      reason: null,
+      selected: 'gpt-live',
+      voice: 'v'
+    } as never)
+    vi.mocked(peekWakeUtteranceOffer).mockReturnValue(wakeOffer('other') as never)
+
+    const hook = renderComposer()
+    await act(async () => {
+      await hook.result.current.startConversation()
+    })
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+    expect(cancelWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(takeWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(mocks.conversationLeases.at(-1)!()).toBeNull()
+  })
+
+  it('releases an unclaimed offer when the call ends before consuming it', async () => {
+    let pending: ReturnType<typeof wakeOffer> | null = wakeOffer()
+    vi.mocked(peekWakeUtteranceOffer).mockImplementation(() => pending as never)
+    vi.mocked(cancelWakeUtteranceOffer).mockImplementation(() => {
+      pending = null
+    })
+    vi.mocked(takeVoiceConversationStart).mockReturnValue(true)
+
+    const hook = renderComposer()
+    await act(async () => {})
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+
+    await act(async () => hook.result.current.endConversation())
+
+    expect(cancelWakeUtteranceOffer).toHaveBeenCalledOnce()
   })
 })

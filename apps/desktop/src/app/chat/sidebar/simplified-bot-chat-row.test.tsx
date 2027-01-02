@@ -192,7 +192,7 @@ it('forwards canonical_session from the live roster when opening a Bot Chat', ()
 })
 
 it.each(['disabled', 'error'] as const)('starts a normal chat with the agent when Bot Mode is %s', status => {
-  const start = vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
+  const start = vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
   botMode(status)
   render(<SimplifiedBotChatRow agent={agent} />)
   fireEvent.click(screen.getByRole('button', { name: 'Alpha' }))

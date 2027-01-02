@@ -390,7 +390,7 @@
     "plugins/platforms/slack/adapter.py gateway.session.SessionSource": 1,
     "plugins/platforms/slack/adapter.py gateway.session.neutralize_untrusted_inline_text": 1,
     "plugins/platforms/slack/adapter.py hermes_cli.commands.is_command_on_input": 1,
-    "plugins/platforms/slack/adapter.py hermes_cli.commands.resolve_command": 1,
+    "plugins/platforms/slack/adapter.py hermes_cli.commands.resolve_gateway_command": 1,
     "plugins/platforms/slack/adapter.py hermes_cli.commands_platforms.slack_slash_command_pattern": 1,
     "plugins/platforms/slack/adapter.py hermes_cli.model_picker_usage.picker_row_suffix": 1,
     "plugins/platforms/slack/adapter.py hermes_cli.plugins.get_plugin_manager": 1,

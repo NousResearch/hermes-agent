@@ -183,6 +183,21 @@ def _t_discord(key: str, limit: int, **kwargs: Any) -> str:
     return _truncate_discord_component_text(t(key, **kwargs), limit)
 
 
+def _command_registry() -> list:
+    from hermes_cli.commands import COMMAND_REGISTRY
+    return COMMAND_REGISTRY
+
+
+def _native_slash_command_specs() -> tuple:
+    """``_NATIVE_SLASH_COMMAND_SPECS`` plus each messaging-only alias (``CommandDef.gateway_aliases``,
+    ``/clear`` for ``/new``) as a copy of its canonical's row, so the registry decides which exist (#40123).
+    Regular aliases stay typed-only: the 100-command cap is not spent on duplicate names."""
+    by_name = {spec[0]: spec for spec in _NATIVE_SLASH_COMMAND_SPECS}
+    return _NATIVE_SLASH_COMMAND_SPECS + tuple(
+        (alias, *by_name[cmd.name][1:]) for cmd in _command_registry() if cmd.name in by_name
+        for alias in cmd.gateway_aliases if alias not in by_name)
+
+
 def _native_slash_commands() -> tuple:
     """``_NATIVE_SLASH_COMMAND_SPECS`` with descriptions, parameter descriptions and Choice names
     resolved for the active language: ``(name, description, args, template, followup_key)``.
@@ -194,7 +209,7 @@ def _native_slash_commands() -> tuple:
         return _text(label) if "." in label else label
 
     out = []
-    for name, description_key, args, template, followup_key in _NATIVE_SLASH_COMMAND_SPECS:
+    for name, description_key, args, template, followup_key in _native_slash_command_specs():
         localized_args = tuple(
             (arg_name, arg_type, default, _text(desc_key),
              tuple((_choice_label(lbl), val) for lbl, val in choices) if choices else None)
@@ -3932,13 +3947,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 # e.g. name conflict with a subcommand group.
                 pass
         try:
-            from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available, _resolve_config_gates
+            from hermes_cli.commands import _is_gateway_available, _resolve_config_gates
             try:
                 already_registered = {cmd.name for cmd in tree.get_commands()}
             except Exception:
                 pass
             config_overrides = _resolve_config_gates()
-            for cmd_def in COMMAND_REGISTRY:
+            for cmd_def in _command_registry():
                 if _is_gateway_available(cmd_def, config_overrides):
                     _auto_register(cmd_def.name, cmd_def.description, cmd_def.args_hint)
             logger.debug("Discord auto-registered %d commands from COMMAND_REGISTRY", len(already_registered))

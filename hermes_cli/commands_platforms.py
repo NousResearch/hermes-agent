@@ -89,10 +89,15 @@ def _clamp_command_names(
 # --- Telegram ---------------------------------------------------------------
 
 def telegram_bot_commands(*, include_plugins: bool = True) -> list[tuple[str, str]]:
-    """(command_name, description) pairs for Telegram setMyCommands: sanitized canonical names
-    only (no aliases). Built-ins needing arguments are included (their handlers show usage when
-    selected bare); plugin commands needing arguments are excluded (may lack a no-arg fallback)."""
-    pairs = [(cmd.name, cmd.describe()) for cmd in _gateway_available_commands()]
+    """(command_name, description) pairs for Telegram setMyCommands: sanitized canonical names,
+    then messaging-only aliases (``gateway_aliases``; no regular aliases) after every canonical so
+    an alias never displaces a built-in from a capped menu. Built-ins needing arguments are
+    included (their handlers show usage when selected bare); plugin commands needing arguments are
+    excluded (may lack a no-arg fallback)."""
+    available = _gateway_available_commands()
+    pairs = [(cmd.name, cmd.describe()) for cmd in available]
+    pairs += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()))
+              for cmd in available for alias in cmd.gateway_aliases]
     if include_plugins:
         pairs += [(n, d) for n, d, hint in _iter_plugin_command_entries()
                   if not _requires_argument(hint)]
@@ -441,6 +446,10 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
     available = _gateway_available_commands()
     wanted = [(cmd.name, cmd.describe(), cmd.args_hint or "") for cmd in available]
     wanted += [(name, desc, hint or "") for name, desc, hint in _iter_plugin_command_entries()]
+    # Messaging-only aliases (``/clear`` for ``/new``) are aliases too: they take a native slot only
+    # when one is spare, and ``/hermes <alias>`` always reaches them. They take no name argument.
+    wanted += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()), "")
+               for cmd in available for alias in cmd.gateway_aliases]
     wanted += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()),
                 cmd.args_hint or "") for cmd in available for alias in cmd.aliases]
 
@@ -470,7 +479,7 @@ def _slack_registrable_names() -> list[str]:
     available = _gateway_available_commands()
     wanted = [cmd.name for cmd in available]
     wanted += [name for name, _desc, _hint in _iter_plugin_command_entries()]
-    wanted += [alias for cmd in available for alias in cmd.aliases]
+    wanted += [alias for cmd in available for alias in (*cmd.gateway_aliases, *cmd.aliases)]
     wanted += RETIRED_COMMANDS
     names = ["hermes"]
     seen = {"hermes"}
@@ -512,7 +521,8 @@ def slack_subcommand_map() -> dict[str, str]:
     retired names included: ``/hermes topup`` reaches the gateway as ``/topup`` and its rename notice."""
     mapping: dict[str, str] = {
         name: f"/{name}"
-        for cmd in _gateway_available_commands() for name in (cmd.name, *cmd.aliases)}
+        for cmd in _gateway_available_commands()
+        for name in (cmd.name, *cmd.aliases, *cmd.gateway_aliases)}
     for name, _description, _args_hint in _iter_plugin_command_entries():
         mapping.setdefault(name, f"/{name}")
     for name in RETIRED_COMMANDS:

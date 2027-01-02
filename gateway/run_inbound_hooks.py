@@ -213,10 +213,10 @@ class GatewayInboundHooksMixin:
         hook names and access checks don't depend on an alias or a ``_``/``-`` spelling. Dispatch's
         precedence: built-in, quick command, plugin command; any other name is returned unchanged. A
         CLI-only built-in is returned as well: ``is_gateway_known_command`` tells whether the gateway runs it."""
-        from hermes_cli.commands import resolve_command
+        from hermes_cli.commands import resolve_command, resolve_gateway_command
         if not command:
             return None, command
-        if (definition := resolve_command(command)) is not None:
+        if (definition := resolve_gateway_command(command) or resolve_command(command)) is not None:
             return definition, definition.name
         name, quick = self._hm_quick_command(command)
         return None, name if quick is not None else self._hm_registered_plugin_name(command)

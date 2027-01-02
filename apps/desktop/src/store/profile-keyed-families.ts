@@ -7,12 +7,15 @@ import { clearRecentPages, recentPagesOwner } from './browser-recents'
 import { dropQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropComposerReasoningForProfile } from './composer-reasoning-effort'
 import { composerSpeed } from './composer-speed'
+import { activeGatewayConnectionId } from './gateway'
+import { dropGoneDrafts } from './gone-drafts'
 import { dropPreviewTabsForProfile } from './preview'
 import { normalizeProfileKey } from './profile'
 import { dropResumeLastSessionForProfile } from './resume-last-session'
 
 /** The other profile-keyed families a deleted profile leaves behind: a later same-named profile must
- *  not inherit its browser tabs, browser prefs, saved Library items, launch, effort and speed picks or cached resume preference. */
+ *  not inherit its browser tabs, browser prefs, saved Library items, launch, effort and speed picks, cached resume
+ *  preference or waiting unsent text. */
 export function dropProfileKeyedFamilies(
   name: string,
   route?: { connectionId?: string; profile?: string; targetProfile?: string }
@@ -29,4 +32,7 @@ export function dropProfileKeyedFamilies(
   dropComposerReasoningForProfile(name, route ? (route.connectionId ?? '') : undefined)
   composerSpeed.drop(name, route ? (route.connectionId ?? '') : undefined)
   dropResumeLastSessionForProfile(target, route ? (route.connectionId ?? '') : undefined)
+  // A route-less delete ran on the active machine.
+  const machine = (route ? connection : activeGatewayConnectionId()) || LOCAL_CONNECTION_ID
+  dropGoneDrafts({ connectionId: machine, profile: target, targetProfile: target })
 }

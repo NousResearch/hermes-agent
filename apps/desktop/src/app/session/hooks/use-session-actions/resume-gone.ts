@@ -1,7 +1,9 @@
-import { announceGoneSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { announceGoneSessionDraft, goneChatOwner } from '@/store/gone-drafts'
 import { $activeGatewayProfile, $gatewaySwapTarget, normalizeProfileKey } from '@/store/profile'
 import { setResumeFailedSessionId } from '@/store/session'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
+import type { SessionInfo } from '@/types/hermes'
 
 import { sessionCreatedThisRun } from './created-this-run'
 import { listedByGateway } from './listed-by-gateway'
@@ -10,12 +12,23 @@ import { goneSessionVerdict } from './utils'
 interface GoneResumeRecovery {
   isCurrent: () => boolean
   onDraft: () => void
-  sessionProfile?: string | null
+  /** The chat's agent as its link, or a remembered open, names it. */
+  ownerRoute?: SessionOwnerRoute
+  stored?: SessionInfo
   storedSessionId: string
 }
 
 /** Resolve the existing session-404 recovery ladder after the history fallback fails. */
-export async function recoverGoneResume({ isCurrent, onDraft, sessionProfile, storedSessionId }: GoneResumeRecovery) {
+export async function recoverGoneResume({
+  isCurrent,
+  onDraft,
+  ownerRoute,
+  stored,
+  storedSessionId
+}: GoneResumeRecovery) {
+  const sessionProfile = stored?.profile
+  const owner = goneChatOwner(ownerRoute, stored)
+
   // A 404 is only trustworthy from the backend that owns the session. A
   // cross-profile open races the gateway swap (#88540); re-resolve before
   // discarding a row that might still exist on another profile.
@@ -44,8 +57,7 @@ export async function recoverGoneResume({ isCurrent, onDraft, sessionProfile, st
     return
   }
 
-  // A definitively gone session's unsent text still belongs to the draft.
-  // The composer's swap carries it over with an undoable notice (#111868).
-  announceGoneSessionDraft(storedSessionId)
+  // A definitively gone session's unsent text waits for a new chat with the same agent (#111868).
+  announceGoneSessionDraft(storedSessionId, owner)
   onDraft()
 }

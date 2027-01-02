@@ -3360,8 +3360,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attachments: (count: number) => string
     editingInComposer: string
     editingQueuedInComposer: string
-    restoredDraftNotice: string
-    restoredDraftUndo: string
+    unsentDraftNotice: string
     /** The local-setup offer above the input after the first finished task. */
     queueEdit: string
     queueExpand: string

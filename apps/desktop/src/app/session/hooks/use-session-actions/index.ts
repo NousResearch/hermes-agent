@@ -2243,7 +2243,7 @@ export function useSessionActions({
           await recoverGoneResume({
             isCurrent: isCurrentResume,
             onDraft: () => startFreshSessionDraft(true),
-            sessionProfile,
+            ownerRoute, stored: storedForProfile,
             storedSessionId
           })
 

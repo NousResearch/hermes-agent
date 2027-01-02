@@ -23,6 +23,7 @@ import { announceAgentChange } from '@/store/agent-change'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
 import { moveRecentPages, recentPagesOwner } from '@/store/browser-recents'
 import { retireLocalProfileGateways } from '@/store/gateway'
+import { renameGoneDrafts } from '@/store/gone-drafts'
 import { readableError } from '@/store/notifications'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
 import { renameProfileInRailPrefs } from '@/store/profile'
@@ -43,6 +44,7 @@ async function migrateRenamedProfileState(
 ): Promise<void> {
   moveRecentPages(recentPagesOwner(currentName, connectionId), recentPagesOwner(nextName, connectionId))
   announceAgentChange(connectionId, currentName, nextName)
+  renameGoneDrafts({ connectionId, from: currentName, to: nextName })
 
   if (connectionId === LOCAL_CONNECTION_ID) {
     renameProfileInRailPrefs(currentName, nextName)

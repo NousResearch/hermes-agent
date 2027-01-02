@@ -130,9 +130,10 @@ SCHEMA_VERSION = 35
 
 # Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
 # reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
-# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0; ``label`` and
+# ``branch_summary`` (session tree fork) are user-set metadata a reader answers NULL for.
 READER_OPTIONAL_COLUMNS = {
-    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "sessions": frozenset({"turn_started_at", "compression_count", "label", "branch_summary"}),
     "session_admissions": frozenset({"started_at"}),
 }
 
@@ -271,6 +272,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     transcript_revision INTEGER NOT NULL DEFAULT 0,
     prompt_cache_clock TEXT,
     project_id TEXT,
+    -- Branch label and short branch summary of a session (session tree fork); last, so a fresh and an upgraded store share one layout.
+    label TEXT,
+    branch_summary TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );

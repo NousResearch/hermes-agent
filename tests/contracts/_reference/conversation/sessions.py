@@ -15,7 +15,7 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import (
     JsonValue,
@@ -25,15 +25,21 @@ from persistence import (
     SessionId,
 )
 from persistence.conversation.sessions import (
+    MAX_TITLE_LENGTH,
+    BRANCH_SUMMARY_MAX_CHARS,
+    LABEL_MAX_CHARS,
+    MetadataTooLong,
     ACTIVITY_PROVENANCE_UNKNOWN,
     END_REASON_COMPRESSION,
     END_REASON_SESSION_RESET,
+    ForkResult,
     RECOVERABLE_END_REASONS,
     DeclaredScopeIdentity,
     NewSession,
     SessionExists,
     SessionLineageKind,
     SessionRecord,
+    TitleSource,
     bound_activity_description,
     is_corrupt_model_config,
     is_explicit_close_reason,
@@ -41,6 +47,7 @@ from persistence.conversation.sessions import (
     parse_model_config,
     sanitize_title,
 )
+from persistence.conversation.messages import NewMessage
 from persistence.core.conventions import UNTRUSTED_INSTANT, RowVisibility, stored_instant
 
 from .._authority import authority_state
@@ -210,6 +217,30 @@ def _cooldown_columns(cooldown: Any) -> dict[str, Any]:
     return {"compression_failure_cooldown_until": cooldown.until, "compression_failure_error": cooldown.error}
 
 
+_CLOSURE_FORBIDDEN = ("tool_calls", "tool_call_id", "tool_name", "reasoning_content", "reasoning_details",
+                      "codex_reasoning_items", "codex_message_items")
+
+
+def _require_closure_shape(closure_rows):
+    """The whole-row closure shape ``close_forked_prefix`` produces, EXACTLY ONE row, validated before any write
+    (the same rule as the SQLite verb)."""
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    from persistence.core.errors import AuthorityRefusal
+    rows = tuple(closure_rows)
+    if len(rows) != 1:
+        raise AuthorityRefusal("invalid_params", field="closure_rows", detail="exactly one interrupted closure row is required")
+    row = rows[0]
+    metadata = getattr(row, "display_metadata", None) or {}
+    shape = (getattr(row, "role", None) == "assistant" and getattr(row, "display_kind", None) == "hidden"
+             and getattr(row, "finish_reason", None) == "interrupted" and metadata.get("interrupted") is True
+             and getattr(row, "api_content", None) == _INTERRUPTED_PLACEHOLDER
+             and getattr(row, "content", None) in (None, "")
+             and all(not getattr(row, key, None) for key in _CLOSURE_FORBIDDEN))   # None or empty: no payload
+    if not shape:
+        raise AuthorityRefusal("invalid_params", field="closure_rows",
+                               detail="closure rows must be the single interrupted closure shape close_forked_prefix produces, with no other payload")
+
+
 class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, SessionListingMixin):
     """See module docstring; semantics follow persistence/conversation/sessions.py exactly."""
 
@@ -246,6 +277,23 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             "rewind_count": transcript.rewind_count if transcript is not None else 0,
         }
 
+    def set_session_label(self, session_id: SessionId, text: str) -> bool:
+        return self._set_branch_metadata(session_id, "label", text, LABEL_MAX_CHARS)
+
+    def set_branch_summary(self, session_id: SessionId, text: str) -> bool:
+        return self._set_branch_metadata(session_id, "branch_summary", text, BRANCH_SUMMARY_MAX_CHARS)
+
+    def _set_branch_metadata(self, session_id: SessionId, column: str, text: str, cap: int) -> bool:
+        """The reference's typed write of one Decision 4 column: False for an unknown session, NULL for an empty
+        string, :class:`MetadataTooLong` over the cap (raised before any write)."""
+        if len(text) > cap:
+            raise MetadataTooLong(f"{column} is {len(text)} characters; the cap is {cap}")
+        row = self._table(self._backend.scope).get(session_id)
+        if row is None:
+            return False
+        row[column] = text or None
+        return True
+
     def _record(self, scope: ProfileScope, row: Mapping[str, Any], *, resolve_tool_pin: bool = True) -> SessionRecord:
         """The one place a :class:`SessionRecord` is built from a stored row. Pins are stored content-addressed; a read that does not join ``tool_names`` to the prompt store (``resolve_tool_pin=False``) carries the hash, so its ``tool_pin`` is ``None``."""
         # A planted raw cell (text) reads as the store reads it: tolerant decode, with the corrupt flag.
@@ -272,6 +320,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             lineage_kind=row["lineage_kind"],
             reset_from=_marker(config, "_reset_from"),
             branched_from=_marker(config, "_branched_from"),
+            # The child-space boundary marker, validated as the SQLite record validates it.
+            fork_after_row_id=(
+                fid if isinstance(fid := config.get("_fork_after_row_id"), int) and not isinstance(fid, bool) and fid >= 0
+                else None),
             started_at=epoch(stored_instant(row["started_at"], session_id=row["session_id"], field="started_at") or UNTRUSTED_INSTANT),
             ended_at=_instant(row, "ended_at"),
             end_reason=row["end_reason"],
@@ -307,6 +359,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             # The store keeps the pin content-addressed; only a joined read resolves the hash to its text.
             tool_names=pin if resolve_tool_pin or pin is None else hashlib.sha256(pin.encode("utf-8")).hexdigest(),
             project_id=row.get("project_id"),
+            label=row.get("label"),
+            branch_summary=row.get("branch_summary"),
             **self._owned_columns(scope, row["session_id"]),
         )
 
@@ -452,6 +506,79 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         table[spec.session_id] = row
         self._backend.lineage._stamp_ancestors(scope, table, spec.session_id)
         return SessionId(spec.session_id)
+
+    def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
+                       through_row_id: Optional[int] = None, title: Optional[str] = None,
+                       closure_rows: Sequence[NewMessage] = ()) -> ForkResult:
+        """``SessionRepository.fork_from_turn``: the child row through ``create`` as a branch child (marker, the
+        retired-thinking inheritance, the parent's prompt and cwd), then the parent's active rows through the
+        boundary cloned into it (``clone_rows``: payload byte-exact, fresh child-space ids), then the
+        ``_fork_after_row_id`` marker. An assistant boundary pulls in the tool results that directly follow it;
+        the counters follow the child's transcript, as every reference read derives them."""
+        from persistence.core.errors import AuthorityRefusal, NotFound
+        from .transcript_store import _Transcript, _messages_namespace, clone_rows, transcripts_of
+        scope = self._backend.scope
+        table = self._table(scope)
+        parent = table.get(session_id)
+        if parent is None:
+            raise NotFound("session", session_id)
+        if child_session_id in table:
+            raise AuthorityRefusal("invalid_params", field="child_session_id", detail="a session with this id already exists")
+        active = transcripts_of(self._backend, scope).get(session_id, _Transcript()).active()
+        if through_row_id is not None:
+            if through_row_id not in {row.id for row in active}:
+                raise AuthorityRefusal("invalid_params", field="through_row_id")
+            shared = [row for row in active if row.id <= through_row_id]
+            if shared[-1].message.role == "assistant":
+                for later in active:
+                    if later.id <= through_row_id:
+                        continue
+                    if later.message.role != "tool":
+                        break
+                    shared.append(later)
+        else:
+            shared = list(active)
+        # The store never yields a child whose transcript ends on an unanswered tool result (checked before any write).
+        tool_tail = bool(shared) and shared[-1].message.role == "tool"
+        if tool_tail and not closure_rows:
+            raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix ends on an unfinished tool turn; pass its closure row")
+        if closure_rows and not tool_tail:
+            raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix does not end on a tool row")
+        if closure_rows:
+            _require_closure_shape(closure_rows)           # before any write (F01)
+        cleaned_title = sanitize_title(title)
+        derived_title = None
+        if not cleaned_title:                                 # the effective title is capped BEFORE create (F06)
+            cleaned_title = None
+            derived_title = self.next_title_in_lineage(parent.get("title") or "branch")
+            if len(derived_title) > MAX_TITLE_LENGTH:
+                raise AuthorityRefusal("invalid_params", field="title",
+                                       detail=f"title too long ({len(derived_title)} chars, max {MAX_TITLE_LENGTH})")
+        if cleaned_title:                                     # the uniqueness rule compares the stored (sanitized) form
+            holder = next((sid for sid, row in table.items()
+                           if row.get("title") == cleaned_title and sid != child_session_id), None)
+            if holder is not None:                          # a user title never frees or transfers another session's (F05)
+                raise AuthorityRefusal("invalid_params", field="title",
+                                       detail=f"title {title!r} is held by session '{holder}'")
+        try:
+            self.create(NewSession(session_id=child_session_id, source=parent["source"], model=parent.get("model"),
+                                   system_prompt=parent.get("system_prompt"), parent_session_id=session_id,
+                                   lineage_kind=SessionLineageKind.BRANCH, cwd=parent.get("cwd"),
+                                   profile_name=parent.get("profile_name")))
+        except RetiredSessionError as exc:                  # a retired id is never resurrected as a child (F06)
+            raise AuthorityRefusal("invalid_params", field="child_session_id", detail=str(exc)) from None
+        from persistence import MessageId
+        from .transcript_store import insert_rows
+        namespace = _messages_namespace(self._backend, scope)
+        transcript = namespace["transcripts"].setdefault(child_session_id, _Transcript())
+        clones = clone_rows(namespace, transcript, shared)
+        closure_row_ids = tuple(MessageId(row.id) for row in insert_rows(namespace, transcript, list(closure_rows))) if tool_tail else ()
+        self.patch_model_config(child_session_id, {"_fork_after_row_id": clones[-1].id if clones else 0})
+        if cleaned_title:
+            self.set_title(child_session_id, cleaned_title)
+        else:
+            self.set_auto_title(child_session_id, derived_title, source=TitleSource.DERIVED)
+        return ForkResult(SessionId(child_session_id), len(clones), clones[-1].id if clones else 0, closure_row_ids)
 
     @staticmethod
     def _upsert(row: dict[str, Any], spec: NewSession, config: dict[str, Any], owner: Optional[str]) -> None:

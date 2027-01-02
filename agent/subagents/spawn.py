@@ -31,6 +31,7 @@ from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
+from agent.subagents.fork_seed import read_fork_seed, warm_fork_gate
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
@@ -58,7 +59,7 @@ from agent.subagents.registry import (
 )
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
-    continue_route_refusal,
+    continue_route_refusal, _coerce_task_forks,
 )
 from agent.inline_tool_executors import share_preview_bridge
 from agent.subagents.resumable import refused_start
@@ -631,6 +632,28 @@ def _build_children(
             # Registered before any post-build setup: a failure below (a route report, a progress
             # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
             children.append((i, t, child))
+            # Warm fork (session tree fork): the parent's rows up to the task's boundary as the child's first
+            # history. The gate record says what the child's first request sends: the parent's system bytes are
+            # pinned on the child for its first turn when the parent's effective text is non-empty and the tool
+            # names match; otherwise the child stays exactly as built and the record says warm=False.
+            _fork = t.get("fork_from_parent")
+            if _fork is not None:
+                from agent.turn_context import effective_system_prompt  # health: allow PLC0415 -- agent.turn_context imports the subagent package (cycle)
+
+                child._delegate_fork_seed = read_fork_seed(parent_agent, **_fork)
+                _parent_text = effective_system_prompt(parent_agent, getattr(parent_agent, "_cached_system_prompt", None))
+                # Built, not hoped for: the parent's system bytes are pinned on the child for its first turn only when
+                # the parent's text is non-empty and the tool definitions are byte-identical on the wire (the gate's
+                # own rule, evaluated on the parent's text for both sides).
+                if _parent_text and child._delegate_fork_seed and warm_fork_gate(_parent_text, child.tools, _parent_text, parent_agent.tools):
+                    # Built, not hoped for (a warm child needs a nonempty seed: an empty one would send no history).
+                    child._cached_system_prompt = _parent_text
+                    child.ephemeral_system_prompt = None
+                child._warm_fork_gate = {
+                    "warm": bool(child._delegate_fork_seed) and warm_fork_gate(effective_system_prompt(child, getattr(child, "_cached_system_prompt", None)),
+                                           child.tools, _parent_text, parent_agent.tools),
+                    "after_turn": _fork.get("after_turn"), "through_row_id": _fork.get("through_row_id"),
+                }
             pin_child_service_tier(child, route.creds)
             if isinstance(getattr(child, "_delegate_resume", None), dict):
                 child._delegate_resume["route"] = route
@@ -794,6 +817,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     task_schemas, err = _coerce_task_schemas(task_list, output_schema)
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
+    if not err:
+        err = _coerce_task_forks(task_list)
     if not err:
         # One route per task from the active delegation provider (delegation.backend), or from credentials_cfg
         # (internal callers only, e.g. /review → auxiliary.review: a per-call routing owner shaped like the

@@ -58,6 +58,42 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
 _ALL_HELP = "Show every source (cron, webhook, push, kanban, tool, one-shot) and sessions with no messages"
 
 
+def _add_fork(sessions_subparsers) -> None:
+    """``hermes sessions fork <id> [--after-turn N | --through-row ROW_ID]``: a new branch child carrying the
+    session's rows through a completed turn (the whole transcript by default); the parent stays open."""
+    fork = sessions_subparsers.add_parser(
+        "fork", help="Fork a session through a completed turn into a new branch child (the parent stays open)")
+    fork.add_argument("session_id", help="Session ID (or unique prefix) of the session to fork")
+    boundary = fork.add_mutually_exclusive_group()
+    boundary.add_argument("--after-turn", type=int, metavar="N",
+                          help="Copy through the end of turn N (1-based over the session's prompts); default: the whole transcript")
+    boundary.add_argument("--through-row", type=int, metavar="ROW_ID", help="Copy through this message row id")
+    fork.add_argument("--title", help="Title for the child (default: the next title in the parent's lineage)")
+    fork.add_argument("--label", help="Branch label for the new child (set after the fork; empty is not set)")
+    fork.add_argument("--summary", help="Branch summary for the new child (set after the fork; empty is not set)")
+
+
+def _add_branch_metadata(sessions_subparsers) -> None:
+    """``hermes sessions label <id> <text>`` and ``hermes sessions summary <id> <text>``: the branch metadata of a
+    session (session tree fork) through the store verbs; an empty text clears, a text over the cap is refused."""
+    for name, help_text in (
+        ("label", "Set the branch label of a session (empty clears; over the cap is refused, nothing written)"),
+        ("summary", "Set the branch summary of a session (empty clears; over the cap is refused, nothing written)"),
+    ):
+        command = sessions_subparsers.add_parser(name, help=help_text)
+        command.add_argument("session_id", help="Session ID (or unique prefix) of the session")
+        command.add_argument("text", help="The label or summary text; an empty string clears it")
+
+
+def _add_tree(sessions_subparsers) -> None:
+    """``hermes sessions tree [id]``: the whole tree of a session (root, children, grandchildren) with labels and
+    summaries, through the read verbs only; no id prints the tree of the most recent session."""
+    tree = sessions_subparsers.add_parser(
+        "tree", help="Print a session's tree (root, children, grandchildren) with labels and summaries")
+    tree.add_argument("session_id", nargs="?", default=None,
+                      help="Session ID (or unique prefix); default: the most recent session")
+
+
 def _add_browse(sessions_subparsers) -> None:
     browse = sessions_subparsers.add_parser(
         "browse", help="Interactive session picker — browse, search, and resume sessions")
@@ -349,6 +385,9 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         "--limit", type=int, default=200, help="Maximum sessions to examine (default: 200)")
 
     _add_browse(sessions_subparsers)
+    _add_fork(sessions_subparsers)
+    _add_branch_metadata(sessions_subparsers)
+    _add_tree(sessions_subparsers)
 
     sessions_import = sessions_subparsers.add_parser(
         "import", help="Import a Claude Code or Codex CLI session into Hermes",

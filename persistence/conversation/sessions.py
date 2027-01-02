@@ -11,12 +11,15 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
 
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
-from ..core.identity import JsonValue, SessionId
+from ..core.identity import JsonValue, MessageId, SessionId
 from .search import SenderScope
+
+if TYPE_CHECKING:
+    from .messages import NewMessage
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -350,6 +353,16 @@ class RecentBrowseTimeout(TransientStoreError, TimeoutError):
 # ── records ────────────────────────────────────────────────────────────────
 
 
+class MetadataTooLong(ValueError):
+    """A branch label or summary over its cap (:data:`LABEL_MAX_CHARS`, :data:`BRANCH_SUMMARY_MAX_CHARS`); the backend
+    writes nothing. Subclasses ``ValueError`` so a caller that only knows the Protocol still catches a bad length."""
+
+
+#: Caps of the Decision 4 metadata, applied by the SQLite backend and the reference implementation alike.
+LABEL_MAX_CHARS = 100
+BRANCH_SUMMARY_MAX_CHARS = 500
+
+
 class SessionLineageKind(Enum):
     """The fork marker a child carries in ``model_config`` (``_delegate_from``, ``_branched_from``, ``_reset_from``)."""
 
@@ -503,6 +516,8 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
+    label: Optional[str] = None
+    branch_summary: Optional[str] = None
     #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
     turn_started_at: Optional[float] = None
 
@@ -731,6 +746,19 @@ class SessionEdge:
     session_id: SessionId
     parent_session_id: Optional[SessionId]
     started_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class ForkResult:
+    """What :meth:`SessionRepository.fork_from_turn` wrote: the child, how many of the parent's rows it
+    carries, and the child's own last shared row id (the ``_fork_after_row_id`` marker: child-space,
+    computed from the child's copied rows exactly as a branch child of the authority ``branch`` mutation)."""
+
+    child_session_id: SessionId
+    copied_rows: int
+    fork_after_row_id: int
+    #: The child's own row ids of the closure rows written after the copy (empty for a finished prefix).
+    closure_row_ids: tuple[MessageId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1032,6 +1060,14 @@ class SessionRepository(Protocol):
         """Remove a row nobody was admitted against, with its transcript and without retiring the id; returns the removed ids, ``(session_id,)`` when the row existed and empty when nothing was removed. A row with an admission or worker execution takes ``delete`` instead and returns its removed ids, so the caller runs ``after_sessions_removed`` for them as after a ``delete``; ``media_root`` goes to that ``delete``."""
         ...
 
+    def set_session_label(self, session_id: SessionId, text: str) -> bool:
+        """Write the session's branch label (session tree fork, Decision 4); True when the row changed, False for an unknown session. An empty string clears it (stores NULL); text over :data:`LABEL_MAX_CHARS` characters raises :class:`MetadataTooLong` and writes nothing."""
+        ...
+
+    def set_branch_summary(self, session_id: SessionId, text: str) -> bool:
+        """Write the session's branch summary (session tree fork, Decision 4); True when the row changed, False for an unknown session. An empty string clears it (stores NULL); text over :data:`BRANCH_SUMMARY_MAX_CHARS` characters raises :class:`MetadataTooLong` and writes nothing."""
+        ...
+
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:
         """Write a user title (empty clears it and its source); True when the row changed. A compression ancestor, a retired canonical Bot Chat (hidden or visible, by the rule ``get_by_title`` skips it under) or an empty ended ghost yields its title; any other holder raises :class:`TitleConflict`. Renaming the hidden canonical Bot Chat raises :class:`CanonicalTitleLocked`."""
         ...
@@ -1042,6 +1078,25 @@ class SessionRepository(Protocol):
 
     def set_title_source(self, session_id: SessionId, source: TitleSource) -> bool:
         """Rewrite the provenance of a titled row; False when untitled or missing."""
+        ...
+
+    def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
+                       through_row_id: Optional[int] = None, title: Optional[str] = None,
+                       closure_rows: Sequence[NewMessage] = ()) -> ForkResult:
+        """Fork the session into a new branch child that carries exactly the parent's active rows through
+        ``through_row_id`` (the whole active transcript when ``None``); an assistant boundary row pulls in the
+        tool results that directly follow it, and a boundary inside the parent's running turn is
+        ``AuthorityRefusal('session_busy')``. The child row is a branch child (``_branched_from`` and
+        ``parent_session_id`` set, the parent's tools pin and prompt kept) with ``message_count`` and the
+        child-space ``_fork_after_row_id`` marker in step with the copy; an untitled fork takes the next title
+        in the parent's lineage. The parent's rows and session row are not written. A ``through_row_id`` that
+        is not an active row of the session is ``AuthorityRefusal('invalid_params')``; a child id that already
+        exists is refused the same way; a missing parent raises :class:`NotFound`. Nothing is written on a refusal.
+        ``closure_rows``: when the copied prefix ends on a raw ``tool`` result (an unfinished tool turn) they are
+        REQUIRED and are appended to the child after the copy in the same transaction, recorded in
+        ``ForkResult.closure_row_ids`` (``copied_rows`` counts the parent's rows only); without them the fork is
+        ``AuthorityRefusal('invalid_params')``, so the store never yields a child whose transcript ends on an
+        unanswered tool result. With a prefix that does not end on a ``tool`` row they are refused the same way."""
         ...
 
     def retitle_canonical_bot_chat(self, session_id: SessionId, title: str) -> bool:

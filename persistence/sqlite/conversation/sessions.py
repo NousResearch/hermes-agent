@@ -11,12 +11,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Generator, Mapping, Optional, Sequence
 
+from persistence.conversation.messages import NewMessage
+
 from persistence import AuthorityRefusal, RetiredSessionError, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
+    BRANCH_SUMMARY_MAX_CHARS, LABEL_MAX_CHARS, MetadataTooLong,
     END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
-    ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
+    ONBOARDING_RUN_KEY, ForkResult, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
@@ -229,6 +232,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
+        label=row.get("label"),
+        branch_summary=row.get("branch_summary"),
         fork_after_row_id=(
             fid
             if isinstance(
@@ -414,10 +419,39 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id), _title_refusals(session_id):
             return bool(set_session_title(holder, session_id, title))
 
+    def set_session_label(self, session_id: SessionId, text: str) -> bool:
+        return self._set_branch_metadata(session_id, "label", text, LABEL_MAX_CHARS)
+
+    def set_branch_summary(self, session_id: SessionId, text: str) -> bool:
+        return self._set_branch_metadata(session_id, "branch_summary", text, BRANCH_SUMMARY_MAX_CHARS)
+
+    def _set_branch_metadata(self, session_id: SessionId, column: str, text: str, cap: int) -> bool:
+        """A typed UPDATE of one Decision 4 column: False for an unknown session, NULL for an empty string, a typed
+        refusal (:class:`MetadataTooLong`, nothing written) when ``len(text) > cap``, raised before any write."""
+        if len(text) > cap:
+            raise MetadataTooLong(f"{column} is {len(text)} characters; the cap is {cap}")
+        holder = self._store.holder()
+
+        def write(conn):
+            return conn.execute(f"UPDATE sessions SET {column}=? WHERE id=?", (text or None, session_id)).rowcount > 0
+
+        with refusals(holder, session_id):
+            return bool(holder._execute_write(write))
+
     def set_auto_title(self, session_id: SessionId, title: str, *, source: TitleSource) -> bool:
         holder = self._store.holder()
         with refusals(holder, session_id), _title_refusals(session_id):
             return bool(set_auto_title(holder, session_id, title, source=source.value))
+
+    def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
+                       through_row_id: Optional[int] = None, title: Optional[str] = None,
+                       closure_rows: Sequence[NewMessage] = ()) -> ForkResult:
+        holder = self._store.holder()
+        from ..authority._mutation_publish import fork_from_turn_in_transaction
+        with refusals(holder, session_id):
+            return holder._execute_write(lambda conn: fork_from_turn_in_transaction(
+                holder, conn, str(session_id), str(child_session_id), through_row_id=through_row_id, title=title,
+                closure_rows=closure_rows))
 
     def delete(
         self,

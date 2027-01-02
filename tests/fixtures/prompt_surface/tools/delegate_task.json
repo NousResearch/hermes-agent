@@ -31,6 +31,25 @@
               "description": "Background THIS child needs: file paths, error messages, constraints. Each child sees only its own context — repeat shared background in every task that needs it.",
               "type": "string"
             },
+            "fork_from_parent": {
+              "additionalProperties": false,
+              "description": "Start this child WARM from the parent's own history up to a point instead of cold: {} for the parent's current tail, {\"after_turn\": <int>} for the end of a completed turn, or {\"through_row_id\": <int>} for an assistant row (its tool results ride along). The child's first request carries those rows as its history; the goal stays its user row. Use it when the child needs the context the brief would otherwise have to repeat.",
+              "maxProperties": 1,
+              "properties": {
+                "after_turn": {
+                  "description": "Fork after this completed turn (counted from 1).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "through_row_id": {
+                  "description": "Fork through this assistant row id.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
             "goal": {
               "description": "What this subagent should accomplish. Be specific and self-contained.",
               "type": "string"

@@ -106,7 +106,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
-| `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
+| `hermes sessions` | Browse, export, prune, rename, fork, label, and delete sessions; `tree` prints a session's branches. |
 | `hermes insights` | Show token/activity analytics. |
 | `hermes claw` | OpenClaw migration (`migrate`, `cleanup`), from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin; `hermes claw migrate` is the same as `hermes import-agent openclaw`. |
 | `hermes import-agent` | Import an OpenClaw, Claude Code, Codex CLI or Cursor setup (from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin). |
@@ -2019,6 +2019,9 @@ Subcommands:
 | `import [path] [--from claude-code\|codex]` | Import a Claude Code or Codex CLI session into Hermes. |
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
+| `fork <id> [--after-turn N \| --through-row ID] [--title TEXT] [--label TEXT] [--summary TEXT]` | Fork a session through a completed turn into a new branch child (the parent stays open); `--label` / `--summary` set the child's branch metadata (an empty value is skipped, a text over the cap is refused with the child kept). |
+| `label <id> <text>` / `summary <id> <text>` | Set the branch label (at most 100 characters) or branch summary (at most 500) of a session; an empty text clears it, a text over the cap is refused with nothing written. |
+| `tree [id]` | Print a session's tree (root, children, grandchildren, archived members included and marked ` (archived)`) with each session's title, label, timestamp and message count, and its summary when set; the root is found from any session in the tree. Default: the most recent session. The listing behind the tree is read in one snapshot and read once more if another writer changes it meanwhile. |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |
 | `repair` | Repair a malformed `state.db` schema (e.g. `table messages_fts already exists`) so hidden sessions reappear; a backup is made first. |

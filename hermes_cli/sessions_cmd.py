@@ -16,7 +16,7 @@ from pathlib import Path
 
 from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
-from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
+from persistence.core.errors import CompressionInProgress, PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
 from session_retention import prune_with_cleanup
 from session_rules.session_files import session_file_stem
@@ -946,6 +946,234 @@ def _cmd_rename(args, *, persistence=None):
     print(f"Session '{resolved_session_id}' renamed to: {title}")
 
 
+def _turn_boundary_row(persistence, session_id, turn: int):
+    """The last active row id of the session's ``turn``-th turn (1-based over its active user rows): the turn
+    ends before the next user row. None when that turn does not exist."""
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+    rows = persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ACTIVE))
+    user_rows = [row.id for row in rows if row.role == "user"]
+    if turn < 1 or turn > len(user_rows):
+        return None
+    start = user_rows[turn - 1]
+    end = user_rows[turn] if turn < len(user_rows) else None
+    turn_rows = [row for row in rows if row.id >= start and (end is None or row.id < end)]
+    if not any(row.role == "assistant" for row in turn_rows):   # a completed turn has an assistant response
+        return None
+    return max(row.id for row in turn_rows)
+
+
+def _fork_closure_rows(persistence, session_id, through_row_id):
+    """The rows the fork verb will copy (the ACTIVE transcript through the boundary; with a boundary, an
+    assistant row plus its directly following tool rows, the verb's own rule), closed through the one call
+    site, returned as ``NewMessage`` rows for the verb to write after the copy (empty unless the tail is a
+    raw tool result)."""
+    from agent.message_sanitization import close_forked_prefix
+    from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+    full = list(persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ACTIVE)))
+    rows = full
+    if through_row_id is not None:                        # validated only when a boundary was supplied, by exact membership
+        if not any(row.id == through_row_id for row in full):
+            raise ValueError(f"--through-row {through_row_id} is not a row of session '{session_id}' (it has {len(full)} active rows)")
+        cut = next(index for index, row in enumerate(full) if row.id == through_row_id)
+        rows = [row for row in full[:cut + 1] if row.id <= through_row_id]
+        if full[cut].role == "assistant":
+            for row in full[cut + 1:]:  # the verb's rule: an assistant boundary pulls in its directly following tool rows
+                if row.role != "tool":
+                    break
+                rows.append(row)
+    dicts = [{f: getattr(row, f) for f in row.__dataclass_fields__} for row in rows]
+    appended = close_forked_prefix(dicts)
+    return [NewMessage(role=row["role"], content=row["content"], api_content=row.get("api_content"),
+                       display_kind=row.get("display_kind"), finish_reason=row.get("finish_reason"),
+                       display_metadata=row.get("display_metadata")) for row in appended]
+
+
+def _canonical_closure_rows():
+    """The canonical interrupted closure row ``close_forked_prefix`` produces, as ``NewMessage`` rows the verb
+    accepts (content-independent: built from a one-row synthetic tool tail, converted exactly as
+    ``_fork_closure_rows`` converts)."""
+    from agent.message_sanitization import close_forked_prefix
+    from persistence.conversation.messages import NewMessage
+    appended = close_forked_prefix([{"role": "tool", "content": ""}])
+    return [NewMessage(role=row["role"], content=row["content"], api_content=row.get("api_content"),
+                       display_kind=row.get("display_kind"), finish_reason=row.get("finish_reason"),
+                       display_metadata=row.get("display_metadata")) for row in appended]
+
+
+def _cmd_fork(args, *, persistence=None):
+    """``hermes sessions fork``: a branch child through the store verb, which copies the parent's rows through
+    the boundary and never writes the parent (unlike /branch, the parent stays open). A raw tool tail is
+    closed through the one call site and its closure row travels to the verb as ``closure_rows``."""
+    assert persistence is not None  # the dispatcher opens the store before any _DB_HANDLERS call
+    from datetime import datetime
+    from persistence.core.errors import NotFound
+    from session_rules.session_ids import new_session_id
+    resolved_session_id = persistence.sessions.resolve_id(args.session_id)
+    if not resolved_session_id:
+        return _not_found(args.session_id)
+    through_row_id = getattr(args, "through_row", None)
+    after_turn = getattr(args, "after_turn", None)
+    if after_turn is not None:
+        through_row_id = _turn_boundary_row(persistence, resolved_session_id, after_turn)
+        if through_row_id is None:
+            print(f"Error: turn {after_turn} does not exist in session '{resolved_session_id}'.")
+            return 1
+    try:
+        closure_rows = _fork_closure_rows(persistence, resolved_session_id, through_row_id)
+        fork_args = dict(child_session_id=new_session_id(datetime.now()), through_row_id=through_row_id,
+                         title=getattr(args, "title", None))
+        try:
+            result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=closure_rows, **fork_args)
+        except AuthorityRefusal as refusal:
+            # ONE structured retry in both directions of the closure mismatch (the refused call wrote nothing):
+            if refusal.field != "closure_rows":
+                raise
+            detail = refusal.detail or ""
+            if closure_rows and "does not end on a tool row" in detail:
+                retry_rows = ()                  # the store copied only to its pre-turn ceiling: a finished prefix
+            elif not closure_rows and "ends on an unfinished tool turn" in detail:
+                retry_rows = _canonical_closure_rows()   # the watermark ended on the tool result: the canonical closure
+            else:
+                raise
+        else:
+            retry_rows = None
+        if retry_rows is not None:               # outside the inner try: a refusal on the retry propagates (exit 1)
+            fork_args["child_session_id"] = new_session_id(datetime.now())
+            result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=retry_rows, **fork_args)
+    except NotFound:
+        return _not_found(args.session_id)
+    except AuthorityRefusal as exc:
+        print(f"Error: could not fork '{resolved_session_id}': {exc.reason}" + (f" ({exc.detail})" if exc.detail else ""))
+        return 1
+    except ValueError as exc:   # a duplicate or overlong title surfaces as a refusal, never a traceback
+        print(f"Error: could not fork '{resolved_session_id}': {exc}")
+        return 1
+    except CompressionInProgress as exc:   # an active compression lock: the reason printed, nothing written
+        print(f"Error: could not fork '{resolved_session_id}': {exc}")
+        return 1
+    print(f"Forked '{resolved_session_id}' into '{result.child_session_id}' ({result.copied_rows} messages copied).")
+    # --label / --summary land on the new child through the branch metadata verbs; a refusal keeps the child.
+    from persistence.conversation.sessions import MetadataTooLong
+    for name, write in (("label", _write_label), ("summary", _write_summary)):
+        text = getattr(args, name, None)
+        if not text:            # the help's contract: an empty value is skipped like an absent option
+            continue
+        try:
+            if not write(persistence.sessions, result.child_session_id, text):
+                print(f"Error: could not set the {name} on '{result.child_session_id}': the child was not found.")
+                return 1
+        except MetadataTooLong as exc:
+            print(f"Error: could not set the {name} on '{result.child_session_id}': {exc} The forked child stays.")
+            return 1
+    return 0
+
+
+def _write_label(repository, session_id, text):
+    return repository.set_session_label(session_id, text)
+
+
+def _write_summary(repository, session_id, text):
+    return repository.set_branch_summary(session_id, text)
+
+
+def _cmd_branch_metadata(args, name, write, *, persistence=None):
+    """``hermes sessions label <id> <text>`` / ``summary <id> <text>``: the branch metadata verbs through the real
+    command path. Exit 0 when the row changed (an empty text clears); exit 1 with the reason on an unknown session
+    or a ``MetadataTooLong`` refusal, nothing written in either case."""
+    assert persistence is not None  # the dispatcher opens the store before any _DB_HANDLERS call
+    from persistence.conversation.sessions import MetadataTooLong
+    resolved_session_id = persistence.sessions.resolve_id(args.session_id)
+    if not resolved_session_id:
+        return _not_found(args.session_id)
+    try:
+        changed = write(persistence.sessions, resolved_session_id, args.text)
+    except MetadataTooLong as exc:
+        print(f"Error: could not set the {name} of '{resolved_session_id}': {exc} Nothing written.")
+        return 1
+    if not changed:
+        print(f"Error: session '{resolved_session_id}' was not found; nothing written.")
+        return 1
+    print(f"{'Cleared' if not args.text else 'Set'} the {name} of '{resolved_session_id}'" + (f" to {args.text!r}." if args.text else "."))
+    return 0
+
+
+def _list_tree_sessions(persistence):
+    """Every session record the tree needs (children and archived members included), paged through
+    ``SessionWindow`` inside one read generation (``messages.read_snapshot()``): the listing's order key is mutable,
+    so a page read after another writer moved a session could repeat one row and skip another. When the snapshot's
+    check (called) reports the read inconsistent (a write landed inside the block), the enumeration runs ONCE more."""
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    entries = []
+    for _attempt in range(2):
+        with persistence.messages.read_snapshot() as check:
+            entries, offset = [], 0
+            while True:                                   # paged: no single window sized to the whole store
+                page = persistence.sessions.list_sessions(
+                    SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True, include_archived=True),
+                    SessionWindow(limit=_TREE_PAGE_SIZE, offset=offset))
+                entries.extend(page)
+                if len(page) < _TREE_PAGE_SIZE:
+                    break
+                offset += _TREE_PAGE_SIZE
+            if check():                                   # ReadCheck is callable: True when the read stayed consistent
+                break
+    return entries
+
+
+def _cmd_tree(args, *, persistence=None):
+    """``hermes sessions tree [id]``: the whole tree of a session through the read verbs only: the root by walking
+    ``parent_session_id`` up through the record read verb, children enumerated through ``list_sessions`` with
+    ``include_children=True``, labels and summaries from each session's record. A session with no tree prints
+    itself; an unknown id exits 1 with the reason. No new lineage verb."""
+    assert persistence is not None  # the dispatcher opens the store before any _DB_HANDLERS call
+    from datetime import datetime
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    raw = getattr(args, "session_id", None)
+    if raw:
+        start = persistence.sessions.resolve_id(raw)
+        if not start:
+            return _not_found(raw)
+    else:
+        rows = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=1))
+        if not rows:
+            print("No session found. Run: hermes sessions list")
+            return 1
+        start = rows[0].session.session_id
+    record = persistence.sessions.get(start)
+    root = start
+    while record is not None and record.parent_session_id is not None:      # up through the record read verb
+        root = record.parent_session_id
+        record = persistence.sessions.get(root)
+    entries = _list_tree_sessions(persistence)
+    children: dict = {}
+    archived = set()
+    for entry in entries:
+        if entry.session.archived:
+            archived.add(entry.session.session_id)
+        parent = entry.session.parent_session_id
+        if parent is not None:
+            children.setdefault(parent, []).append(entry.session.session_id)
+
+    def show(session_id, depth, seen):
+        if session_id in seen:
+            return
+        seen.add(session_id)
+        rec = persistence.sessions.get(session_id)
+        if rec is None:
+            return
+        when = datetime.fromtimestamp(rec.started_at).strftime("%Y-%m-%d %H:%M") if rec.started_at else "-"
+        label = f"  [{rec.label}]" if rec.label else ""
+        mark = " (archived)" if session_id in archived else ""
+        print(f"{'    ' * depth}{session_id}  {rec.title or '(untitled)'}{label}  {when}  ({rec.message_count} messages){mark}")
+        if rec.branch_summary:
+            print(f"{'    ' * depth}    summary: {rec.branch_summary}")
+        for child in sorted(children.get(session_id, ())):
+            show(child, depth + 1, seen)
+
+    show(root, 0, set())
+    return 0
+
+
 def _cmd_pin(args, pinning, *, persistence=None):
     """Durable "keep" flag (exempt from sessions.auto_archive, always listed); every surface shares the store."""
     failures = 0
@@ -1461,9 +1689,14 @@ _PRE_DB_HANDLERS = {
     "discard": _cmd_discard,  # a gateway control (prompt.resolve_unknown), never a direct store write
     "adopt": _cmd_adopt,  # native resumes on the owner; reads its own store read-only
 }
-_OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
+_TREE_PAGE_SIZE = 500                                   # the tree's listing page: one window per page, never the whole store
+_OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned", "tree"})   # tree reads records only
 _DB_HANDLERS = {
-    "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "pinned": _cmd_pinned,
+    "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "fork": _cmd_fork,
+    "label": partial(_cmd_branch_metadata, name="label", write=_write_label),
+    "summary": partial(_cmd_branch_metadata, name="summary", write=_write_summary),
+    "tree": _cmd_tree,
+    "pinned": _cmd_pinned,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
     "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),
     "retitle-skills": _cmd_retitle_skills, "browse": _cmd_browse, "optimize": _cmd_optimize,
@@ -1525,6 +1758,8 @@ def cmd_sessions(args, sessions_parser=None):
         handles.close()
         # A reader cannot create the store; a reader on a fresh profile reports empty rather than failing.
         if observational and not path.exists():
+            if action == "tree" and getattr(args, "session_id", None):
+                return _not_found(args.session_id)      # a named target is not "the empty store" (F11)
             return _print_empty_store(action, args)
         from storage_user_copy import disk_full_notice, out_of_space
         if out_of_space(e):  # repair needs room too, and nothing is damaged

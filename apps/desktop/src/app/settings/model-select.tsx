@@ -36,10 +36,9 @@ interface ModelSelectProps {
   'aria-label'?: string
   'aria-invalid'?: boolean
   className?: string
-  /** The provider's catalog row when known: the typed id is remembered under
-   *  it and made visible in the pickers. Absent (provider not in the catalog)
-   *  the id is still applied, just not remembered. */
   provider?: ModelOptionProvider
+  /** Screens that validate on Apply remember the confirmed route themselves. */
+  rememberCustomOnCommit?: boolean
   /** Provider slug the id belongs to. Empty while none is picked. */
   providerSlug: string
   /** Catalog ID established by a picker that disambiguates saved aliases. */
@@ -55,7 +54,8 @@ interface ModelSelectProps {
  * A model <Select> with a "Custom model…" row that turns into an Input, so a
  * slug the provider's catalog lacks can be typed in place. Every keystroke
  * reaches `onValueChange` (the parent's Apply/autosave reads live state); the
- * id is remembered as a custom model when the field commits (Enter/blur).
+ * submitter owns persistence of the typed ID (by default remembered as a
+ * custom model when the field commits via Enter/blur).
  * "Refresh models" keeps the list open, so the models it brings appear in place.
  */
 export function ModelSelect({
@@ -67,6 +67,7 @@ export function ModelSelect({
   onValueChange,
   provider,
   providerSlug,
+  rememberCustomOnCommit = true,
   resolvedSlug,
   value
 }: ModelSelectProps) {
@@ -91,7 +92,7 @@ export function ModelSelect({
     setTyping(false)
   }, [providerSlug])
 
-  const remember = () => {
+  const finishTyping = () => {
     const slug = customModelSlug(value)
 
     if (!slug || !providerSlug) {
@@ -102,7 +103,7 @@ export function ModelSelect({
       onValueChange(slug)
     }
 
-    if (!models.includes(slug)) {
+    if (rememberCustomOnCommit && !models.includes(slug)) {
       addCustomModel(resolvedSlug ?? providerSlug, slug, provider)
     }
   }
@@ -115,11 +116,11 @@ export function ModelSelect({
         className={cn(CONTROL_TEXT, 'font-mono')}
         containerClassName={className}
         data-custom-model-input=""
-        onBlur={remember}
+        onBlur={finishTyping}
         onChange={event => onValueChange(event.target.value)}
         onKeyDown={event => {
           if (isSubmitEnter(event)) {
-            remember()
+            finishTyping()
             setTyping(false)
           } else if (event.key === 'Escape') {
             setTyping(false)

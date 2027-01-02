@@ -150,3 +150,40 @@ def test_bare_custom_without_url_still_selects_the_providers_custom_entry(isolat
 
     model = _read(isolated_home)["model"]
     assert (model["base_url"], model.get("api_key", "")) == (COLLIDING_URL, "key-a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "anthropic/claude-opus-5-5", "anthropic/unknown-model"])
+async def test_nous_main_assignment_uses_catalog_wire_id_or_keeps_existing_route(isolated_home, monkeypatch, model):
+    from fastapi import HTTPException
+
+    from hermes_cli import models, runtime_provider
+    from hermes_cli.web_routers.models import ModelAssignment, set_model_assignment
+
+    path = isolated_home / "config.yaml"
+    cfg = {
+        "model": {"provider": "anthropic", "default": "claude-sonnet-5-5", "base_url": "https://api.anthropic.com"},
+        **LAYOUTS["custom_providers_list"],
+    }
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    original = path.read_bytes()
+    monkeypatch.setattr(runtime_provider, "resolve_runtime_provider", lambda **kwargs: {
+        "provider": kwargs["requested"], "api_key": "test-key", "api_mode": "chat_completions",
+        "base_url": "https://inference-api.nousresearch.com/v1",
+    })
+    expected = "anthropic/claude-opus-5.5"
+    monkeypatch.setattr(models, "fetch_api_models", lambda *args, **kwargs: [expected])
+    request = ModelAssignment(scope="main", provider="nous", model=model, confirm_expensive_model=True)
+
+    if model == "anthropic/unknown-model":
+        with pytest.raises(HTTPException, match="was not found") as rejected:
+            await set_model_assignment(request)
+        assert rejected.value.status_code == 400
+        assert path.read_bytes() == original
+        assert runtime_provider.resolve_requested_provider() == "anthropic"
+        return
+
+    result = await set_model_assignment(request)
+    assert (result["provider"], result["model"]) == ("nous", expected)
+    assert _read(isolated_home)["model"]["default"] == expected
+    assert _endpoint_urls(_read(isolated_home)) == {OLD_URL}

@@ -64,6 +64,7 @@ import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import type { ConsumeModelConfirmation, DeferredModelPick } from '@/store/composer-queued-pick'
 import { $customModels, addCustomModel, customModelCandidate } from '@/store/custom-models'
 import { $favoriteModels, favoriteModelKey, foldFavoriteKeys, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled, localModelsSelectable } from '@/store/local-models-flag'
@@ -196,6 +197,7 @@ export interface ModelChoice {
  * Returning `{}` is fine — the row then shows Hermes' defaults.
  */
 export interface ModelMenuController {
+  consumeConfirmCommit?: ConsumeModelConfirmation
   /** Detached task pickers can edit effort but have no speed write path. */
   allowSpeed?: boolean
   /** OpenAI Daybreak, one profile-wide switch. Absent on surfaces that can't write it; shown only on
@@ -227,7 +229,7 @@ export interface ModelMenuController {
     provider: string,
     pickToken?: number,
     awaitOutcome?: boolean
-  ) => Promise<boolean | void> | void
+  ) => Promise<boolean | void | DeferredModelPick> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -534,19 +536,30 @@ export function ModelCatalogMenu({
   // the query still matches catalog rows the section stays out of the way
   // unless the user asked for it via "Add custom model…".
   const customSlug =
-    slugEntry || !hasList ? customModelCandidate(search, pickerProviders) : null
+    slugEntry || !hasList
+      ? customModelCandidate(search, pickerProviders.filter(provider => provider.reauth_required !== true))
+      : null
 
   const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
 
   const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
 
   const selectCustom = async (slug: string, provider: ModelOptionProvider) => {
-    if (!(await selectFamily({ fastId: null, id: slug }, provider))) {
-      return
+    const selection = { model: slug, provider: provider.slug }
+    const result = await selectFamily({ fastId: null, id: slug }, provider)
+
+    if (result) {
+      closeMenu()
     }
 
-    addCustomModel(provider.slug, slug, provider)
-    closeMenu()
+    const committed = typeof result === 'object'
+      ? result.committed
+      : !result ? controller.consumeConfirmCommit?.(selection) : undefined
+    const route = committed ? await committed : result ? selection : null
+
+    if (route) {
+      addCustomModel(route.provider, route.model, provider)
+    }
   }
 
   const reauthenticate = (provider: ModelOptionProvider) => {
@@ -1088,7 +1101,7 @@ interface ModelFamilyRowProps {
   kbProps: KbRowProps
   loadingModels: Record<string, LocalModelLoadProgress>
   /** Commit this family — what a click means belongs to the host that owns it. */
-  onSelect: (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean | void> | void
+  onSelect: (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean | void | DeferredModelPick> | void
   /** Keyboard-focus round trip for the sub this row opens (#86966). */
   onSubOpenChange?: (open: boolean, key: string) => void
   provider: ModelOptionProvider

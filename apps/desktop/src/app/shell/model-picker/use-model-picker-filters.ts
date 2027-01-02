@@ -3,7 +3,8 @@ import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { catalogProviderMatches, compareCatalogProviders } from '@/lib/model-options'
+import { compareCatalogProviders, sortCustomSlugProviders } from '@/lib/model-options'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { withCustomModels } from '@/store/custom-models'
 import type { ModelFamily } from '@/store/model-visibility'
 
@@ -216,6 +217,31 @@ type ModelSelectController = Pick<
   'allowSpeed' | 'applyPreset' | 'beginSelect' | 'presetFor' | 'select'
 >
 
+function rememberRecentSelection(provider: string, model: string, deferred?: DeferredModelPick): void {
+  if (deferred?.committed) {
+    void deferred.committed.then(route => {
+      if (route) {
+        recordRecentModel(route.provider, route.model)
+      }
+    })
+  } else {
+    recordRecentModel(provider, model)
+  }
+}
+
+function resolvePresetTier(
+  preset: ReturnType<ModelSelectController['presetFor']>,
+  caps: NonNullable<ModelOptionProvider['capabilities']>[string] | undefined
+): 'normal' | 'priority' | 'ultrafast' {
+  const rememberedTier = preset.serviceTier ?? (preset.fast ? 'priority' : 'normal')
+
+  if (rememberedTier === 'ultrafast') {
+    return caps?.ultrafast ? 'ultrafast' : 'normal'
+  }
+
+  return rememberedTier === 'priority' && caps?.fast ? 'priority' : 'normal'
+}
+
 /** One row's commit: variant-fast expansion, remembered presets, telemetry. */
 export function useSelectModelFamily({
   controller,
@@ -227,7 +253,7 @@ export function useSelectModelFamily({
   defaultEffort: string
   recordRecent: boolean
   trackSelection: (phase: SelectionPhase, inputMethod?: PickerInputMethod) => void
-}): (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean> {
+}): (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean | DeferredModelPick> {
   return useCallback(
     async (family, provider) => {
       const caps = provider.capabilities?.[family.id]
@@ -243,22 +269,16 @@ export function useSelectModelFamily({
 
       trackSelection('attempt')
 
-      if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
+      const result = await controller.select(targetId, provider.slug, pickToken)
+      const deferred = typeof result === 'object' ? result : undefined
+
+      if (result === false || deferred?.accepted === false) {
         trackSelection('failed')
 
         return false
       }
 
-      const rememberedTier = preset.serviceTier ?? (preset.fast ? 'priority' : 'normal')
-
-      const tier =
-        rememberedTier === 'ultrafast'
-          ? caps?.ultrafast
-            ? 'ultrafast'
-            : 'normal'
-          : rememberedTier === 'priority' && caps?.fast
-            ? 'priority'
-            : 'normal'
+      const tier = resolvePresetTier(preset, caps)
 
       controller.applyPreset(
         {
@@ -275,12 +295,12 @@ export function useSelectModelFamily({
       )
 
       if (recordRecent) {
-        recordRecentModel(provider.slug, targetId)
+        rememberRecentSelection(provider.slug, targetId, deferred)
       }
 
       trackSelection('accepted')
 
-      return true
+      return deferred ?? true
     },
     [controller, defaultEffort, recordRecent, trackSelection]
   )
@@ -334,14 +354,12 @@ export function useCustomSlugProviders({
   return useMemo(
     () =>
       customSlug
-        ? providers
+        ? sortCustomSlugProviders(
             // A MoA preset name is not a model id: no custom slug goes there.
-            .filter(provider => (provider.models ?? []).length > 0 && provider.slug.toLowerCase() !== 'moa')
-            .sort(
-              (a, b) =>
-                Number(catalogProviderMatches(b, currentProvider)) -
-                Number(catalogProviderMatches(a, currentProvider))
-            )
+            providers.filter(provider => (provider.models ?? []).length > 0 && provider.slug.toLowerCase() !== 'moa'),
+            currentProvider,
+            customSlug
+          )
         : [],
     [customSlug, providers, currentProvider]
   )

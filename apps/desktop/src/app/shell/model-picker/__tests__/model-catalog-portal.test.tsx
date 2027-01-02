@@ -10,7 +10,7 @@ vi.mock('@/store/session', async (): Promise<object> => {
 })
 
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
@@ -24,6 +24,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from '../../model-catalog-menu'
 import { resetRecentModels } from '../filter-state'
+import { useCustomSlugProviders } from '../use-model-picker-filters'
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -346,5 +347,26 @@ describe('the portal picker filters the displayed catalog', () => {
       expect(labels[1]).toContain('alpha')
       expect(labels[2]).toContain('zeta')
     })
+  })
+})
+
+describe('custom slug provider ordering', () => {
+  it.each([
+    ['claude-opus-5-5', ['anthropic', 'nous']],
+    ['anthropic/claude-opus-5.5', ['nous', 'anthropic']],
+    ['qwen3-5-plus', ['nous', 'anthropic']]
+  ])('orders custom slug targets for %s', (customSlug, expected) => {
+    const { result } = renderHook(() =>
+      useCustomSlugProviders({
+        currentProvider: 'nous',
+        customSlug,
+        providers: [
+          { models: ['deepseek/v4'], name: 'Nous', slug: 'nous' },
+          { models: ['claude-sonnet-5-5'], name: 'Anthropic', slug: 'anthropic' }
+        ]
+      })
+    )
+
+    expect(result.current.map(row => row.slug)).toEqual(expected)
   })
 })

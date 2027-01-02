@@ -1,13 +1,59 @@
 import { contextPickBase } from '@/lib/context-variant'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
-import { type ComposerModelSelection, composerScopeForOwner, getComposerSelectionScope } from '@/store/session'
+import { composerScopeForOwner, getComposerSelectionScope } from '@/store/session'
 
 export interface ModelPickSnapshot {
-  composerSelection: ComposerModelSelection
   model: string
   provider: string
   reasoningEffortWire: string
+}
+
+const NOUS_PROVIDER_RE = /^(?:nous|nous-portal|nousresearch)$/i
+const CLAUDE_SNAPSHOT_DATE_RE = /-[0-9]{8}(?=$|[:[])/
+const CLAUDE_MINOR_VERSION_RE = /^(?:anthropic\/)?(claude-(?:[a-z]+-)*[0-9]+)[-.]([0-9]{1,2})(?=$|[-:[])(.*)$/i
+
+function sameModelProvider(a: string, b: string): boolean {
+  return a === b || (NOUS_PROVIDER_RE.test(a) && NOUS_PROVIDER_RE.test(b))
+}
+
+/** Classic session.info and older commit frames carry only the effective route. */
+export function matchesCommittedModelPick(
+  target: { model: string; provider: string },
+  model: string,
+  provider: string,
+  requested?: { target_model?: unknown; target_provider?: unknown }
+): boolean {
+  if (typeof requested?.target_model === 'string' && requested.target_model) {
+    const requestedProvider =
+      typeof requested.target_provider === 'string' && requested.target_provider ? requested.target_provider : provider
+
+    return target.model === requested.target_model && sameModelProvider(target.provider, requestedProvider)
+  }
+
+  if (!sameModelProvider(target.provider, provider)) {
+    return false
+  }
+
+  const targetBase = target.model.toLowerCase()
+  const committedBase = model.toLowerCase()
+
+  if (
+    targetBase === committedBase ||
+    (!targetBase.includes('/') && committedBase.endsWith(`/${targetBase}`)) ||
+    (!committedBase.includes('/') && targetBase.endsWith(`/${committedBase}`))
+  ) {
+    return true
+  }
+
+  if (CLAUDE_SNAPSHOT_DATE_RE.test(targetBase) || CLAUDE_SNAPSHOT_DATE_RE.test(committedBase)) {
+    return false
+  }
+
+  const requestedClaude = CLAUDE_MINOR_VERSION_RE.exec(targetBase)
+  const applied = CLAUDE_MINOR_VERSION_RE.exec(committedBase)
+
+  return !!requestedClaude && !!applied && requestedClaude.slice(1).join('-') === applied.slice(1).join('-')
 }
 
 export interface AuthoritativeModelState {
@@ -27,7 +73,7 @@ export interface AuthoritativePolicySnapshot {
 
 export type ModelPickSettlement =
   | { authoritative: AuthoritativeModelState; kind: 'overtaken' }
-  | { confirmedWhilePending?: boolean; kind: 'keep'; superseded?: boolean }
+  | { confirmed?: boolean; kind: 'keep'; superseded?: boolean }
   | { kind: 'reconcile'; model: string; provider: string; revision?: number }
   | { kind: 'rollback'; policy?: AuthoritativePolicySnapshot; revision?: number; snapshot: ModelPickSnapshot }
 
@@ -132,23 +178,23 @@ export function readReconciledPickRoute(
   return entry.resolved
 }
 
+export function isActiveModelPickOwner(
+  connectionId: null | string | undefined,
+  profile: null | string | undefined
+): boolean {
+  return (!connectionId || connectionId === activeGatewayConnectionId()) &&
+    (!profile || normalizeProfileKey(profile) === normalizeProfileKey($activeGatewayProfile.get()))
+}
+
 export function modelPickKey(
   sessionId: string,
   connectionId: null | string | undefined,
   profile: null | string | undefined,
-  isActiveSource?: boolean
+  isActiveSource = isActiveModelPickOwner(connectionId, profile)
 ): string {
-  const activeConn = activeGatewayConnectionId()
-  const activeProfile = $activeGatewayProfile.get()
-
-  const active =
-    isActiveSource ??
-    ((!connectionId || connectionId === activeConn) &&
-      (!profile || normalizeProfileKey(profile) === normalizeProfileKey(activeProfile)))
-
-  const owner = active
+  const owner = isActiveSource
     ? getComposerSelectionScope()
-    : composerScopeForOwner(connectionId || activeConn || 'local', profile || activeProfile)
+    : composerScopeForOwner(connectionId || activeGatewayConnectionId() || 'local', profile || $activeGatewayProfile.get())
 
   return `${owner}\n${sessionId}`
 }
@@ -191,9 +237,8 @@ export function beginModelPick(
       baseRevision >= picks.authoritative.revision &&
       (picks.confirmedRevision === undefined || picks.authoritative.revision > picks.confirmedRevision)
     ) {
-      // Rebase the route onto the newer external switch, but keep the saved new-chat
-      // choice: `before.composerSelection` can still be an earlier unconfirmed pick's.
-      picks.confirmed = { ...before, composerSelection: picks.confirmed.composerSelection }
+      // Rebase the route onto the newer external switch.
+      picks.confirmed = before
       picks.confirmedPolicy = undefined
       picks.confirmedPolicyRevision = undefined
       picks.confirmedRevision = baseRevision
@@ -462,13 +507,15 @@ function settleAppliedPick(
   const provider = receipt?.provider ?? settled.painted.provider
   const revision = receipt?.revision
 
-  if (!isReceiptBehindAuthoritative(settled, picks, auth, revision) && settled.token > picks.confirmedToken) {
+  const confirmed = !isReceiptBehindAuthoritative(settled, picks, auth, revision) && settled.token > picks.confirmedToken
+
+  if (confirmed) {
     recordConfirmedPick(picks, settled, model, provider, revision)
   }
 
   if (picks.pending.some(entry => entry.token > settled.token)) {
     // A newer optimistic paint can hide the confirmed rollback target.
-    return { confirmedWhilePending: picks.confirmedToken === settled.token, kind: 'keep', superseded: true }
+    return { confirmed, kind: 'keep', superseded: true }
   }
 
   if (revision !== undefined) {

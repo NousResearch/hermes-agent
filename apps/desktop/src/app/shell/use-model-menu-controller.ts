@@ -16,6 +16,7 @@ import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
+import { consumePendingConfirmCommit, type DeferredModelPick } from '@/store/composer-queued-pick'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
 import {
   $modelPresets,
@@ -63,7 +64,7 @@ export interface ModelMenuHostProps {
   chatOnly?: boolean
   gateway?: HermesGateway
   ownerConnectionId?: string
-  onSelectModel: (selection: ModelSelection) => Promise<boolean> | void
+  onSelectModel: (selection: ModelSelection) => Promise<boolean | DeferredModelPick> | void
   profile?: string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 }
@@ -170,10 +171,11 @@ export function useModelMenuController({
     patch: ModelPreset,
     row: { model: string; provider: string },
     {
+      fromModelSelect = false,
       inheritEffort = false,
       inheritSpeed = false,
       speedInModelId = false
-    }: { inheritEffort?: boolean; inheritSpeed?: boolean; speedInModelId?: boolean } = {}
+    }: { fromModelSelect?: boolean; inheritEffort?: boolean; inheritSpeed?: boolean; speedInModelId?: boolean } = {}
   ) => {
     const isNewest = {
       effort: chatOnly || patch.effort === undefined ? undefined : nextPresetEdit(row, 'effort'),
@@ -193,7 +195,8 @@ export function useModelMenuController({
       })
     }
 
-    if (touchesPrimary) {
+    // A model selection owns its composer route, including when its preset is queued.
+    if (touchesPrimary && !fromModelSelect) {
       noteComposerEdit()
     }
 
@@ -226,6 +229,7 @@ export function useModelMenuController({
   }
 
   const controller: ModelMenuController = {
+    consumeConfirmCommit: selection => consumePendingConfirmCommit(pickLedgerKey, selection),
     // Selecting a model row restores that model's remembered preset onto the
     // session (effort/fast). applyModelPreset owns the batched gateway write.
     applyPreset: (preset, row, pickToken, options) => {
@@ -241,7 +245,7 @@ export function useModelMenuController({
       }
 
       if (matchesSurface(resolvedSurfaceRoute(row))) {
-        patchPreset(preset, row, options)
+        patchPreset(preset, row, { ...options, fromModelSelect: true })
       }
     },
 
@@ -301,7 +305,7 @@ export function useModelMenuController({
 
       return pending.then(
         applied => {
-          if (applied === false && pickToken !== undefined) {
+          if ((applied === false || (typeof applied === 'object' && !applied.accepted)) && pickToken !== undefined) {
             selectCallEpochs.delete(pickToken)
           }
 

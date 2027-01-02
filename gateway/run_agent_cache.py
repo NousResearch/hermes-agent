@@ -300,14 +300,12 @@ class GatewayAgentCacheMixin:
                 from gateway.run import _load_gateway_config
                 from hermes_cli.model_switch_providers import default_alias_request
                 model = (default_alias_request(_load_gateway_config()) or {"target_model": model})["target_model"]
-        # Vendor prefix stripped on native providers, else the cached agent is evicted every turn,
-        # destroying prompt caching.
+        # Compare the same wire ID the agent uses so a spelling repair never evicts its prompt cache.
         with suppress(Exception):
-            from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
-            if provider and provider not in _AGGREGATOR_PROVIDERS:
-                model = normalize_model_for_provider(
-                    strip_ollama_prefix(model, primary.get("base_url", getattr(agent, "base_url", None))), provider)
+            from hermes_cli.model_normalize import normalize_runtime_model_for_provider
+            if provider:
+                model = normalize_runtime_model_for_provider(
+                    model, provider, primary.get("base_url", getattr(agent, "base_url", None)))
         # The Nous welcome host runs its one model whatever the chat configured (pin_model_for_route).
         with suppress(Exception):
             from hermes_cli.anon_auth import pin_model_for_route

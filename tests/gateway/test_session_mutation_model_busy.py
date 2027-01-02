@@ -111,11 +111,12 @@ async def test_revision_conflict_refusal_carries_the_fresh_fences(tmp_path, monk
         store.close_all_db_handles()
 
 
-async def _mutate(owner, db, ref, rid, model, snap=None, *, call=1):
+async def _mutate(owner, db, ref, rid, model, snap=None, *, call=1, provider=None):
     snap = snap or session_row(db, ref.session_id)
     return await owner.dispatch({'id': call, 'method': 'session.mutate', 'params': {
         'session_id': ref.session_id, 'request_id': rid, 'expected_revision': snap['runtime_revision'],
-        'expected_generation': snap['runtime_generation'], 'operation': 'model', 'payload': {'model': model}}})
+        'expected_generation': snap['runtime_generation'], 'operation': 'model',
+        'payload': {'model': model, **({'provider': provider} if provider else {})}}})
 
 
 async def _run_turn(authority, owner, db, ref, name):
@@ -323,7 +324,7 @@ async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(
     try:
         await authority.submit(owner.actor, Submission('running', ref, {'text': 'RUNNING'}, 'queue'))
         await async_wait_until(started.is_set, timeout=10, what='the first turn is running')
-        assert (await _mutate(owner, db, ref, 'pick', 'gone'))['result']['status'] == 'deferred'
+        assert (await _mutate(owner, db, ref, 'pick', 'gone', provider='alias'))['result']['status'] == 'deferred'
         release.set()
 
         def refused():
@@ -331,6 +332,8 @@ async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(
         await async_wait_until(lambda: refused(), timeout=10, what='the refusal was announced')
         event = refused()[0]
         assert event.items() >= {'operation': 'model', 'target_model': 'gone', 'model': 'frozen'}.items()
+        assert event['target_provider'] == 'alias'
+        assert session_row(db, ref.session_id)['model'] == 'frozen'
         if expired:
             assert event['reason'] == 'provider_reauth_required' and event['field'] == slug
             assert event['detail'] == 'Your session expired. Reconnect to resume.'

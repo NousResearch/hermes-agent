@@ -14,6 +14,7 @@ import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
 import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from '@/lib/reasoning-effort'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
 // by the Thinking toggle, not the radio.
@@ -145,7 +146,7 @@ interface ModelEditSubmenuProps {
   /** This row's model id. */
   model: string
   /** Switch to a specific model id (used to swap base ⇄ -fast variant). */
-  onSelectModel: (model: string, awaitOutcome?: boolean) => Promise<boolean | void> | void
+  onSelectModel: (model: string, awaitOutcome?: boolean) => Promise<boolean | void | DeferredModelPick> | void
   /** Report an option change. This submenu is PURE: it never writes to a
    *  session, a preset store, or the gateway itself — the owning surface's
    *  controller decides what an edit means. That's what lets the same submenu
@@ -213,8 +214,17 @@ export function ModelOptionsContent({
       // setting (`fast_unavailable`). An inactive row only remembers the choice; a swap that was
       // declined, failed or replaced remembers nothing. The answer can come from a dialog after this
       // menu closed.
-      if (isActive && (await onSelectModel(enabled ? fastControl.fastId : fastControl.baseId, true)) === false) {
-        return
+      if (isActive) {
+        const result = await onSelectModel(enabled ? fastControl.fastId : fastControl.baseId, true)
+
+        if (
+          result === false ||
+          (typeof result === 'object' &&
+            result !== null &&
+            (!result.accepted || (result.committed && !(await result.committed))))
+        ) {
+          return
+        }
       }
 
       onSetOptions({ fast: enabled }, true)

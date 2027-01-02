@@ -312,7 +312,8 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
         raise LocalPickPendingError(reason)
     _emit("notification.show", sid, {
         "text": text.rstrip(), "level": "warn", "kind": "ttl", "ttl_ms": 12000,
-        "key": "model_switch.dropped", "id": "model_switch.dropped"})
+        "key": "model_switch.dropped", "id": "model_switch.dropped",
+        "target_model": model, "target_provider": pending.get("display_provider") or ""})
     _emit_session_info(sid, session)
 
 

@@ -29,13 +29,13 @@ class CatalogModel(Model):
         self.wfile.write(payload)
 
 
-def test_model_commit_republishes_session_info(monkeypatch):
+@pytest.mark.asyncio
+async def test_model_commit_republishes_session_info(monkeypatch):
     """A canonical picker switch must repaint the intro/header from its committed policy."""
     from types import SimpleNamespace
 
     from gateway.session_contract import SessionRef
-    from gateway.session_mutations import _project_committed
-    from gateway import session_local
+    from gateway import session_local, session_mutations
 
     published = []
     authority = SimpleNamespace(
@@ -44,14 +44,22 @@ def test_model_commit_republishes_session_info(monkeypatch):
         runner=SimpleNamespace(_set_session_reasoning_override=lambda *_args: None),
         _schedule=lambda _ref: None,
     )
+    row = SimpleNamespace(runtime_generation=1)
+    monkeypatch.setattr(session_mutations, "authority_persistence",
+                        lambda _authority: SimpleNamespace(sessions={"session": row}))
     monkeypatch.setattr(session_local, "publish_local_policy", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(session_local, "local_session_info", lambda *_args: {"model": "switched"})
 
-    _project_committed(authority, SessionRef("profile", "session"), "model", {})
+    result = {"model": "anthropic/claude-opus-5.5", "provider": "nous", "execution_generation": 1}
+    params = {"operation": "model", "payload": {"model": "claude-opus-5-5", "provider": "nous"}}
+    await session_mutations._project_result(
+        authority, SessionRef("profile", "session"), authority.sessions["session"], params, result, None, applied=True)
 
     assert published[0] == ("session", {"model": "switched"}, "session.info")
     # The switched route re-sends the whole prompt: every viewer's cache indicator goes cold now.
-    assert published[1:] == [("session", {"prompt_cache_warm_until": 0.0}, "session.usage")]
+    assert published[1] == ("session", {"prompt_cache_warm_until": 0.0}, "session.usage")
+    assert published[2] == ("session", {**result, "target_model": "claude-opus-5-5", "target_provider": "nous"},
+                            "session.updated")
 
 
 @pytest.mark.platforms("linux")

@@ -3,8 +3,9 @@ import { act, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { getModelPreset, setModelPreset } from '@/store/model-presets'
-import { $currentReasoningEffort, setCurrentReasoningEffort } from '@/store/session'
+import { $currentReasoningEffort, getComposerModelSelection, setCurrentReasoningEffort } from '@/store/session'
 
 import {
   B,
@@ -21,13 +22,40 @@ beforeEach(resetRevisionFenceState)
 afterEach(cleanupRevisionFenceState)
 
 describe('model pick preset ownership across overlapping picks', () => {
+  it('restores a deferred pick preset without claiming the composer route before it commits', async () => {
+    const h = mountLiveEnvironment(5)
+    const previous = getComposerModelSelection()
+    setModelPreset(B.provider, B.model, { effort: 'medium' })
+    let pick!: ReturnType<typeof h.selectWithPreset>
+    act(() => {
+      pick = h.selectWithPreset(B)
+    })
+
+    await act(async () => {
+      h.pendingModelReplies[0].reply.resolve({
+        ...B, operation: 'model', revision: 5, status: 'deferred', session_id: h.sid
+      })
+      await expect(pick).resolves.toMatchObject({ accepted: true, committed: expect.any(Promise) })
+    })
+    const whileQueued = getComposerModelSelection()
+
+    h.emitEvent({
+      type: 'session.updated',
+      session_id: h.sid,
+      payload: { ...B, operation: 'model', revision: 6, target_model: B.model, target_provider: B.provider }
+    } as unknown as GatewayEvent)
+
+    await waitFor(() => expect(getComposerModelSelection()).toMatchObject({ ...B, source: 'manual' }))
+    expect(whileQueued).toEqual(previous)
+  })
+
   it('does not paint an older pick preset onto a newer pick slice when the older pick settles second', async () => {
     setModelPreset(B.provider, B.model, { effort: 'low' })
     setModelPreset(C.provider, C.model, { effort: 'high' })
     const h = mountLiveEnvironment(5)
 
-    let older!: Promise<boolean | void>
-    let newer!: Promise<boolean | void>
+    let older!: Promise<boolean | void | DeferredModelPick>
+    let newer!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       older = h.selectWithPreset(B)
@@ -83,9 +111,9 @@ describe('model pick preset ownership across overlapping picks', () => {
     setModelPreset(C.provider, C.model, { effort: 'medium' })
     const h = mountLiveEnvironment(5)
 
-    let firstB!: Promise<boolean | void>
-    let pickC!: Promise<boolean | void>
-    let secondB!: Promise<boolean | void>
+    let firstB!: Promise<boolean | void | DeferredModelPick>
+    let pickC!: Promise<boolean | void | DeferredModelPick>
+    let secondB!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       firstB = h.selectWithPreset(B)
@@ -153,7 +181,7 @@ describe('model pick preset ownership across overlapping picks', () => {
     setModelPreset(catalogRow.provider, catalogRow.model, { effort: 'high' })
     const h = mountLiveEnvironment(5)
 
-    let pick!: Promise<boolean | void>
+    let pick!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       pick = h.selectWithPreset(catalogRow)
@@ -188,9 +216,9 @@ describe('model pick preset ownership across overlapping picks', () => {
     setModelPreset(B.provider, B.model, { effort: 'low' })
     const h = mountLiveEnvironment(5)
 
-    let firstMenuB!: Promise<boolean | void>
-    let overlayC!: Promise<boolean>
-    let overlayB!: Promise<boolean>
+    let firstMenuB!: Promise<boolean | void | DeferredModelPick>
+    let overlayC!: Promise<boolean | DeferredModelPick>
+    let overlayB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       firstMenuB = h.selectWithPreset(B)
@@ -255,8 +283,8 @@ describe('model pick preset ownership across overlapping picks', () => {
     const resolvedRow = { model: 'claude-sonnet-4-6', provider: 'custom:my-custom' }
     const h = mountLiveEnvironment(5)
 
-    let olderPick!: Promise<boolean>
-    let aliasPick!: Promise<boolean>
+    let olderPick!: Promise<boolean | DeferredModelPick>
+    let aliasPick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       olderPick = h.result.current.controls.selectModel(B)
@@ -309,7 +337,7 @@ describe('model pick preset ownership across overlapping picks', () => {
     setModelPreset(B.provider, B.model, { effort: 'low' })
     const h = mountLiveEnvironment(5)
 
-    let localB!: Promise<boolean | void>
+    let localB!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       localB = h.selectWithPreset(B)
@@ -373,7 +401,7 @@ describe('model pick preset ownership across overlapping picks', () => {
     setModelPreset(B.provider, B.model, { effort: 'medium' })
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean | void>
+    let pickB!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       pickB = h.selectWithPreset(B)
@@ -422,7 +450,7 @@ describe('model pick preset ownership across overlapping picks', () => {
     const { controller } = h.result.current.menu
     const token = controller.beginSelect?.()
 
-    let pickB!: Promise<boolean | void> | void
+    let pickB!: Promise<boolean | void | DeferredModelPick> | void
 
     act(() => {
       pickB = controller.select(B.model, B.provider, token)
@@ -477,7 +505,7 @@ describe('model pick preset ownership across overlapping picks', () => {
     const { controller } = h.result.current.menu
     const token = controller.beginSelect?.()
 
-    let pickB!: Promise<boolean | void> | void
+    let pickB!: Promise<boolean | void | DeferredModelPick> | void
 
     act(() => {
       pickB = controller.select(B.model, B.provider, token)
@@ -548,8 +576,8 @@ describe('model pick preset ownership across overlapping picks', () => {
     setModelPreset(C.provider, C.model, { effort: 'medium' })
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean | void>
-    let pickC!: Promise<boolean | void>
+    let pickB!: Promise<boolean | void | DeferredModelPick>
+    let pickC!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       pickB = h.selectWithPreset(B)

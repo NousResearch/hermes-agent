@@ -4,6 +4,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -156,7 +157,7 @@ describe('useModelControls stale pick ordering', () => {
   // Two overlapping picks A then B from X: B's own pre-pick snapshot is A (painted, never applied),
   // so the pill must settle on the last CONFIRMED selection, whichever request fails first.
   interface InFlightPick {
-    promise: Promise<boolean>
+    promise: Promise<boolean | DeferredModelPick>
     reject: (reason?: unknown) => void
     resolve: (value: unknown) => void
   }

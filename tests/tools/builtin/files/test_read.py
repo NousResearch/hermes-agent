@@ -670,6 +670,19 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("posix")
+def test_variant_special_file_refused_instead_of_hanging(tmp_path, monkeypatch):
+    # The repair re-enters read_file below the tool layer, so the
+    # tool-level stat guard never sees the variant. A not-found path
+    # whose unicode-equivalent entry is a FIFO must hit the shell-side
+    # regular-file probe and come back with an error. Without that
+    # probe the variant read opens the FIFO and blocks.
+    _bind_local(monkeypatch, tmp_path)
+    os.mkfifo(tmp_path / "it’s.pipe")
+    result = _j(read_file_tool(str(tmp_path / "it's.pipe"), task_id="tvariantfifo"))
+    assert "not a regular file" in (result.get("error") or "")
+
+
+@pytest.mark.platforms("posix")
 def test_a_remote_folder_reads_exactly_like_a_local_one(tmp_path, monkeypatch):
     """Docker, SSH and device backends answer read_file on a folder with the host's own listing, through
     the real shell and this OS's own ``stat``. What is neither file nor folder is still refused unopened."""

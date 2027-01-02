@@ -10,37 +10,38 @@
 
 import * as sdk from '@hermes/plugin-sdk'
 import {
+  Button,
   Checkbox,
   GlyphSpinner,
   host,
   Input,
   queryClient,
   surfaceModelSwitchConfirm,
-  Textarea
+  Textarea,
+  useI18n
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
 import { $lastRoster, ROSTER_KEY } from './data'
-import { labeled, ResizableFrame } from './dialog-parts'
-import { useBots } from './i18n'
-import { McpSetupButton } from './mcp-setup'
+import { CapabilitiesFrame, labeled } from './dialog-parts'
+import { botsText, useBots } from './i18n'
 import { ModelPicker } from './model-picker'
 import { botBackendProfileScope, requestForBot, resolveBotConnectionRoute } from './routing'
-import { HubSkillsSection } from './skills-hub'
+import { rpcMethodMissing } from './rpc-errors'
 import { ensureMessagingProtocol } from './soul'
 import type { RosterRow } from './types'
 
 // Keep optional exports feature-detected; test harnesses may strip the SDK namespace.
 // The Partial is the point: both are guarded at every use site because an older
 // build (or a stripped harness namespace) simply doesn't export them.
-const { McpTab, ToolsetConfigPanel }: Partial<Pick<typeof sdk, 'McpTab' | 'ToolsetConfigPanel'>> = sdk
-export const SkillsView = typeof sdk === 'undefined' ? undefined : sdk.SkillsView
-// TRUE only on builds whose SkillsView routes `fixedConnection` to the pinned
-// registry connection's backend. Older builds export SkillsView WITHOUT the
+const { ConnectorsTab, ToolsetConfigPanel }: Partial<Pick<typeof sdk, 'ConnectorsTab' | 'ToolsetConfigPanel'>> = sdk
+export const CapabilitiesView = typeof sdk === 'undefined' ? undefined : sdk.CapabilitiesView
+// TRUE only on builds whose CapabilitiesView routes `fixedConnection` to the pinned
+// registry connection's backend. Older builds export CapabilitiesView WITHOUT the
 // prop — rendering it for a remote-target draft there would read/write the
 // ACTIVE gateway's skills under the remote bot's name (the wrong machine),
 // so those builds keep the staged checklists for remote targets.
-export const skillsViewRoutesConnections = Boolean(SkillsView && SkillsView.supportsFixedConnection)
+export const capabilitiesViewRoutesConnections = Boolean(CapabilitiesView && CapabilitiesView.supportsFixedConnection)
 
 // ── advanced profile config (skills / toolsets / model / SOUL) ──────────────
 //
@@ -49,16 +50,13 @@ export const skillsViewRoutesConnections = Boolean(SkillsView && SkillsView.supp
 // profiles.describe / profiles.configure; feature-detects older gateways.
 
 /** One toggleable capability row. Skills, toolsets, and MCP servers all
- *  arrive from `profiles.describe` / `mcp.catalog` in this shape and run
+ *  arrive from `profiles.describe` in this shape and run
  *  through the same toggle handlers, so they share one entry type. */
 export interface CapabilityEntry {
-  auth?: string
+  connector?: string | null
   description?: string
   enabled?: boolean
-  fromCatalog?: boolean
-  installed?: boolean
   name: string
-  requires?: string[]
   tool_count?: number
 }
 interface CheckListProps {
@@ -99,11 +97,8 @@ export interface ProfileDescribeResponse {
   model?: { default?: string; provider?: string }
   skills?: CapabilityEntry[]
   soul?: string
+  takes_offered_toolsets?: boolean
   toolsets?: CapabilityEntry[]
-}
-/** `mcp.catalog` — the bundled, installable MCP menu. */
-export interface McpCatalogResponse {
-  servers?: CapabilityEntry[]
 }
 /** Staged advanced-config edits. Each `dirty*` flag gates one section of the
  *  `profiles.configure` payload, so an untouched section is never written. */
@@ -114,11 +109,15 @@ interface AdvancedConfigState {
   dirtySoul: boolean
   dirtyToolsets: boolean
   loaded: boolean
+  /** SOUL.md as the editor loaded it; a save may only replace that. */
+  loadedSoul: string
   mcp: CapabilityEntry[]
   model: string
   provider: string
   skills: CapabilityEntry[]
   soul: string
+  /** The gateway accepts `offered_toolsets` (an older one 4000s an unknown key). */
+  takesOfferedToolsets?: boolean
   toolsets: CapabilityEntry[]
 }
 interface AdvancedProfileConfigProps {
@@ -128,9 +127,10 @@ interface AdvancedProfileConfigProps {
 }
 
 export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileConfigProps) {
+  const { t } = useI18n()
   const b = useBots()
   const [loaded, setLoaded] = useState(false)
-  const [unsupported, setUnsupported] = useState(false)
+  const [loadError, setLoadError] = useState<unknown>(null)
   const [skillFilter, setSkillFilter] = useState('')
   // Component body = render path: degrade an orphaned row to the bot's own
   // name scope instead of throwing into the dialog's error boundary.
@@ -140,52 +140,58 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
 
   if (!loaded) {
     setLoaded(true)
-    Promise.all([
-      requestForBot(bot, 'profiles.describe', {
-        name: bot.name
-      }) as Promise<ProfileDescribeResponse>,
-      (
-        requestForBot(bot, 'mcp.catalog', {
-          profile: bot.name
-        }) as Promise<McpCatalogResponse>
-      ).catch(() => null)
-    ])
-      .then(([res, cat]) => {
-        const configured = res.mcp_servers || []
-        const have = new Set(configured.map(m => m.name))
-        const catalog = ((cat && cat.servers) || []).filter(s => !have.has(s.name))
+    // The user just opened this editor: a cold backend takes the pool's
+    // reserved slot instead of queuing behind warm roster backends.
+    const opened = { spawnPriority: 'foreground' } as const
+
+    const described = requestForBot(
+      bot,
+      'profiles.describe',
+      { name: bot.name },
+      opened
+    ) as Promise<ProfileDescribeResponse>
+
+    described
+      .then(res => {
         setState(prev => ({
           ...prev,
           provider: res.model?.provider || '',
           model: res.model?.default || '',
           soul: res.soul || '',
+          loadedSoul: res.soul || '',
           skills: res.skills || [],
           toolsets: res.toolsets || [],
-          mcp: [
-            ...configured.map(m => ({
-              ...m,
-              enabled: m.enabled !== false
-            })),
-            ...catalog.map(s => ({
-              name: s.name,
-              enabled: false,
-              fromCatalog: true,
-              installed: s.installed,
-              auth: s.auth,
-              requires: s.requires || [],
-              description: s.description || ''
-            }))
-          ],
+          takesOfferedToolsets: res.takes_offered_toolsets === true,
+          mcp: (res.mcp_servers || []).map(m => ({
+            ...m,
+            enabled: m.enabled !== false
+          })),
           loaded: true
         }))
       })
-      .catch(() => setUnsupported(true))
+      .catch(err => setLoadError(err ?? new Error(t.profiles.failedLoadSoul)))
   }
 
-  if (unsupported) {
+  if (rpcMethodMissing(loadError)) {
+    return <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.fullConfigHint}</div>
+  }
+
+  if (loadError !== null) {
     return (
-      <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">
-        Full configuration needs a newer gateway (restart it after updating Hermes).
+      <div className="flex items-start gap-2 text-xs text-destructive" role="alert">
+        <span className="min-w-0 flex-1 wrap-anywhere">
+          {loadError instanceof Error ? loadError.message : String(loadError)}
+        </span>
+        <Button
+          onClick={() => {
+            setLoadError(null)
+            setLoaded(false)
+          }}
+          size="xs"
+          variant="ghost"
+        >
+          {t.common.retry}
+        </Button>
       </div>
     )
   }
@@ -255,7 +261,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
   // Render THAT instead of the checkbox stand-ins; writes go straight to the
   // bot's backend, so the dirty-section staging below only carries
   // model + SOUL on these builds. Older builds keep the full checklist UI.
-  if (SkillsView && (!botRoute || skillsViewRoutesConnections)) {
+  if (CapabilitiesView && (!botRoute || capabilitiesViewRoutesConnections)) {
     return (
       <div className="grid gap-4">
         <ModelPicker
@@ -273,9 +279,9 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           }}
         />
         {labeled(
-          'Capabilities (applies immediately — skills, tools, MCP)',
-          <ResizableFrame height={460} minHeight={300}>
-            <SkillsView
+          b.editor.liveCapabilities,
+          <CapabilitiesFrame>
+            <CapabilitiesView
               embedded
               fixedProfile={backendProfile}
               {...(botRoute
@@ -284,10 +290,10 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
                   }
                 : {})}
             />
-          </ResizableFrame>
+          </CapabilitiesFrame>
         )}
         {labeled(
-          'SOUL.md (persona + agent-messaging protocol)',
+          b.editor.editSoul,
           <Textarea
             className="min-h-28 font-mono text-xs leading-5"
             onChange={event =>
@@ -304,7 +310,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
     )
   }
 
-  if (bot?.sourceScoped && botRoute?.mode === 'remote' && !skillsViewRoutesConnections) {
+  if (bot?.sourceScoped && botRoute?.mode === 'remote' && !capabilitiesViewRoutesConnections) {
     return (
       <div className="grid gap-4">
         <ModelPicker
@@ -322,10 +328,10 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           }}
         />
         <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-(--ui-text-tertiary)">
-          Remote capabilities require a newer desktop. Model and SOUL changes remain staged until you save.
+          {b.editor.remoteCapabilitiesHint}
         </div>
         {labeled(
-          'SOUL.md (persona + agent-messaging protocol)',
+          b.editor.editSoul,
           <Textarea
             className="min-h-28 font-mono text-xs leading-5"
             onChange={event =>
@@ -359,7 +365,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
         }}
       />
       {labeled(
-        `Skills (${enabledSkills}/${state.skills.length} enabled)`,
+        b.editor.skillsEnabled(enabledSkills, state.skills.length),
         <div className="grid gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-2">
           <Input
             className="h-7 text-xs"
@@ -375,29 +381,10 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           >
             <CheckList columns={2} items={visibleSkills} onToggle={toggleSkill} />
           </div>
-          <HubSkillsSection
-            forProfile={backendScope}
-            onInstalled={name =>
-              setState(prev =>
-                prev.skills.some(s => s.name === name)
-                  ? prev
-                  : {
-                      ...prev,
-                      skills: [
-                        ...prev.skills,
-                        {
-                          name,
-                          enabled: true
-                        }
-                      ]
-                    }
-              )
-            }
-          />
         </div>
       )}
       {labeled(
-        `Toolsets (${enabledToolsets}/${state.toolsets.length} enabled — unchecking all restores the default)`,
+        b.editor.toolsetsEnabled(enabledToolsets, state.toolsets.length),
         <div className="rounded-md border border-(--ui-stroke-secondary) p-2">
           <div
             className="overflow-y-auto overscroll-contain"
@@ -430,16 +417,17 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
         </div>
       )}
       {labeled(
-        'MCP servers',
+        b.editor.mcpServers,
         <div className="overflow-hidden rounded-md border border-(--ui-stroke-secondary)">
-          {McpTab && typeof host.getGateway === 'function' ? (
+          {ConnectorsTab && typeof host.getGateway === 'function' ? (
             <div
+              className="overflow-y-auto overscroll-contain"
               style={{
                 minHeight: 220,
                 maxHeight: 360
               }}
             >
-              <McpTab gateway={host.getGateway()} profile={backendScope} />
+              <ConnectorsTab gateway={host.getGateway()} profile={backendScope} />
             </div>
           ) : mcpList.length === 0 ? (
             <div className="px-1 py-2 text-center text-xs text-(--ui-text-tertiary)">{b.tools.noMcpServers}</div>
@@ -451,45 +439,26 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
               }}
             >
               <div className="grid gap-1 p-2">
-                {mcpList.map(m => {
-                  const needsSetup =
-                    m.fromCatalog &&
-                    !m.installed &&
-                    ((m.requires || []).length > 0 || (m.auth || '').toLowerCase() === 'oauth')
-
-                  return (
-                    <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
-                      <Checkbox
-                        checked={!!m.enabled}
-                        disabled={needsSetup}
-                        onCheckedChange={value => toggleMcp(m.name, Boolean(value))}
-                      />
-                      <span className="min-w-0">
-                        <span>{m.name}</span>
-                        {m.fromCatalog && !needsSetup ? (
-                          <span className="ml-1.5 text-[0.65rem] text-(--ui-text-quaternary)">
-                            {m.installed ? 'catalog · installed' : 'catalog'}
-                          </span>
-                        ) : null}
-                        {needsSetup ? (
-                          <McpSetupButton entry={m} onDone={() => toggleMcp(m.name, true)} profile={backendScope} />
-                        ) : null}
-                        {m.description ? (
-                          <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-                            {m.description}
-                          </div>
-                        ) : null}
-                      </span>
-                    </label>
-                  )
-                })}
+                {mcpList.map(m => (
+                  <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
+                    <Checkbox checked={!!m.enabled} onCheckedChange={value => toggleMcp(m.name, Boolean(value))} />
+                    <span className="min-w-0">
+                      <span>{m.name}</span>
+                      {m.description ? (
+                        <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
+                          {m.description}
+                        </div>
+                      ) : null}
+                    </span>
+                  </label>
+                ))}
               </div>
             </div>
           )}
         </div>
       )}
       {labeled(
-        'SOUL.md (persona + agent-messaging protocol)',
+        b.editor.editSoul,
         <Textarea
           className="min-h-28 font-mono text-xs leading-5"
           onChange={event =>
@@ -509,6 +478,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
 export function emptyAdvancedState(): AdvancedConfigState {
   return {
     loaded: false,
+    loadedSoul: '',
     provider: '',
     model: '',
     soul: '',
@@ -532,6 +502,7 @@ export type ProfileConfigurePayload = {
   enabled_mcp_servers?: string[]
   enabled_toolsets?: string[]
   model?: string
+  offered_toolsets?: string[]
   name: string
   provider?: string
   soul?: string
@@ -542,6 +513,32 @@ interface ProfileConfigureResult {
   applied?: Record<string, boolean>
   confirm_message?: string
   confirm_required?: boolean
+}
+
+/** SOUL.md's current text when it is no longer the one this editor loaded, else null. Asked before a save, so a
+ *  newer SOUL.md is never replaced unseen. */
+export async function newerSoul(bot: RosterRow, state: AdvancedConfigState): Promise<null | string> {
+  if (!state.loaded || !state.dirtySoul) {
+    return null
+  }
+
+  const res = (await requestForBot(bot, 'profiles.describe', { name: bot.name })) as ProfileDescribeResponse
+  const current = res.soul || ''
+
+  return current === state.loadedSoul || current === state.soul ? null : current
+}
+
+/** The toolsets section: all (or none) checked clears the pin, otherwise pin the checked set. */
+function toolsetPinPayload(
+  state: AdvancedConfigState
+): Pick<ProfileConfigurePayload, 'enabled_toolsets' | 'offered_toolsets'> {
+  const enabled = state.toolsets.filter(t => t.enabled)
+  const pin = enabled.length === state.toolsets.length || enabled.length === 0 ? [] : enabled.map(t => t.name)
+
+  // The rows shown: a plugin discovered after the editor opened is not an unchecked one.
+  return state.takesOfferedToolsets
+    ? { enabled_toolsets: pin, offered_toolsets: state.toolsets.map(t => t.name) }
+    : { enabled_toolsets: pin }
 }
 
 /** Persist only the dirty sections of the advanced editor. */
@@ -583,10 +580,7 @@ export async function applyAdvancedConfig(bot: RosterRow, state: AdvancedConfigS
   }
 
   if (state.dirtyToolsets) {
-    const all = state.toolsets.length
-    const enabled = state.toolsets.filter(t => t.enabled)
-    // All enabled (or none) = clear the pin; otherwise pin the checked set.
-    payload.enabled_toolsets = enabled.length === all || enabled.length === 0 ? [] : enabled.map(t => t.name)
+    Object.assign(payload, toolsetPinPayload(state))
   }
 
   if (state.dirtyMcp) {
@@ -611,18 +605,18 @@ export async function applyAdvancedConfig(bot: RosterRow, state: AdvancedConfigS
   // on THIS surface too — `confirm_required` means the model section is
   // PENDING the user's confirmation, not failed. Route it through the SAME
   // shared confirm handler the core picker uses (one applier, no forked
-  // confirm logic per surface): the Confirm action resends ONLY the model
+  // confirm logic per surface): a confirmed answer resends ONLY the model
   // section with `confirm_expensive_model: true`.
   if (result?.confirm_required && payload.model && payload.provider) {
     delete merged.model
-    surfaceModelSwitchConfirm({
-      confirmLabel: 'Confirm',
+    void surfaceModelSwitchConfirm({
       confirmMessage: result.confirm_message,
-      failureMessage: 'Model switch failed',
+      failureMessage: botsText().editor.modelSwitchFailed,
       finish: () =>
         queryClient.invalidateQueries({
           queryKey: ROSTER_KEY
         }),
+      model: payload.model,
       requestConfirmed: () =>
         requestForBot(bot, 'profiles.configure', {
           name: bot.name,

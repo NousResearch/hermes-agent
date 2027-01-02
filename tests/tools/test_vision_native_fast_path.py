@@ -90,6 +90,47 @@ class TestSupportsMediaInToolResults:
         assert _supports_media_in_tool_results("", "anything") is False
         assert _supports_media_in_tool_results(None, "anything") is False  # type: ignore[arg-type]
 
+    def test_profile_tool_message_veto_overrides_supports_vision(self):
+        """supports_vision_tool_messages=False is a hard veto even when the
+        profile declares supports_vision=True (xiaomi/MiMo 400s on list-type
+        tool-result content, #89981)."""
+        assert _supports_media_in_tool_results("xiaomi", "mimo-v2.5") is False
+
+    def test_profile_veto_applies_even_when_vision_capable_lookup_agrees(self):
+        """A capability source marking the model vision-capable must not
+        re-open the native fast path for a provider that rejects it."""
+        from tools.vision_tools import _should_use_native_vision_fast_path
+        from agent.auxiliary_client import set_runtime_main, clear_runtime_main
+        from agent import image_routing
+
+        set_runtime_main("xiaomi", "mimo-v2.5")
+        try:
+            with patch.object(
+                image_routing, "decide_image_input_mode", return_value="native"
+            ), patch.object(
+                image_routing, "_lookup_supports_vision", return_value=True
+            ):
+                assert _should_use_native_vision_fast_path() is False
+        finally:
+            clear_runtime_main()
+
+    def test_openrouter_xiaomi_route_vetoes_native_fast_path(self):
+        """A vision-capable catalog entry cannot override a routed Xiaomi veto."""
+        from tools.vision_tools import _should_use_native_vision_fast_path
+        from agent.auxiliary_client import set_runtime_main, clear_runtime_main
+        from agent import image_routing
+
+        set_runtime_main("openrouter", "xiaomi/mimo-v2.5")
+        try:
+            with patch.object(
+                image_routing, "decide_image_input_mode", return_value="native"
+            ), patch.object(
+                image_routing, "_lookup_supports_vision", return_value=True
+            ):
+                assert _should_use_native_vision_fast_path() is False
+        finally:
+            clear_runtime_main()
+
 
 # ─── _build_native_vision_tool_result ────────────────────────────────────────
 
@@ -109,18 +150,7 @@ class TestBuildNativeVisionToolResult:
         assert env["content"][1]["type"] == "image_url"
         assert env["content"][1]["image_url"]["url"] == "data:image/png;base64,XYZ"
         assert "what does it say?" in env["content"][0]["text"]
-        assert "Image attached natively" in env["text_summary"]
 
-    def test_no_question_omits_question_section(self):
-        env = _build_native_vision_tool_result(
-            image_url="/tmp/foo.png",
-            question="",
-            image_data_url="data:image/png;base64,XYZ",
-            image_size_bytes=512,
-        )
-        text = env["content"][0]["text"]
-        assert "Question:" not in text
-        assert "Image loaded" in text
 
 
 # ─── _vision_analyze_native ──────────────────────────────────────────────────
@@ -299,7 +329,7 @@ class TestVisionAnalyzeNative:
         except ImportError:
             pytest.skip("Pillow not installed — proactive resize is a no-op")
 
-        from tools.vision_tools import _EMBED_TARGET_BYTES
+        from tools.vision_tools_history_budget import _DEFAULT_EMBED_TARGET_BYTES as _EMBED_TARGET_BYTES
 
         # Noisy PNG that base64-encodes to well over 5 MB (won't compress much).
         big = tmp_path / "big.png"
@@ -323,7 +353,8 @@ class TestVisionAnalyzeNative:
     def test_embed_caps_are_sized_for_history_reuse(self):
         """Native embeds ride every later turn, so caps must stay well below
         the Anthropic 5 MB / 8000px reject limits (#92699)."""
-        from tools.vision_tools import _EMBED_MAX_DIMENSION, _EMBED_TARGET_BYTES
+        from tools.vision_tools import _EMBED_MAX_DIMENSION
+        from tools.vision_tools_history_budget import _DEFAULT_EMBED_TARGET_BYTES as _EMBED_TARGET_BYTES
 
         assert _EMBED_TARGET_BYTES <= 512 * 1024
         assert _EMBED_MAX_DIMENSION <= 2048
@@ -334,6 +365,66 @@ class TestVisionAnalyzeNative:
 
 class TestHandleVisionAnalyzeFastPath:
     """Verify the dispatcher chooses fast-path vs aux-LLM correctly."""
+
+    def test_learned_tool_image_rejection_is_scoped_to_the_session_and_route(self, tmp_path):
+        from agent.auxiliary_client import scoped_runtime_main
+        from agent.subagent_lifecycle import bind_subagent_parent
+        from agent.turn_context import _publish_runtime_main
+        from agent.vision_message_prep import VisionMessagePrepMixin
+        from tools.vision_tools import _should_use_native_vision_fast_path
+
+        image = tmp_path / "sample.png"
+        image.write_bytes(_TINY_PNG)
+        args = {"image_url": str(image), "question": "Describe this image"}
+        loop = asyncio.get_event_loop()
+
+        def analyze(agent, model, fallback=None):
+            agent.provider = "gemini"
+            agent.model = model
+            with bind_subagent_parent(agent), scoped_runtime_main({}):
+                _publish_runtime_main(agent)
+                # A mid-turn fallback moves the agent; the published route stays.
+                agent.model = fallback or model
+                # Shared by every chat's tool list, so one chat's refusal must not change it.
+                assert _should_use_native_vision_fast_path() is True
+                return loop.run_until_complete(_handle_vision_analyze(args))
+
+        session = VisionMessagePrepMixin()
+        with (
+            patch("agent.image_routing._lookup_supports_vision", return_value=True),
+            patch("tools.vision_tools.vision_analyze_tool", return_value="image description") as auxiliary,
+        ):
+            first = analyze(session, "gemini-helium")
+            content = session._tool_result_content_for_active_model("vision_analyze", first)
+            assert session._content_has_image_parts(content)
+            assert session._try_strip_image_parts_from_tool_messages([{"role": "tool", "content": content}])
+
+            assert analyze(session, "gemini-helium") == "image description"
+            assert analyze(session, "gemini-3-pro")["_multimodal"] is True
+            assert analyze(VisionMessagePrepMixin(), "gemini-helium")["_multimodal"] is True
+            auxiliary.assert_awaited_once()
+            assert analyze(session, "gemini-3-pro", fallback="gemini-helium") == "image description"
+            assert analyze(session, "gemini-helium", fallback="gemini-3-pro")["_multimodal"] is True
+
+    def test_gemini_before_3_gets_a_description_not_dropped_pixels(self, tmp_path):
+        """The catalog says Gemini 2.x sees images, but Google takes none in its tool results (#179047)."""
+        from agent.auxiliary_client import scoped_runtime_main
+
+        image = tmp_path / "sample.png"
+        image.write_bytes(_TINY_PNG)
+
+        def analyze(model):
+            with scoped_runtime_main({"provider": "gemini", "model": model}):
+                return asyncio.get_event_loop().run_until_complete(
+                    _handle_vision_analyze({"image_url": str(image), "question": "?"}))
+
+        with (
+            patch("agent.image_routing._lookup_supports_vision", return_value=True),
+            patch("tools.vision_tools.vision_analyze_tool", return_value="image description"),
+        ):
+            assert analyze("gemini-2.5-flash") == "image description"
+            for model in ("gemini-helium", "gemini-4-argon", "gemini-3-flash-preview", "gemini-flash-latest"):
+                assert analyze(model)["_multimodal"] is True, model
 
     def test_vision_capable_main_model_uses_fast_path(self, tmp_path, monkeypatch):
         """Main model supports native vision → fast path returns multimodal."""

@@ -54,8 +54,11 @@ function packageBasename(spec: string): string {
   return cleanupName(bare.split('/').pop() ?? bare)
 }
 
-// Shell-ish tokenizer: whitespace-split with single/double quotes (and
-// backslash escapes inside double quotes). Null on an unterminated quote.
+// Shell-ish tokenizer: whitespace-split with single/double quotes. Backslashes
+// not followed by `"` are literal, so Windows separators survive; a run of them
+// before `"` collapses pairs (`\\` → `\`) like a POSIX double-quoted string, so
+// an odd leftover escapes the quote and an even run closes it. Null on an
+// unterminated quote.
 function tokenize(line: string): null | string[] {
   const tokens: string[] = []
   let current = ''
@@ -65,11 +68,32 @@ function tokenize(line: string): null | string[] {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
 
-    if (quote) {
+    if (quote === '"' && ch === '\\') {
+      let end = i
+
+      while (line[end] === '\\') {
+        end++
+      }
+
+      const count = end - i
+
+      if (line[end] === '"') {
+        current += '\\'.repeat(count >> 1)
+
+        if (count % 2 === 1) {
+          current += '"'
+        } else {
+          quote = null
+        }
+
+        i = end
+      } else {
+        current += line.slice(i, end)
+        i = end - 1
+      }
+    } else if (quote) {
       if (ch === quote) {
         quote = null
-      } else if (ch === '\\' && quote === '"' && i + 1 < line.length) {
-        current += line[++i]
       } else {
         current += ch
       }
@@ -280,7 +304,118 @@ function fromClaudeAdd(tokens: string[]): McpImportEntry | null {
   return { config, name }
 }
 
-// cursor://anysphere.cursor-deeplink/mcp/install?name=X&config=<base64 JSON>
+interface HermesAddFlags {
+  args: string[]
+  auth: null | string
+  command: null | string
+  env: Record<string, string>
+  name: null | string
+  url: null | string
+}
+
+const ARGS_END = -1
+
+const emptyHermesFlags = (): HermesAddFlags => ({
+  args: [],
+  auth: null,
+  command: null,
+  env: {},
+  name: null,
+  url: null
+})
+
+function readEnvPairs(env: Record<string, string>, tokens: string[], index: number): number {
+  let i = index
+
+  while (i + 1 < tokens.length && !tokens[i + 1].startsWith('-')) {
+    const pair = tokens[++i]
+    const eq = pair.indexOf('=')
+
+    if (eq > 0) {
+      env[pair.slice(0, eq)] = pair.slice(eq + 1)
+    }
+  }
+
+  return i
+}
+
+function readHermesToken(flags: HermesAddFlags, tokens: string[], index: number): number {
+  const token = tokens[index]
+
+  if (token === '--args') {
+    const rest = tokens.slice(index + 1)
+    flags.args = rest[0] === '--' ? rest.slice(1) : rest
+
+    return ARGS_END
+  }
+
+  if (token === '--url' || token === '--command' || token === '--auth') {
+    const value = tokens[index + 1] ?? null
+
+    if (token === '--url') {
+      flags.url = value
+    } else if (token === '--command') {
+      flags.command = value
+    } else {
+      flags.auth = value
+    }
+
+    return index + 1
+  }
+
+  if (token === '--env') {
+    return readEnvPairs(flags.env, tokens, index)
+  }
+
+  if (token === '--connect-timeout' || token === '--preset') {
+    return index + 1
+  }
+
+  if (!token.startsWith('-') && !flags.name) {
+    flags.name = token
+  }
+
+  return index
+}
+
+function hermesEntry(flags: HermesAddFlags): McpImportEntry | null {
+  const { args, auth, command, env, name, url } = flags
+
+  if (!name || (!url && !command)) {
+    return null
+  }
+
+  const config: McpImportEntry['config'] = url ? { url } : { command }
+
+  if (!url && args.length > 0) {
+    config.args = args
+  }
+
+  if (auth) {
+    config.auth = auth
+  }
+
+  if (Object.keys(env).length > 0) {
+    config.env = env
+  }
+
+  return { config, name }
+}
+
+function fromHermesAdd(tokens: string[]): McpImportEntry | null {
+  const flags = emptyHermesFlags()
+
+  for (let i = 3; i < tokens.length; i++) {
+    i = readHermesToken(flags, tokens, i)
+
+    if (i === ARGS_END) {
+      break
+    }
+  }
+
+  return hermesEntry(flags)
+}
+
 function fromCursorDeeplink(text: string): McpImportEntry[] | null {
   const match = /^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?(.+)$/i.exec(text)
 
@@ -378,6 +513,12 @@ function parseLine(line: string): McpImportEntry[] | null {
 
   if (tokens[0] === 'claude' && tokens[1] === 'mcp' && tokens[2] === 'add') {
     const entry = fromClaudeAdd(tokens)
+
+    return entry ? [entry] : null
+  }
+
+  if (tokens[0] === 'hermes' && tokens[1] === 'mcp' && tokens[2] === 'add') {
+    const entry = fromHermesAdd(tokens)
 
     return entry ? [entry] : null
   }

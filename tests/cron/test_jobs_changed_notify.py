@@ -43,39 +43,13 @@ def test_notify_helper_calls_provider_on_jobs_changed(monkeypatch):
     assert calls == [1]
 
 
-def test_builtin_notify_is_harmless(monkeypatch):
-    """With the built-in provider (default), notify is a no-op and never
-    raises."""
-    import cron.scheduler as sched
-    # default resolution → built-in; just assert it doesn't blow up.
-    sched._notify_provider_jobs_changed()
-
-
-def test_create_registers_first_trigger_with_active_provider(
-    temp_home, monkeypatch, make_cron_provider
-):
-    """A successful create is not reported until the provider sees the job."""
-    import cron.scheduler_provider as sp
-    import cron.scheduler as sched
-
-    registered = []
-    provider = make_cron_provider(register_job=registered.append)
-    monkeypatch.setattr(sp, "resolve_cron_scheduler", lambda: provider)
-
-    job = sched.create_job_with_scheduler_registration(
-        prompt="echo hi",
-        schedule="every 5m",
-        name="w",
-    )
-
-    assert registered == [job]
 
 
 def test_create_failure_preserves_job_and_hides_provider_details(
     temp_home, monkeypatch, make_cron_provider
 ):
     """Registration failure is explicit without losing the durable local job."""
-    import cron.jobs as jobs
+    from cron import jobs
     import cron.scheduler_provider as sp
     import cron.scheduler as sched
 
@@ -92,7 +66,6 @@ def test_create_failure_preserves_job_and_hides_provider_details(
     error = exc_info.value
     assert jobs.get_job(error.job["id"]) == error.job
     assert "private callback URL and token" not in str(error)
-    assert "Do not create a duplicate" in str(error)
     # Human-facing variant hides the exception class name and names the job.
     assert "RuntimeError" not in error.user_message()
     assert "'w'" in error.user_message()

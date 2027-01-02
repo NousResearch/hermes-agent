@@ -1,0 +1,24 @@
+name: minimalist-themes
+title: Minimalist Themes
+repo: https://github.com/mykeura/minimalist-themes-for-hermes
+sha: 20f13f5363e5bb6e0c05ba7110e3f11f59062e01
+description: "Eighteen warm, readable palettes for Hermes Desktop, assigned natively per profile, with one embedded type system (Figtree + Geist Mono), matching terminal colors and a CLI banner painted per palette. Disclosure — Registers 18 Desktop themes with bundled fonts. While enabled, hides Reveal Folder on its own Capabilities row even with another theme selected and watches the active theme name to switch matching CLI skins to Desktop palettes. Minimalist themes adjust profile-rail contrast, the Kanban background and Manage Profiles text. Optional CLI skins require manual copying. No network requests, Agent tools, hooks or background processes."
+maintainer: mykeura
+tier: community
+category: desktop
+requires_hermes: ">=0.21.3"
+docs_url: https://github.com/mykeura/minimalist-themes-for-hermes#readme
+version: "1.6.1"
+image: https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/minimalist-themes.png
+screenshots:
+  - https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/beetroot-juice.png
+  - https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/diana-yin.png
+  - https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/horchata.png
+  - https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/oceans.png
+  - https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/mango.png
+  - https://raw.githubusercontent.com/mykeura/minimalist-themes-for-hermes/20f13f5363e5bb6e0c05ba7110e3f11f59062e01/images/yuzu.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

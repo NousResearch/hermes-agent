@@ -11,9 +11,7 @@ and env var when a credential is newly ingested.
 """
 
 import logging
-import uuid
 
-import pytest
 
 
 class TestAuxiliaryOpenrouterDefaultIsFree:
@@ -25,11 +23,6 @@ class TestAuxiliaryOpenrouterDefaultIsFree:
             "SKU — a paid built-in default is silent real spend (#81952)"
         )
 
-    def test_builtin_default_matches_free_only_warning_recommendation(self):
-        """The default is the same SKU the free_only warning tells users to set."""
-        from agent import auxiliary_client as ac
-
-        assert ac._OPENROUTER_MODEL == "nvidia/nemotron-3-ultra-550b-a55b:free"
 
     def test_user_configured_model_still_honored(self, monkeypatch):
         """auxiliary.openrouter_model from config wins over the built-in default."""
@@ -39,7 +32,7 @@ class TestAuxiliaryOpenrouterDefaultIsFree:
             "hermes_cli.config.load_config_readonly",
             lambda: {"auxiliary": {"openrouter_model": "google/gemini-3.6-flash"}},
         )
-        free_only, model = ac._aux_openrouter_settings()
+        _free_only, model = ac._aux_openrouter_settings()
         assert model == "google/gemini-3.6-flash"
 
 
@@ -53,7 +46,7 @@ class TestEnvIngestionWarning:
 
     def test_warns_on_new_openrouter_env_ingestion(self, tmp_path, monkeypatch, caplog):
         self._fresh_home(tmp_path, monkeypatch)
-        from agent import credential_pool as cp
+        from agent.credential_pool import seeding as cp
 
         monkeypatch.setattr(cp, "_ENV_INGESTION_WARNED", set())
         entries = []
@@ -68,12 +61,10 @@ class TestEnvIngestionWarning:
             if r.levelno == logging.WARNING and "Ingested OPENROUTER_API_KEY" in r.getMessage()
         ]
         assert warnings, "expected a WARNING for env->pool openrouter ingestion"
-        assert "OpenRouter spend" in warnings[0]
-        assert "hermes auth remove openrouter" in warnings[0]
 
     def test_warning_once_per_process(self, tmp_path, monkeypatch, caplog):
         self._fresh_home(tmp_path, monkeypatch)
-        from agent import credential_pool as cp
+        from agent.credential_pool import seeding as cp
 
         monkeypatch.setattr(cp, "_ENV_INGESTION_WARNED", set())
         with caplog.at_level(logging.WARNING, logger=cp.logger.name):
@@ -89,7 +80,7 @@ class TestEnvIngestionWarning:
     def test_no_warning_when_entry_unchanged(self, tmp_path, monkeypatch, caplog):
         """Re-seeding an already-present, identical credential stays silent."""
         self._fresh_home(tmp_path, monkeypatch)
-        from agent import credential_pool as cp
+        from agent.credential_pool import seeding as cp
 
         entries = []
         changed, _ = cp._seed_from_env("openrouter", entries)

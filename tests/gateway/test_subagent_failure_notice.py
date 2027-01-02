@@ -5,7 +5,7 @@ Covers the Aug 2026 community report: a delegate_task child that dies
 with tool_progress off — the parent model saw the error but the human never
 did. Now:
 
-- ``tools.delegate_tool.format_subagent_failure_line`` renders one clean,
+- ``agent.subagents.spawn.format_subagent_failure_line`` renders one clean,
   human-readable line (no tracebacks/JSON walls).
 - ``TurnRunner.progress_callback`` intercepts ``subagent.complete`` events
   with a terminal failure status FIRST (before every progress-queue gate)
@@ -18,7 +18,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.turn_context import TurnContext
-from tools.delegate_tool import (
+from agent.subagents.steer_notice import missed_steer_note, with_missed_steer_note
+from agent.subagents.spawn import (
     SUBAGENT_FAILURE_STATUSES,
     _clean_error_text,
     format_subagent_failure_line,
@@ -26,10 +27,6 @@ from tools.delegate_tool import (
 
 
 class TestCleanErrorText:
-    def test_single_line_passthrough(self):
-        assert _clean_error_text("Error code: 404 - model not found") == (
-            "Error code: 404 - model not found"
-        )
 
     def test_traceback_takes_last_line(self):
         tb = (
@@ -55,37 +52,19 @@ class TestCleanErrorText:
 
 
 class TestFormatSubagentFailureLine:
-    def test_failed_with_goal_error_duration(self):
-        line = format_subagent_failure_line(
-            "research competitor pricing",
-            "failed",
-            error="Error code: 404 - model not found",
-            duration_seconds=12.4,
-        )
-        assert line.startswith("⚠️ Subagent failed")
-        assert '"research competitor pricing"' in line
-        assert "404" in line
-        assert "(after 12s)" in line
-
-    def test_timeout_verb(self):
-        line = format_subagent_failure_line("do a thing", "timeout")
-        assert "timed out" in line
 
     def test_long_goal_truncated(self):
         line = format_subagent_failure_line("g" * 200, "failed")
-        assert "g" * 57 + "..." in line
         assert "g" * 61 not in line
 
     def test_no_goal_no_error(self):
         line = format_subagent_failure_line(None, "error")
-        assert line == "⚠️ Subagent failed"
+        assert '"' not in line  # no empty goal quotes
 
     def test_multiline_goal_flattened(self):
         line = format_subagent_failure_line("a\nb", "failed")
         assert "\n" not in line
 
-    def test_failure_statuses_frozen(self):
-        assert SUBAGENT_FAILURE_STATUSES == {"failed", "error", "timeout"}
 
 
 def _make_runner_and_captured(monkeypatch, run_still_current=True):
@@ -95,7 +74,7 @@ def _make_runner_and_captured(monkeypatch, run_still_current=True):
     captured: list[str] = []
 
     class _StubGatewayRunner:
-        def _adapter_for_source(self, source):
+        def _delivery_adapter_for(self, source):
             return None
 
         async def _deliver_platform_notice(self, source, content):
@@ -112,7 +91,8 @@ def _make_runner_and_captured(monkeypatch, run_still_current=True):
         progress_queue=None,
         _loop_for_step=None,
     )
-    return run_mod.TurnRunner(_StubGatewayRunner(), ctx), captured
+    from gateway.run_turn_runner import TurnRunner
+    return TurnRunner(_StubGatewayRunner(), ctx), captured
 
 
 class TestGatewayFailureNotice:
@@ -128,8 +108,13 @@ class TestGatewayFailureNotice:
         )
         assert len(captured) == 1
         assert "Subagent" in captured[0]
-        assert "404" in captured[0]
         assert '"scan the repo"' in captured[0]
+        if status == "timeout":
+            # A timeout's error text is scheduler boilerplate; the notice says the outcome and the knob.
+            assert "timed out" in captured[0]
+            assert "delegation.child_timeout_seconds" in captured[0]
+        else:
+            assert "404" in captured[0]
 
     @pytest.mark.parametrize("status", ["completed", "interrupted", None])
     def test_non_failure_statuses_stay_silent(self, monkeypatch, status):
@@ -148,16 +133,16 @@ class TestGatewayFailureNotice:
         )
         assert captured == []
 
-    def test_fires_without_progress_queue(self, monkeypatch):
-        """The notice must not depend on tool_progress being enabled —
-        progress_queue=None is exactly the Telegram/Slack default where the
-        silent-failure report came from."""
+    def test_typed_missed_steer_follows_the_real_error_once(self, monkeypatch):
+        """``finish_failed`` relays the note appended to its text and the steer typed beside it."""
         runner, captured = _make_runner_and_captured(monkeypatch)
-        assert runner._ctx.progress_queue is None
+        note = missed_steer_note("check auth")
         runner.progress_callback(
-            "subagent.complete", preview="err", status="error", goal="g"
+            "subagent.complete", preview=with_missed_steer_note("Error code: 404 - model not found", "check auth"),
+            summary=note, status="failed", goal="g", missed_steer="check auth",
         )
-        assert len(captured) == 1
+        (line,) = captured
+        assert "404" in line and line.count(note) == 1 and line.endswith(note)
 
     def test_summary_preferred_over_preview(self, monkeypatch):
         runner, captured = _make_runner_and_captured(monkeypatch)

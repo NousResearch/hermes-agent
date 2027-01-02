@@ -114,7 +114,7 @@ export function markRuntimeGone(runtimeId: string, knownStoredId?: string | null
 
   healedRuntimes.add(runtimeId)
 
-  const storedId = storedIdForRuntime(runtimeId) || knownStoredId?.trim()
+  const storedId = storedIdForRuntime(runtimeId) || knownStoredId
 
   if (!storedId) {
     // No durable identity to resume from — a never-persisted draft, or a
@@ -148,6 +148,7 @@ export function markRuntimeGone(runtimeId: string, knownStoredId?: string | null
 export function resetRuntimeGoneHealing(): void {
   healedRuntimes.clear()
   healsByStoredId.clear()
+  clearReclaimRetentions()
 }
 
 /** Runtimes whose transcript `session.reclaimed` kept on screen while the
@@ -174,9 +175,7 @@ const retainedAfterReclaim = new Set<string>()
  *  that replaces it rebinds the pane. Callers must already have decided the
  *  runtime is the atom-visible one; nothing here re-derives that. */
 export function retainAfterReclaim(runtimeId: string): void {
-  if (runtimeId) {
-    retainedAfterReclaim.add(runtimeId)
-  }
+  retainedAfterReclaim.add(runtimeId)
 }
 
 /** Is `runtimeId` currently reclaim-retained? The reclaim handler asks before re-sealing a duplicate report. */

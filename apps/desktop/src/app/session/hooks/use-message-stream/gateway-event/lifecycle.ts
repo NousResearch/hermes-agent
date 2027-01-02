@@ -10,7 +10,7 @@ import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import type { ClientSessionState } from '@/app/types'
-import { sealOpenToolParts } from '@/lib/chat-messages'
+import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
@@ -217,28 +217,35 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
   'platforms.changed': () => notifyPlatformsChanged()
 }
 
-/** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
 /** The dead runtime's still-visible activity/tool claims, retired for the held slice. Null when nothing changed to publish. */
 function settleDeadRuntimeState(current: ClientSessionState): ClientSessionState | null {
-  const sealedMessages = sealOpenToolParts(current.messages)
-  const flagsDirty =
+  const hasStreamBubble = current.messages.some(message => message.pending || message.id === current.streamId)
+  const messages = sealOpenToolParts(
+    hasStreamBubble ? finalizeInterruptedMessages(current.messages, current.streamId) : current.messages
+  )
+  const dirty =
     current.awaitingResponse ||
     current.busy ||
     current.needsInput ||
     Boolean(current.streamId) ||
     current.turnStartedAt !== null ||
-    current.turnLive
+    current.turnLive ||
+    current.heartbeatSettledStreamId != null ||
+    current.pendingBranchGroup !== null ||
+    messages !== current.messages
 
-  if (!flagsDirty && sealedMessages === current.messages) {
+  if (!dirty) {
     return null
   }
 
   return {
     ...current,
-    messages: sealedMessages,
+    messages,
     awaitingResponse: false,
     busy: false,
+    heartbeatSettledStreamId: null,
     needsInput: false,
+    pendingBranchGroup: null,
     streamId: null,
     turnStartedAt: null,
     turnLive: false
@@ -262,8 +269,6 @@ function healReclaimedRuntime(runtimeId: string, knownStoredId?: string | null):
     const current = $sessionStates.get()[runtimeId]
 
     if (current) {
-      // Hold the slice until the atom moves off this runtime, then drop it
-      // with its per-runtime ledgers.
       retainAfterReclaim(runtimeId)
 
       const settled = settleDeadRuntimeState(current)
@@ -299,8 +304,8 @@ function onSessionReclaimed(ctx: GatewayEventContext): boolean {
   // breakdown so the statusbar gauge refetches instead of serving the
   // pre-compression figure (#94001). The breakdown cache keys on the
   // STORED id; the reclaim payload carries it alongside the runtime id.
-  // Coerce and trim once: a malformed/non-string wire value must not reach
-  // the healer's own trim as a TypeError.
+  // Coerce and trim once: the payload is untyped wire data, so a non-string or
+  // padded value never reaches the healer or the resume path raw.
   const reclaimedStoredId = String(reclaimPayload?.stored_session_id ?? '').trim()
 
   if (reclaimedRuntimeId) {

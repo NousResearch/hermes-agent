@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- the reclaim-retention set lives in runtime-gone.ts; this file only gains one import line, one wipe call and this allowance line, because it sits over its line cap and may only shrink.
+// health: allow FILE_LINES -- the reclaim retention set and subscriber live in runtime-gone.ts; this file only adds the wipe call plus its import, because it sits over its line cap and may only shrink.
 /**
  * MULTI-SESSION VIEW STATE — the reactive face of the per-runtime session
  * cache (`sessionStateByRuntimeIdRef` in use-session-state-cache).

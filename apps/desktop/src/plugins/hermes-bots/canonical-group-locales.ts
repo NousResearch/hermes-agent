@@ -34,6 +34,8 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   attachFiles: string
   removeAttachment: string
   uploadFailed: string
+  playAttachment: string
+  mediaPreviewFailed: string
   memberWorking: string
   memberQueued: string
   groupWorking: string
@@ -214,6 +216,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'Attach files',
     removeAttachment: 'Remove attachment',
     uploadFailed: 'Upload failed',
+    playAttachment: 'Play',
+    mediaPreviewFailed: 'Cannot play this attachment. You can still download it.',
     memberWorking: 'Working',
     memberQueued: 'queued',
     groupWorking: 'The group is working…',
@@ -389,6 +393,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'ファイルを添付',
     removeAttachment: '添付ファイルを削除',
     uploadFailed: 'アップロードに失敗しました',
+    playAttachment: '再生',
+    mediaPreviewFailed: 'この添付ファイルは再生できません。ダウンロードは可能です。',
     memberWorking: '作業中',
     memberQueued: '待機中',
     groupWorking: 'グループが作業中です…',
@@ -564,6 +570,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: '附加文件',
     removeAttachment: '移除附件',
     uploadFailed: '上传失败',
+    playAttachment: '播放',
+    mediaPreviewFailed: '无法播放此附件，仍可下载。',
     memberWorking: '工作中',
     memberQueued: '排队中',
     groupWorking: '群组正在处理…',
@@ -739,6 +747,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: '附加檔案',
     removeAttachment: '移除附件',
     uploadFailed: '上傳失敗',
+    playAttachment: '播放',
+    mediaPreviewFailed: '無法播放此附件，仍可下載。',
     memberWorking: '工作中',
     memberQueued: '排隊中',
     groupWorking: '群組正在處理…',
@@ -914,6 +924,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'إرفاق ملفات',
     removeAttachment: 'إزالة المرفق',
     uploadFailed: 'فشل الرفع',
+    playAttachment: 'تشغيل',
+    mediaPreviewFailed: 'يتعذر تشغيل هذا المرفق. لا يزال بإمكانك تنزيله.',
     memberWorking: 'يعمل',
     memberQueued: 'في الانتظار',
     groupWorking: 'المجموعة تعمل…',
@@ -1092,6 +1104,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'Прикрепить файлы',
     removeAttachment: 'Удалить вложение',
     uploadFailed: 'Не удалось загрузить файл',
+    playAttachment: 'Воспроизвести',
+    mediaPreviewFailed: 'Не удалось воспроизвести вложение. Его по-прежнему можно скачать.',
     memberWorking: 'Работает',
     memberQueued: 'в очереди',
     groupWorking: 'Группа работает…',
@@ -1269,6 +1283,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'Joindre des fichiers',
     removeAttachment: 'Retirer la pièce jointe',
     uploadFailed: 'Échec du téléversement',
+    playAttachment: 'Lire',
+    mediaPreviewFailed: 'Impossible de lire cette pièce jointe. Vous pouvez toujours la télécharger.',
     memberWorking: 'En cours',
     memberQueued: 'en attente',
     groupWorking: 'Le groupe travaille…',
@@ -1447,6 +1463,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'Dateien anhängen',
     removeAttachment: 'Anhang entfernen',
     uploadFailed: 'Hochladen fehlgeschlagen',
+    playAttachment: 'Abspielen',
+    mediaPreviewFailed: 'Dieser Anhang kann nicht abgespielt werden. Sie können ihn weiterhin herunterladen.',
     memberWorking: 'Arbeitet',
     memberQueued: 'in der Warteschlange',
     groupWorking: 'Die Gruppe arbeitet…',
@@ -1624,6 +1642,8 @@ export const CANONICAL_GROUP_LOCALES = {
     attachFiles: 'Adjuntar archivos',
     removeAttachment: 'Quitar adjunto',
     uploadFailed: 'Error al subir',
+    playAttachment: 'Reproducir',
+    mediaPreviewFailed: 'No se puede reproducir este archivo adjunto. Puedes descargarlo.',
     memberWorking: 'Trabajando',
     memberQueued: 'en cola',
     groupWorking: 'El grupo está trabajando…',

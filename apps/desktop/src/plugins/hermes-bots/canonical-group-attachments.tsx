@@ -27,6 +27,71 @@ function kindFor(file: File): string {
   return 'file'
 }
 
+const playableMedia = new Map<string, 'audio' | 'video'>([
+  ['audio/mpeg', 'audio'], ['audio/wav', 'audio'], ['audio/x-wav', 'audio'], ['audio/wave', 'audio'],
+  ['video/mp4', 'video'], ['video/webm', 'video']
+])
+const mediaType = (mime: string) => mime.trim().toLowerCase()
+
+function RoomMediaPreview({ attachment, binding, disabled }: {
+  attachment: Attachment; binding: CanonicalGroupBinding; disabled: boolean
+}) {
+  const labels = useCanonicalGroupLabels()
+  // The download RPC has no cancellation primitive. This controller only marks
+  // an attempt stale; the post-await guard drops a superseded response.
+  const signal = useRef<AbortController | null>(null)
+  const blobUrl = useRef<string | null>(null)
+  const [source, setSource] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const mime = mediaType(attachment.mime)
+  const control = playableMedia.get(mime)
+
+  function release() {
+    if (blobUrl.current) { URL.revokeObjectURL(blobUrl.current); blobUrl.current = null }
+  }
+
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    signal.current = controller
+    setSource(null); setLoading(false); setFailed(false)
+    if (disabled) { controller.abort() }
+    // Abort only clears this mount's stale-result guard; the RPC itself is not cancellable.
+    return () => { controller.abort(); release() }
+  }, [disabled])
+
+  async function open() {
+    const attempt = signal.current?.signal
+    if (!attempt || attempt.aborted || loading || source || !attachment.event_id || !attachment.attachment_id) {return}
+    setLoading(true); setFailed(false)
+    try {
+      const result = await fetchCanonicalGroupAttachment(binding, attachment.event_id, attachment.attachment_id)
+      if (attempt.aborted) {return}
+      if (mediaType(result.mime) !== mime || !result.bytes.byteLength) { throw new Error('Unexpected media response') }
+      const url = URL.createObjectURL(new Blob([result.bytes], { type: mime }))
+      blobUrl.current = url
+      setSource(url)
+    } catch {
+      if (!attempt.aborted) { setFailed(true) }
+    } finally {
+      if (!attempt.aborted) { setLoading(false) }
+    }
+  }
+
+  function close() { release(); setSource(null) }
+  function playbackFailed() { close(); setFailed(true) }
+
+  return <>
+    <Button aria-busy={loading} aria-label={`${source ? labels.close : labels.playAttachment}: ${attachment.name}`}
+      disabled={disabled || loading} onClick={() => source ? close() : void open()} size="xs" type="button" variant="ghost">
+      {source ? labels.close : labels.playAttachment}
+    </Button>
+    {source && control === 'audio' && <audio aria-label={attachment.name} className="w-full" controls onError={playbackFailed} preload="metadata" src={source} />}
+    {source && control === 'video' && <video aria-label={attachment.name} className="max-h-96 w-full rounded" controls onError={playbackFailed} playsInline preload="metadata" src={source} />}
+    {failed && <span className="basis-full text-destructive" role="alert">{labels.mediaPreviewFailed}</span>}
+  </>
+}
+
 export function CanonicalGroupAttachments({ binding, attachments, onChange, onUploadingChange, disabled, readOnly = false,
   uploads = true, downloads = true, ref }: {
   binding: CanonicalGroupBinding
@@ -111,12 +176,15 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
   }
 
   const chips = (attachments.length > 0 || error) && <div className={cn('flex flex-wrap items-center gap-1.5', !readOnly && ROOM_COMPOSER_AREAS.files, readOnly && 'mt-1')} data-room-files={!readOnly ? '' : undefined}>
-    {attachments.map(a => <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) py-0.5 pl-1.5 pr-0.5 text-[0.6875rem] text-(--ui-text-secondary)" key={a.attachment_id ?? a.name}>
+    {attachments.map(a => <span className="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) py-0.5 pl-1.5 pr-0.5 text-[0.6875rem] text-(--ui-text-secondary)" key={a.attachment_id ?? a.name}>
       <Codicon className="shrink-0 text-(--ui-text-tertiary)" name={a.kind === 'image' ? 'file-media' : a.kind === 'pdf' ? 'file-pdf' : 'file'} />
       <span className="max-w-48 truncate">{a.name}</span>
       <Tip label={labels.download}>
         <Button aria-label={labels.download} disabled={disabled || busy || !downloads} onClick={() => void download(a)} size="icon-xs" type="button" variant="ghost"><Codicon name="cloud-download" /></Button>
       </Tip>
+      {readOnly && a.kind === 'file' && a.attachment_id && a.event_id && playableMedia.has(mediaType(a.mime)) &&
+        <RoomMediaPreview attachment={a} binding={binding} disabled={disabled || !downloads}
+          key={JSON.stringify([binding.connectionId, binding.profile, binding.roomId, a.event_id, a.attachment_id, a.mime])} />}
       {!readOnly && <Tip label={labels.removeAttachment}>
         <Button aria-label={labels.removeAttachment} disabled={disabled || busy} onClick={() => onChange?.(attachments.filter(item => item !== a))} size="icon-xs" type="button" variant="ghost"><Codicon name="close" /></Button>
       </Tip>}

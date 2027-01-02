@@ -23,6 +23,7 @@ from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
+from hermes_cli.kanban_swarm_gate import SwarmGateError
 from hermes_cli import kanban_workflow
 from hermes_cli.kanban_output import (
     _ATTACHMENT_FIELDS, _RUNS_RUN_FIELDS, _SHOW_RUN_FIELDS, _bulk_apply, _err,
@@ -445,7 +446,7 @@ def _cmd_swarm(args: argparse.Namespace) -> int:
             conn, goal=args.goal, workers=workers, verifier_assignee=args.verifier,
             synthesizer_assignee=args.synthesizer, tenant=args.tenant,
             created_by=args.created_by or _profile_author(), priority=args.priority,
-            idempotency_key=getattr(args, "idempotency_key", None),
+            idempotency_key=getattr(args, "idempotency_key", None), repair_rounds=args.repair_rounds,
         )
     if getattr(args, "json", False):
         _print_json(created.as_dict())
@@ -801,7 +802,7 @@ def _cmd_comment(args: argparse.Namespace) -> int:
             body = body[: max(0, args.max_len - len(suffix))].rstrip() + suffix
     author = args.author or _profile_author()
     with kbc.connect_closing() as conn:
-        kb.add_comment(conn, args.task_id, author, body)
+        kb.add_comment(conn, args.task_id, author, body, origin=_comment_origin(args))
     print(f"Comment added to {args.task_id}")
     return 0
 
@@ -936,6 +937,12 @@ def _goal_gate_error(conn, tid: str, evidence: str, handoff: str, blocked_hint: 
     return None
 
 
+def _completed_line(conn, tid: str) -> str:
+    """A swarm's failed check is accepted without the card being done: say where it went instead."""
+    status = kb.get_task(conn, tid).status
+    return f"Completed {tid}" if status == "done" else f"Failed check recorded on {tid}: the card is now {status}"
+
+
 def _cmd_complete(args: argparse.Namespace) -> int:
     """Mark one or more tasks done. Supports a single id or a list."""
     ids, rc = _require_ids(args)
@@ -979,6 +986,9 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
                                  f"describing what was done (an empty completion is not evidence).")
                 return False
+            except SwarmGateError as verdict_err:
+                fail_msg[tid] = f"cannot complete {tid}: {verdict_err}"
+                return False
             if not done:
                 # complete_task returns bare False for a dependency refusal too;
                 # name the open parents instead of claiming the id is unknown.
@@ -989,7 +999,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                      f"complete the parents first, or `hermes kanban unlink <parent> {tid}`.")
             return done
 
-        return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)
+        return _bulk_apply(ids, op, lambda tid: _completed_line(conn, tid), fail_msg.__getitem__)
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
@@ -1019,11 +1029,11 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     )
 
 
-def _commented(conn, reason: Optional[str], author, prefix: str, op):
+def _commented(conn, args: argparse.Namespace, reason: Optional[str], author, prefix: str, op):
     """Wrap a per-task ``op`` so a ``reason`` is first recorded as a ``PREFIX: reason`` comment."""
     def run(tid):
         if reason:
-            kb.add_comment(conn, tid, author, f"{prefix}: {reason}")
+            kb.add_comment(conn, tid, author, f"{prefix}: {reason}", origin=_comment_origin(args))
         return op(tid)
     return run
 
@@ -1050,7 +1060,7 @@ def _cmd_block(args: argparse.Namespace) -> int:
                 return f"{tid} → triage (unblock loop detected — {verdict}){suffix}"
             return f"Blocked {tid}{suffix}"
 
-        op = _commented(conn, reason, author, "BLOCKED", lambda tid: kb.block_task(
+        op = _commented(conn, args, reason, author, "BLOCKED", lambda tid: kb.block_task(
             conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id_for(tid)))
         return _bulk_apply(ids, op, ok_msg, lambda tid: f"cannot block {tid}")
 
@@ -1069,7 +1079,7 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
     ids = _bulk_ids(args)
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
-        op = _commented(conn, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
+        op = _commented(conn, args, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
             conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid), until=until))
         return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
 
@@ -1083,6 +1093,18 @@ def _acts_for_a_person() -> bool:
                 or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
 
 
+def _comment_origin(args: argparse.Namespace) -> str:
+    """Whether a person or an agent wrote this command's comment. ``/kanban`` is typed into a chat;
+    ``hermes kanban`` is a person's unless an agent's shell, script or scheduled job runs it."""
+    from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+    from hermes_cli.kanban_comment_origin import USER, agent_origin
+    typed_in_chat = getattr(args, "host_paths", None) is not None
+    from_agent = any(os.environ.get(key) for key in ("HERMES_SESSION_ID", "HERMES_RPC_SOCKET", DELEGATED_CHILD_ENV_MARKER))
+    if typed_in_chat or (not from_agent and _acts_for_a_person()):
+        return USER
+    return agent_origin(os.environ.get("HERMES_KANBAN_TASK"))
+
+
 def _cmd_unblock(args: argparse.Namespace) -> int:
     if os.environ.get("HERMES_KANBAN_TASK"):
         return _err("kanban unblock is orchestrator-only; workers must hand off their assigned task")
@@ -1094,7 +1116,7 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     suffix = f": {reason}" if reason else ""
     allow_loop_parked = len(ids) == 1 and _acts_for_a_person()
     with kbc.connect_closing() as conn:
-        op = _commented(conn, reason, author, "UNBLOCK",
+        op = _commented(conn, args, reason, author, "UNBLOCK",
                         lambda tid: kb.unblock_task(conn, tid, allow_loop_parked=allow_loop_parked))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
                            lambda tid: f"cannot unblock {tid} ({HELD_REASON})" if is_loop_parked(conn, tid)
@@ -1154,7 +1176,8 @@ def _cmd_reopen_review(args: argparse.Namespace) -> int:
             if not kb.reopen_review_task(conn, tid):
                 return False
             if reason:
-                kb.add_comment(conn, tid, author or "operator", f"CHANGES REQUESTED: {reason}")
+                kb.add_comment(conn, tid, author or "operator", f"CHANGES REQUESTED: {reason}",
+                               origin=_comment_origin(args))
             return True
 
         return _bulk_apply(ids, op, lambda tid: f"Reopened {tid}{suffix}",

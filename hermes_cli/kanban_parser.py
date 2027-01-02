@@ -219,6 +219,9 @@ _SPECS = [
     ], help="Create a new task"),
     _cmd("swarm", [
         _arg("goal", help="Swarm goal / final outcome"),
+        _arg("--repair-rounds", type=int, default=2, metavar="N",
+             help="How often a failed check may send work back to its workers before the swarm stops "
+                  "for you (default 2, 0 stops at the first failure)"),
         _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE[:SKILL,SKILL]",
              help="Parallel worker card (repeatable)"),
         _arg("--verifier", required=True, help="Verifier profile"),

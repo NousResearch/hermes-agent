@@ -578,6 +578,10 @@ def check_respawn_guard(
     if lane == "review":
         return None
 
+    # A failed swarm check sent this card back: its own success and PR are what it must now repair.
+    if repair_pending(conn, task_id):
+        return None
+
     # 3. Completed run within guard window. Exception: an explicit re-queue
     #    AFTER that success (done→ready drag, re-promotion, unblock, reclaim) is
     #    a deliberate "run it again" — otherwise a manual done→ready would sit
@@ -662,3 +666,4 @@ def _is_handoff_event(kind: str, payload: Optional[str]) -> bool:
 
 
 from hermes_cli import kanban_db as _kb
+from hermes_cli.kanban_swarm_gate import repair_pending

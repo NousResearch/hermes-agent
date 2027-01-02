@@ -220,7 +220,8 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
     lines.append("")
 
 
-def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: int, capped: bool) -> None:
+def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: int, capped: bool,
+                  heading: str = "Comment thread") -> None:
     """Newest ``_CTX_MAX_COMMENTS`` comments. The explicit "comment from
     worker" framing stops an operator-controlled HERMES_PROFILE like
     "hermes-system" being read as a system directive above an
@@ -228,7 +229,7 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: 
     shown, omitted_note = _ctx_tail(comments, _CTX_MAX_COMMENTS, "comment")
     if not shown:
         return
-    lines.append("## Comment thread")
+    lines.append(f"## {heading}")
     if omitted_note:
         lines.append(omitted_note)
     for c in shown:
@@ -244,9 +245,11 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: 
 
 def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
     """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
+    from hermes_cli.kanban_swarm import swarm_posts, swarm_root_of
     from tools.results import DEFAULT_RESULT_SIZE_CHARS
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
+    swarm_root = swarm_root_of(conn, task.id)
 
     def render(capped: bool) -> str:
         lines: list[str] = []
@@ -256,6 +259,9 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
         _ctx_parent_results(lines, conn, task.id, now, capped)
         _ctx_role_history(lines, conn, task, now)
         _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
+        if swarm_root:
+            _ctx_comments(lines, swarm_posts(conn, swarm_root), swarm_root, now, capped,
+                          f"Posts on the swarm's shared card {swarm_root}")
         return "\n".join(lines).rstrip() + "\n"
 
     whole = "" if compact else render(capped=False)

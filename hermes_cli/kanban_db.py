@@ -724,13 +724,12 @@ class Comment:
     author: str
     body: str
     created_at: int
+    origin: Optional[str] = None  # kanban_comment_origin; None = written before it was recorded
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> Comment:
-        return cls(
-            id=r["id"], task_id=r["task_id"], author=_lossy_text(r["author"]),
-            body=_lossy_text(r["body"]), created_at=_to_epoch(r["created_at"]) or 0,
-        )
+        return cls(id=r["id"], task_id=r["task_id"], author=_lossy_text(r["author"]), body=_lossy_text(r["body"]),
+                   created_at=_to_epoch(r["created_at"]) or 0, origin=_row_get(r, "origin"))
 
 
 @dataclass
@@ -895,7 +894,8 @@ CREATE TABLE IF NOT EXISTS task_comments (
     task_id    TEXT NOT NULL,
     author     TEXT NOT NULL,
     body       TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    origin     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_events (
@@ -1615,7 +1615,7 @@ def task_graph_context(conn: sqlite3.Connection, task_id: str) -> dict:
 
 # --- Comments & events ---
 
-def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) -> int:
+def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str, *, origin: Optional[str] = None) -> int:
     if not body or not body.strip():
         raise ValueError("comment body is required")
     if not author or not author.strip():
@@ -1625,12 +1625,9 @@ def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) 
     # compose comment writes under one outer commit.
     with write_txn(conn, allow_nested=True):
         _require_task(conn, task_id)
-        cur = conn.execute(
-            "INSERT INTO task_comments (task_id, author, body, created_at) "
-            "VALUES (?, ?, ?, ?)", (task_id, author.strip(), body.strip(), now),
-        )
+        comment_id = _insert_comment(conn, task_id, author.strip(), body.strip(), now, origin=origin)
         _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
-        return int(cur.lastrowid or 0)
+        return comment_id
 
 
 def _require_task(conn: sqlite3.Connection, task_id: str) -> None:
@@ -1654,8 +1651,7 @@ def list_comments_after(
     """Comments with ``id > after_id`` — keyed on rowid, not ``created_at``, so a
     same-second burst is never skipped (live worker comment bridge)."""
     rows = conn.execute(
-        "SELECT id, task_id, author, body, created_at FROM task_comments "
-        "WHERE task_id = ? AND id > ? ORDER BY id ASC", (task_id, int(after_id)),
+        "SELECT * FROM task_comments WHERE task_id = ? AND id > ? ORDER BY id ASC", (task_id, int(after_id)),
     ).fetchall()
     return [Comment.from_row(r) for r in rows]
 
@@ -1783,14 +1779,13 @@ def list_events(conn: sqlite3.Connection, task_id: str) -> list[Event]:
 
 
 def _insert_comment(
-    conn: sqlite3.Connection, task_id: str, author: str, body: str, created_at: int,
-) -> None:
+    conn: sqlite3.Connection, task_id: str, author: str, body: str, created_at: int, *, origin: Optional[str] = None,
+) -> int:
     """Raw comment INSERT for callers already inside a write txn (``add_comment``
     opens its own txn and emits ``commented``)."""
-    conn.execute(
-        "INSERT INTO task_comments (task_id, author, body, created_at) "
-        "VALUES (?, ?, ?, ?)", (task_id, author, body, created_at),
-    )
+    cur = conn.execute("INSERT INTO task_comments (task_id, author, body, created_at, origin) VALUES (?, ?, ?, ?, ?)",
+                       (task_id, author, body, created_at, origin))
+    return int(cur.lastrowid or 0)
 
 
 def _append_event(
@@ -2614,7 +2609,9 @@ def complete_task(
     Completions from non-review statuses need evidence: a stripped ``result``
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
-    auditable event. Approving a card out of ``review`` stays exempt.
+    auditable event. Approving a card out of ``review`` stays exempt. A swarm's
+    check also needs a verdict; a failing one returns True with the card waiting
+    or blocked, not done (:mod:`hermes_cli.kanban_swarm_gate`).
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2623,9 +2620,10 @@ def complete_task(
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
+    if _swarm_gate.settle_verdict(conn, task_id, metadata, expected_run_id=expected_run_id, force=force):
+        return True
     metadata = _merge_completion_prose_artifacts(
-        conn, task_id, metadata, summary=summary, result=result, caller_cwd=caller_cwd,
-    )
+        conn, task_id, metadata, summary=summary, result=result, caller_cwd=caller_cwd)
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
@@ -3875,7 +3873,7 @@ def _retention_seconds(older_than_seconds: int) -> int:
 
 
 def gc_events(conn: sqlite3.Connection, *, older_than_seconds: int = 30 * 24 * 3600) -> int:
-    """Prune old done/archived events, retaining decomposition identity until task deletion.
+    """Prune old done/archived events, retaining decomposition identity and swarm checks until task deletion.
 
     ``older_than_seconds=0`` means everything older than now; the CLI maps
     ``--event-retention-days 0`` to "disabled" before calling this.
@@ -3883,7 +3881,7 @@ def gc_events(conn: sqlite3.Connection, *, older_than_seconds: int = 30 * 24 * 3
     cutoff = int(time.time()) - _retention_seconds(older_than_seconds)
     with write_txn(conn):
         cur = conn.execute(
-            "DELETE FROM task_events WHERE created_at < ? AND kind != 'decomposed' AND task_id IN "
+            "DELETE FROM task_events WHERE created_at < ? AND kind NOT IN ('decomposed', 'swarm_gate_contract') AND task_id IN "
             "(SELECT id FROM tasks WHERE status IN ('done', 'archived'))", (cutoff,),
         )
     return int(cur.rowcount or 0)
@@ -4056,6 +4054,7 @@ from hermes_cli.kanban_db_workspace import (
     _scratch_workspace,
     add_workspace_waits, refuse_busy_workspace_claim,
 )
+from hermes_cli import kanban_swarm_gate as _swarm_gate
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_worker_log import read_worker_log
 from hermes_cli.kanban_db_dispatch import (

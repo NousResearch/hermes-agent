@@ -19,6 +19,7 @@ from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import process_cwd
 from hermes_cli.goals import judge_goal
+from hermes_cli.kanban_comment_origin import USER, agent_card, agent_origin
 from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
 from utils.url_safety import create_ssrf_safe_client, is_safe_url
@@ -645,17 +646,19 @@ def heartbeat_current_worker_from_env() -> bool:
         return False
 
 
-# Live operator-note injection: poll the task for new comments and steer them in
-# OUT-OF-BAND, so a user can talk to a running task without block → comment → unblock.
-# Watermarked per task (seeded on first poll: that history is already in the context).
+# Live notes: poll the worker's card, and its swarm's shared card, for new comments and hand them to the
+# running turn. A person's note is steered in OUT-OF-BAND, so a user can talk to a running task without
+# block → comment → unblock; another agent's goes in under the agent-message label, never as the user.
+# Watermarked per card (seeded on first poll: that history is already in the context).
 _COMMENT_POLL_MIN_INTERVAL_SECONDS = 6.0
 _comment_poll_last_attempt: float = 0.0
 _comment_watermark: dict[str, int] = {}
+_watched_cards: dict[str, tuple[str, ...]] = {}  # worker's card -> it and its swarm root
 
 
 def inject_new_comments_from_env(agent: Any) -> bool:
-    """Steer new operator comments on the worker's task into ``agent``; True iff a
-    steer was injected; never raises. Own comments (``_persisted_identity``) are skipped."""
+    """Hand new comments on the worker's card and its swarm's shared card to ``agent``; True iff one
+    was delivered; never raises. The worker's own comments are skipped."""
     global _comment_poll_last_attempt
     # Operator notes address the dispatcher-owned worker; a delegate_task child sharing
     # this process must neither receive them nor advance the shared watermark (#112817).
@@ -665,37 +668,64 @@ def inject_new_comments_from_env(agent: Any) -> bool:
             or _throttled(_comment_poll_last_attempt, now, _COMMENT_POLL_MIN_INTERVAL_SECONDS)):
         return False
     _comment_poll_last_attempt = now
-    seen = _comment_watermark.get(tid)
     try:
         with _board(None, quiet_close=True) as (kb, conn):
-            rows = kb.list_comments_after(conn, tid, after_id=seen or 0)
+            if tid not in _watched_cards:
+                from hermes_cli.kanban_swarm import swarm_root_of
+                root = swarm_root_of(conn, tid)
+                _watched_cards[tid] = (tid, root) if root else (tid,)
+            fresh = []
+            for card in _watched_cards[tid]:
+                seen = _comment_watermark.get(card)
+                rows = kb.list_comments_after(conn, card, after_id=seen or 0)
+                # Advance past everything read (including our own notes) so nothing is re-injected.
+                _comment_watermark[card] = max((c.id for c in rows), default=seen or 0)
+                fresh += rows if seen is not None else []
+        notes = [c for c in fresh if (c.body or "").strip() and not _is_own_comment(c, tid)]
+        by_person = [c for c in notes if _written_by_person(c)]
+        delivered = [_deliver_agent_note(agent, c, tid) for c in notes if c not in by_person]
+        return bool(by_person and agent.steer(_person_notes(by_person, tid))) or any(delivered)
     except Exception:
         logger.debug("comment-inject: bridge failed", exc_info=True)
         return False
-    if seen is None:
-        _comment_watermark[tid] = max((c.id for c in rows), default=0)
-    if seen is None or not rows:
-        return False
-    # Advance past everything read (including our own notes) so nothing is re-injected.
-    _comment_watermark[tid] = max(c.id for c in rows)
-    # Same resolution the write side used, so a worker skips its OWN comments even
-    # when the dispatcher did not pin HERMES_PROFILE (echoed notes would otherwise
-    # re-enter the live turn as fake operator steering).
-    own = _persisted_identity()
-    fresh = [c for c in rows if (c.author or "").strip() != own and (c.body or "").strip()]
-    if not fresh:
-        return False
-    # Indent continuation lines: a "- name:" line inside a body must not read as another author's note.
-    lines = ["\n  ".join(f"- {c.author or 'operator'}: {c.body.strip()}".splitlines()) for c in fresh]
-    note = ("New note" + ("s" if len(fresh) > 1 else "")
-            + " on your kanban task (delivered mid-run; each note starts with its author's name, "
-            + "which may be another agent rather than the user). "
-            + "Take it into account for the work you're doing right now:\n" + "\n".join(lines))
-    try:
-        return bool(agent.steer(note))
-    except Exception:
-        logger.debug("comment-inject: steer failed", exc_info=True)
-        return False
+
+
+def _is_own_comment(comment: Any, tid: str) -> bool:
+    """Written while working on this card. Two workers of one profile sign with the same name, so the
+    name only decides for a comment from before its writer was recorded (then resolved as the write
+    side did, for a worker whose dispatcher did not pin HERMES_PROFILE)."""
+    if comment.origin:
+        return comment.origin == agent_origin(tid)
+    return (comment.author or "").strip() == _persisted_identity()
+
+
+def _written_by_person(comment: Any) -> bool:
+    """A comment with no recorded writer signed as one of this machine's profiles counts as an agent's."""
+    if comment.origin:
+        return comment.origin == USER
+    from hermes_cli.kanban_db import list_profiles_on_disk
+    return (comment.author or "").strip() not in list_profiles_on_disk()
+
+
+def _person_notes(comments: list, tid: str) -> str:
+    def line(c: Any) -> str:
+        where = "" if c.task_id == tid else f" (on the swarm's shared card {c.task_id})"
+        # Indent continuation lines: a "- name:" line inside a body must not read as another author's note.
+        return "\n  ".join(f"- {c.author or 'operator'}{where}: {c.body.strip()}".splitlines())
+
+    unsure = "" if all(c.origin for c in comments) else ", which may be another agent rather than the user"
+    return ("New note" + ("s" if len(comments) > 1 else "")
+            + " on your kanban task (delivered mid-run; each note starts with its author's name" + unsure + "). "
+            + "Take it into account for the work you're doing right now:\n" + "\n".join(map(line, comments)))
+
+
+def _deliver_agent_note(agent: Any, comment: Any, tid: str) -> bool:
+    from agent.peer_messages import PeerMessage, deliver_to_running
+    card = agent_card(comment.origin)
+    sender = f"{comment.author} on {card}" if card else comment.author
+    where = "your kanban card" if comment.task_id == tid else f"the swarm's shared card {comment.task_id}"
+    return deliver_to_running(agent, PeerMessage(
+        id=f"comment-{comment.id}", sender=sender, body=f"Note on {where}:\n{comment.body.strip()}"))
 
 
 # --- Handlers ---
@@ -843,6 +873,13 @@ def _handle_complete(args: dict, **kw) -> str:
                     f"{detail}; complete the parents first (done or archived)")
             _check(False, (task.last_failure_error if task else None) or
                    f"could not complete {tid} (unknown id, stale run, or already terminal)")
+        if task and task.status in ("todo", "blocked"):
+            # A swarm's failed check: accepted, and the board has already acted on it.
+            return _ok(task_id=tid, status=task.status, message=(
+                "Failed check recorded. " + ("The workers you named are back at work and this check runs again when "
+                                             "they finish." if task.status == "todo" else
+                                             "No repair rounds are left: the swarm stopped and its root card says why.")
+                + " Your run is over; stop here."))
         run = kb.latest_run(conn, tid)
         # Artifact staging is atomic with the completion write, so a worker that
         # read `kanban_attachments` before completing saw an empty list and has
@@ -1028,7 +1065,7 @@ def _handle_comment(args: dict, **kw) -> str:
     # with what reads as a system directive. See #19713.
     author = _persisted_identity()
     with _board(args.get("board")) as (kb, conn):
-        cid = kb.add_comment(conn, tid, author=author, body=str(body))
+        cid = kb.add_comment(conn, tid, author=author, body=str(body), origin=agent_origin(owned_kanban_task()))
         return _ok(task_id=tid, comment_id=cid)
 
 

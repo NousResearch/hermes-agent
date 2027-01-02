@@ -143,15 +143,18 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
     entries = _pc()._discover_all_plugins()
     for key in turned_on:  # the kill list, judged as `plugins enable` and the dashboard toggle judge it
         _pc()._refuse_recalled_entry(next((entry for entry in entries if entry[5] == key), None))
+    for keys, enable in ((turned_on, True), (turned_off, False)):
+        for key in keys:
+            _pc()._apply_activation(new_enabled, new_disabled, key, _pc()._plugin_aliases(key, entries), enable=enable)
+    flipped = {**dict.fromkeys(turned_on, True), **dict.fromkeys(turned_off, False)}
+    _pc()._refuse_pinned_selection([(entry, flipped[entry[5]]) for entry in entries if entry[5] in flipped],
+                                   new_enabled, new_disabled, {entry[5] for entry in entries})
     if turned_off and not force:
         from hermes_cli.plugins_cmd_remove import _marker_names
         from hermes_cli.plugins_discovery import collect_directory_manifests
         manifests = collect_directory_manifests()
         for key in turned_off:
             _pc()._refuse_while_running_profiles(key, _marker_names(key, entries, manifests), action="disable")
-    for keys, enable in ((turned_on, True), (turned_off, False)):
-        for key in keys:
-            _pc()._apply_activation(new_enabled, new_disabled, key, _pc()._plugin_aliases(key, entries), enable=enable)
     # C13: the composite UI's candidate goes through the ONE admission authority — refusal raises
     # AdmissionRefused BEFORE any config write; the caller surfaces it and the selection stays unsaved.
     _pc()._admit_and_save_plugin_sets(new_enabled, new_disabled, action="Save plugin selection", expected_config=expected_config)

@@ -124,6 +124,7 @@ interface ScheduledTaskRecord {
   logonType: number
   principalLogonType: number
   runLevel: number
+  path: string
   arguments: string
   deleteExpired: string
 }
@@ -276,6 +277,9 @@ exit $LASTEXITCODE
       expect(task.principalLogonType).toBe(3)
       expect(task.runLevel).toBe(0)
       expect(task.deleteExpired).toBe('PT0S')
+      // PowerShell's own -WindowStyle Hidden still flashes a console window.
+      expect(path.basename(task.path).toLowerCase()).toBe('conhost.exe')
+      expect(task.arguments).toMatch(/^--headless \S*\\powershell\.exe -NoProfile /i)
       expect(task.arguments).toContain(' -Swap ')
       expect(task.arguments).toMatch(/ -ProcessId \d+ /)
       expect(task.arguments).toContain(' -StagedPackageFullName audit-only_2.0.0.0_x64__audit-only')
@@ -315,6 +319,47 @@ exit $LASTEXITCODE
       // The copy's stage dir is gone again.
       const stages = fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())
       expect(stages.map(entry => entry.name)).toEqual([])
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  // Stopping the task ends conhost.exe only: a copy left running would swap a second time.
+  it('stops the copy it started, and nothing else, before finishing the swap itself', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relaunch-handoff-stop-'))
+    const activation = path.join(root, 'activation.txt')
+    const stopped = path.join(root, 'stopped.txt')
+
+    try {
+      const result = runWrapper(
+        root,
+        `${fakePackageWorld(activation)}${fakeScheduler(path.join(root, 'schedule.json'), false)}
+$global:parentProcess = \${function:Get-Process}
+function Get-Process {
+  param($Id, $ErrorAction)
+  if ($Id -in 5150, 5151) { return [pscustomobject]@{ Id = $Id; StartTime = $global:birth } }
+  return (& $global:parentProcess -Id $Id)
+}
+function Get-CimInstance {
+  if (-not $global:schedule.registered.Count) { return @() }
+  $copy = $global:schedule.registered[0].arguments
+  return @(
+    [pscustomobject]@{ ProcessId = 5150; Name = 'powershell.exe'; ExecutablePath = ''; CommandLine = $copy; CreationDate = $global:birth },
+    [pscustomobject]@{ ProcessId = 5151; Name = 'powershell.exe'; ExecutablePath = ''; CommandLine = 'powershell.exe -File other.ps1'; CreationDate = $global:birth }
+  )
+}
+function Stop-Process {
+  param($InputObject, [switch]$Force, $ErrorAction)
+  Add-Content -LiteralPath ${quote(stopped)} -Value $InputObject.Id
+}
+& ${quote(scriptPath)} -ProcessId $PID -ProcessStartTimeMs $birthMs -IdentityName audit-only -ReadyFile ${quote(path.join(root, 'ready.txt'))} -TimeoutSeconds 600 -PollMillis 1
+exit $LASTEXITCODE
+`
+      )
+
+      expect(result.status, result.stdout + result.stderr).toBe(0)
+      expect(fs.readFileSync(stopped, 'utf8').trim().split(/\r?\n/)).toEqual(['5150'])
+      expect(fs.readFileSync(activation, 'utf8').trim()).toBe('shell:AppsFolder\\audit-only!Hermes')
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

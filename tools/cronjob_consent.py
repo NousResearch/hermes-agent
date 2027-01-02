@@ -34,6 +34,7 @@ from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
+from cron.routine_offer import offering
 from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
@@ -55,7 +56,9 @@ _EDIT_KEY = "cron_update"
 
 
 class ScheduleDeclined(Exception):
-    """A model-initiated create or update the user did not approve; ``args[0]`` is the tool result."""
+    """A model-initiated create or update the user did not approve; ``args[0]`` is the tool result, ``outcome``
+    what became of its card: the gate's word, or ``dismissed`` when the user wrote instead of answering."""
+    outcome = ""
 
 
 def _declined(message: str, **extra) -> ScheduleDeclined:
@@ -68,17 +71,34 @@ def _local(iso: str, fmt: str = "%a %b %d %H:%M %Z") -> str:
     return datetime.fromisoformat(iso).astimezone(hermes_now().tzinfo).strftime(fmt)
 
 
+_WEEKDAYS = {"*": "day", "1-5": "weekday", **dict(zip("01234567", ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+                                                                    "Friday", "Saturday", "Sunday")))}
+
+
+def _schedule_words(job: dict[str, Any]) -> str:
+    """The schedule as the card says it: a cron line that is one plain cadence in words, any other as written."""
+    shown = str(job.get("schedule_display") or "")
+    minute, hour, *days = parts if len(parts := shown.split()) == 5 else ("", "")
+    if days[:2] != ["*", "*"] or days[2] not in _WEEKDAYS:
+        return shown
+    if (minute, hour, days[2]) == ("*", "*", "*"):
+        return "every minute"
+    if minute.isdigit() and hour.isdigit():
+        return f"every {_WEEKDAYS[days[2]]} at {int(hour):02d}:{int(minute):02d}"
+    return shown
+
+
 def approval_when(job: dict[str, Any]) -> str:
     """When the saved job will actually run: a one-shot's own instant, else the schedule's wording (with
     its pinned zone) plus the first run, both in the profile's clock with the zone named."""
     schedule = job.get("schedule") or {}
     if not job.get("enabled", True):
-        return f"{job.get('schedule_display', '')}, created paused: it will not run until resumed"
+        return f"{_schedule_words(job)}, created paused: it will not run until resumed"
     if schedule.get("kind") == "once" and job.get("next_run_at"):
         return f"once, {_local(job['next_run_at'])}"
     zone = f" {job['timezone']}" if job.get("timezone") else ""
     first = f", first run {_local(job['next_run_at'])}" if job.get("next_run_at") else ""
-    return f"{job.get('schedule_display', '')}{zone}{first}{approval_jitter(job)}{approval_ends(job)}"
+    return f"{_schedule_words(job)}{zone}{first}{approval_jitter(job)}{approval_ends(job)}"
 
 
 def approval_jitter(job: dict[str, Any]) -> str:
@@ -391,6 +411,11 @@ def turn_user_steered() -> bool:
     return getattr(get_active_subagent_parent(), "_turn_user_steered", False) is True
 
 
+def why_offered(reach: list[str]) -> str:
+    """The card lines of a job Hermes offers after a finished task: why, and what it can do beyond messaging."""
+    return "Why: you just had this done once; Hermes can repeat it for you" + (f"\nNote: {'; '.join(reach)}" if reach else "")
+
+
 def _why(request: Optional[str]) -> str:
     if not request:
         return "Why: Hermes suggested it; you did not ask for a job this turn"
@@ -443,15 +468,23 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         "cancelled": "Nobody could answer the schedule card (nobody is in this chat to approve it right now); nothing "
                      "was saved. Do not retry it: say what you would schedule, and the user can ask for it.",
     }.get(result.get("outcome"), "The schedule card was not approved; nothing was saved. Do not retry it.")
-    if result.get("outcome") == "cancelled" and schedule_card.DISMISSED_BY_INPUT in str(result.get("message") or ""):
+    outcome = str(result.get("outcome") or "")
+    if outcome == "cancelled" and schedule_card.DISMISSED_BY_INPUT in str(result.get("message") or ""):
+        outcome = "dismissed"
         message = ("The user sent a new message instead of answering the schedule card, so it was dismissed and "
                    "nothing was saved. Do not retry it; offer it again only if they ask.")
+    elif outcome == "cancelled" and schedule_card.INPUT_CAME_FIRST in str(result.get("message") or ""):
+        # Not "dismissed": nobody saw it, so an offer is not counted or remembered as turned down.
+        message = ("The user's next message was already waiting when the schedule card opened, so it was withdrawn "
+                   "and nothing was saved. Do not retry it; offer it again only if they ask.")
     deny_reason = result.get("deny_reason")
     if deny_reason:  # ``/deny <reason>``: the user's own words, so the model can adapt instead of guessing
         message += f' Reason given by the user: "{deny_reason}".'
-    raise _declined(message, **({"notify_failed": True} if result.get("outcome") == "notify_failed" else {}),
-                    **({"deny_reason": deny_reason} if deny_reason else {}),
-                    **({"user_summary": result["user_summary"]} if result.get("user_summary") else {}))
+    declined = _declined(message, **({"notify_failed": True} if outcome == "notify_failed" else {}),
+                         **({"deny_reason": deny_reason} if deny_reason else {}),
+                         **({"user_summary": result["user_summary"]} if result.get("user_summary") else {}))
+    declined.outcome = outcome
+    raise declined
 
 
 def _passed_while_waiting(when: Optional[str]) -> bool:
@@ -529,6 +562,13 @@ class NewJobConsent:
             # The code its card showed, by content (taken when the turn-end card was drawn).
             _require_as_shown(job, shown.get(turn_proposals.SCRIPTS_SEEN, ()))
         outward = outward_reasons(job)
+        if offering():  # Hermes' own offer after a finished task: one card, after the reply, whatever it reaches
+            self.tier = "proposed"
+            if _skip_reason(CREATE_KEY) or not turn_proposals.defer(self.args, job):
+                raise _declined("Nobody could answer the card; nothing was saved.")
+            raise ScheduleDeferred(turn_proposals.proposed_result(job))
+        if shown is not None and shown.get(turn_proposals.OFFER) and outward == shown.get(turn_proposals.REACH):
+            return None  # its card already said what it can reach
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
             self.tier = "outward"

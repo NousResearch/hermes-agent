@@ -154,6 +154,7 @@ def redact_summary(summary: Any, structured: bool, force: bool) -> Any:
 def redact_child_result(result: dict[str, Any], output_schema=None, *, force: bool = True) -> dict[str, Any]:
     """Project a result or batch, preserving accounting and host-owned model/task identity.
 
+    Every result entry passes here last, so a failed run loses its schema verdict here.
     Revalidation here is only for a summary changed by redaction. General schema
     revalidation after annotations/truncation belongs to the output-schema owner.
     Old durable entries do not retain the schema, so their previous positive verdict
@@ -200,6 +201,11 @@ def redact_child_result(result: dict[str, Any], output_schema=None, *, force: bo
             cleaned["schema_note"] = (
                 "Secret redaction changed the delivered summary; do not treat it as validated output."
             )
+    if "schema_valid" in result and result.get("status") == "failed":
+        # A refusal or provider error can quote JSON the model had started; that text is not the child's answer.
+        cleaned["schema_valid"] = False
+        cleaned.setdefault("schema_errors", ["The run failed before giving an answer."])
+        cleaned.pop("schema_note", None)
     return cleaned
 
 

@@ -23,6 +23,7 @@ Scenario:
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -130,7 +131,8 @@ class TestFallbackChainResetOnTransportRecovery:
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
-            patch("agent.agent_runtime_helpers.time.sleep"),
+            # Only this module's sleep: without the real one, threads left by earlier tests would spin.
+            patch("agent.agent_runtime_helpers.time", MagicMock(wraps=time, sleep=MagicMock())),
             patch(
                 "agent.auxiliary_client.resolve_provider_client",
                 return_value=(mock_fb_client, "glm-4.7"),

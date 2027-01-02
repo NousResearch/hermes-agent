@@ -8,6 +8,7 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource, _session_key_namespace
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
+from persistence import STORE_FAILURES
 from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
 
@@ -74,6 +75,13 @@ def _refused_check(exc):
 
 class _ReceiptRefused(AuthorityRefusal):
     """A refused receipt ``restore_local_session`` already logged with its failing check."""
+
+
+class LocalSessionGone(_ReceiptRefused):
+    """The chat was deleted, on proof (``_deleted``): no retry can restore it, so its callers stop asking (#155582)."""
+
+    def __init__(self):
+        super().__init__('not_found')
 
 
 class LocalPolicyPending(AuthorityRefusal):
@@ -218,6 +226,17 @@ def _stray_route_target(authority, receipt, session_id):
     return True
 
 
+def _deleted(authority, sid):
+    """Whether *sid* was deleted: its retirement marker is there and its receipt is not. A missing receipt or
+    row alone proves nothing (a swept marker ages out, another profile may own the chat, a legacy binding can
+    lose its receipt), and a retired reset ancestor keeps the receipt its conversation still lives by."""
+    store = authority_persistence(authority)
+    try:
+        return store.runtime.retired_session(sid) and not store.bindings.binding_marks(sid).policy
+    except STORE_FAILURES:
+        return False  # unread, so unproven: the refusal stays retryable
+
+
 def prepare_local_session(authority, sid, *, catch_up=True):
     """Blocking receipt validation, with no live-session publication.
 
@@ -240,6 +259,8 @@ def prepare_local_session(authority, sid, *, catch_up=True):
     except _CatchUpPending:
         raise
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        if _deleted(authority, sid):
+            raise LocalSessionGone() from exc
         # The client only sees the bounded code: gateway.log names the check that refused (#140099).
         logging.getLogger(__name__).warning('Local session %s receipt refused: %s', sid, _refused_check(exc))
         if isinstance(exc, AuthorityRefusal):
@@ -312,6 +333,9 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     ref = SessionRef(authority.profile_id, sid)
     if adapter.policies.get(chat_id) != policy:
         publish_committed_policy(authority, ref)
+    pace = getattr(authority.runner, '_kanban_wake_backoff', None)
+    if pace is not None:  # the receipt passed every check: wakes slowed while it was refused go out now
+        pace.restored(authority.profile_id, {sid, *receipt.get('lineage', ())})
     return ref
 
 
@@ -558,14 +582,43 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
 def restore_completion_route(runner, session_key):
     """Background work that outlived its local session reports after a restart: boot left that ended
     session unrestored, so restore it first, as ``authorize`` does on a viewer's first touch, and its
-    completion is noted on it as before. Anything else is left to the delivery's own checks."""
+    completion is noted on it as before. Anything else is left to the delivery's own checks; the receipt's
+    refusal is returned, for a caller that would otherwise retry it every few seconds forever."""
     from gateway.session import parse_session_key
     from gateway.session_authorities import active_authority
     authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
     if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
-        return
-    with contextlib.suppress(AuthorityRefusal):
+        return None
+    try:
         restore_local_session(authority, parsed['chat_id'])
+    except _ReceiptRefused as exc:
+        return exc
+    except AuthorityRefusal:
+        pass
+    return None
+
+
+def local_session_deleted(runner, session_key):
+    """Whether *session_key*'s closed local chat was deleted, on proof (``_deleted``): a read, never a restore, so a
+    scan that only asks logs nothing and publishes nothing. An open chat, or any other platform's, is not deleted."""
+    from gateway.session import parse_session_key
+    from gateway.session_authorities import active_authority
+    authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
+    if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
+        return False
+    return _deleted(authority, parsed['chat_id'])
+
+
+def local_owner_source(authority, source):
+    """*source*, or the same source on the chat that owns it when it names a compression or reset segment: the
+    segment has no receipt of its own, its conversation lives on under the receipt whose lineage lists it."""
+    if authority is None or source.platform != Platform.LOCAL or source.chat_id in authority.sessions:
+        return source
+    owner = authority_persistence(authority).bindings.lineage_owner(source.chat_id)
+    if owner == source.chat_id:
+        return source
+    from gateway.session_identity import replace_source
+    return replace_source(source, chat_id=str(owner))
 
 
 def _messaging_lanes():

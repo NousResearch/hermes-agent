@@ -147,6 +147,7 @@ describe('macOS DMG upgrade prompt stays in front of the running older app', () 
       appName: 'Hermes Agent',
       isPackaged: true,
       installStamp: stamp,
+      hermesHome: USER_DATA,
       resourcesPath: '/Volumes/Hermes Agent/Hermes Agent.app/Contents/Resources',
       log: () => undefined
     })

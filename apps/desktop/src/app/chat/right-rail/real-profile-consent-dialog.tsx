@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { readUseRealProfile } from '@/app/settings/browser-real-profile-panel'
+import { readUseRealProfile, useRealProfileCandidates } from '@/app/settings/browser-real-profile-panel'
+import { currentCandidates, describeResolved } from '@/app/settings/real-profile-pickers'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -121,7 +122,7 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
 
     const scope = writeScope
     setBusy(true)
-    claimPreviewSigninsSync(true, scope)
+    const releaseClaim = claimPreviewSigninsSync(true, scope)
     setConfig(next)
 
     try {
@@ -133,6 +134,7 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
       // After the save, so the backend's own consent check sees it: signs this Browser tab in too.
       void syncPreviewSignins(true, scope).catch(() => undefined)
     } catch (err) {
+      releaseClaim()
       setConfig(config)
       notifyError(err, copy.failedSave)
     } finally {
@@ -155,11 +157,20 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
     tabId
   })
 
+  // Consent to copy cookies names WHOSE: the browser and profile a launch would use right now.
+  const { data: candidates } = useRealProfileCandidates(undefined, config, open)
+  const target = describeResolved(currentCandidates(candidates, config))
+
   if (!open) {
     return null
   }
 
-  const bullets = [prompt.bulletSnapshot, prompt.bulletLiveProfile, prompt.bulletLocal]
+  const bullets = [
+    prompt.bulletSnapshot,
+    prompt.bulletLiveProfile,
+    prompt.bulletLocal,
+    ...(target ? [prompt.bulletTarget(target)] : [])
+  ]
 
   return (
     <Dialog

@@ -190,6 +190,47 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     client.close()
   })
 
+  it('retires a fan-out cursor on receipt_missing and keeps it on storage_unavailable', async () => {
+    const client = makeClient()
+    const first = client.connect('ws://x')
+    let socket = sockets[sockets.length - 1]
+    socket.open()
+    await first
+    socket.serverFrame(readyFrame(false))
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 4 } })
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's2', seq: 7 } })
+    client.invalidate('drop')
+
+    const second = client.connect('ws://x')
+    socket = sockets[sockets.length - 1]
+    socket.open()
+    await second
+
+    await vi.waitFor(() =>
+      expect(socket.requests().filter(request => request.method === 'session.events.since')).toHaveLength(2)
+    )
+    const since = socket.requests().filter(request => request.method === 'session.events.since')
+    const requestFor = (sid: string) =>
+      since.find(request => (request.params as { session_id?: string }).session_id === sid)!
+    const s1Barrier = client.sessionReplayBarrier('s1')
+
+    socket.serverFrame({
+      jsonrpc: '2.0',
+      id: requestFor('s1').id,
+      error: { code: 4001, message: 'receipt_missing', data: { reason: 'receipt_missing' } }
+    })
+    socket.serverFrame({
+      jsonrpc: '2.0',
+      id: requestFor('s2').id,
+      error: { code: 5001, message: 'storage_unavailable', data: { reason: 'storage_unavailable' } }
+    })
+
+    await expect(s1Barrier).resolves.toBe(true)
+    // The purged session's missing receipt is terminal, so its cursor retires; the outage keeps s2's.
+    await vi.waitFor(() => expect(client.getSeqWatermarks()).toEqual({ s2: 7 }))
+    client.close()
+  })
+
   it('keeps the legacy open-time fan-out for a backend that does not advertise the fold', async () => {
     const client = makeClient()
     const first = client.connect('ws://x')
@@ -285,6 +326,28 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
       per_session_replay: [
         { session_id: 's1', events: [], latest_seq: 0, last_sequence: 0, epoch: '', replay_epoch: '', truncated: false, snapshot_required: false, count: 0, error: 'not_found' },
         { session_id: 's2', events: [], latest_seq: 0, last_sequence: 0, epoch: '', replay_epoch: '', truncated: false, snapshot_required: false, count: 0, error: 'permission_denied' }
+      ]
+    })
+
+    await expect(client.sessionReplayBarrier('s1')).resolves.toBe(true)
+    expect(client.getSeqWatermarks()).toEqual({ s2: 7 })
+    client.close()
+  })
+
+  it('retires a folded replay cursor on receipt_missing and keeps it on storage_unavailable', async () => {
+    const client = makeClient()
+    const socket = await reconnectWithWatermarks(client)
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+
+    const hello = socket.requestFor('client.hello')!
+    socket.answer(hello, {
+      capabilities_result: { server_requests: [] },
+      skin_etag: '',
+      open_requests: [],
+      per_session_replay: [
+        { session_id: 's1', events: [], latest_seq: 0, last_sequence: 0, epoch: '', replay_epoch: '', truncated: false, snapshot_required: false, count: 0, error: 'receipt_missing' },
+        { session_id: 's2', events: [], latest_seq: 0, last_sequence: 0, epoch: '', replay_epoch: '', truncated: false, snapshot_required: false, count: 0, error: 'storage_unavailable' }
       ]
     })
 

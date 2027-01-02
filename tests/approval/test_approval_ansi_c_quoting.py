@@ -28,7 +28,7 @@ def test_escaped_quote_inside_ansi_c_does_not_hide_next_command():
 
 
 @pytest.mark.parametrize("command", [
-    r"echo $$'\'; mkfs.ext4 /dev/sda; echo ''",
+    r"echo $$'\'; rm -rf /etc; echo ''",
     r"echo $$'\' ; rm -rf / ; echo ''",
     r"kill $$'\';rm -rf /;'",
 ])

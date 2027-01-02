@@ -7,6 +7,7 @@ import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
+import { gatewayState } from '@/store/gateway-registry-state'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -634,6 +635,8 @@ describe('refreshSessions identity + loading hygiene', () => {
     const pending = deferred<SidebarSessionsResponse>()
     listSidebarSessions.mockReturnValueOnce(pending.promise)
     const submitText = vi.fn(async () => true)
+    // The chat's gateway is connected.
+    gatewayState().primaryGateway = { connectionState: 'open' } as never
     const runtimeMap = { current: new Map([['queued-session', 'queued-runtime']]) }
 
     const { result, unmount } = renderHook(() => {
@@ -672,6 +675,9 @@ describe('refreshSessions identity + loading hygiene', () => {
       await waitFor(() => expect(getQueuedPrompts('queued-session')).toHaveLength(0))
       expect(submitText).toHaveBeenCalledExactlyOnceWith('continue', {
         attachments: [],
+        automatic: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         fromQueue: true,
         sessionId: 'queued-runtime',
         storedSessionId: 'queued-session',
@@ -679,6 +685,7 @@ describe('refreshSessions identity + loading hygiene', () => {
       })
     } finally {
       unmount()
+      gatewayState().primaryGateway = null
       $queuedPromptsBySession.set({})
     }
   })
@@ -919,6 +926,28 @@ describe('refreshSessions batches slices into one request', () => {
         messagingExclude: expect.arrayContaining(['cron'])
       })
     )
+  })
+
+  // `--source tool` runs are not chats: the UI drops them after the fetch, so every one the
+  // server returns takes a place from a Telegram/Discord row. `subagent` must stay out of the
+  // list: naming it makes the backend ADD delegate runs when sessions.show_subagents is on.
+  it('keeps tool integration runs out of both messaging page requests', async () => {
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }))
+    listAllProfileSessions.mockResolvedValue({ sessions: [], total: 0 })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+      await result.current.refreshMessagingSessions()
+    })
+
+    const batched = listSidebarSessions.mock.calls[0][0].messagingExclude
+    const polled = listAllProfileSessions.mock.calls[0][5].excludeSources
+
+    for (const excluded of [batched, polled]) {
+      expect(excluded).toContain('tool')
+      expect(excluded).not.toContain('subagent')
+    }
   })
 
   it('does not start a refresh callback captured before a profile switch', async () => {

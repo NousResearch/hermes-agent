@@ -17,6 +17,9 @@ class _AvailablePool:
     def peek(self):
         return _PoolEntry()
 
+    def candidates(self):
+        return [self.peek()]
+
 
 def test_generic_api_key_flow_passes_pool_key_to_existing_key_prompt(monkeypatch):
     from hermes_cli.model_setup_flows import _model_flow_api_key_provider

@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const enRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
+      "This Inbox shows results that routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
   gatewayAutostart: {
@@ -373,6 +373,11 @@ export const enRedesign: RedesignOverlay = {
       saveFailed: 'Could not save machine settings',
       webappHostTitle: 'Hermes machine'
     },
+    providers: {
+      openDefaultProfile: 'Open the default agent’s accounts',
+      removeInherited: (provider, command) =>
+        `${provider} is signed in through the default agent; disconnect it there. \`${command}\` gives this agent a login of its own.`
+    },
     profileScope: {
       editsProfile: profile => `Changes on this page apply to the “${profile}” agent.`
     },
@@ -424,11 +429,11 @@ export const enRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         prompt: {
-          body: 'Let the agent browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.'
+          body: 'Let the agent browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.'
         },
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new chats.",
-        enabledMessage: 'New chats will browse with a snapshot of your default browser profile.',
+          "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new chats.",
+        enabledMessage: 'New chats will browse with a snapshot of your browser profile.',
         disabledMessage:
           'The profile snapshot will be deleted and the in-app browser signed out of it; new chats use a clean browser.'
       },
@@ -546,6 +551,11 @@ export const enRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Available at',
     hintGatewayStopped: 'Start Hermes from the status bar to connect.',
     gatewayStopped: 'Messaging is stopped',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart Hermes.`,
+      pluginNotLoaded: 'This plugin could not be loaded. See the Hermes logs for the cause.'
+    },
     restartToApply: 'This change takes effect after you restart Hermes.',
     restartToReconnect: 'New credentials take effect after you restart Hermes.',
     appliedLive: 'Applied without restarting Hermes.',
@@ -721,6 +731,8 @@ export const enRedesign: RedesignOverlay = {
       showAllCount: count => `Show all ${count} chats`
     },
     row: {
+      pinFailed: "Couldn't pin chat",
+      unpinFailed: "Couldn't unpin chat",
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Could not copy chat ID',
       sessionActions: 'Chat actions',
@@ -916,7 +928,10 @@ export const enRedesign: RedesignOverlay = {
         'Approval timed out — the command was not run. Ask the agent to try again, or raise the limit in Settings → Safety → Approval timeout.',
       alwaysDescription: pattern =>
         `This adds the “${pattern}” pattern to your permanent allowlist (~/.hermes/config.yaml). The agent won’t ask again for commands like this — in this chat or any future one.`,
-      allowSession: 'Allow for this chat'
+      allowSession: 'Allow for this chat',
+      spoken: {
+        allowedSession: target => `Allowed for this chat: ${target}`
+      }
     },
     themePicker: {
       basicDetail: 'For talking to your agent.'

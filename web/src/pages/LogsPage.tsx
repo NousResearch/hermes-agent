@@ -16,6 +16,7 @@ import { Switch } from "@nous-research/ui/ui/components/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/components/card";
 import { Label } from "@nous-research/ui/ui/components/label";
 import { useI18n } from "@/i18n";
+import { pollWhileVisible } from "@/lib/visible-poll";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 // Level classification is unit-tested in @/lib/log-classify; it prefers the
@@ -72,12 +73,17 @@ export default function LogsPage() {
   const { t } = useI18n();
   const { setAfterTitle, setEnd } = usePageHeader();
 
+  // Only the newest request may show its lines: a slow answer for the previous file must not replace them.
+  const requestRef = useRef(0);
+
   const fetchLogs = useCallback(() => {
+    const request = ++requestRef.current;
     setLoading(true);
     setError(null);
-    api
+    return api
       .getLogs({ file, lines: lineCount, level, component })
       .then((resp) => {
+        if (requestRef.current !== request) return;
         setLines(resp.lines);
         setTimeout(() => {
           if (scrollRef.current) {
@@ -85,8 +91,12 @@ export default function LogsPage() {
           }
         }, 50);
       })
-      .catch((err) => setError(errorMessage(err)))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (requestRef.current === request) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (requestRef.current === request) setLoading(false);
+      });
   }, [file, lineCount, level, component]);
 
   useLayoutEffect(() => {
@@ -148,13 +158,13 @@ export default function LogsPage() {
   ]);
 
   useEffect(() => {
-    fetchLogs();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a filter change starts its own read
+    void fetchLogs();
   }, [fetchLogs]);
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(fetchLogs, 5000);
-    return () => clearInterval(interval);
+    return pollWhileVisible(5000, [fetchLogs], { now: false });
   }, [autoRefresh, fetchLogs]);
 
   return (

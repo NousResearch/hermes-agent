@@ -71,6 +71,13 @@ function makeDeps(overrides: Partial<MacApplicationsGuardDeps> = {}) {
     exists: () => false,
     writable: () => true,
     readBundleVersion: () => null,
+    checkStateCompat: vi.fn(async () => ({
+      ok: true as const,
+      status: 'compatible' as const,
+      targetVersion: '0.24.0',
+      profilesChecked: 1,
+      reason: 'compatible'
+    })),
     log: message => {
       logs.push(message)
     },
@@ -996,6 +1003,92 @@ describe('Stable bundled macOS upgrade-in-place and upfront downgrade refusal', 
       action: 'continue',
       reason: 'dismissed',
       location: 'read-only-volume'
+    })
+  })
+
+  it('blocks bundled /Applications activation when saved-state compatibility fails, is omitted, or flips mid-prompt', async () => {
+    const blocked = {
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_downgrade',
+      reason: 'default (incompatible_downgrade: future_mac)',
+      explanation: {
+        message: 'Hermes kept your install: the target release cannot read saved state',
+        detail: 'Remedy.'
+      },
+      blockedProfiles: [
+        { profile: 'default', status: 'incompatible_downgrade', blockingFeatures: ['future_mac'], reason: '' }
+      ]
+    }
+    const stopInstalledApp = vi.fn()
+    const h = makeDeps({
+      installStamp: STABLE_STAMP,
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.24.0',
+        '/Applications/Hermes Agent.app': '0.25.0'
+      }),
+      stopInstalledApp,
+      checkStateCompat: vi.fn(async () => blocked)
+    })
+
+    const res = await guardMacApplicationsLaunch(h.deps)
+    expect(res).toMatchObject({ action: 'exit', reason: 'state-compat-blocked', stopClass: 'incompatible_saved_state' })
+    expect(h.app.moveToApplicationsFolder).not.toHaveBeenCalled()
+    expect(stopInstalledApp).not.toHaveBeenCalled()
+    expect(h.dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(h.dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: blocked.explanation.message,
+        buttons: ['Quit']
+      })
+    )
+
+    // Flips from compatible to unverified while the user reads the prompt.
+    let calls = 0
+    const flip = makeDeps({
+      installStamp: STABLE_STAMP,
+      stopInstalledApp,
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.25.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      }),
+      checkStateCompat: vi.fn(async () => {
+        calls += 1
+        return calls === 1
+          ? {
+              ok: true as const,
+              status: 'compatible' as const,
+              targetVersion: '0.25.0',
+              profilesChecked: 1,
+              reason: 'ok'
+            }
+          : { ...blocked, stopClass: 'state_compat_unverified' as const, status: 'unverified' }
+      })
+    })
+    const flipRes = await guardMacApplicationsLaunch(flip.deps)
+    expect(flipRes).toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(flip.app.moveToApplicationsFolder).not.toHaveBeenCalled()
+    expect(stopInstalledApp).not.toHaveBeenCalled()
+
+    // Omitted checkStateCompat fails closed on bundled artifacts.
+    const omitted = makeDeps({ installStamp: STABLE_STAMP, checkStateCompat: undefined })
+    await expect(guardMacApplicationsLaunch(omitted.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+
+    // A rejected refusal dialog must not flip a block into action:continue.
+    const rejectedDialog = makeDeps({ installStamp: STABLE_STAMP, checkStateCompat: vi.fn(async () => blocked) })
+    rejectedDialog.dialog.showMessageBox.mockRejectedValueOnce(new Error('dialog unavailable'))
+    await expect(guardMacApplicationsLaunch(rejectedDialog.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
     })
   })
 })

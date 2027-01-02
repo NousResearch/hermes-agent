@@ -56,6 +56,26 @@ def test_draining_status_names_chat_and_cron_units_and_clears_when_running(tmp_p
     assert json.loads((tmp_path / "gateway_state.json").read_text())["active_work"] is None
 
 
+def test_a_scheduled_run_names_the_profile_it_belongs_to(tmp_path, monkeypatch):
+    """One gateway runs every profile's jobs, and two profiles can have the same job ID."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    homes = [tmp_path, tmp_path / "profiles" / "work"]
+    for home in homes:
+        token = set_hermes_home_override(str(home))
+        try:
+            assert sched.try_register_running_job("daily-brief")
+        finally:
+            reset_hermes_home_override(token)
+    try:
+        units = [unit for unit in _runner()._describe_active_work() if unit["kind"] == "cron"]
+    finally:
+        for home in homes:
+            sched.release_running_job("daily-brief", home=home)
+    assert sorted(unit["profile_home"] for unit in units) == sorted(map(str, homes))
+
+
 def test_draining_status_names_each_managed_worker_by_session_and_process(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     runner = _runner()

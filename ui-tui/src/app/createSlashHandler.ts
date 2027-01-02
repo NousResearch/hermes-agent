@@ -1,6 +1,5 @@
 import type { SlashExecResponse } from '@hermes/shared/gateway-types'
 import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
-import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
 import type { GatewayClient } from '../gatewayClient.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
@@ -8,14 +7,15 @@ import { launchWidget } from '../sdk/host.js'
 import { getWidgetApp } from '../sdk/registry.js'
 
 import type { SlashHandler, SlashHandlerContext, SlashSubmission } from './interfaces.js'
-import { findSlashCommand, normalizeSlashName } from './slash/registry.js'
+import { findSlashCommand } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
-import { isRegistrySlashCommand, isRetiredSlashCommand, retiredSlashNotice, tuiOffersSlashCommand } from './slashOffer.js'
+import { isRetiredSlashCommand, retiredSlashNotice, slashExpansions, tuiOffersSlashCommand } from './slashOffer.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 import {
   describeSlashExecError,
   isUnsupportedCommand,
+  refusesAttachments,
   RPC_UNKNOWN_METHOD,
   shouldFallbackToDispatch
 } from './userMessages.js'
@@ -137,7 +137,6 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     if (catalog?.canon) {
-      const needle = `/${normalizeSlashName(parsed.name)}`
       // Exact registered spelling first: with plugins `/foo-bar` and `/foo_bar` both registered,
       // each runs as typed; only an unregistered spelling falls to the `_`/`-` match.
       const exact = lookupSlashName(catalog.canon, `/${parsed.name}`)
@@ -149,24 +148,10 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         if (exact !== `/${cmd.replace(/^\/+/, '').split(/\s/, 1)[0]}`) {
           return handler(`${exact}${argTail}`, submission, typed)
         }
-      } else if (!isRegistrySlashCommand(needle, catalog)) {
-        // A registry name the palette leaves out (`/platform`, `/approve`) goes to the owner as typed,
-        // which runs it or says where it runs; prefix-expanding it ran `/platforms` or `/approvals`.
-        // Tiered name scoring (ported from grok-cli's slash menu): prefix
-        // matches rank above substring matches, so `/hea` still resolves to
-        // /heartbeat while `/beat` now finds it too instead of dead-ending.
-        // Only the best tier survives — a substring hit never widens an
-        // unambiguous prefix hit into an "ambiguous command" complaint.
-        // Description tiers (score >= 3) are a completion-menu concern and
-        // never auto-execute a command here.
-        const scored = Object.entries(catalog.canon)
-          .map(([alias, canon]) => ({ canon, score: scoreSlashMenuItem({ id: alias.slice(1) }, needle.slice(1)) }))
-          .filter(entry => entry.score < 3)
+      } else {
+        const matches = slashExpansions(parsed.name, catalog)
 
-        const best = Math.min(...scored.map(entry => entry.score))
-        const matches = [...new Set(scored.filter(entry => entry.score === best).map(entry => entry.canon))]
-
-        if (matches.length === 1 && matches[0]!.toLowerCase() !== needle) {
+        if (matches.length === 1) {
           return handler(`${matches[0]}${argTail}`, submission, typed)
         }
 
@@ -247,10 +232,35 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     countTyped()
-    gw.request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: sid })
+    // /loop keeps its files for every run, so they go with the command: no `send` follows to carry them.
+    const loopFiles = gw?.isCanonical && parsed.name === 'loop' ? (submission?.attachments ?? []) : []
+    // Without the image labels: `stop [[ Image 1 ]]` must still read as `stop`.
+    const command = loopFiles.length ? `loop ${submission!.expand(parsed.arg)}`.trim() : cmd.slice(1)
+
+    const exec = (attachments: typeof loopFiles) =>
+      gw.request<SlashExecResponse>('slash.exec', {
+        command,
+        session_id: sid,
+        ...(attachments.length ? { attachments } : {})
+      })
+
+    exec(loopFiles)
+      // A gateway from before loops kept files: the loop starts without them.
+      .catch((err: unknown) => {
+        if (loopFiles.length && refusesAttachments(err)) {
+          return exec([])
+        }
+
+        throw err
+      })
       .then(r => {
         if (stale()) {
           return
+        }
+
+        if (loopFiles.length && !r?.attachments_used) {
+          submission?.restoreImages?.()
+          sys('/loop did not use the attached files; they are back in the composer')
         }
 
         if (parseCommandDispatch(r)) {
@@ -264,6 +274,10 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       .catch((execErr: unknown) => {
         if (stale()) {
           return
+        }
+
+        if (loopFiles.length) {
+          submission?.restoreImages?.()
         }
 
         // Only "slash.exec does not own this command" refusals (4011/4018) may

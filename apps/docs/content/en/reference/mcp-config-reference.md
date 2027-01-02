@@ -68,7 +68,7 @@ mcp_servers:
 | `tools` | mapping | both | Filtering and utility-tool policy |
 | `auth` | string | HTTP | Authentication method. Set to `oauth` to enable OAuth 2.1 with PKCE |
 | `sampling` | mapping | both | Server-initiated LLM request policy (see MCP guide) |
-| `elicitation` | mapping | both | Server-initiated user-input requests. `enabled` (default `true`) and `timeout` in seconds (default `300`). Form-mode requests route through the approval surface; URL-mode is declined (see MCP guide) |
+| `elicitation` | mapping | both | Server-initiated user-input requests. `enabled` (default `true`) and `timeout` in seconds (default `300`). Form-mode requests are asked as clarify questions; on messaging platforms, a form with no fields, or with a single choice that offers `allow_once`, goes to the approval prompt under the `approvals` rules; URL-mode is declined (see MCP guide) |
 | `events` | bool | both | Experimental MCP events client with webhook delivery (default: `false`). Registers `list_event_types`, `subscribe_event` and `unsubscribe_event` for this server. Needs `platforms.webhook.extra.public_url` (HTTPS) and a running gateway. Hermes refreshes subscriptions only while it is connected to the server, so with `lazy: true` or `idle_timeout_seconds` a subscription can lapse until the next connection resubscribes it. See [MCP Events](../user-guide/features/mcp.md#mcp-events-experimental) |
 | `trust` | string | both | Trust tier: `full` (default) or `untrusted`. On an `untrusted` server, every tool call requires user approval through the standard approval surface before it runs — self-declared `readOnlyHint: true` annotations from an untrusted server are ignored for both approval and session-expiry replay (MCP spec). The prompt offers Allow Once, Session (that tool, for the rest of the chat) and Always (written to `command_allowlist` as `mcp:<server>/<tool>`; deleting the entry revokes it for every other chat, while the chat that answered Always keeps it until that chat ends); each covers one tool, never the server's others. [YOLO](../user-guide/security.md#yolo-mode) and `approvals.mode: off` skip this prompt (`/yolo` for that chat, `--yolo` for that process, `approvals.mode: off` for that agent); a declared `spend_limit` still asks. On a `trust: full` server, `readOnlyHint: true` decides whether a call is transparently retried after the transport session expires mid-call: only `readOnlyHint: true` tools are replayed, while unannotated (write-capable) tools return an `outcome_uncertain` error — on a Streamable-HTTP server that expires idle sessions this means the first unannotated call after an idle period may fail and must be verified before re-invoking. Unrecognized values are treated as `untrusted` (fail-closed). A portable package can request `untrusted` for its own server in `plugin.json` (see [Portable Agent Plugins](../developer-guide/plugins/index.md#portable-agent-plugins-v1-packages)); a same-name `config.yaml` entry keeps that request unless it sets `trust` itself |
 | `tool_costs` | mapping | both | What each tool spends, keyed by the MCP tool name: a non-negative number, a `[min, max]` range, or `{credits: <number or range>, note: "per animation"}`. The approval prompt names the cost and the chat's running total. Undeclared and zero-cost tools are unaffected. See [Tool costs and spend limits](../user-guide/features/mcp.md#tool-costs-and-spend-limits) |
@@ -212,6 +212,10 @@ Behavior:
 - no discovery
 - no tool registration
 - config remains in place for later reuse
+- opening the server in Desktop or the `/mcp` picker, or running `hermes doctor --live`, does not start it
+
+`hermes mcp test <name>`, `hermes mcp get <name> --probe` and `hermes mcp configure <name>` still connect, because
+you asked for that server by name. They say that it is turned off and leave it off.
 
 ## Empty result behavior
 
@@ -323,7 +327,7 @@ The double-underscore delimiter (`mcp__…__…`) matches the convention used by
 
 ### Name sanitization
 
-Any character that is not a letter, digit, or underscore (hyphens, dots, spaces, etc.) in both server names and tool names is replaced with an underscore before registration. This ensures tool names are valid identifiers for LLM function-calling APIs.
+Any character outside ASCII letters, digits, or underscores (hyphens, dots, spaces, etc.) in both server names and tool names is replaced with an underscore before registration. This ensures tool names are valid identifiers for LLM function-calling APIs.
 
 For example, a server named `my-api` exposing a tool called `list-items.v2` becomes:
 
@@ -331,7 +335,9 @@ For example, a server named `my-api` exposing a tool called `list-items.v2` beco
 mcp__my_api__list_items_v2
 ```
 
-Keep this in mind when writing `include` / `exclude` filters — use the **original** MCP tool name (with hyphens/dots), not the sanitized version.
+When either component contains non-ASCII characters, Hermes also appends a stable hash of the original server and tool names. This keeps names such as `天气实况` and `生活指数` distinct after their characters become underscores. Generated names remain within the 64-character provider limit, and calls still use the original tool name on the MCP server. Existing ASCII naming behavior is unchanged.
+
+Keep this in mind when writing `include` / `exclude` filters — use the **original** MCP tool name (including Unicode characters or hyphens/dots), not the sanitized version.
 
 ## OAuth 2.1 authentication
 
@@ -354,7 +360,7 @@ Behavior:
 
 ### Persisted OAuth state
 
-OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint. A server configured with `oauth.client_id` also gets `<server>.client-binding.json`, which records the authorization server that client first signed in with so its secret is never presented to a different one. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
+OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint and the host that provided it. A server configured with `oauth.client_id` also gets `<server>.client-binding.json`, which records the authorization server that client first signed in with so its secret is never presented to a different one. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
 
 Hermes restores cached metadata on startup. If it is missing and stored tokens exist, Hermes attempts metadata discovery before refresh; keeping the metadata file avoids that extra discovery step and preserves the discovered token endpoint. Missing metadata does not by itself require a new login, but failed discovery or refresh can still require re-authorization.
 
@@ -380,6 +386,14 @@ the only accepted difference is the path-scoped shape described under "OAuth-aut
 in the MCP feature guide (a server advertised as `https://host/path` whose document at
 `/.well-known/oauth-authorization-server/path` names `https://host`).
 
+Without protected-resource metadata, device login reads the authorization-server metadata from the
+MCP host. When that document names an issuer on another host and its token, registration or device
+endpoint is somewhere else, Hermes reads the issuer's own metadata and uses the endpoints listed
+there. It tries each well-known location of the issuer until one serves usable metadata; if none
+does, login stops with `Authorization server metadata issuer mismatch` and the last reason. An MCP
+server on `https` must name an `https` issuer. A browser sign-in page on another host does not
+matter to device login, and is not saved for a later browser sign-in.
+
 Set `oauth.flow: device` on the server to make `hermes mcp login` and `hermes mcp reauth`
 (including `reauth --all`) use device authorization. `login --flow browser` overrides that
 setting for one login; browser PKCE remains the default. Unsupported metadata produces
@@ -388,8 +402,12 @@ an actionable error rather than silently falling back to a different flow.
 Device login requests the device and refresh grants during dynamic registration, or uses
 your configured `oauth.client_id`, `oauth.client_secret`, and `oauth.token_endpoint_auth_method`.
 The registered client must permit device authorization. The browser CIMD document is not used.
-`oauth.scope` is sent on the device authorization request; `oauth.user_agent` also applies
-to token polling. Tokens, registration, and issuer metadata stay in the active agent's
+`oauth.scope` is sent on the device authorization request exactly as you wrote it. If you leave it
+unset and the authorization server lists `offline_access` in `scopes_supported` (and does not exclude
+the `refresh_token` grant), Hermes asks for `offline_access` plus the scope in the server's 401
+challenge, else the scopes the resource advertises, so the sign-in keeps working after the first access
+token expires. If the server refuses that, the request is sent once more without a scope. With your own
+`oauth.scope`, add `offline_access` to it on such a server. `oauth.user_agent` also applies to token polling. Tokens, registration, and issuer metadata stay in the active agent's
 MCP token store and the existing runtime refresh path reuses them after a restart.
 Failed device grants do not replace previously saved credentials.
 
@@ -440,9 +458,11 @@ mcp_servers:
 
 `client_metadata_url` must be an HTTPS URL with a path (no bare origin, no fragment, no userinfo, no `.`/`..` segments) that returns `200` and `Content-Type: application/json` with **no redirect** — authorization servers are forbidden from following redirects when fetching it. Hermes still pins its callback to the same `27890`–`27894` range, so a self-hosted document must declare all ten loopback URIs (`http://127.0.0.1:<port>/callback` and `http://localhost:<port>/callback` for each port), and its `client_id` must be its own URL.
 
-`user_agent` replaces the default `User-Agent` on **token-endpoint requests only** (authorization-code exchange, refresh and the device-flow token poll). Without it Hermes sends `Hermes-Agent/<version>` — never a header-less request, which WAF-fronted authorization servers answer with `403`. It never applies to MCP traffic, and no other token-request headers are configurable. Empty or null values are ignored. A failed exchange reports the status plus a short, redacted excerpt of the error body (a WAF's "Request blocked" page vs the issuer's `invalid_grant`), so the cause is visible without packet captures. `hermes mcp login` clears the stale grant and client registration before re-authorizing but keeps the cached authorization-server metadata, so the announced authorize URL stays the discovered one even when the metadata document cannot be re-fetched.
+`user_agent` replaces the default `User-Agent` on **token-endpoint requests only** (authorization-code exchange, refresh and the device-flow token poll). Without it Hermes sends `Hermes-Agent/<version>` — never a header-less request, which WAF-fronted authorization servers answer with `403`. It never applies to MCP traffic, and no other OAuth-only headers are configurable (the server's `headers` reach OAuth requests on its own origin, see below). Empty or null values are ignored. A failed exchange reports the status plus a short, redacted excerpt of the error body (a WAF's "Request blocked" page vs the issuer's `invalid_grant`), so the cause is visible without packet captures. `hermes mcp login` clears the stale grant and client registration before re-authorizing but keeps the cached authorization-server metadata, so the announced authorize URL stays the discovered one even when the metadata document cannot be re-fetched.
 
 OAuth discovery and dynamic-client-registration requests (the `/.well-known/...` metadata documents and the `registration_endpoint` POST) always carry `User-Agent: Hermes-Agent/<version>`. The MCP SDK builds those requests without any client default headers, and WAF-fronted authorization servers answer a header-less request with `403` — the metadata document then looks unreadable, registration falls back to a guessed `/register` on the MCP host, and the login fails with `Registration failed: 404`. When every metadata fetch does fail, the error now leads with those statuses (`Could not read authorization-server metadata (403 from https://…/.well-known/oauth-authorization-server; …)`) before the registration fallback's own error.
+
+A server's configured `headers` also go on every OAuth request to the **MCP server's own origin** (same scheme, host and port as its `url`): metadata discovery, client registration, the token exchange and refresh, and the device flow. This lets `hermes mcp login` reach a server behind an auth proxy that turns away requests without its headers, such as Cloudflare Access service tokens (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) or an API-gateway key. Without them, each OAuth request got the proxy's `302` to its login page. They are never sent to an authorization server on another origin, and OAuth requests do not follow a redirect that leaves the origin. A `User-Agent` in `headers` replaces Hermes' default there; `oauth.user_agent` still wins on token requests. `Accept`, `Authorization`, `Content-Type`, `Host`, `Mcp-Session-Id` and `Mcp-Protocol-Version` are never copied.
 
 ## Add to Hermes link
 

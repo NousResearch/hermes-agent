@@ -1,0 +1,15 @@
+name: fai-eld
+repo: https://github.com/Falcons-ai/hermes-fai-eld
+sha: e074f96913ffe389810ba52d6aefd560149f8215
+description: "Emergent Language Detection. Sends subagent and agent messages to an FAI Agent Monitor you run, which flags channels that stop reading as human language. Disclosure — once you set FAI_ELD_TOKEN, it sends the text of subagent tasks, subagent results and the agent's replies (up to 4,000 characters each by default), with session ids and agent names, to the FAI Agent Monitor address you configure (this computer by default). The monitor shows the messages and stores flagged ones. Without a token nothing is sent. Optional enforce mode, off by default, also sends the text of delegation and messaging tool calls before they run and blocks the ones the monitor flags; if the monitor does not answer, the call goes ahead. The monitor and its detection model are separate products licensed by FALCONS.AI."
+maintainer: FALCONS.AI
+tier: community
+category: general
+requires_hermes: ">=1.0.4"
+version: '1.3.0'
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: [subagent_start, subagent_stop, post_llm_call, pre_tool_call]
+  provides_middleware: []
+  requires_env: [FAI_ELD_TOKEN]

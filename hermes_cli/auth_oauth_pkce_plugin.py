@@ -705,7 +705,7 @@ def pkce_auth_handler(cfg: OAuthPKCEConfig) -> Callable[[str, Any], bool]:
             print(f"Signed in to {active_cfg.label or provider}; credential {entry.id} added to the pool.")
             return True
         if action == "status":
-            entries = load_pool(provider).entries()
+            entries = load_pool(provider).candidates()
             now_ms = int(time.time() * 1000)
             if not entries:
                 print(f"{provider}: logged out")

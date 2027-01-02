@@ -32,9 +32,47 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { $groupOverviews } from './canonical-group-overview'
+import { canonicalGroupKey, requestRoomMenuAction } from './canonical-group-registry'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const originalDesktop = window.hermesDesktop
+
+it.each(['rename', 'settings'] as const)('waits for fresh data after a slow return to %s', async action => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'return' }
+  const snapshot = (name: string) => ({ room: { name, members: [] }, context: { purpose: name, notes: '' }, driver_status: {} })
+  const next = Promise.withResolvers<ReturnType<typeof snapshot>>()
+  let slow = false
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? (slow ? next.promise : snapshot('Before')) : method === 'groups.log' ? { events: [] } : {})
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(Object.values($groupOverviews.get())[0]?.context?.purpose).toBe('Before'))
+  view.rerender(<CanonicalGroupWorkspace binding={binding} visible={false} />)
+  slow = true
+  vi.useFakeTimers()
+  try {
+    act(() => requestRoomMenuAction(canonicalGroupKey(binding, binding.roomId), action))
+    view.rerender(<CanonicalGroupWorkspace binding={binding} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(12000) })
+    expect(screen.queryByDisplayValue('Before')).toBeNull()
+    await act(async () => { next.resolve(snapshot('After')) })
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(await screen.findByDisplayValue('After')).toBeTruthy()
+})
+
+it.each(['rename', 'settings'] as const)('opens the requested %s editor only once the target room is visible', async action => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'target' }
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Release room', members: [] }, context: { purpose: 'Ship', notes: '' }, driver_status: {} }
+    : method === 'groups.log' ? { events: [] } : {})
+  requestRoomMenuAction(canonicalGroupKey(binding, binding.roomId), action)
+  const view = render(<CanonicalGroupWorkspace binding={binding} visible={false} />)
+  const value = action === 'rename' ? 'Release room' : 'Ship'
+  expect(screen.queryByDisplayValue(value)).toBeNull()
+  view.rerender(<CanonicalGroupWorkspace binding={binding} />)
+  expect(await screen.findByDisplayValue(value)).toBeTruthy()
+})
 beforeEach(() => {
   portalMode.value = false
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined })

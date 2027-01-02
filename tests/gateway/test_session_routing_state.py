@@ -95,3 +95,16 @@ class RoutingIndexMachine(RuleBasedStateMachine):
 def test_routing_index_state_machine():
     run_state_machine_as_test(
         RoutingIndexMachine, settings=settings(max_examples=40, stateful_step_count=20, deadline=None))
+
+
+def test_each_full_save_drops_the_fences_it_covered_and_keeps_newer_ones():
+    """The machine above rarely draws this order: fences are pruned after every save, not only the first."""
+    state = RoutingIndexState()
+    first = state.fence_route_locked("a", "a1")
+    state.fence_route_locked("b", "b1")
+    state.persisted_routing_generation = first
+    state.fence_route_locked("c", "c1")
+    assert set(state.key_persistence_fences) == {"b", "c"}
+    state.persisted_routing_generation = state.next_full_snapshot_generation_locked()
+    state.fence_route_locked("d", "d1")
+    assert set(state.key_persistence_fences) == {"d"}

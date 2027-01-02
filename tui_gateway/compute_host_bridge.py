@@ -6,10 +6,15 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
+from typing import Any
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_adopt_continuation_key: Any
 
 _registry = HandlerRegistry()
 
@@ -62,6 +67,8 @@ def _compute_host_turn_frame(
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
         # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
         attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
+        # The parent owns the queue: a fresh child session starts from its generation (ComputeHost._run_real_turn).
+        queue_generation = int(session.get("_queued_prompt_generation", 0))
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -86,7 +93,7 @@ def _compute_host_turn_frame(
         "source": _session_source(session), "attached_images": attached_images,
         "attached_media": attached_media,
         "auth_user_id": _session_auth_user_id(session),
-        "queued_prompt_generation": queued_prompt_generation,
+        "queued_prompt_generation": queued_prompt_generation, "queue_generation": queue_generation,
         # #101416: vouch that this process already holds the registry lease for this session, so
         # the child adopts it as an inert token instead of re-claiming and being fenced out by
         # our own entry ("Session ... already has a live owner"). No lease held = no vouch, and
@@ -126,7 +133,7 @@ def _compute_host_adopt_frame_meta(session: dict, frame: dict) -> None:
         if not _transfer_active_session_slot(str(frame.get("sid") or ""), session, new_session_id=new_key):
             logger.warning("Compression session lease did not re-anchor: sid=%s old_session_id=%s new_session_id=%s",
                            frame.get("sid"), session.get("session_key"), new_key)
-        session["session_key"] = new_key
+        _adopt_continuation_key(session, new_key)
     if frame.get("history_version") is not None:
         with contextlib.suppress(Exception):
             session["history_version"] = max(int(session.get("history_version", 0)),
@@ -300,7 +307,7 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
         session["_metadata_mirror_updated_at"] = time.time()
 
 
-def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -> None:
+def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, sent_switch: dict | None = None) -> None:
     with session["history_lock"]:
         _compute_host_adopt_frame_meta(session, frame)
         session["running"] = False
@@ -309,9 +316,9 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
         session.pop("_compute_host_open_request", None)
     # The isolated turn carried the queued model switch to the compute host, whose
     # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
-    # (kept on error so the fail-open in-process path can still apply it).
+    # (kept on error so the fail-open in-process path can still apply it). A pick made meanwhile stays.
     if frame.get("type") != "turn.error":
-        session.pop("pending_model_switch", None)
+        _drop_replaced_pick(session, sent_switch)  # ty: ignore[unresolved-reference]  # server globals
     if frame.get("type") == "turn.error":
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
@@ -322,6 +329,11 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
     if not frame.get("session_info_emitted"):
         _emit("session.info", sid, info)
     _drain_queued_prompt(rid, sid, session)
+
+
+def _compute_host_dispatch_lock(session: dict) -> threading.RLock:
+    """Orders one session's isolated ``turn.start`` against the user's Stop (``dict.setdefault`` is atomic)."""
+    return session.setdefault("_compute_host_dispatch_lock", threading.RLock())
 
 
 def _submit_prompt_to_compute_host(
@@ -337,9 +349,6 @@ def _submit_prompt_to_compute_host(
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque
     # dispatch lifetime token, installed before a fast child can send activity.
     turn_id = frame["turn_id"] = frame["request_id"] = uuid.uuid4().hex
-    with session["history_lock"]:
-        session["_compute_host_turn_id"] = turn_id
-        session.pop("_compute_host_activity_ns", None)
 
     def _complete(done: dict) -> None:
         # submit_turn reports a synchronous pipe failure via the callback before re-raising;
@@ -350,15 +359,31 @@ def _submit_prompt_to_compute_host(
                     return
                 session.pop("_compute_host_turn_id", None)
                 session.pop("_compute_host_activity_ns", None)
-            _on_compute_host_turn_done(rid, sid, session, done)
-    try:
-        _get_compute_host_supervisor(cfg).submit_turn(frame, on_complete=_complete)
-    except Exception as exc:
+            _on_compute_host_turn_done(rid, sid, session, done, frame["pending_model_switch"])
+    # The user's Stop takes the same lock (_interrupt_session_turn): a claim it cancelled is never sent, and a
+    # Stop after the send reaches the child behind this frame, where it cancels the starting turn.
+    with _compute_host_dispatch_lock(session):
         with session["history_lock"]:
-            if session.get("_compute_host_turn_id") == turn_id:
-                session.pop("_compute_host_turn_id", None)
+            claim = session.get("_turn_claim")
+            stopped = claim is not None and claim.reason is not None
+            if not stopped:
+                session["_compute_host_turn_id"] = turn_id
                 session.pop("_compute_host_activity_ns", None)
-        return _err(rid, 5019, f"compute-host dispatch failed: {exc}")
+        if not stopped:
+            try:
+                _get_compute_host_supervisor(cfg).submit_turn(frame, on_complete=_complete)
+            except Exception as exc:
+                with session["history_lock"]:
+                    if session.get("_compute_host_turn_id") == turn_id:
+                        session.pop("_compute_host_turn_id", None)
+                        session.pop("_compute_host_activity_ns", None)
+                return _err(rid, 5019, f"compute-host dispatch failed: {exc}")
+    if stopped:
+        # Settled unrun outside the lock (a one-shot restore may restart workers); not an error, so the caller
+        # neither falls back inline nor counts the attachments as sent.
+        if _settle_unstarted_turn(sid, session, claim):  # ty: ignore[unresolved-reference]  # server globals
+            _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # a prompt queued after the Stop
+        return _ok(rid, {"status": "cancelled", "turn_isolation": True})  # ty: ignore[unresolved-reference]  # server globals
     with session["history_lock"]:
         session["_compute_host_active"] = True
         if image_paths is None:
@@ -394,7 +419,7 @@ def _compute_host_compress_wait_seconds(cfg: dict | None = None) -> float:
 
     See #97948.
     """
-    from agent.conversation_compression import resolve_context_compression_timeouts
+    from agent.compaction.conversation_compression import resolve_context_compression_timeouts
     try:
         compression_cfg = (cfg if cfg is not None else _load_cfg()).get("compression", {})
     except Exception:
@@ -413,14 +438,37 @@ def _adopt_late_compute_host_compress_ack(sid: str, session: dict, ack: dict, *,
     with _sessions_lock:
         if _sessions.get(sid) is not session:
             return
+    from agent.compaction.facts import CompactionOutcome
+    from agent.compaction.ui.display import manual_compaction_done_status
     if not isinstance(ack, dict) or ack.get("type") in {"control.error", "error"}:
         message = str((ack or {}).get("message") or f"compute-host {route_name} failed")
         _emit("error", sid, {"message": f"compression failed: {message}"})
-        _status_update(sid, "ready")
-        return
-    _apply_compute_host_metadata_mirror(session, ack)
-    _emit("session.info", sid, _compute_host_session_info(session))
-    _status_update(sid, "compacted", "✓ Context compression complete")
+        outcome = CompactionOutcome.of("failed_transient")
+    else:
+        _apply_compute_host_metadata_mirror(session, ack)
+        _emit("session.info", sid, _compute_host_session_info(session))
+        outcome = _host_compress_outcome(ack.get("result"))
+    _status_update(sid, **manual_compaction_done_status(outcome, timestamp=time.time()))
+
+
+def _host_compress_outcome(result: Any):
+    """The ``CompactionOutcome`` a host's ``session.compress`` result reports: committed unless the host
+    aborted, changed nothing or could not save. A result without those fields (an older host) reads as
+    committed, uncounted."""
+    from agent.compaction.ui.display import manual_compress_outcome
+
+    if not isinstance(result, dict):
+        result = {}
+    summary = result.get("summary")
+    if not isinstance(summary, dict):
+        summary = {}
+    if result.get("status") == "aborted" and summary.get("commit_failed") is not True:
+        summary = {**summary, "aborted": True}
+    before, after = result.get("before_tokens"), result.get("after_tokens")
+    tokens = (before, after) if isinstance(before, int) and isinstance(after, int) else None
+    if isinstance(before, bool) or isinstance(after, bool):  # a flag is never a count
+        tokens = None
+    return manual_compress_outcome(summary, tokens=tokens)
 
 
 def _send_claimed_compute_host_control(sid: str, session: dict, *, route_name: str, command: str, compress: bool):

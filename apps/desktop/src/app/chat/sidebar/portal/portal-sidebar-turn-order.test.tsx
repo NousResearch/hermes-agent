@@ -10,8 +10,16 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { getSession, type SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $portalAgentChatOrder, setAgentChatOrder } from '@/store/agent-sidebar-preferences'
-import { setSidebarOrdering } from '@/store/layout'
+import {
+  $portalAgentChatOrder,
+  $portalPinnedByActivity,
+  $portalProjectChatExpansion,
+  agentSidebarKey,
+  setAgentChatOrder,
+  setProjectChatExpansion
+} from '@/store/agent-sidebar-preferences'
+import { $pinnedSessionIds, setSidebarOrdering } from '@/store/layout'
+import { patchPortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
@@ -119,11 +127,14 @@ afterEach(() => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $portalAgentChatOrder.set({})
+  $portalProjectChatExpansion.set({})
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalNoProjectPreviewSessions.set({})
   setSidebarOrdering('updated')
+  $portalPinnedByActivity.set(false)
+  $pinnedSessionIds.set([])
   deleteRuntimeSessionOwner('runtime')
   deleteRuntimeSessionOwner('fifth')
 })
@@ -205,7 +216,7 @@ it('keeps the turn position when a chat leaves recents for the Home preview and 
   expect(titles()).toEqual(ids)
 })
 
-it('holds the order of paged project chats without mixing them into the main window', () => {
+it('holds a running paged chat in place, ordered with the main window by activity', () => {
   const project = 'p_work'
   const loaded = { ...$sessions.get()[2], project_id: project, last_active: now - 100 }
   const chats = $sessions
@@ -223,13 +234,44 @@ it('holds the order of paged project chats without mixing them into the main win
   $sessions.set([loaded])
   mergeBackendPortalProjects(owner, [{ id: project, name: 'Work', primary_path: '/work' }])
   $portalProjectExpanded.set({ [project]: true })
+  setProjectChatExpansion(agentSidebarKey(owner), project, 10)
   load(chats)
   const { titles } = mount()
-  expect(titles()).toEqual(['question', 'fourth', 'fifth'])
+  expect(titles()).toEqual(['fourth', 'fifth', 'question'])
   act(() => load([{ ...chats[1], last_active: now + 1 }, chats[0]]))
-  expect(titles()).toEqual(['question', 'fourth', 'fifth'])
+  expect(titles()).toEqual(['fourth', 'fifth', 'question'])
   act(() => $sessionStates.set({}))
-  expect(titles()).toEqual(['question', 'fifth', 'fourth'])
+  expect(titles()).toEqual(['fifth', 'fourth', 'question'])
+})
+
+it.each([false, true])('lists a new project chat first when the project hears of it before recents (running: %s)', busy => {
+  const project = 'p_work'
+  const older = $sessions.get().map(row => ({ ...row, project_id: project }))
+  const created = makeSessionInfo({
+    id: 'new',
+    title: 'new',
+    source: 'desktop',
+    profile: owner.profile,
+    project_id: project,
+    message_count: 1,
+    started_at: now,
+    last_active: now
+  })
+  $sessions.set(older)
+  $sessionStates.set({})
+  mergeBackendPortalProjects(owner, [{ id: project, name: 'Work', primary_path: '/work' }])
+  $portalProjectExpanded.set({ [project]: true })
+  setProjectChatExpansion(agentSidebarKey(owner), project, 10)
+  setPortalProjectSessionsLoaded(owner, project, older, ids, ids.length)
+  const { titles } = mount()
+
+  act(() => {
+    patchPortalProjectSessionRow(owner, created)
+    $sessionStates.set({ new: { ...createClientSessionState('new'), busy } })
+  })
+  expect(titles()).toEqual(['new', ...ids])
+  act(() => $sessions.set([created, ...older]))
+  expect(titles()).toEqual(['new', ...ids])
 })
 
 it('keeps a project question in place when a tool delta brings a paged chat into recents', async () => {
@@ -241,6 +283,7 @@ it('keeps a project question in place when a tool delta brings a paged chat into
   $sessions.set([first])
   mergeBackendPortalProjects(owner, [{ id: project, name: 'Work', primary_path: '/work' }])
   $portalProjectExpanded.set({ [project]: true })
+  setProjectChatExpansion(agentSidebarKey(owner), project, 10)
   setPortalProjectSessionsLoaded(owner, project, [first, question, background], ['first', 'question', 'fifth'], 3)
   const { container, titles } = mount()
   expect(titles()).toEqual(['first', 'question', 'fifth'])
@@ -255,6 +298,48 @@ it('keeps a project question in place when a tool delta brings a paged chat into
   expect(titles()).toEqual(['first', 'question', 'fifth'])
   act(() => $sessionStates.set({ ...$sessionStates.get(), fifth: createClientSessionState('fifth') }))
   expect(titles()).toEqual(['fifth', 'first', 'question'])
+})
+
+it('lists a running chat another chat started first, not between recents and the older pages', () => {
+  const project = 'p_work'
+  const older = $sessions.get().map(row => ({ ...row, cwd: '/work', project_id: project }))
+  // Filed by its folder alone, and its turn began without a send from this window.
+  const spawned = makeSessionInfo({
+    id: 'spawned',
+    title: 'spawned',
+    source: 'tui',
+    profile: owner.profile,
+    cwd: '/work',
+    project_id: null,
+    message_count: 1,
+    started_at: now,
+    last_active: now
+  })
+  const load = (rows: SessionInfo[]) =>
+    setPortalProjectSessionsLoaded(
+      owner,
+      project,
+      rows,
+      rows.map(row => row.id),
+      rows.length
+    )
+  const recents = older.slice(0, 2)
+  $sessions.set(recents)
+  $sessionStates.set({})
+  mergeBackendPortalProjects(owner, [{ id: project, name: 'Work', primary_path: '/work' }])
+  $portalProjectExpanded.set({ [project]: true })
+  setProjectChatExpansion(agentSidebarKey(owner), project, 10)
+  load(older)
+  const { titles } = mount()
+  expect(titles()).toEqual(ids)
+
+  act(() => {
+    load([spawned, ...older])
+    $sessionStates.set({ spawned: { ...createClientSessionState('spawned'), busy: true } })
+  })
+  expect.soft(titles()).toEqual(['spawned', ...ids])
+  act(() => $sessions.set([{ ...spawned, last_active: now + 1 }, ...recents]))
+  expect(titles()).toEqual(['spawned', ...ids])
 })
 
 it.each(['start', 'delta'])(
@@ -423,3 +508,30 @@ it.each(['runtime', 'row'])(
     expect(on('a')).toEqual(['a older', 'a newer'])
   }
 )
+
+it('keeps Pinned Updated order stable when a merged running row is cloned from Home preview', () => {
+  const fourth = $sessions.get().find(row => row.id === 'fourth')!
+  $pinnedSessionIds.set(['second', 'fourth'])
+  $portalPinnedByActivity.set(true)
+  setPortalNoProjectPreviewSessions(owner, [{ ...fourth, is_running: true }])
+
+  const { container } = mount()
+  const pinnedTitles = () =>
+    [...container.querySelectorAll('[data-slot="pinned-section"] [data-slot="session-title"]')].map(
+      el => el.textContent
+    )
+
+  expect(pinnedTitles()).toEqual(['second', 'fourth'])
+
+  // A full refresh supplies `fourth` without `is_running` and a newer tool-write timestamp, so
+  // `mergeSidebarCandidateRows` clones it to retain `is_running: true`.
+  act(() =>
+    $sessions.set(
+      $sessions.get().map(row => (row.id === 'fourth' ? { ...row, last_active: now + 5 } : row))
+    )
+  )
+  expect(pinnedTitles()).toEqual(['second', 'fourth'])
+
+  act(() => $sessionStates.set({ ...$sessionStates.get(), fourth: createClientSessionState('fourth') }))
+  expect(pinnedTitles()).toEqual(['fourth', 'second'])
+})

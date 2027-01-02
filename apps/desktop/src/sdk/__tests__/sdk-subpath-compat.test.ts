@@ -37,6 +37,18 @@ afterEach(() => {
 })
 
 describe('disk plugin SDK imports', () => {
+  // `hermes plugins validate` refuses every other import (hermes_cli/plugin_validate_desktop.py): a module added
+  // here has to be allowed there too.
+  it('offers the modules that validate allows', () => {
+    expect(Object.keys(sdkImportMap()).sort()).toEqual([
+      '@hermes/plugin-sdk',
+      '@hermes/plugin-sdk/status',
+      'react',
+      'react/jsx-dev-runtime',
+      'react/jsx-runtime'
+    ])
+  })
+
   it('keeps the barrel and all three React entry points live', async () => {
     const capture = vi.fn()
     vi.stubGlobal('captureLegacySdk', capture)

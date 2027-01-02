@@ -212,3 +212,19 @@ def test_recorded_app_that_went_missing_comes_back_until_gui_uninstall(rebuilt, 
     main_desktop._refresh_installed_desktop_apps(tmp_path)
     assert not user_app.exists()
     assert not gui_uninstall.desktop_install_record().exists()
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("waiting", [True, False])
+def test_a_launch_does_not_refresh_the_installed_app_while_a_build_waits(rebuilt, tmp_path, monkeypatch, waiting):
+    """``release/`` still holds the older app then, also when the waiting build is out of date itself."""
+    from hermes_cli import desktop_parked_update
+    if waiting:
+        desktop_parked_update.parked_dir(tmp_path).mkdir()
+        (desktop_parked_update.parked_dir(tmp_path) / "ready").touch()
+    refreshed = []
+    monkeypatch.setattr(main_desktop, "_refresh_installed_desktop_apps", refreshed.append)
+    monkeypatch.setattr(main_desktop, "_installed_desktop_apps", list)
+    executable = rebuilt / "Contents" / "MacOS" / "Hermes"
+    assert main_desktop._installed_desktop_launch_target(tmp_path, executable) == executable
+    assert refreshed == ([] if waiting else [tmp_path])

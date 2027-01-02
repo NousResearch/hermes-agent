@@ -260,3 +260,27 @@ def test_vertex_provider_maps_gemini_helium_minimal_and_xhigh(model):
     assert profile.build_extra_body(model=model, reasoning_config={"enabled": False, "effort": "xhigh"}, base_url=base_url) == {
         "extra_body": {"google": {"thinking_config": {"include_thoughts": False, "thinking_level": "minimal"}}}
     }
+
+
+@pytest.mark.parametrize("model", ("gemma-4-26b-a4b-it", "google/gemma-4-31b-it"))
+def test_gemma_4_gets_only_the_two_levels_it_accepts(model):
+    """Gemma 4 thinks by default and 400s on ``thinkingBudget`` and on every level but minimal/high. With no
+    config at all, ``/reasoning none`` did nothing and a 64-token title call spent its whole cap on thought."""
+    from agent.gemini_model_family import effective_gemini_max_output_tokens
+
+    for off in ({"enabled": False}, {"effort": "none"}, {"enabled": False, "effort": "high"}):
+        config = _build_gemini_thinking_config(model, off)
+        assert config == {"includeThoughts": False, "thinkingLevel": "minimal"}
+        assert effective_gemini_max_output_tokens(64, config) == 64
+    for effort, level in (("low", "minimal"), ("medium", "minimal"), ("high", "high"), ("max", "high")):
+        assert _build_gemini_thinking_config(model, {"effort": effort}) == {"includeThoughts": True, "thinkingLevel": level}
+    assert _build_gemini_thinking_config("gemma-3-27b-it", {"enabled": False}) is None
+
+
+def test_gemma_4_keeps_the_output_cap_the_user_set():
+    """Gemma runs on Ollama, vLLM and aggregators; a 4,096 cap sent as 65,535 can overflow a local server's window."""
+    from agent.transports.chat_completions import _raise_gemini_thinking_max_tokens
+
+    for model in ("gemma4:31b", "google/gemma-4-31b-it"):
+        assert _raise_gemini_thinking_max_tokens(model, {"effort": "high"}, 4096) == 4096
+    assert _raise_gemini_thinking_max_tokens("gemini-3-pro-preview", {"effort": "high"}, 4096) > 4096

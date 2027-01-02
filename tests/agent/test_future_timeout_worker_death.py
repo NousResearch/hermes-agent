@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     _await_in_flight_commit,
     _await_worker_within_budget,

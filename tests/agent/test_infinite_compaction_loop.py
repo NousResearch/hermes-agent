@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import time
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -37,7 +37,7 @@ def _make_compressor(**kwargs) -> ContextCompressor:
     # NOTE: 96K < 512K, so the small-context floor raises the effective
     # threshold_percent to 0.75 → threshold_tokens = 72_000. Tests use
     # 73_000 as the "over threshold" probe value.
-    with patch("agent.context_compressor.get_model_context_length", return_value=96000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=96000):
         return ContextCompressor(**defaults)
 
 def _build_session(n_turns: int, words_per_turn: int = 20) -> list:

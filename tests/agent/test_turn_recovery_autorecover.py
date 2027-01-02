@@ -87,7 +87,6 @@ def _settle(agent, err, retry=None, *, retry_count=3):
     retry = retry or TurnRetryState(primary_recovery_attempted=True)
     classified = classify_api_error(err, provider=agent.provider)
     with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), \
-            patch("agent.conversation_loop._arm_fallback_restart", lambda a, m, s, r: s), \
             patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", _ladder_wait), \
             patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"failed": True}), \
             patch("agent.turn_api_error.nonretryable_client_error_result", lambda *a, **k: {"failed": True, "nonretryable": True}):

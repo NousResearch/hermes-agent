@@ -1,3 +1,5 @@
+import type * as ReactStreamdown from '@assistant-ui/react-streamdown'
+import { normalizeMathDelimiters, tailBoundedRemend } from '@assistant-ui/react-streamdown'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -5,6 +7,16 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 // Streaming render path contracts: what runs at urgent priority per flush, and
 // that the streamed DOM is the DOM a fresh render of the same text produces.
+
+vi.mock('@assistant-ui/react-streamdown', async importActual => {
+  const actual = await importActual<typeof ReactStreamdown>()
+
+  return {
+    ...actual,
+    normalizeMathDelimiters: vi.fn(actual.normalizeMathDelimiters),
+    tailBoundedRemend: vi.fn(actual.tailBoundedRemend)
+  }
+})
 
 vi.mock('@/lib/markdown-preprocess', async importActual => {
   const actual = await importActual<typeof MarkdownPreprocess>()
@@ -124,6 +136,8 @@ beforeAll(async () => {
 beforeEach(() => {
   ;(globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = false
   preprocessSpy.mockClear()
+  vi.mocked(normalizeMathDelimiters).mockClear()
+  vi.mocked(tailBoundedRemend).mockClear()
 })
 
 afterEach(() => {
@@ -132,6 +146,20 @@ afterEach(() => {
 })
 
 describe('MarkdownTextContent streaming render path', () => {
+  it('skips both full-text passes for plain prose and resumes repair when syntax arrives', async () => {
+    const prose = 'A plain sentence. '.repeat(100) + 'Next'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={prose} />)
+    await waitFor(() => expect(container.textContent).toContain('Next'))
+    expect(normalizeMathDelimiters).not.toHaveBeenCalled()
+    expect(tailBoundedRemend).not.toHaveBeenCalled()
+
+    rerender(<MarkdownTextContent isRunning text={prose + ' **important'} />)
+    await waitFor(() => expect(container.textContent).toBe(prose + ' important'))
+
+    rerender(<MarkdownTextContent isRunning text={prose + ' [/inline]x[/inline]'} />)
+    await waitFor(() => expect(container.querySelector('.katex')).not.toBeNull())
+  })
+
   it('keeps the full-text preprocess off the urgent render of a flush', async () => {
     const before = CORPUS.slice(0, 400)
     const after = CORPUS.slice(0, 480)
@@ -179,7 +207,9 @@ describe('MarkdownTextContent streaming render path', () => {
     const text = 'Before the listing.\n\n```listing\n{"address":"123 Main St","url":"https://example.com/listing"}\n```'
 
     const content = (running: boolean) => (
-      <I18nProvider><MarkdownTextContent isRunning={running} text={text} /></I18nProvider>
+      <I18nProvider>
+        <MarkdownTextContent isRunning={running} text={text} />
+      </I18nProvider>
     )
 
     // Warm the lazy renderer so the running mount actually reaches its fallback.
@@ -196,6 +226,62 @@ describe('MarkdownTextContent streaming render path', () => {
     await waitFor(() => expect(container.querySelector('[data-slot="aui_listing-card"]')).not.toBeNull())
     expect(container.querySelector('a')?.getAttribute('href')).toBe('https://example.com/listing')
     expect(blockParses.count).toBe(0)
+  })
+
+  it('marks only an open tail code fence as data-streaming while keeping closed fences deferred until settlement', async () => {
+    const withOpenTail = 'Open tail:\n\n```ts\nconst pending = 98765'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={withOpenTail} />)
+    await settled(container, 'pending = 98765')
+    await pause()
+
+    const openCards = [...container.querySelectorAll('[data-slot="code-card"]')]
+    expect(openCards).toHaveLength(1)
+    expect(openCards[0]?.getAttribute('data-streaming')).toBe('true')
+    expect(container.querySelector('[data-testid="shiki-container"]')).toBeNull()
+
+    const closedTwo = `${withOpenTail}\n\`\`\`\n\nFollowing prose.\n\n\`\`\`ts\nconst second = 54321\n\`\`\`\n\nMore prose.`
+    rerender(<MarkdownTextContent isRunning text={closedTwo} />)
+    await settled(container, 'More prose.')
+    await pause()
+
+    const closedCards = [...container.querySelectorAll('[data-slot="code-card"]')]
+    expect(closedCards).toHaveLength(2)
+    expect(closedCards.map(card => card.getAttribute('data-streaming'))).toEqual([null, null])
+    expect(container.querySelector('[data-testid="shiki-container"]')).toBeNull()
+
+    blockParses.count = 0
+    rerender(<MarkdownTextContent isRunning={false} text={closedTwo} />)
+    await waitFor(() => expect(container.querySelectorAll('[data-testid="shiki-container"]').length).toBe(2))
+    expect(blockParses.count).toBe(0)
+  })
+
+  it('binds tuple plugins without JSON-serializing the sanitize schema on subsequent stream flushes', async () => {
+    const base =
+      'Intro\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1))\n\n$x^2$\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={`${base}token0`} />)
+    await settled(container, 'token0')
+    await pause()
+
+    expect(container.querySelector('script')).toBeNull()
+    expect(container.querySelector('a')?.getAttribute('href') ?? '').not.toContain('javascript:')
+    expect(container.querySelector('table')).not.toBeNull()
+    expect(container.querySelector('.katex')).not.toBeNull()
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        rerender(<MarkdownTextContent isRunning text={`${base}token0${' word'.repeat(i)}`} />)
+        await pause(10)
+      }
+      await settled(container, 'word')
+
+      const schemaCalls = stringifySpy.mock.calls.filter(
+        ([value]) => value !== null && typeof value === 'object' && 'tagNames' in (value as Record<string, unknown>)
+      )
+      expect(schemaCalls).toHaveLength(0)
+    } finally {
+      stringifySpy.mockRestore()
+    }
   })
 
   it('ends a stream without re-parsing settled blocks, and highlights the code that streamed plain', async () => {
@@ -221,22 +307,25 @@ describe('MarkdownTextContent streaming render path', () => {
     expect(cards.at(-1)?.querySelector('[data-testid="shiki-container"]')?.textContent).toContain('const tail = true')
   })
 
-  it.each([false, true])('retains a settled renderer parse when another reply grows from it (streamed: %s)', async streamed => {
-    const text = `Renderer retention ${streamed}.\n\n${'A complete paragraph.\n\n'.repeat(120)}Shared ending.`
-    const { container, rerender } = render(<MarkdownTextContent isRunning={streamed} text={text} />)
-    await settled(container, text)
-    const first = parseMarkdownIntoBlocksCached(text)
+  it.each([false, true])(
+    'retains a settled renderer parse when another reply grows from it (streamed: %s)',
+    async streamed => {
+      const text = `Renderer retention ${streamed}.\n\n${'A complete paragraph.\n\n'.repeat(120)}Shared ending.`
+      const { container, rerender } = render(<MarkdownTextContent isRunning={streamed} text={text} />)
+      await settled(container, text)
+      const first = parseMarkdownIntoBlocksCached(text)
 
-    rerender(<MarkdownTextContent isRunning={false} text={text} />)
-    await pause()
+      rerender(<MarkdownTextContent isRunning={false} text={text} />)
+      await pause()
 
-    const longer = `${text}\n\nAnother reply continues here.`
-    const other = render(<MarkdownTextContent isRunning text={longer} />)
-    await settled(other.container, longer)
+      const longer = `${text}\n\nAnother reply continues here.`
+      const other = render(<MarkdownTextContent isRunning text={longer} />)
+      await settled(other.container, longer)
 
-    expect(parseMarkdownIntoBlocksCached(text)).toBe(first)
-    expect(container.textContent).toContain('Shared ending.')
-  })
+      expect(parseMarkdownIntoBlocksCached(text)).toBe(first)
+      expect(container.textContent).toContain('Shared ending.')
+    }
+  )
 
   it.each(['previewOnly', 'disableArtifacts', 'scratchpad'] as const)(
     'keeps substantial HTML as a source card through settlement in %s mode',
@@ -259,7 +348,9 @@ describe('MarkdownTextContent streaming render path', () => {
 
       rerender(content(false))
 
-      await waitFor(() => expect(container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain(source))
+      await waitFor(() =>
+        expect(container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain(source)
+      )
       expect(container.querySelector('[data-slot="code-card"]')).not.toBeNull()
       expect(container.querySelector('[data-slot="aui_artifact-card"]')).toBeNull()
     }

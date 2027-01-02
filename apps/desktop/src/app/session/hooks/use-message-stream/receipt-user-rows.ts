@@ -1,7 +1,7 @@
 import type { PersistedTurn } from '@hermes/shared'
 
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, isTurnPrompt } from '@/lib/chat-messages'
 
 /** A stored transcript row id (SQLite rowid: a positive safe integer). */
 export const isRowId = (value: unknown): value is number =>
@@ -21,7 +21,7 @@ export function receiptUserRowIds(receipt: PersistedTurn): number[] {
 }
 
 export const isTurnUserBubble = (message: ChatMessage) =>
-  message.role === 'user' && !message.hidden && !message.id.startsWith('user-queued-')
+  isTurnPrompt(message) && !message.hidden && !message.id.startsWith('user-queued-')
 
 /**
  * Give the turn's on-screen user bubbles the stored row ids its completion
@@ -48,9 +48,12 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
 
   const anchor =
     typeof receipt.submission_id === 'string' && receipt.submission_id
-      ? messages.findIndex(message => message.role === 'user' && message.id === `user-${receipt.submission_id}`)
+      ? messages.findIndex(
+          message =>
+            isTurnUserBubble(message) &&
+            (message.id === `user-${receipt.submission_id}` || message.submissionId === receipt.submission_id)
+        )
       : -1
-
   const turnRows = new Set(receipt.row_ids)
 
   const start =
@@ -62,7 +65,12 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
           return rows.length > 0 && !rows.some(id => turnRows.has(id))
         }) + 1
 
-  const candidates = messages.flatMap((message, index) => (index >= start && isTurnUserBubble(message) ? [index] : []))
+  const receiptSub = typeof receipt.submission_id === 'string' ? receipt.submission_id : ''
+  const belongsToOtherSubmission = (message: ChatMessage) =>
+    anchor < 0 && Boolean(receiptSub && message.submissionId && message.submissionId !== receiptSub)
+  const candidates = messages.flatMap((message, index) =>
+    index >= start && isTurnUserBubble(message) && !belongsToOtherSubmission(message) ? [index] : []
+  )
 
   // Unanchored, a missing bubble makes every later pairing ambiguous. Anchored,
   // the prompt is still certain even when a later bubble is absent.
@@ -92,4 +100,59 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
 
     return rowId === undefined ? message : { ...message, rowId }
   })
+}
+
+/** Whether a completion receipt names stored user rows (e.g. a peer mid-turn steer
+ *  or a legacy gateway turn without `user_text` on `message.start`) that have no
+ *  corresponding bound user bubble on screen. Zero allocations on the 1-row hit path. */
+export function hasMissingReceiptUserRow(
+  messages: readonly ChatMessage[],
+  receipt: PersistedTurn | null | undefined
+): boolean {
+  const ids = receipt ? receiptUserRowIds(receipt) : []
+
+  if (!ids.length) {
+    return false
+  }
+
+  // `persisted_turn.user_row_ids` is populated by the backend only for visible user rows
+  // (display_kind == "hidden" is excluded in agent/persisted_turn_receipt.py). Only the
+  // legacy single `user_row_id` fallback (without `user_row_ids`) can name a hidden turn.
+  const hasExplicitVisibleUserRows = Array.isArray(receipt?.user_row_ids) && receipt.user_row_ids.length > 0
+
+  if (!hasExplicitVisibleUserRows) {
+    const lastUserIndex = messages.findLastIndex(message => message.role === 'user' && !message.hidden)
+    const turnOpenedHidden = messages.some(
+      (message, index) => index > lastUserIndex && message.role === 'assistant' && !message.hidden && message.afterHiddenPrompt === true
+    )
+
+    if (turnOpenedHidden) {
+      return false
+    }
+  }
+  if (ids.length === 1) {
+    const target = ids[0]
+
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+
+      if (message.role === 'user' && message.rowId === target) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  const remaining = new Set(ids)
+
+  for (let i = messages.length - 1; i >= 0 && remaining.size > 0; i -= 1) {
+    const message = messages[i]
+
+    if (message.role === 'user' && isRowId(message.rowId)) {
+      remaining.delete(message.rowId)
+    }
+  }
+
+  return remaining.size > 0
 }

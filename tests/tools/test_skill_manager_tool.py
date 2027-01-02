@@ -704,6 +704,29 @@ class TestRemoveFile:
         assert "escapes" in result["error"].lower()
         assert outside_file.exists()
 
+    @pytest.mark.require_symlinks
+    def test_remove_missing_file_lists_only_files_inside_the_skill(self, tmp_path):
+        """The not-found listing names the skill's own files, not those of a place a subdir (or a
+        file in one) is linked to; remove_file refuses such paths anyway."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("content")
+
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT)
+            skill = tmp_path / "my-skill"
+            (skill / "references").mkdir()
+            (skill / "references" / "own.md").write_text("own")
+            (skill / "references" / "out.md").symlink_to(outside / "keep.txt")
+            (skill / "scripts").symlink_to(outside, target_is_directory=True)
+            # The linked place is not walked, so a link there back into the skill adds nothing.
+            (outside / "back.md").symlink_to(skill / "references" / "own.md")
+
+            result = _remove_file("my-skill", "references/nope.md")
+
+        assert result["success"] is False
+        assert result["available_files"] == ["references/own.md"]
+
 
 # ---------------------------------------------------------------------------
 # skill_manage dispatcher

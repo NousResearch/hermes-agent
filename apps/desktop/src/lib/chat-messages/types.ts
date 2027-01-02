@@ -1,5 +1,11 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { type BillingBlock, type MessageCompletePayload, type PersistedTurn, type ToolLabel } from '@hermes/shared'
+import {
+  type BillingBlock,
+  type MessageCompletePayload,
+  type PersistedTurn,
+  type ReplySegment,
+  type ToolLabel
+} from '@hermes/shared'
 
 import type { ErrorSurface } from '@/lib/error-surface'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
@@ -32,11 +38,17 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Logical assistant row retained when compaction reissues the physical row. */
+  sourceMessageUid?: string
   /** The source row is compaction-archived: shown from display history, but no longer in the
    *  active transcript, so nothing can be branched through it. */
   sourceRowArchived?: true
   /** Physical session the source row belongs to; a rotated compression lineage spans several. */
   sourceSessionId?: string
+  /** Physical result identity even for full responses. Never a lazy-load address. */
+  storedResultRowId?: number
+  /** This unpaired result is the very first row returned by the history read. */
+  startsResultPage?: true
   /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
   resultRowId?: number
   /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
@@ -80,12 +92,16 @@ export type ChatMessage = {
   scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
-  asyncResultKind?: 'log' | 'process'
+  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph), a delegation (`delegation`), or a log (`log`). */
+  asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
+  /** One live line drawn like a finished process, but no turn's prompt: a `/bg` task that ended silently. */
+  processNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
+  /** A command's answer as styled runs; the text part holds the same words without Markdown marks. */
+  slashSegments?: ReplySegment[]
   timestamp?: number
   completedAt?: number
   pending?: boolean
@@ -111,6 +127,10 @@ export type ChatMessage = {
   /** The first reply of a turn whose prompt no client paints (a hidden prompt: a muted notice's
    *  wake, a goal control, a widget intent). It starts new work: the answer before it never folds into it. */
   afterHiddenPrompt?: true
+  /** The only hidden prompt before this reply is a compaction summary: it can go on with the turn above. */
+  afterSummary?: true
+  /** The "resumed interrupted turn" notice: the prompt of the turn below it. */
+  resumesTurn?: true
   /** A projected queued prompt (`user-queued-…`) whose own turn has started:
    *  `message.start` arrived after it was drawn. It is now that turn's user
    *  row, not a prompt still waiting for a later turn. */
@@ -129,6 +149,10 @@ export type ChatMessage = {
   attachmentRefs?: string[]
   /** Durable backend `messages.id`. Absent until the row is persisted. */
   rowId?: number
+  /** Durable backend `messages.message_uid`: the turn identity a live `message.start`
+   *  carries as `turn_id`. A stored card and its replayed start share it even when the
+   *  row id keeps the renderer signature different. */
+  messageUid?: string
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
   /** Every send a batched prompt row holds (`display_metadata.submission_ids`, `submissionId` among
@@ -148,6 +172,9 @@ export type ChatMessage = {
   serverRowSpan?: number
   /** Emoji reactions on this message — one per author (see MessageReaction). */
   reactions?: MessageReaction[]
+  /** The stored row a reaction on this message goes to, when the message joins several: the one that
+   *  holds the user's reaction, else its last text. Absent means `rowId`. */
+  reactionRowId?: number
   /** A safety-refused turn kept for display only. The backend dropped the whole
    *  refused turn from the model's context but retained the user's own message
    *  (projected as a `content_refused` user row). It renders as a greyed,
@@ -157,6 +184,9 @@ export type ChatMessage = {
   contentRefused?: { notice?: string }
   /** The original prompt behind a failed-turn notice, offered for inline resend. */
   failedTurnRetry?: FailedTurnRetry
+  /** `display.runtime_footer` of this reply (`display_metadata.runtime_footer`): drawn under it, never
+   *  part of its text, so copying, quoting and reading aloud leave it out. */
+  runtimeFooter?: string
 }
 
 export type GatewayEventPayload = {
@@ -186,6 +216,10 @@ export type GatewayEventPayload = {
   // "provider_not_configured" from a failed agent init). Absent on older
   // gateways; consumers must fall back to string heuristics.
   code?: string
+  /** message.complete: the reply's `display.runtime_footer`, which `text` also ends with. */
+  runtime_footer?: string | null
+  /** message.complete: a background wake that ended without a reply; its stored rows are hidden. */
+  silent?: boolean | null
   // message.complete with status "error" — structured {layer, code, retryable}
   // descriptor naming which stack layer failed (agent/error_surface.py).
   // Absent on older gateways; consumers must fall back to string heuristics.
@@ -211,6 +245,15 @@ export type GatewayEventPayload = {
   /** message.start of an automation admission: its async-result card's kind
    *  (gateway/session_automation.admission_display), a visible row in history. */
   display_kind?: string
+  display_text?: string
+  /** message.start of a visible human turn: public prompt fields for peer viewers. */
+  user_text?: string
+  user_attachment_refs?: string[]
+  user_submission_id?: string
+  user_prompt_deferred?: boolean
+  /** message.start of a compiled queue batch: the deferred prompt joins several
+   *  sends into one stored row, so any live bubble covers only part of it. */
+  user_prompt_batch?: boolean
   cwd?: string
   branch?: string
   terminal_backend?: string
@@ -269,6 +312,9 @@ export type GatewayEventPayload = {
   count?: number
   // status.update (kind=process → background process completion/watch-match)
   kind?: string
+  /** status.update closing a compaction (`kind: 'compacted'`): what the attempt left behind. Absent from an
+   *  older backend, which then reads as a success. */
+  outcome?: 'compacted' | 'deferred' | 'failed' | 'skipped'
   // pane.reveal (agent focusing a desktop pane via the focus_pane tool)
   pane?: string
   // tour.request (tour tool — agent-guided driver.js walkthrough). `action`
@@ -323,6 +369,8 @@ export type GatewayEventPayload = {
   // message.complete — an interrupted turn its interrupter continues by itself (store/paused-replies.ts).
   paused?: MessageCompletePayload['paused']
   persisted_turn?: PersistedTurn | null
+  // message.complete — the new chat a reply typed into a scheduled job's chat runs in.
+  continued_session_id?: MessageCompletePayload['continued_session_id']
   // message.complete — history-commit note the gateway surfaced instead of dropping.
   warning?: string
   // message.complete with status "error" — `text` is streamed partial output

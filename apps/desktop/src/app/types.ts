@@ -95,6 +95,8 @@ export interface SessionSteerResponse {
 export interface SessionRedirectResponse {
   status?: 'redirected' | 'queued' | 'rejected'
   text?: string
+  /** Accepted: the send id the stored row will carry. Absent from an older gateway. */
+  submission_id?: string
   /** TUI-26: the text was a bare stop phrase that ended the LOCAL voice chat; no turn saw it. */
   voice_stopped?: boolean
 }
@@ -118,6 +120,8 @@ export interface HandoffRequestResponse {
 export interface HandoffStateResponse {
   // '' | 'pending' | 'running' | 'completed' | 'failed'
   state?: string
+  // Pending until the platform's bot has logged in.
+  waiting?: boolean
   platform?: string
   error?: string
 }
@@ -162,6 +166,8 @@ export interface ClientSessionState {
   provider: string
   revision?: number
   modelRevision?: number
+  /** The newest revision that reported fast mode or the service tier; their defaults look like an answer. */
+  tierRevision?: number
   reasoningEffort: string
   /** Gateway-reported wire level for `reasoningEffort`; '' until the backend
    *  has stamped the current pick (so a clamp is never inferred client-side). */
@@ -184,6 +190,11 @@ export interface ClientSessionState {
    *  prompt, so the usual "I streamed it, my transcript is complete" shortcut
    *  is false and the turn must hydrate from stored history when it settles. */
   adoptedRunningTurn: boolean
+  /** This turn's `message.start` was a deferred combined queue batch
+   *  (`user_prompt_batch`): any live bubble holds only part of the stored
+   *  joined prompt, so the turn must hydrate from stored history when it
+   *  settles even though a prompt bubble is already on screen. */
+  deferredBatchPrompt?: boolean
   pendingBranchGroup: string | null
   interrupted: boolean
   /** True after message.interim finalized a bubble in the still-running turn. */

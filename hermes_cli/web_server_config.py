@@ -123,6 +123,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "category": "security",
     },
+    "auth.inherit_default_logins": {
+        "type": "boolean",
+        "description": (
+            "In a named profile, use the default profile's logins and stored API keys for a provider the profile "
+            "has none for. Off: only the profile's own logins. No effect in the default profile."
+        ),
+        "category": "security",
+    },
     "wake_word.provider": _select(
         "Wake engine. Auto selects a platform-supported engine; Porcupine requires PORCUPINE_ACCESS_KEY.",
         "auto", *_PROVIDER_PREFERENCE,
@@ -134,7 +142,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     ),
     "stt.provider": _select(
         "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra", "gemini"),
-    "stt.local.model": _select("Local faster-whisper model size", *STT_MODEL_CATALOG["local"]),
+    "stt.local.model": _select("Local speech-to-text model", *STT_MODEL_CATALOG["local"]),
     "stt.groq.model": _select("Groq Whisper model", *STT_MODEL_CATALOG["groq"]),
     "stt.openai.model": _select("OpenAI transcription model", *STT_MODEL_CATALOG["openai"]),
     "stt.openai.streaming_model": _select("OpenAI live transcription model (stt.streaming)", "gpt-live-transcribe",
@@ -297,10 +305,11 @@ _CATEGORY_MERGE: dict[str, str] = {
     # agent tab rather than spawning a one-field orphan category.
     "runtime": "agent",
     "session": "general",
+    "session_search": "general",
     "nous": "agent",
     "connections": "agent",
     "auth": "security",
-    # `fallback.min_switch_reset_seconds` is the only schema-surfaced fallback field.
+    # `fallback.min_switch_reset_seconds` and `fallback.on_usage_window` are the schema-surfaced fallback fields.
     "fallback": "agent",
 }
 
@@ -507,13 +516,13 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
 
 def _validated_main_model_selection(
     cfg: dict, provider: str, model: str, base_url: str = "", api_key: str = "",
-    explicit_endpoint: Optional[bool] = None,
+    explicit_endpoint: Optional[bool] = None, saving_endpoint: bool = False,
 ) -> "ModelSwitchResult":
     """:func:`hermes_cli.model_assignment.validated_main_model_selection` for a dashboard route: a
     rejected pick is a 400 with the switch's reason."""
     from hermes_cli.model_assignment import ModelAssignmentRejected, validated_main_model_selection
     try:
-        return validated_main_model_selection(cfg, provider, model, base_url, api_key, explicit_endpoint)
+        return validated_main_model_selection(cfg, provider, model, base_url, api_key, explicit_endpoint, saving_endpoint)
     except ModelAssignmentRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

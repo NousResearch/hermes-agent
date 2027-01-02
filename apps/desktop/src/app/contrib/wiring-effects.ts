@@ -4,6 +4,7 @@ import type { NavigateFunction } from 'react-router'
 
 import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
 import { warnIfConfigIssues } from '@/store/config-issues-warning'
+import { $configSaved } from '@/store/config-saved'
 import { $committedDraftOwner, $freshSessionServed, clearPendingDraftPick } from '@/store/draft-url-sync'
 import {
   $activeGatewayProfile,
@@ -157,6 +158,11 @@ export function useFreshSessionSync(
   useBrowserDraftUrlSync(navigate, locationPathname, selectedStoredSessionId, activeSessionId)
 }
 
+/** A setting changed from a chat reply reaches the live stores the way a Settings save does. */
+function useConfigSavedRefresh(refreshHermesConfig: () => Promise<unknown>) {
+  useEffect(() => $configSaved.listen(() => void refreshHermesConfig()), [refreshHermesConfig])
+}
+
 // Swapping the live gateway to another source or profile must re-pull that
 // source's model/config/profile state. Two sources commonly both expose a
 // `default` profile, so profile alone is not a sufficient identity.
@@ -164,17 +170,19 @@ export function useGatewayScopeRefresh(
   activeConnectionId: null | string,
   activeGatewayProfile: string,
   refreshCurrentModel: (force: boolean, invalidateInFlight?: boolean) => Promise<unknown>,
-  refreshHermesConfig: (force: boolean) => Promise<unknown>
+  refreshHermesConfig: (force?: boolean) => Promise<unknown>
 ) {
+  useConfigSavedRefresh(refreshHermesConfig)
+
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
   const lastGatewayScopeRef = useRef({
-    composerScope: getComposerSelectionScope(),
     connectionId: activeConnectionId,
     profile: activeGatewayProfile,
     scope: gatewayScope
   })
-  const barePickOwnerRef = useRef<null | string>(
-    getComposerSelectionScope() === '' && activeConnectionId ? activeGatewayProfile : null
+  // The bare keys are the default profile's until another profile of a nameless descriptor saves into them.
+  const barePickOwnerRef = useRef(
+    getComposerSelectionScope() === '' && activeConnectionId ? activeGatewayProfile : 'default'
   )
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- subscribes to write-sequence events, not mirroring reactive state into a ref
@@ -197,7 +205,6 @@ export function useGatewayScopeRefresh(
     const nextComposerScope = getComposerSelectionScope()
 
     lastGatewayScopeRef.current = {
-      composerScope: nextComposerScope,
       connectionId: activeConnectionId,
       profile: activeGatewayProfile,
       scope: gatewayScope
@@ -216,11 +223,8 @@ export function useGatewayScopeRefresh(
       barePickOwnerRef.current = activeGatewayProfile
     }
 
-    const bareProfileChanged =
-      barePickOwnerRef.current !== null
-        ? barePickOwnerRef.current !== activeGatewayProfile
-        : !isInitialConnectionHydration && (prev.composerScope === '' || prev.connectionId === activeConnectionId)
-    const forceModelReseed = !isInitialConnectionHydration && nextComposerScope === '' && bareProfileChanged
+    const forceModelReseed =
+      !isInitialConnectionHydration && nextComposerScope === '' && barePickOwnerRef.current !== activeGatewayProfile
 
     // Always advance the model-refresh epoch on every scope change so slow in-flight
     // responses from an earlier profile/owner stand down even when force is false.

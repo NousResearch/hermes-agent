@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
+import { BUNDLED_LOCALES } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import type { BundledLocale } from './types'
 
 // Locales that shipped fully translated. They are `defineLocale` overlays like
@@ -28,7 +29,7 @@ const IDENTIFIER_ARGS: Record<string, number[]> = {
 // entry is an empty shell. intro.test.tsx covers the translated rotation.
 const catalogLeaves = (locale: BundledLocale) =>
   new Map(
-    leaves(TRANSLATIONS[locale])
+    leaves(TEST_CATALOGS[locale])
       .filter(leaf => !leaf.path.startsWith('intro.'))
       .map(leaf => [leaf.path, leaf.value])
   )
@@ -36,7 +37,7 @@ const catalogLeaves = (locale: BundledLocale) =>
 const english = catalogLeaves('en')
 
 it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale => {
-  const copy = TRANSLATIONS[locale].freePlanLimit
+  const copy = TEST_CATALOGS[locale].freePlanLimit
   const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' }).format(0)
 
   for (const format of [copy.body, copy.status]) {

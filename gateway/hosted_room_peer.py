@@ -36,6 +36,18 @@ _LINK_MODES = frozenset({"direct", "overlay", "relay", "pull", "desktop"})
 LinkMode = Literal["direct", "overlay", "relay", "pull", "desktop"]
 TransportSecurity = Literal["tls", "loopback"]
 
+#: Where a member machine's web listeners carry RoomLink (``hermes_cli.web_routers.room_link``), and the
+#: header the grant travels in there: ``Authorization`` holds the caller's sign-in to that machine.
+ROOM_LINK_PREFIX = "/api/room-link/"
+ROOM_GRANT_HEADER = "X-Hermes-Room-Grant"
+#: Everything a room grant may call over a saved machine.
+ROOM_LINK_ROUTES = frozenset({
+    ("GET", "/v1/room-members/capabilities"), ("POST", "/v1/room-members/grants/refresh"),
+    ("POST", "/v1/room-members/grants/revoke"), ("POST", "/v1/room-members/runs/close"),
+    ("POST", "/v1/runs"), ("GET", "/v1/runs/{run_id}"),
+    ("POST", "/v1/runs/{run_id}/stop"), ("POST", "/v1/runs/{run_id}/approval"),
+    ("POST", "/v1/runs/{run_id}/resolve-unknown")})
+
 
 class HostedRoomPeerError(ValueError): """Base error for malformed or unauthorized peer-room input."""
 
@@ -288,8 +300,8 @@ def catalog_mapping(
     value = {
         "installation_id": _identifier(installation_id, field="installation_id"),
         "protocol_versions": _protocol_versions(protocol_versions),
-        # Direct HTTPS/loopback is the only implemented RoomLink transport; never advertise pull/relay.
-        "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode == "direct"],
+        # The implemented transports: direct HTTPS/loopback, and relay over a saved machine.
+        "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode in {"direct", "relay"}],
         "persistent_process": persistent_process, "text": bool(text), "attachments": bool(attachments),
         "execution_policy": checked_policy.as_mapping(),
         "endpoint": dict(served_room_link_endpoint(profile) if endpoint is None else endpoint)}
@@ -316,8 +328,9 @@ def local_room_link_endpoint(value: Any | None = None) -> dict[str, Any]:
 def served_room_link_endpoint(target_profile: str) -> dict[str, Any]:
     """The endpoint a catalog for the served *target_profile* advertises.
 
-    A named profile that sets its own ``gateway.room_link_url`` advertises it as is. One that
-    inherits the gateway's endpoint (root config or ``HERMES_ROOM_LINK_URL``) advertises that
+    A named profile that sets its own ``gateway.room_link_url`` advertises it as is, unless the
+    shared listener serves it and the value is that listener's own (a copied config, #168557): the
+    bare URL answers for ``default`` only, so every join would fail. One that inherits the gateway's endpoint (root config or ``HERMES_ROOM_LINK_URL``) advertises that
     listener's ``/p/<profile>`` mirror, so every lender call runs in that profile's request scope
     and its grant (``target_profile``) never answers on another profile's route. The root config's
     listener is inherited only by a multiplexed gateway, whose shared listener serves the mirror: a
@@ -327,11 +340,12 @@ def served_room_link_endpoint(target_profile: str) -> dict[str, Any]:
         return local_room_link_endpoint()
     from agent.secret_scope import is_multiplex_active
     from hermes_cli.profiles import get_profile_dir
-    override = os.getenv("HERMES_ROOM_LINK_URL")
-    if override is None and (own := _room_link_url_from_config(str(get_profile_dir(target_profile)))):
-        return local_room_link_endpoint(own)
     from hermes_constants import get_default_hermes_root
+    override = os.getenv("HERMES_ROOM_LINK_URL")
     root_listener = _room_link_url_from_config(str(get_default_hermes_root())) if is_multiplex_active() else None
+    if override is None and (own := _room_link_url_from_config(str(get_profile_dir(target_profile)))) and (
+            own.rstrip("/") != (root_listener or "").rstrip("/")):
+        return local_room_link_endpoint(own)
     inherited = str((override if override is not None else root_listener) or "").strip()
     if not inherited:
         return {"available": False, "reason": "not_configured"}
@@ -378,7 +392,8 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
         _ = parsed.port
     except ValueError as exc:
         raise HostedRoomPeerError("target_url is invalid") from exc
-    if not hostname or parsed.username is not None or parsed.password is not None:
+    if (not hostname or parsed.username is not None or parsed.password is not None
+            or hostname == _SAVED_MACHINE_HOST):  # never taken from a caller or a member's catalog
         raise HostedRoomPeerError("target_url is invalid")
     if parsed.query or parsed.fragment:
         raise HostedRoomPeerError("target_url must not include query or fragment")
@@ -392,6 +407,36 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
     except ValueError:
         pass
     raise HostedRoomPeerError("target_url must use https outside the local machine")
+
+
+# A route over a saved machine (``connection_id`` in this home's gateway list) is stored under this
+# reserved address, which never resolves: a Hermes that predates saved-machine routes reads the row,
+# finds the member unreachable and keeps its turns queued.
+_SAVED_MACHINE_HOST = "saved-machine.invalid"
+_SAVED_MACHINE_URL = f"https://{_SAVED_MACHINE_HOST}/"
+
+
+def saved_machine_url(connection_id: str, target_profile: str) -> str:
+    """Names the machine and the profile served there: ``.../<connection id>/p/<profile>``."""
+    parts = (_identifier(connection_id, field="connection_id"), _identifier(target_profile, field="target_profile"))
+    return _SAVED_MACHINE_URL + "/p/".join(urllib.parse.quote(part, safe="") for part in parts)
+
+
+def saved_machine_target(target_url: Any) -> tuple[str, str]:
+    """``(connection id, profile)`` a stored route's address names; ``("", "")`` for a RoomLink URL."""
+    url = str(target_url or "")
+    if not url.startswith(_SAVED_MACHINE_URL):
+        return "", ""
+    connection_id, _, profile = url[len(_SAVED_MACHINE_URL):].partition("/p/")
+    return urllib.parse.unquote(connection_id), urllib.parse.unquote(profile)
+
+
+def stored_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
+    """:func:`validate_room_link_url` for an address this home stored: a saved machine's too."""
+    connection_id, profile = saved_machine_target(value)
+    if connection_id:
+        return saved_machine_url(connection_id, profile), "tls"
+    return validate_room_link_url(value)
 
 
 # Validator per dispatch field, in validation order (prompt/prompt_digest are cross-checked in from_mapping).

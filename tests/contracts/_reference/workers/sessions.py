@@ -146,13 +146,13 @@ def _next_title(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _activity(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
-    if set(payload) != {"ts", "description", "provenance"} or any(payload[k] is not None and not isinstance(payload[k], str) for k in ("description", "provenance")):
+    if set(payload) - {"turn_started_at"} != {"ts", "description", "provenance"} or any(payload[k] is not None and not isinstance(payload[k], str) for k in ("description", "provenance")):
         refuse("invalid_params")
-    when = payload["ts"]
-    if when is not None and (type(when) not in (float, int) or not math.isfinite(when)):
+    when, turn_started_at = payload["ts"], payload.get("turn_started_at")
+    if any(value is not None and (type(value) not in (float, int) or not math.isfinite(value)) for value in (when, turn_started_at)):
         refuse("invalid_params")
     step.store.sessions.touch_activity(SessionId(step.session_id), time.time() if when is None else float(when),
-                                       description=payload["description"], provenance=payload["provenance"])
+                                       description=payload["description"], provenance=payload["provenance"], turn_started_at=turn_started_at)
     return {"value": None}
 
 
@@ -379,6 +379,8 @@ class InMemoryWorkerSessionVerbs:
 
     def touch_session_activity(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, activity: WorkerActivity) -> None:
         payload = {"ts": activity.ts, "description": activity.description, "provenance": activity.provenance}
+        if activity.turn_started_at is not None:
+            payload["turn_started_at"] = activity.turn_started_at
         self._session_op("session.activity", payload, _activity, epoch, execution_id, session_id, generation, sequence)
 
     def clear_session_activity(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> None:

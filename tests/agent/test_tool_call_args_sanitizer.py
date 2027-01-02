@@ -110,7 +110,7 @@ def test_corrupt_args_repair_pops_persist_marker_on_stamped_dicts():
     """A resumed session can load stamped rows whose tool_call args are corrupt;
     repairing them in place must pop the marker or session.db keeps the corrupt
     bytes while the live transcript holds the repaired ones (divergent resume)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     stamped_call = _assistant_message(
         _tool_call(call_id="call_1", arguments="{invalid json")

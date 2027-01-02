@@ -87,7 +87,7 @@ export function formatEta(seconds: number | null | undefined, copy: DownloadEtaC
     return ''
   }
 
-  if (seconds < 60) {
+  if (Math.round(seconds) < 60) {
     return copy.downloadEtaSeconds(Math.max(1, Math.round(seconds)))
   }
 

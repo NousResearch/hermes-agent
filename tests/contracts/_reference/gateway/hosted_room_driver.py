@@ -15,6 +15,7 @@ from typing import Any
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
     SHOWN_TASK_STATUSES,
+    TERMINAL_STATUSES,
     DriverLease,
     HostedPlacement,
     HostedTaskIdentity,
@@ -167,20 +168,37 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
     def list_tasks(self, *, placement: HostedPlacement, room_id: str, status: TaskStatus | None = None) -> tuple[Mapping[str, JsonValue], ...]:
         return tuple(task_view(row) for row in tasks_in_order(read_tables(self._store, placement), room_id, status))
 
+    def task_by_id(self, *, placement: HostedPlacement, room_id: str, task_id: str) -> Mapping[str, JsonValue] | None:
+        row = read_tables(self._store, placement)["hosted_room_driver_tasks"].get(room_id, {}).get(task_id)
+        return None if row is None else task_view(row)
+
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        tables = read_tables(self._store, placement)
+        receipts = tables["hosted_room_policy_publications"].get(room_id, {})
+        published = {key[0] for key in receipts if key[1] in _TERMINAL_PUBLICATIONS}
+
+        def pending(row: Row) -> bool:
+            if row["status"] == "deferred":
+                return (row["task_id"], "turn.deferred", row["execution_generation"]) not in receipts
+            return row["status"] in TERMINAL_STATUSES and row["task_id"] not in published
+
+        return tuple(task_view(row) for row in tasks_in_order(tables, room_id) if pending(row))
+
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str, statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         tables = read_tables(self._store, placement)
         counts = Counter(str(row["status"]) for row in tables["hosted_room_driver_tasks"].get(room_id, {}).values())
         wanted = frozenset(statuses)
         return dict(counts), tuple(task_view(row) for row in tasks_in_order(tables, room_id) if row["status"] in wanted)
 
-    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
+    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES, room_id: str | None = None) -> Mapping[str, RoomChangeRows]:
         tables = read_tables(self._store, placement)
         wanted = frozenset(statuses)
         return {
-            room_id: RoomChangeRows(int(room["next_seq"]), int(room["revision"]), tuple(sorted(
+            key: RoomChangeRows(int(room["next_seq"]), int(room["revision"]), tuple(sorted(
                 (str(row["task_id"]), str(row["status"]), int(row["execution_generation"]), int(row["cancel_generation"]))
-                for row in tables["hosted_room_driver_tasks"].get(room_id, {}).values() if row["status"] in wanted)))
-            for room_id, room in tables["hosted_rooms"].items() if room["disbanded_at"] is None}
+                for row in tables["hosted_room_driver_tasks"].get(key, {}).values() if row["status"] in wanted)))
+            for key, room in tables["hosted_rooms"].items()
+            if room["disbanded_at"] is None and room_id in (None, key)}
 
     def get_task_for_turn(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue] | None:
         rows = read_tables(self._store, placement)["hosted_room_driver_tasks"].get(identity.room_id, {}).values()

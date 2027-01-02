@@ -14,6 +14,11 @@ never learn, while every later message was saved and never answered (#164405, #1
 keeps the decision the fence protected: nothing re-runs, and they can send the request again.
 Desktop, TUI and API turns keep the pause, where Retry / Discard live beside the lost turn.
 
+A hosted-room member turn (:func:`is_room_member_turn`) settles too: the room shows the lost turn and
+goes on, while its paused hidden session refused every later turn of that member (#155688, #157046).
+It is NOT ``is_unattended``: a room member is waiting for the result, so ``run_plugin_injection``'s
+wake heuristic must keep yielding to it. Only the settle paths treat it like the automation it is.
+
 Such a row settles through the same fenced resolution a person's Discard uses
 (``admissions.resolve_unknown``): terminal ``interrupted``, never requeued or replayed, with a
 Hermes transcript notice committed in the same transaction. No second recovery store.
@@ -49,13 +54,28 @@ def is_chat_message(row) -> bool:
     return 'native_text_v1' in payload and not str(row.get('request_id') or '').startswith('hosted:')
 
 
+def is_room_member_turn(row) -> bool:
+    """A hosted-room member turn, submitted by a room driver on the member's behalf: this gateway's own
+    (``request_id`` ``hosted:<task,generation>``, committed only by ``HostedRoomAuthorityRPC.submit``) or
+    another gateway's, admitted under a verified room grant (``api_turn_v1`` with a ``room_dispatch``)."""
+    if str(row.get('request_id') or '').startswith('hosted:'):
+        return True
+    settings = ((row.get('payload') or {}).get('api_turn_v1') or {}).get('settings') or {}
+    return row.get('principal_id') == 'api' and isinstance(settings.get('room_dispatch'), dict)
+
+
+def _untold(row) -> bool:
+    """No chat to tell: an automation, or a room turn whose room shows the outcome itself."""
+    return is_unattended(row) or is_room_member_turn(row)
+
+
 def _settles_itself(row) -> bool:
-    return is_unattended(row) or is_chat_message(row)
+    return _untold(row) or is_chat_message(row)
 
 
 def _notice(group):
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE
-    return AUTOMATION_INTERRUPTED_NOTICE if all(map(is_unattended, group)) else LOST_CHAT_TURN_NOTICE
+    return AUTOMATION_INTERRUPTED_NOTICE if all(map(_untold, group)) else LOST_CHAT_TURN_NOTICE
 
 
 def _self_settling_unknown(records):
@@ -69,6 +89,20 @@ def _self_settling_unknown(records):
             key = record.target_session_id, record.owner_epoch, record.generation
             groups.setdefault(key, []).append(admission_row(record))
     return [(group[0], _notice(group)) for group in groups.values() if all(map(_settles_itself, group))]
+
+
+def _end_cron_run_session(store, session_id: str, outcome: str | None) -> None:
+    """Close a cron run's own session once its lost admission settles terminal, so Inbox
+    does not leave a finished or interrupted run badged as running (#171478). Best effort: the settlement
+    already committed and the Inbox reads it, so a store error here must not stop the recovery it runs in."""
+    try:
+        record = store.sessions.get(session_id)
+        if record is None or (record.user_id != CRON_PRINCIPAL_ID and record.created_source != 'cron'):
+            return
+        tip = store.lineage.tip(session_id) or session_id
+        store.sessions.end(tip, 'cron_complete' if outcome == 'completed' else 'cron_incomplete_no_output')
+    except Exception:
+        logger.warning('Interrupted cron run session %s was not closed', session_id, exc_info=True)
 
 
 def settle_recovered_unattended(store, epoch) -> int:
@@ -98,11 +132,15 @@ def settle_recovered_unattended(store, epoch) -> int:
     settled = 0
     for row in unattended:
         try:
-            store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
+            resolved = store.admissions.resolve_unknown(
+                epoch=epoch, admission_id=row['admission_id'],
+                generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE,
+            )
         except AuthorityRefusal as exc:
             logger.warning('Lost automation admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
+        if row.get('principal_id') == CRON_PRINCIPAL_ID:
+            _end_cron_run_session(store, row['target_session_id'], resolved.outcome)
         release_admission_media(store, row['admission_id'])
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
@@ -120,7 +158,8 @@ async def _tell_chat(authority, ref, row, notice):
     committed (and its transcript says the same), so a failed send only costs the reminder."""
     from gateway.platforms.event import MessageEvent
     from gateway.session_envelope import restore_native_source
-    from gateway.session_ingress import _execution_scope, deliver_response
+    from gateway.session_ingress import _adapter_turn, _execution_scope, deliver_response
+    from gateway.session_private_reply import bind_later_lane
     live = authority.sessions.get(ref.session_id)
     try:
         source = restore_native_source(row['payload'], authority.runner)
@@ -129,8 +168,11 @@ async def _tell_chat(authority, ref, row, notice):
             logger.warning('Lost chat turn %s settled, but no connected adapter could tell its chat',
                            row['admission_id'])
             return
-        with await _execution_scope(authority, None):
-            await deliver_response(adapter, MessageEvent(text='', source=source), live.route, f'⚠️ {notice}')
+        event = MessageEvent(text='', source=source)
+        if not bind_later_lane(adapter, row['payload'], event):
+            return
+        with await _execution_scope(authority, None), _adapter_turn(adapter, event):
+            await deliver_response(adapter, event, live.route, f'⚠️ {notice}')
     except Exception:
         logger.warning('Lost chat turn %s settled, but telling its chat failed', row['admission_id'], exc_info=True)
 
@@ -238,11 +280,11 @@ async def settle_unattended_unknown(authority, ref) -> bool:
     rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
     settled = False
     for row, notice in _self_settling_unknown(rows):
-        chat = not is_unattended(row)
+        chat = not _untold(row)
         try:
             # The single notice is scheduled from the shielded commit callback, with the committed
             # record, so cancelling this caller can never leave a settled turn with no notice.
-            await authority.resolve_unknown_as_owner(
+            resolved = await authority.resolve_unknown_as_owner(
                 ref, row['admission_id'], row['generation'], notice=notice, owner_settle=chat,
                 on_commit=partial(_notify_committed, authority, ref, row, notice) if chat else None)
         except AuthorityRefusal as exc:
@@ -251,5 +293,7 @@ async def settle_unattended_unknown(authority, ref) -> bool:
                 continue
             logger.warning('Lost admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
+        if row.get('principal_id') == CRON_PRINCIPAL_ID:
+            await asyncio.to_thread(_end_cron_run_session, store, row['target_session_id'], resolved.outcome)
         settled = True
     return settled

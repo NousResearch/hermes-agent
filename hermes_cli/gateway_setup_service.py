@@ -334,7 +334,7 @@ def _recorded_choice():
     """Effective ``gateway.service_install_choice``: config.yaml, ``${VAR}`` expansion and the
     managed overlay, read without creating anything under HERMES_HOME (no dirs, no backups).
     Raises on unreadable or invalid config so callers never mistake a read error for ``None``."""
-    from hermes_cli.config import _expand_env_vars, get_config_path
+    from hermes_cli.config import expand_config_refs, get_config_path
     from hermes_cli.config_backend import config_exists, read_config_doc
     from hermes_cli.managed_scope import apply_managed_overlay
 
@@ -342,7 +342,7 @@ def _recorded_choice():
     raw = read_config_doc(path) if config_exists(path) else {}
     base = _expand_choice_from_dotenv(raw) if isinstance(raw, dict) else {}
     # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
-    data = apply_managed_overlay(_expand_env_vars(base))
+    data = apply_managed_overlay(expand_config_refs(base))
     gateway_cfg = data.get("gateway")
     return gateway_cfg.get("service_install_choice") if isinstance(gateway_cfg, dict) else None
 

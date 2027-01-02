@@ -1,29 +1,6 @@
-/**
- * #121148 with REAL rotated session rows: one Electron app + one `hermes serve`,
- * only the LLM is faked. `compression.in_place: false` + a low
- * `threshold_tokens` make the backend's own auto-compaction rotate the live
- * conversation mid-turn (parent sealed with end_reason='compression', a
- * continuation row with parent_session_id = parent) — verified from state.db
- * before anything is asserted about the sidebar.
- *
- * The Portal sidebar groups chats by machine and agent. The sandbox holds
- * exactly one conversation, so every visible session row belongs to that one
- * compression lineage.
- *
- *  - KNOWN #121148 (last assertion, merge-order safe): while the conversation is live, the continuation renders
- *    as a `└─` branch row nested under its sealed parent (same shape as a
- *    user branch) — observed in a bounded window around the rotating turn.
- *  - Plain regression: after a reload the lineage is ONE sidebar row, it is
- *    the live tip (clicking it routes to the tip id from state.db) and it
- *    opens the continuation transcript.
- *
- * Not covered here: collapseCompressionLineages (session-branch-tree.ts). No
- * real sequence tried (manual /compress, mid-turn auto-compaction, flat and
- * Project grouping, pinned root, reload) ever put two rows with the same
- * lineage key into the sidebar pool — the backend tip projection,
- * mergeSessionPage's lineage dedupe and upsertResolvedSession already remove
- * them — so sabotaging it does not turn this spec red.
- */
+/** Legacy in_place: false must still compact, keep one live session and reopen it directly. */
+import fs from 'node:fs'
+import path from 'node:path'
 
 import { expect, type Page, test } from '@playwright/test'
 
@@ -38,14 +15,8 @@ import {
   waitForInteractive,
   writeProviderHome
 } from './harness'
-import { expectNoSymptom } from './known'
 import { startScriptedProvider } from './provider'
-import { messageRows, type SessionRow, sessionRows } from './remote-helpers'
-
-const KNOWN: Record<string, string> = {
-  continuationAsBranch:
-    '#121148 a compression continuation renders as a nested └─ branch row under its sealed parent (grouped by machine and agent)'
-}
+import { messageRows, sessionRows } from './remote-helpers'
 
 const nonce = Math.random()
   .toString(36)
@@ -127,23 +98,7 @@ async function settled(page: Page) {
     .toBe(0)
 }
 
-/** The live tip of `rootId`'s compression lineage, walking state.db's compression edges. */
-function lineageFromDb(rows: SessionRow[], rootId: string): string[] {
-  const chain = [rootId]
-
-  for (;;) {
-    const cur = rows.find(r => r.id === chain[chain.length - 1])
-    const next = cur?.end_reason === 'compression' ? rows.find(r => r.parent_session_id === cur.id) : undefined
-
-    if (!next) {
-      return chain
-    }
-
-    chain.push(next.id)
-  }
-}
-
-test('lineage: a real compression rotation is one sidebar row per conversation (#121148)', async () => {
+test('lineage: real in-place compression is one sidebar row per conversation (#121148)', async () => {
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox('rotation')
   writeProviderHome(
@@ -169,42 +124,47 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
     let rootId = ''
     let last = 0
 
-    await test.step('auto-compaction really rotates the live conversation (state.db)', async () => {
+    await test.step('auto-compaction keeps the live conversation (state.db)', async () => {
       await turn(1, 'first question')
       rootId = storedSessionForMarker(sandbox, 'default', U(1)) ?? ''
       expect(rootId, 'U1 persisted').not.toBe('')
       await expect(sessionRowsInSidebar(page)).toHaveCount(1)
       await installRowCountSampler(page)
 
+      const committed = () =>
+        fs
+          .readFileSync(path.join(sandbox.hermesHome, 'logs', 'agent.log'), 'utf8')
+          .split('\n')
+          .some(
+            l => l.includes(rootId) && l.includes('"commit_status":"committed"') && l.includes('in_place_committed')
+          )
+
       for (last = 2; last <= 9; last++) {
         await turn(last, `question number ${last}`)
-
-        if (sessionRows(sandbox).some(r => r.id === rootId && r.end_reason === 'compression')) {
+        if (committed()) {
           break
         }
       }
-
+      expect(committed(), 'an actual in-place compaction committed').toBe(true)
       const rows = sessionRows(sandbox)
-      expect(rows.find(r => r.id === rootId)?.end_reason, 'root sealed by compression').toBe('compression')
-      const continuation = rows.find(r => r.parent_session_id === rootId)
-      expect(continuation, 'continuation row with parent_session_id = root').toBeTruthy()
+      expect(rows.find(r => r.id === rootId)?.end_reason).toBeNull()
+      expect(rows.some(r => r.parent_session_id === rootId)).toBe(false)
     })
 
     let seen = { max: 0, atMax: [] as string[], samples: 0 }
 
-    await test.step('observe the live sidebar around the rotation (#121148 window)', async () => {
-      // Bounded observation window (not synchronization): the rotating turn,
-      // 3 s idle, the follow-up turn (which normally rotates again), 3 s idle.
+    await test.step('observe the live sidebar around the compaction (#121148 window)', async () => {
+      // Bounded observation window (not synchronization): the compacting turn,
+      // 3 s idle, the follow-up turn (which normally compacts again), 3 s idle.
       await page.waitForTimeout(3_000)
-      await turn(last + 1, 'after the rotation')
+      await turn(last + 1, 'after the compaction')
       await page.waitForTimeout(3_000)
       seen = await readRowCountSampler(page)
       expect(seen.samples, 'row sampler observed the sidebar').toBeGreaterThan(0)
     })
 
-    await test.step('after reload the lineage is one row: the live tip, opening the continuation', async () => {
-      const tip = lineageFromDb(sessionRows(sandbox), rootId).at(-1)!
-      expect(tip, 'rotation moved the tip off the root').not.toBe(rootId)
+    await test.step('after reload the lineage is one row: opening the same conversation', async () => {
+      const tip = rootId
       expect(
         messageRows(sandbox, tip).some(m => m.role === 'user' && m.content.includes(U(last + 1))),
         'follow-up persisted on the tip'
@@ -215,12 +175,10 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
       await expect
         .poll(async () => (await sessionRowsInSidebar(page).allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim()), {
           timeout: 30_000,
-          message: 'one conversation → one sidebar row after rotation + reload'
+          message: 'one conversation → one sidebar row after compaction + reload'
         })
         .toHaveLength(1)
 
-      // Record every route the click produces: a stale root row would route to
-      // the sealed root first (the backend then redirects the resume to the tip).
       await page.evaluate(() => {
         window.location.hash = '#/'
       })
@@ -262,13 +220,7 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
       await expect(sessionRowsInSidebar(page)).toHaveCount(1)
     })
 
-    // Last: the KNOWN symptom (an expected failure while #121148 is open, a pass once fixed).
-    expectNoSymptom(
-      KNOWN.continuationAsBranch,
-      seen.max > 1,
-      'one conversation rendered as more than one sidebar row after a compression rotation',
-      `max ${seen.max} rows at once: ${JSON.stringify(seen.atMax)}`
-    )
+    expect(seen.max, `live sidebar rows: ${JSON.stringify(seen.atMax)}`).toBe(1)
   } finally {
     await app.close().catch(() => undefined)
     await provider.close()

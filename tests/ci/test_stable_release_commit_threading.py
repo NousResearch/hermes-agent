@@ -18,6 +18,7 @@ EXISTING_INPUT = {"pm-bundle.yml": "ref", "desktop-bundle-smoke.yml": "sha"}
 # and check out the admitted SHA from validate rather than trusting an unverified commit input.
 CLAIM_ADMITTING = frozenset({
     "desktop-bundled-release.yml",
+    "desktop-release-light.yml",
     "desktop-release-linux.yml",
     "desktop-release-win32-bundle.yml",
     "desktop-release-publish.yml",

@@ -19,6 +19,31 @@ REMOTE_WRITES = [
     "gh pr merge 60 --squash --delete-branch", "gh -R o/r pr merge 5", "timeout 30 gh pr merge 1",
     "sh -c 'cd repo && gh pr merge 1'", "gh release create v1.0", "gh release delete v1 -y",
     "gh release edit v1 --draft=false", "gh -R o/r release edit v1 --tag v2",
+    "gh release new v1.0", "gh -R o/r release new v1.0",  # gh's alias of `release create`
+    # Destructive and administrative subcommands (#170608); `remove` is gh's alias of `delete`.
+    "gh repo delete o/r --yes", "gh repo edit o/r --visibility public", "gh repo archive o/r -y",
+    "gh repo rename new-name", "gh -R o/r repo edit --enable-wiki=false",
+    "gh secret set TOKEN --body x", "gh secret delete TOKEN", "gh secret remove TOKEN",
+    "gh secret --env prod set TOKEN", "gh variable set NAME --body x", "gh variable delete NAME",
+    "gh variable remove NAME", "gh issue delete 5 --yes", "gh issue transfer 5 o/other",
+    "gh workflow run ci.yml", "gh workflow -R o/r run ci.yml --ref main", "gh run rerun 123 --failed",
+    "gh run cancel 123", "cd repo && gh repo delete o/r --yes", "timeout 30 gh workflow run ci.yml",
+    "gh workflow -R run-llama/llama_index run ci.yml", "gh release -R new-org/x new v1",
+    "gh release delete-asset v1 app.zip -y", "gh release -R o/r delete-asset v1 a",
+    "gh -R o/r release delete-asset v1 app.zip -y", "gh repo unarchive o/r --yes", "gh -R o/r repo unarchive -y",
+    "gh run delete 123",
+    # A quoted option value before the verb is one word, spaces included.
+    "gh secret --env \"production us\" set TOKEN --body x", "gh secret --env 'production us' set TOKEN --body x",
+    "gh secret --env=\"production us east\" set TOKEN --body x", "gh secret --env production\\ us set TOKEN --body x",
+    "gh secret --env \"a & b\" delete TOKEN", "bash -c 'gh secret --env \"production us\" set TOKEN'",
+    "bash -c \"gh secret --env \\\"production us\\\" set TOKEN\"", "bash -c \"gh pr -R \\\"o/r\\\" merge 1\"",
+    # The text the rules read has its escapes removed; what looks like a quote then does not hide the verb.
+    "gh pr -t a\\\\ merge 5", "gh pr -t \"a\\\\\" merge 5 -b \"x\"", "cd x && gh pr -t it\\'s merge 5 -b 'x y'",
+    "cd x && gh pr -t 5\\\" merge 5 -b \"x y\"", "(gh pr -b it\\'s merge 5 -t 'a b')",
+    "cd x && gh pr -t it\\'s -b \"a b\" merge 5",
+    # A quoted value before the `graphql` endpoint does not hide a mutation.
+    "gh api -f query='mutation { a }' graphql", "gh api --jq '.data | keys' graphql -f query='mutation { a }'",
+    "gh api -H \"Accept: application/json; charset=utf-8\" graphql -f query='mutation { a }'",
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
@@ -34,6 +59,18 @@ REMOTE_WRITES = [
 NOT_REMOTE_WRITES = [
     "gh pr view 60", "gh pr list --search merge", "gh release list", "gh release view v1", "gh api repos/o/r/pulls",
     "gh api -X GET repos/o/r/issues -f state=open", "gh api graphql -f query='query { viewer { login } }'",
+    # Reads of the same groups, and the collaboration work unattended jobs do, are not refused (#170608).
+    "gh repo view o/r", "gh repo list", "gh repo clone o/r", "gh repo create o/new --private",
+    "gh secret list", "gh variable list", "gh variable get NAME", "gh issue view 5", "gh issue list --search delete",
+    "gh issue create --title t --body b", "gh issue comment 5 --body 'gh issue delete 5'", "gh issue close 5",
+    "gh issue edit 5 --add-label bug", "gh pr create --fill", "gh pr comment 5 --body ok",
+    "gh pr review 5 --approve", "gh pr edit 5 --title t", "gh pr close 5", "gh label create bug",
+    "gh workflow list", "gh workflow view ci.yml", "gh run list --workflow ci.yml", "gh run view 123 --log",
+    "gh run watch 123", "gh run download 123", "gh search repos delete", "echo 'gh repo delete o/r'",
+    # `-R`'s value before the verb is a repository, also when its owner's name starts like a refused verb.
+    "gh workflow -R run-llama/llama_index list", "gh release -R new-org/x view v1", "gh secret -R set-org/x list",
+    "gh run -R cancel-org/x list", "gh issue -R delete/x list", "gh repo -R rename-me/x view",
+    "gh release -R delete-asset/x view v1", "gh release -R delete-org/x view v1", "gh repo sync owner/fork",
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
     # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
@@ -161,6 +198,41 @@ def test_cron_refuses_a_merge_but_pushes_a_feature_branch(monkeypatch):
         clear_session_vars(tokens)
 
 
+def test_cron_refuses_admin_subcommands_but_reviews_and_opens_pull_requests(monkeypatch):
+    """Deleting a repository, changing a secret or starting a workflow needs a person; reviewing,
+    commenting and opening a pull request are what a cron job is for (#170608)."""
+    for name in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK",
+                 "HERMES_INTERACTIVE", "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+    tokens = set_session_vars(cron_session="1")
+    try:
+        for command in ("gh repo delete o/r --yes", "gh repo edit o/r --visibility public",
+                        "gh secret set TOKEN --body x", "gh variable delete NAME", "gh issue delete 5 --yes",
+                        "gh workflow run ci.yml", "gh run rerun 123", "gh release new v1.0",
+                        "gh release delete-asset v1 app.zip -y", "gh secret --env \"production us\" set TOKEN --body x"):
+            result = check_all_command_guards(command, "local")
+            assert result["approved"] is False and "approvals.cron_mode" in result["message"], command
+        for command in ("gh pr review 5 --approve", "gh pr comment 5 --body ok", "gh pr create --fill",
+                        "gh issue close 5", "gh run view 123 --log", "gh secret list"):
+            assert check_all_command_guards(command, "local")["approved"] is True, command
+    finally:
+        clear_session_vars(tokens)
+
+
+def test_a_run_rerun_key_does_not_carry_a_repository_delete(chat_turn, monkeypatch):
+    """Each group has its own rule key, so allowing a job to rerun CI allows nothing else."""
+    from approval import gate
+    from approval.detection.remote_vcs import GH_RUN_CONTROL_DESCRIPTION
+    chat_turn(kanban=True)
+    monkeypatch.setattr(gate, "_permanent_set", lambda: {GH_RUN_CONTROL_DESCRIPTION})
+    assert check_all_command_guards("gh run rerun 123 --failed", "local")["approved"] is True
+    for command in ("gh repo delete o/r --yes", "gh workflow run ci.yml", "gh secret set TOKEN --body x",
+                    "gh run rerun 123 && gh issue delete 5 --yes"):
+        assert check_all_command_guards(command, "local")["approved"] is False, command
+
+
 def test_an_allowlisted_rule_key_lets_the_unattended_turn_run_it(chat_turn, monkeypatch):
     from approval import gate
     from approval.detection.remote_vcs import GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION
@@ -185,6 +257,15 @@ def test_a_persons_own_single_query_run_merges_and_pushes_as_before(monkeypatch)
         assert check_all_command_guards(command, "local")["approved"] is True, command
     # Its dangerous-command handling is unchanged: still the single_query_mode deny.
     assert check_all_command_guards("rm -rf /tmp/some-dir", "local")["approved"] is False
+
+
+def test_an_allowlisted_release_key_still_carries_the_asset_delete(chat_turn, monkeypatch):
+    """`gh release delete-asset` has always answered to the `gh release create/delete` key."""
+    from approval import gate
+    from approval.detection.remote_vcs import GH_RELEASE_DESCRIPTION
+    chat_turn(kanban=True)
+    monkeypatch.setattr(gate, "_permanent_set", lambda: {GH_RELEASE_DESCRIPTION})
+    assert check_all_command_guards("gh release delete-asset v1 app.zip -y", "local")["approved"] is True
 
 
 def test_a_long_run_of_redirections_reads_in_one_pass():

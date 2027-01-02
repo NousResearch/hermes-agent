@@ -1,5 +1,5 @@
 import { backendScopeKey } from '@hermes/shared'
-import { atom, computed } from 'nanostores'
+import { atom } from 'nanostores'
 
 import { $apiRequestScope } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
@@ -7,7 +7,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
-import { $sessions } from './session'
+import { ownerLookupSessionRows, sessionMatchesStoredId } from './session'
 
 // The backend's `/api/profiles/sessions` page cap (`le=500`). The Electron
 // merge path (remote profiles, registry gateways) answers every page by
@@ -258,12 +258,17 @@ $apiRequestScope.listen(() => {
   }
 })
 
-/** Spend on a session — provider-reported price when we have one, our own
- *  estimate otherwise. */
-export const sessionCostUsd = (session: SessionInfo): number =>
-  session.actual_cost_usd || session.estimated_cost_usd || 0
+/** Whether a menu's archive verb restores this chat. The clicked row's flag is what the menu showed,
+ *  so it decides; the caches are only a fallback for callers that pass no row. */
+export function chatIsArchived(storedSessionId: string, row?: SessionInfo): boolean {
+  if (row) {
+    return row.archived === true
+  }
 
-/** Whether ANY loaded session reports spend. Subscription auth never quotes a
- *  price, so for those users a cost sort would rank a list of zeroes — the
- *  menu hides the option instead of offering a dead one. */
-export const $sessionsHaveCost = computed($sessions, sessions => sessions.some(session => sessionCostUsd(session) > 0))
+  const matches = (candidate: SessionInfo) => sessionMatchesStoredId(candidate, storedSessionId)
+
+  return (
+    ownerLookupSessionRows().some(candidate => candidate.archived === true && matches(candidate)) ||
+    $archivedSessions.get().some(matches)
+  )
+}

@@ -1301,6 +1301,11 @@ class MessageRepository(Protocol):
         """Return ``author``'s not yet announced reactions on the active and compaction-archived rows of the session's resume lineage, in row order, and mark them seen in the same transaction. ``mark=False`` only reads them; ``only`` limits the take to such a read's entries, so a reaction set since then stays unseen."""
         ...
 
+    def read_originals(self, segment_ids: Sequence[SessionId], message_uids: Sequence[str]) -> Mapping[str, TranscriptRow]:
+        """Earliest retained non-summary row per requested UID across the supplied segments.
+        Includes compaction archives, excludes rewound rows. Absent UIDs have no entry."""
+        ...
+
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
         """The stored rows ``request`` selects, chronological; ``DISPLAY`` pages logical messages (one per display identity, the live row preferred, then the newest)."""
         ...

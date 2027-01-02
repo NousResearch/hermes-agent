@@ -339,6 +339,21 @@ def test_a_compaction_with_a_row_that_cannot_be_stored_changes_nothing(backend, 
     assert totals(backend, scope_a, SESSION) == Totals(2, 1, 0)
 
 
+def test_original_messages_use_first_retained_copy_in_selected_segments(backend, scope_a):
+    repo = backend.open(scope_a).messages
+    repo.append(OTHER_SESSION, msg("unrelated", message_uid="shared"))
+    repo.append(SESSION, msg("removed", message_uid="removed"))
+    repo.replace_transcript(SESSION, [msg("original", message_uid="shared")], ReplaceMode.ARCHIVE_DROPPED)
+    repo.compact(SESSION, [msg("checkpoint", role="assistant", compressed_summary=True, message_uid="summary"),
+                           msg("rewritten", message_uid="shared"), msg("tail", message_uid="tail")])
+    found = repo.read_originals([SESSION], ["tail", "shared", "summary", "removed", "missing"])
+    assert {uid: row.content for uid, row in found.items()} == {"shared": "original", "tail": "tail"}
+    assert found["shared"].visibility is RowVisibility.COMPACTION_ARCHIVED
+    assert repo.read_originals([OTHER_SESSION], ["shared"])["shared"].content == "unrelated"
+    assert repo.read_originals([], ["shared"]) == {}
+    assert repo.read_originals([SESSION], []) == {}
+
+
 def test_compact_archives_active_rows_and_inserts_replacement(backend, scope_a):
     repo = backend.open(scope_a).messages
     for i, text in enumerate(["m0", "m1", "m2"]):

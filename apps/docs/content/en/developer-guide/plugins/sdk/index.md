@@ -38,6 +38,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`NavigationDecision`](./services.md#navigation-decision),
 [`OAuthError`](./services.md#oauth-error), [`OAuthResponse`](./services.md#oauth-response),
 [`OAuthService`](./services.md#oauth-service), [`OAuthStatus`](./services.md#oauth-status),
+[`OriginalMessage`](./services.md#original-message),
 [`PolicyService`](./services.md#policy-service), [`PostedMessage`](./services.md#posted-message),
 [`ProcessRole`](./services.md#process-role), [`Profiles`](./services.md#profiles),
 [`RedactionService`](./services.md#redaction-service),

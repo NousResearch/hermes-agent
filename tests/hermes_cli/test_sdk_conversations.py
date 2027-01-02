@@ -19,7 +19,7 @@ from hermes_cli import plugins
 from hermes_cli.plugin_choices import bind_asker
 from hermes_cli.plugin_command_dispatch import invoke_plugin_command
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.conversation.usage import TokenCounts, UsageDelta
 from persistence.core.identity import SessionId
 from persistence_assembly import open_persistence, profile_scope
@@ -67,6 +67,23 @@ def review_sessions(ctx: ToolCall, target: str):
         "deleted": list(sessions.delete(target)),
         "after": [row.session_id for row in sessions.list()],
     }
+
+@plugin.tool
+def read_originals(ctx: ToolCall, target: str, uids: list[str]):
+    from dataclasses import asdict
+    from hermes_sdk import OriginalMessage
+
+    sessions = ctx.services.sessions
+    if not uids:
+        active = sessions.transcript(target, view="active")
+        return {"pid": os.getpid(), "active": [[r.message_uid, r.compressed_summary] for r in active]}
+    try:
+        rows = sessions.original_messages(target, uids)
+    except ValueError:
+        return {"pid": os.getpid(), "invalid": True}
+    assert all(isinstance(row, OriginalMessage) for row in rows)
+    return {"pid": os.getpid(), "rows": [asdict(row) for row in rows]}
+
 
 POSTED = []
 
@@ -145,6 +162,47 @@ def _call(name: str, args: dict[str, object], hosted: bool) -> dict[str, object]
     assert isinstance(reply, dict) and "error" not in reply, reply
     assert (reply.pop("pid") != os.getpid()) == hosted
     return reply
+
+
+def test_originals_survive_compaction_and_stay_in_the_owned_lineage(loaded: tuple[Path, bool]) -> None:
+    home, hosted = loaded
+    root, child = SessionId("s-chat"), SessionId("continuation")
+    calls = [{"id": "call", "type": "function", "function": {"name": "check", "arguments": '{"job":1}'}}]
+    with open_persistence(profile_scope(home=home)) as store:
+        store.messages.append(root, NewMessage(role="assistant", content=None, message_uid="ask",
+                                               tool_calls=tuple(calls), reasoning="private"))
+        store.messages.append(root, NewMessage(role="tool", content=[{"type": "text", "text": "timeout"}],
+                                               api_content="wire", tool_call_id="call", tool_name="check",
+                                               message_uid="receipt", effect_disposition="unknown"))
+        store.messages.compact(root, [NewMessage(role="assistant", content="summary",
+                                                 compressed_summary=True, message_uid="checkpoint")])
+        store.sessions.end(root, "compression")
+        store.sessions.create(NewSession(session_id=child, parent_session_id=root, source="cli"))
+        store.sessions.create(NewSession(session_id=SessionId("fork"), source="cli", parent_session_id=root,
+                                         lineage_kind=SessionLineageKind.BRANCH))
+        store.messages.append(SessionId("s-busy"), NewMessage(role="user", content="other", message_uid="other"))
+        foreign = SessionId("s-foreign")
+        store.messages.append(foreign, NewMessage(role="user", content="private", message_uid="foreign"))
+        store.sessions.end(foreign, "compression")
+        store.sessions.create(NewSession(session_id=SessionId("mixed"), source="cli", parent_session_id=foreign))
+
+    def lookup(target, *uids):
+        return _call("read_originals", {"target": target, "uids": list(uids)}, hosted)
+
+    assert lookup(root) == {"active": [["checkpoint", True]]}
+    assert lookup(child, "receipt", "ask") == {"rows": [
+        {"message_uid": "receipt", "role": "tool", "content": [{"type": "text", "text": "timeout"}],
+         "api_content": "wire", "tool_call_id": "call", "tool_name": "check", "tool_calls": None,
+         "effect_disposition": "unknown"},
+        {"message_uid": "ask", "role": "assistant", "content": None, "api_content": None,
+         "tool_call_id": None, "tool_name": None, "tool_calls": calls, "effect_disposition": None},
+    ]}
+    for blocked in ("missing", "checkpoint", "other", "foreign"):
+        assert lookup(child, "ask", blocked) == {"rows": []}
+    assert lookup("fork", "ask") == {"rows": []}
+    assert lookup("mixed", "foreign") == lookup("s-foreign", "foreign") == {"rows": []}
+    for bad in ([""], ["ask", "ask"], [str(n) for n in range(101)]):
+        assert lookup(child, *bad) == {"invalid": True}
 
 
 def test_reader_serves_only_this_profiles_conversations(loaded: tuple[Path, bool]) -> None:

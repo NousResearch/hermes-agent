@@ -315,6 +315,7 @@ def test_services_disposal_fence_covers_all_facades_and_state_adapter(tmp_path: 
         lambda: oauth.sign_out("c"),
         lambda: sessions.list(),
         lambda: sessions.transcript("s1"),
+        lambda: sessions.original_messages("s1", ["uid"]),
         lambda: sessions.usage("s1"),
         lambda: sessions.search("q"),
         lambda: sessions.delete("s1"),

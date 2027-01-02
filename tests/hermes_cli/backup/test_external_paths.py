@@ -494,13 +494,16 @@ class TestMemoryProviderExternalPaths:
         return zip_path
 
     @pytest.mark.platforms("posix")
-    @pytest.mark.parametrize("home_rel, profile", [(".hermes", "default"), (".hermes/profiles/custom", "custom")],
-                             ids=["default-home", "a-profile-named-custom"])
+    @pytest.mark.parametrize("home_rel, profile, force", [
+        (".hermes", "default", ["--force"]), (".hermes/profiles/custom", "custom", ["--force"]),
+        (".hermes/profiles/custom", "custom", [])],
+        ids=["default-home", "a-profile-named-custom", "a-profile-replaced-by-the-default-one"])
     def test_the_printed_command_repeats_the_import_into_the_same_home(
-            self, tmp_path, monkeypatch, capsys, install_memory_provider, home_rel, profile):
+            self, tmp_path, monkeypatch, capsys, install_memory_provider, home_rel, profile, force):
         """The command an import that must run again prints names the home it restored into (also the
         default one, which a saved profile choice would otherwise replace), its flags, and the
-        archive by absolute path after ``--``, even when the archive's name looks like an option."""
+        archive by absolute path after ``--``, even when the archive's name looks like an option.
+        ``--force`` is left out where the import refuses it: that run asks again, like this one (#181408)."""
         import shlex
 
         from hermes_cli._parser import scan_profile_flag
@@ -509,15 +512,19 @@ class TestMemoryProviderExternalPaths:
         hermes_home = dst_home / home_rel
         hermes_home.mkdir(parents=True)
         (dst_home / ".hermes" / "config.yaml").write_text("model: {}\n")
-        self._run_twice_archive(tmp_path, install_memory_provider, "--profile=work.zip")
+        zip_path = self._run_twice_archive(tmp_path, install_memory_provider, "--profile=work.zip")
+        if not force:
+            with zipfile.ZipFile(zip_path, "a") as zf:
+                zf.writestr("profiles/work/config.yaml", "{}\n")
+            monkeypatch.setattr("builtins.input", lambda _question: "y")
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         monkeypatch.setattr(Path, "home", lambda: dst_home)
 
-        assert run_import(Namespace(zipfile="--profile=work.zip", force=True, keep_host=False)) == 1
+        assert run_import(Namespace(zipfile="--profile=work.zip", force=bool(force), keep_host=False)) == 1
 
         argv = shlex.split(capsys.readouterr().out.splitlines()[-2])
-        assert argv == ["hermes", "-p", profile, "import", "--force", "--", str(tmp_path.resolve() / "--profile=work.zip")]
+        assert argv == ["hermes", "-p", profile, "import", *force, "--", str(tmp_path.resolve() / "--profile=work.zip")]
         assert scan_profile_flag(argv[1:])[0] == profile
 
     @pytest.mark.platforms("posix")

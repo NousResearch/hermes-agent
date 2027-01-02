@@ -14,7 +14,9 @@ def build_import_cmd_parser(subparsers, *, cmd_import: Callable) -> None:
         "sessions, and data")
     import_parser.add_argument("zipfile", help="Path to the backup zip file")
     import_parser.add_argument(
-        "--force", "-f", action="store_true", help="Overwrite existing files without confirmation")
+        "--force", "-f", action="store_true",
+        help="Overwrite existing files without confirmation (refused for a backup of several profiles "
+        "into a named one, unless --keep-host)")
     import_parser.add_argument(
         "--keep-host", action="store_true",
         help="Replace this agent with the backup but keep what its host set up: its Nous Portal "

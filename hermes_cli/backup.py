@@ -56,6 +56,7 @@ from hermes_cli.backup_restore import (
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
+    confirm_import,
     restore_refusal,
 )
 
@@ -511,7 +512,7 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
     out_path = _resolve_backup_output_path(args.output)
     scan_started = time.monotonic()
     logger.info("backup phase=scan status=started")
-    print(f"Scanning {display_hermes_home()} ...")
+    print(f"Scanning {display_hermes_home(hermes_root)} ...")
     skipped_dirs: set = set()
     files_to_add: list[tuple[Path, Path]] = list(_iter_backup_files(hermes_root, out_path, skipped_dirs))
     external_to_add, skipped_external = _collect_external_entries()
@@ -569,7 +570,7 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
     if errors:
         _print_capped(f"\n  Archive kept, but {len(errors)} file(s) could not be added:", errors, "  ")
     else:
-        print(f"\nRestore with: hermes import {out_path.name}")
+        print(f"\nRestore with: hermes -p default import {out_path.name}")
     # Prune only after a complete archive: a timer hitting the same unreadable file every run must
     # not rotate the last good backups out in favour of incomplete ones.
     keep = getattr(args, "keep", 0)  # 0 / absent: never prune (non-CLI callers)
@@ -673,23 +674,8 @@ def run_import(args) -> Optional[int]:
         if prefix:
             print(f"Detected archive prefix: {prefix!r} (will be stripped)")
 
-        # Check for existing installation
-        has_config = (hermes_root / "config.yaml").exists()  # config-reader: ok — profile marker for the backup scope (file tooling)
-        has_env = (hermes_root / ".env").exists()
-
-        if (has_config or has_env) and not args.force:
-            print()
-            print("Warning: Target directory already has Hermes configuration.")
-            print("Importing will overwrite existing files with backup contents.")
-            print()
-            try:
-                answer = input("Continue? [y/N] ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                print("\nAborted.")
-                sys.exit(1)
-            if answer not in {"y", "yes"}:
-                print("Aborted.")
-                return
+        if not confirm_import(zf, hermes_root, force=args.force, keep_host=getattr(args, "keep_host", False)):
+            return
 
         external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX)
         # A name archived twice (a provider declaring a folder and a file in it) restores once, from its last copy.
@@ -802,7 +788,7 @@ def run_import(args) -> Optional[int]:
 
         external.unless_rerun(_revive_gateway_after_import, hermes_root)  # a running gateway refuses that run
         if errors:
-            print(external.incomplete(len(errors), args, zip_path))
+            print(external.incomplete(len(errors), args, zf))
             return 1
         print("Done. Your Hermes configuration has been restored.")
 

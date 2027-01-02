@@ -32,6 +32,10 @@ _NEW_FILE_NAMES = 200
 _GIT_TIMEOUT = 20
 
 
+class UnknownRef(ValueError):
+    """``base``/``commit`` was followed by a word that names no commit here."""
+
+
 def parse_target(text: str) -> tuple[tuple[str, str] | None, str]:
     """``((kind, ref) or None, instructions)``. Text that does not start with a target is all instructions."""
     text = text.strip()
@@ -48,7 +52,7 @@ def parse_request(text: str) -> tuple[str | None, tuple[str, str] | None, str]:
     target or right after it; anywhere else it is part of the instructions."""
     before = _DEPTH.match(text.strip())
     target, rest = parse_target(text.strip()[before.end():] if before else text)
-    after = _DEPTH.match(rest)
+    after = _DEPTH.match(rest) if target else None
     depth = after or before
     return (_DEPTH_EFFORT[depth[1]] if depth else None), target, rest[after.end():].strip() if after else rest
 
@@ -74,7 +78,17 @@ def _commit(git: Callable[..., str], ref: str) -> str:
     try:
         return git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}").strip()
     except ValueError:
-        raise ValueError(f"No branch or commit named {ref!r} here. {USAGE}") from None
+        raise UnknownRef(f"No branch or commit named {ref!r} here. {USAGE}") from None
+
+
+def _changed(listing: str) -> list[tuple[str, ...]]:
+    """The paths of each change in a ``--name-status -z`` listing: one, or the old and the new one of a rename or
+    copy. They are judged together, or a renamed ``.env`` would be printed under its new name."""
+    fields, changes = iter(listing.split("\0")), []
+    for status in fields:
+        if status:
+            changes.append(tuple(next(fields) for _ in range(2 if status[0] in "RC" else 1)))
+    return changes
 
 
 def _secret(path: Path) -> bool:
@@ -135,7 +149,9 @@ def git_changes(target: tuple[str, str]) -> str:
     git = _git_in(root)
     new: list[str] = []
     if kind == "uncommitted":
-        label, diff = "uncommitted changes", ["diff", "HEAD"]
+        # Before the first commit there is no HEAD: everything is new against git's empty tree.
+        head = git("rev-parse", "--revs-only", "HEAD").strip() or git("hash-object", "-t", "tree", "--stdin").strip()
+        label, diff = "uncommitted changes", ["diff", head]
         new = [name for name in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
     elif kind == "base":
         fork = git("merge-base", "HEAD", _commit(git, ref)).strip()
@@ -144,18 +160,22 @@ def git_changes(target: tuple[str, str]) -> str:
         # A merge is shown against its first parent: what it brought in.
         sha = _commit(git, ref)
         label, diff = f"commit {sha}", ["show", "-m", "--first-parent", "--format=", sha]
-    changed = [name for name in git(*diff, "--name-only", "--no-renames", "-z").split("\0") if name]
+    diff += ["-M", "-C", "--submodule=short"]
+    changed = _changed(git(*diff, "--name-status", "-z"))
     if not changed and not new:
         raise ValueError(f"Nothing to review: no changes for '{' '.join(target).strip()}' in {root}.")
-    withheld = [name for name in changed if _secret(root / name)]
+    withheld = [name for names in changed if any(_secret(root / name) for name in names) for name in names]
+    if any("\ufffd" in name for name in withheld):  # not the file's real name, so git could not leave it out
+        raise ValueError("A changed file that may hold credentials has a name that is not valid UTF-8, so it cannot "
+                         "be left out of the diff. Describe the change instead, or rename the file.")
     paths = ["--", ".", *(f":(exclude,literal){name}" for name in withheld)] if withheld else []
     lines = [f"Repository: {root}", f"Changes: {label}", ""]
     if kind == "commit":
-        lines.append(git("show", "--no-patch", "--format=fuller", diff[-1]))
+        lines.append(git("show", "--no-patch", "--format=fuller", sha))
     if withheld:
         lines += ["Changed, but may hold credentials, so contents withheld: "
                   + ", ".join(json.dumps(name, ensure_ascii=False) for name in withheld), ""]
-    if len(changed) > len(withheld):
+    if not all(name in withheld for names in changed for name in names):
         lines += [git(*diff, "--stat", *paths), _bounded(git(*diff, "--patch", *paths))]
     if new:
         lines += _new_files(root, new)

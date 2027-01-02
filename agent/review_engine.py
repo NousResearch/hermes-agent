@@ -17,7 +17,7 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
-from agent.review_targets import git_changes, parse_request
+from agent.review_targets import UnknownRef, git_changes, parse_request
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 logger = logging.getLogger(__name__)
@@ -192,15 +192,26 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
     effort, target, instructions = parse_request(user_prompt)
-    goal, context = build_review_task(snapshot, instructions, collect_parent_loaded_skills(parent_agent, messages),
-                                      image_count=len(images or []), git_target=" ".join(target or ()),
-                                      git_context=git_changes(target) if target else "")
+    changes = ""
+    try:
+        changes = git_changes(target) if target else ""
+    except UnknownRef:
+        if not instructions:
+            raise
+        # "commit messages for clarity" is a sentence, not a commit.
+        target, instructions = None, f"{' '.join(target or ())} {instructions}"
+    skills = collect_parent_loaded_skills(parent_agent, messages)
+    goal, context = build_review_task(snapshot, instructions, skills, image_count=len(images or []),
+                                      git_target=" ".join(target or ()), git_context=changes)
+    # The finished review comes back with its briefing. The chat would pay for the diff on every later turn.
+    _, echo = build_review_task(snapshot, instructions, skills, image_count=len(images or []),
+                                git_context="(the reviewer got the diff; it is not repeated here)" if changes else "")
     credentials_cfg = _load_review_credentials_cfg()
 
     from agent.subagents.spawn import delegate_task
     raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
                         images=list(images) if images else None, sender_id=sender_id,
-                        reasoning_effort=effort or _review_reasoning_effort())
+                        reasoning_effort=effort or _review_reasoning_effort(), context_echo=echo)
     try:
         result = json.loads(raw)
     except Exception:

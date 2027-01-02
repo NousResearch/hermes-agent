@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent import review_targets
-from agent.completion_notices.rendering import _preamble
 from agent.review_engine import start_review
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from agent.subagents import spawn
@@ -47,6 +46,7 @@ def review(monkeypatch):
         sent.clear()
         start_review(MagicMock(ephemeral_system_prompt=""), [{"role": "user", "content": "fix the parser"}], text)
         return sent.get("context")
+    run.sent = sent
     return run
 
 
@@ -93,7 +93,36 @@ def test_uncommitted_includes_new_files_within_bounds(repo, review, monkeypatch)
                 if text in briefing]
 
 
-def test_the_returned_review_does_not_copy_the_diff_into_the_chat():
-    briefing = "You were spawned by the /review command." + "+changed line\n" * 7_000
-    notice = "\n".join(_preamble({"context": briefing}, "title", "intro", 0.0, with_goal=False))
-    assert "You were spawned by the /review command." in notice and len(notice) < 5_000
+def test_the_returned_review_repeats_the_briefing_without_the_diff(repo, review):
+    (repo / "app.py").write_text("four\n", encoding="utf-8")
+    assert "+four" in review("uncommitted focus on tests")
+    echo = review.sent["context_echo"]
+    assert "+four" not in echo and "fix the parser" in echo and "focus on tests" in echo
+
+
+@pytest.mark.parametrize("target", ["uncommitted", "base at-three", "commit HEAD"])
+def test_a_renamed_credential_file_stays_withheld(repo, review, target):
+    _git(repo, "mv", ".env", "settings.txt")
+    (repo / "app.py").write_text("four\n", encoding="utf-8")
+    if target != "uncommitted":
+        _git(repo, "commit", "-qam", "rename")
+    briefing = review(target)
+    assert "+four" in briefing and "secret-" not in briefing and '"settings.txt"' in briefing
+
+
+def test_a_sentence_that_starts_like_a_target_stays_a_sentence(repo, review):
+    for text in ("commit messages for clarity", "base class design", "--deep --quick option in the help"):
+        assert text.removeprefix("--deep ") in review(text) and "--- Git changes ---" not in review(text)
+
+
+def test_uncommitted_works_before_the_first_commit(tmp_path, review):
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "app.py").write_text("staged\n", encoding="utf-8")
+    _git(tmp_path, "add", "app.py")
+    (tmp_path / "helper.py").write_text("untracked\n", encoding="utf-8")
+    token = set_session_cwd(str(tmp_path))
+    try:
+        briefing = review("uncommitted")
+    finally:
+        reset_session_cwd(token)
+    assert "+staged" in briefing and "untracked" in briefing

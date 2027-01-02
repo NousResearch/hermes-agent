@@ -299,10 +299,6 @@ def _notice_lines(results) -> list[str]:
     return ["", *notice] if notice else []
 
 
-# The chat that gets the result needs a reminder of the briefing, not a second copy of it.
-_CONTEXT_ECHO_CHARS = 4_000
-
-
 def _preamble(evt: dict, title: str, intro: str, completed_at: float, *, with_goal: bool) -> list[str]:
     """Shared preamble: title, intro, blank, dispatch time, [goal], context/toolsets, role+model."""
     lines = [title, intro, ""]
@@ -313,10 +309,7 @@ def _preamble(evt: dict, title: str, intro: str, completed_at: float, *, with_go
     if with_goal:
         lines.append(f"Original goal: {evt.get('goal', '') or ''}")
     if evt.get("context"):
-        given = str(evt["context"])
-        if len(given) > _CONTEXT_ECHO_CHARS:  # a /review briefing can carry a whole diff
-            given = f"{given[:_CONTEXT_ECHO_CHARS]}\n[... {len(given) - _CONTEXT_ECHO_CHARS} more characters, all given to the subagent ...]"
-        lines.append(f"Context you provided: {given}")
+        lines.append(f"Context you provided: {evt['context']}")
     if evt.get("toolsets"):
         lines.append(f"Toolsets: {', '.join(evt['toolsets'])}")
     lines.append(f"Role: {evt.get('role') or 'leaf'}" + (f"   Model: {evt['model']}" if evt.get("model") else ""))

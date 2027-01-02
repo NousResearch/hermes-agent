@@ -2016,11 +2016,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             self._restart_requested = True
             self._restart_detached = detached_restart
             self._restart_via_service = service_restart
-        if self._stop_task is not None:
-            await self._stop_task
-            return
-        self._stop_task = asyncio.create_task(GatewayRunner._stop_impl(self))
-        await self._stop_task
+        if self._stop_task is None:
+            self._stop_task = asyncio.create_task(GatewayRunner._stop_impl(self))
+        # Shield so cancelling a caller awaiting stop() cannot tunnel into _stop_impl (#177282).
+        await asyncio.shield(self._stop_task)
 
     async def wait_for_shutdown(self) -> None:
         """Wait for shutdown signal."""

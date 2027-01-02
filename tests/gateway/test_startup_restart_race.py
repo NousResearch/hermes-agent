@@ -398,3 +398,84 @@ async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch, s
     for thread in threads + [watcher]:
         thread.join(timeout=2)
         assert not thread.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_start_connect_pending_abort_does_not_cancel_in_flight_stop(tmp_path, monkeypatch):
+    """Aborting ``_start_connect_pending`` must not cancel ``runner._stop_task`` after 50 ms
+    or tear down the same adapter twice (regression for #177282)."""
+    runner = make_startup_runner(tmp_path)
+    runner._restart_requested = True
+    stop_entered = asyncio.Event()
+    release_stop = asyncio.Event()
+    stop_state = {"cancelled": False, "completed": False}
+    teardowns: list[Platform] = []
+
+    async def fake_stop_impl(self):
+        stop_entered.set()
+        try:
+            await release_stop.wait()
+        except asyncio.CancelledError:
+            stop_state["cancelled"] = True
+            raise
+        stop_state["completed"] = True
+
+    async def fake_teardown(adapter, platform):
+        teardowns.append(platform)
+
+    monkeypatch.setattr(gateway_run.GatewayRunner, "_stop_impl", fake_stop_impl)
+    runner._startup_teardown_adapter = fake_teardown
+
+    loop = asyncio.get_running_loop()
+    async def _release_after_poll():
+        await stop_entered.wait()
+        loop.call_later(0.15, release_stop.set)
+
+    releaser = asyncio.create_task(_release_after_poll())
+    try:
+        adapter = StartupRaceAdapter(Platform.SLACK)
+        result = await asyncio.wait_for(
+            runner._start_connect_pending([(Platform.SLACK, runner.config.platforms[Platform.SLACK], adapter)]),
+            timeout=5.0,
+        )
+    finally:
+        release_stop.set()
+        await releaser
+
+    assert result is None
+    assert stop_state["cancelled"] is False
+    assert stop_state["completed"] is True
+    assert teardowns == [Platform.SLACK]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_waiter_of_runner_stop_does_not_cancel_stop_impl(tmp_path, monkeypatch):
+    """Cancelling a task awaiting ``runner.stop()`` must not tunnel ``CancelledError`` into
+    ``_stop_impl`` and leave teardown unfinished (regression for #177282)."""
+    runner = make_startup_runner(tmp_path)
+    stop_entered = asyncio.Event()
+    release_stop = asyncio.Event()
+    stop_state = {"cancelled": False, "completed": False}
+
+    async def fake_stop_impl(self):
+        stop_entered.set()
+        try:
+            await release_stop.wait()
+        except asyncio.CancelledError:
+            stop_state["cancelled"] = True
+            raise
+        stop_state["completed"] = True
+
+    monkeypatch.setattr(gateway_run.GatewayRunner, "_stop_impl", fake_stop_impl)
+
+    waiter = asyncio.create_task(runner.stop())
+    await asyncio.wait_for(stop_entered.wait(), timeout=5.0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    release_stop.set()
+    assert runner._stop_task is not None
+    await asyncio.wait_for(runner._stop_task, timeout=5.0)
+    assert stop_state["cancelled"] is False
+    assert stop_state["completed"] is True

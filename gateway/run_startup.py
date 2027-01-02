@@ -1262,7 +1262,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         None when a restart/shutdown aborted startup mid-connect (adapters already torn down)."""
         async def _connect_one_startup(p, p_cfg, adp):
             """Connect a single platform; never let one block the others (#83791)."""
-            if await self._abort_startup_if_shutdown_requested(adp, p):
+            if self._startup_should_abort():
                 return (p, adp, p_cfg, "aborted", None)
             logger.info("Connecting to %s...", p.value)
             self._update_platform_runtime_status(
@@ -1276,8 +1276,6 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
 
         if not _pending_connects:
             return []
-        # Abort-aware concurrent wait: a restart/shutdown mid-connect cancels pending connects, tears down
-        # completed ones, and aborts startup.
         _task_map = {
             asyncio.ensure_future(_connect_one_startup(p, c, a)): (p, c, a) for (p, c, a) in _pending_connects
         }
@@ -1287,17 +1285,19 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             if _pending_tasks and self._startup_should_abort():
                 break
         else:
-            return [_t.exception() or _t.result() for _t in _task_map]
-        # Settle in-flight connects FIRST so a completed adapter's disconnect cannot unblock a sibling.
+            results = [_t.exception() or _t.result() for _t in _task_map]
+            if not any(isinstance(r, tuple) and r[3] == "aborted" for r in results):
+                return results
         for _t in _pending_tasks:
             _t.cancel()
         await asyncio.gather(*_pending_tasks, return_exceptions=True)
-        # Then tear down adapters whose connect succeeded — never registered, so stop() won't reach them.
-        _connected_ok = [
+        # Tear down in-flight, aborted, and connected adapters once before running stop() outside child tasks (#177282).
+        _done_teardown = [
             _t for _t in _task_map
-            if _t not in _pending_tasks and not _t.cancelled() and _t.exception() is None and _t.result()[3] == "ok"
+            if _t not in _pending_tasks and not _t.cancelled() and _t.exception() is None
+            and _t.result()[3] in ("ok", "aborted")
         ]
-        for _t in [*_pending_tasks, *_connected_ok]:
+        for _t in [*_pending_tasks, *_done_teardown]:
             await self._startup_teardown_adapter(_task_map[_t][2], _task_map[_t][0])
         await self._abort_startup_if_shutdown_requested()
         return None

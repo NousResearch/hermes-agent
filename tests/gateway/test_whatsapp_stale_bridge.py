@@ -613,6 +613,68 @@ class TestConfigFingerprintAdoption:
         assert spawned != _bridge_config_fingerprint({})
 
 
+class TestBridgeSourceDigest:
+    """``scriptHash`` is the full SHA-256 of the three name-delimited bridge sources, not a 64-bit
+    prefix. This is freshness-check hardening only: bridge authentication is a separate check."""
+
+    _SOURCES = ("bridge.js", "bridge_auth.js", "bridge_helpers.js")
+
+    def _expected(self, bridge_dir: Path) -> str:
+        import hashlib
+
+        digest = hashlib.sha256()
+        for name in self._SOURCES:
+            digest.update(name.encode("utf-8") + b"\0" + (bridge_dir / name).read_bytes() + b"\0")
+        return digest.hexdigest()
+
+    def test_is_full_composite_sha256(self, tmp_path):
+        from plugins.platforms.whatsapp.adapter import _bridge_source_hash
+
+        bridge_dir = _setup_bridge_dir(tmp_path)
+        digest = _bridge_source_hash(bridge_dir / "bridge.js")
+        assert len(digest) == 64
+        assert digest == self._expected(bridge_dir)
+
+    @pytest.mark.parametrize("changed", _SOURCES)
+    def test_changes_when_any_source_changes(self, tmp_path, changed):
+        from plugins.platforms.whatsapp.adapter import _bridge_source_hash
+
+        bridge_dir = _setup_bridge_dir(tmp_path)
+        before = _bridge_source_hash(bridge_dir / "bridge.js")
+        (bridge_dir / changed).write_text("// edited\n", encoding="utf-8")
+        assert _bridge_source_hash(bridge_dir / "bridge.js") != before
+
+    def test_unreadable_helper_gives_empty_digest(self, tmp_path):
+        from plugins.platforms.whatsapp.adapter import _bridge_source_hash
+
+        bridge_dir = _setup_bridge_dir(tmp_path)
+        (bridge_dir / "bridge_helpers.js").unlink()
+        assert _bridge_source_hash(bridge_dir / "bridge.js") == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("width", "adopted"), [("full", True), ("legacy-16", False)])
+    async def test_adoption_requires_full_digest(self, tmp_path, width, adopted):
+        """A bridge started before this change reports a 16-char prefix; it restarts once as stale."""
+        from plugins.platforms.whatsapp.adapter import (
+            _BRIDGE_FINGERPRINT_FILE, _bridge_config_fingerprint, _bridge_source_hash,
+        )
+
+        bridge_dir = _setup_bridge_dir(tmp_path)
+        adapter = _make_adapter(bridge_script=str(bridge_dir / "bridge.js"), session_path=tmp_path / "session")
+        (adapter._session_path / _BRIDGE_FINGERPRINT_FILE).write_text(
+            _bridge_config_fingerprint(adapter._bridge_env(), adapter._bridge_package_hash()), encoding="utf-8"
+        )
+        full = _bridge_source_hash(bridge_dir / "bridge.js")
+        adapter._bridge_token = _TEST_TOKEN
+        with patch("aiohttp.ClientSession", _mock_health(
+                {"status": "connected", "scriptHash": full if width == "full" else full[:16],
+                 "sendReadReceipts": False, "session": str(tmp_path / "session")})), \
+             patch.object(adapter, "_mark_connected"), \
+             patch.object(adapter, "_attach_to_bridge"), \
+             patch.object(adapter, "_wire_plugin_handlers"):
+            assert await adapter._reuse_running_bridge(bridge_dir / "bridge.js") is adopted
+
+
 class TestFmtUptime:
     @pytest.mark.parametrize(
         ("seconds", "expected"),

@@ -412,7 +412,7 @@ def _file_content_hash(path: Path) -> str:
 
 
 def _bridge_source_hash(bridge_path: Path) -> str:
-    """``scriptHash`` as bridge.js computes it: bridge.js + bridge_auth.js + bridge_helpers.js (name-delimited), 16 hex chars; "" if
+    """``scriptHash`` as bridge.js computes it: bridge.js + bridge_auth.js + bridge_helpers.js (name-delimited), full 64-hex SHA-256; "" if
     unreadable. The helpers are in the hash so a long-lived bridge with stale auth or message code is restarted, not adopted."""
     import hashlib
     digest = hashlib.sha256()
@@ -421,7 +421,7 @@ def _bridge_source_hash(bridge_path: Path) -> str:
             digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     except OSError:
         return ""
-    return digest.hexdigest()[:16]
+    return digest.hexdigest()
 
 
 _BRIDGE_TOKEN_FILE = ".bridge-token"

@@ -3,6 +3,13 @@
 Encryption uses the modern NIP-44 (v2) scheme combined with NIP-17
 gift-wrapped direct messages (kind 1059), replacing the legacy NIP-04
 (kind 4) scheme.
+
+This is the DIRECT nostr-sdk adapter: no daemon. Keys live in Hermes env /
+profile config, the SDK talks to the relays, and the DM flow is standard
+NIP-17 (plaintext kind-14 rumor inside the encrypted envelope). The
+daemon-backed catalog adapter (`plugin-catalog/nostr.yaml`,
+hermes-nostr-gateway) instead keeps keys and trust policy in a separately
+installed local daemon and speaks over its Unix socket.
 """
 
 from __future__ import annotations
@@ -11,13 +18,13 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Optional, cast
 
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent, SendResult
 from gateway.platforms.base import Platform
+from gateway.platforms._shared import extra_or_secret
 from gateway.session import SessionSource
 
 try:
@@ -31,6 +38,7 @@ try:
         Client,
         NostrSigner,
         HandleNotification,
+        RelayUrl,
         gift_wrap,
     )
 except ImportError:
@@ -38,7 +46,7 @@ except ImportError:
     # importable without it so check_nostr_requirements() can report the missing
     # dependency instead of failing the whole plugin import.
     _missing = cast(Any, None)
-    Kind = Keys = Filter = Tag = PublicKey = EventBuilder = Client = NostrSigner = gift_wrap = _missing
+    Kind = Keys = Filter = Tag = PublicKey = EventBuilder = Client = NostrSigner = gift_wrap = RelayUrl = _missing
 
     class HandleNotification:  # type: ignore[no-redef]
         """Stand-in base class when nostr-sdk is not installed."""
@@ -55,6 +63,36 @@ DEFAULT_RELAYS = [
 # Bounded cache of already-processed event ids, so a relay resend or a reconnect
 # replay of the same event (kind 44 or 1059) is not decrypted/dispatched twice.
 MAX_SEEN_EVENTS = 1000
+
+
+async def _connect_sdk(nsec: str, relays: list[str]):
+    """Build (client, keys, signer) and connect — the ONE SDK connection path,
+    shared by the live adapter and the out-of-process cron sender.
+
+    Relay URLs are parsed and registration is AWAITED (nostr-sdk 0.44:
+    ``await client.add_relay(RelayUrl.parse(url))``) before ``connect()``.
+    """
+    keys = Keys.parse(nsec)
+    signer = NostrSigner.keys(keys)
+    client = Client(signer)
+    for relay in relays:
+        await client.add_relay(RelayUrl.parse(relay))
+    await client.connect()
+    return client, keys, signer
+
+
+async def _send_nip17_dm(client, signer, keys, recipient_pk, content: str):
+    """Standard NIP-17 send: the kind-14 rumor carries the PLAINTEXT content
+    inside the encrypted envelope (no extra NIP-44 encryption of the rumor —
+    peers decrypt once while unwrapping)."""
+    rumor = EventBuilder.private_msg_rumor(recipient_pk, content).build(keys.public_key())
+    wrapped = await gift_wrap(
+        signer,
+        recipient_pk,
+        rumor,
+        [Tag.public_key(recipient_pk)],
+    )
+    return await client.send_event(wrapped)
 
 
 class _NotificationHandler(HandleNotification):
@@ -88,18 +126,20 @@ class NostrAdapter(BasePlatformAdapter):
         super().__init__(config, Platform("nostr"))
         extra = getattr(config, "extra", {}) or {}
 
-        self.relays = os.getenv("NOSTR_RELAYS", "").split(",") if os.getenv("NOSTR_RELAYS") else extra.get("relays", DEFAULT_RELAYS)
-        if isinstance(self.relays, str):
-            self.relays = [r.strip() for r in self.relays.split(",") if r.strip()]
-
-        self.nsec = os.getenv("NOSTR_NSEC") or extra.get("nsec", "")
+        # Scoped per-profile reads: the owning profile's env (via the secret
+        # scope), then its YAML extra — never another profile's process env.
+        self.nsec = extra_or_secret(extra, "nsec", "NOSTR_NSEC", "")
+        relays_cfg = extra_or_secret(extra, "relays", "NOSTR_RELAYS", "") or DEFAULT_RELAYS
+        if isinstance(relays_cfg, str):
+            self.relays = [r.strip() for r in relays_cfg.split(",") if r.strip()]
+        else:
+            self.relays = [str(r).strip() for r in relays_cfg if str(r).strip()]
 
         self.client: Optional[Client] = None
         self.keys: Optional[Keys] = None
         self.signer: Optional[NostrSigner] = None
         self.pubkey: Optional[str] = None
         self._listening = False
-        self._lock_key: Optional[str] = None
         self._seen_event_ids: OrderedDict[str, bool] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
 
@@ -120,34 +160,24 @@ class NostrAdapter(BasePlatformAdapter):
             self._set_fatal_error("config_missing", "NOSTR_NSEC must be set", retryable=False)
             return False
 
-        # Prevent two profiles from using the same nsec
-        try:
-            from gateway.status import acquire_scoped_lock
-            nsec_hash = hashlib.sha256(self.nsec.encode()).hexdigest()[:16]
-            self._lock_key = f"nostr:{nsec_hash}"
-            acquired, _existing = acquire_scoped_lock("nostr", self._lock_key)
-            if not acquired:
-                logger.error("Nostr: this nsec is already in use by another profile")
-                self._set_fatal_error("lock_conflict", "Nostr identity in use by another profile", retryable=False)
-                return False
-        except ImportError:
-            self._lock_key = None
+        # Prevent two profiles from using the same nsec (base lock helper).
+        nsec_hash = hashlib.sha256(self.nsec.encode()).hexdigest()[:16]
+        if not self._acquire_platform_lock("nostr", f"nostr:{nsec_hash}", "Nostr nsec"):
+            return False
 
         try:
-            self.keys = Keys.parse(self.nsec)
+            self.client, self.keys, self.signer = await _connect_sdk(self.nsec, self.relays)
             self.pubkey = self.keys.public_key().to_hex()
 
-            signer = NostrSigner.keys(self.keys)
-            self.signer = signer
-            self.client = Client(signer)
-
-            for relay in self.relays:
-                self.client.add_relay(relay)
-
-            await self.client.connect()
+            # NIP-17 gift-wrapped DMs (kind 1059) plus NIP-44 direct DMs (kind
+            # 44), RESTRICTED to events addressed to our public key (#p).
+            # Subscribe BEFORE reporting connection success.
+            filter_obj = Filter().kinds([Kind(1059), Kind(44)]).pubkey(self.keys.public_key())
+            await self.client.subscribe(filter_obj)
 
             self._listening = True
             self._spawn(self._listen_for_messages())
+            self._mark_connected()
 
             logger.info("Connected to Nostr relays: %s", self.relays)
             return True
@@ -158,25 +188,21 @@ class NostrAdapter(BasePlatformAdapter):
             # and let logger.exception surface the exception detail in the traceback;
             # surface only a redacted fatal error.
             logger.exception("Failed to connect to Nostr")
-            if self._lock_key:
+            if self.client is not None:
                 try:
-                    from gateway.status_scoped_locks import release_scoped_lock
-                    release_scoped_lock("nostr", self._lock_key)
+                    await self.client.disconnect()
                 except Exception:
-                    logger.debug("Failed to release Nostr scoped lock", exc_info=True)
-                self._lock_key = None
+                    logger.debug("Nostr disconnect after failed connect", exc_info=True)
+            self.client = self.keys = self.signer = None
+            self._release_platform_lock()
             self._set_fatal_error("connect_failed", "Failed to connect to Nostr relays", retryable=True)
             return False
 
     async def disconnect(self):
         self._listening = False
-        if self._lock_key:
-            try:
-                from gateway.status_scoped_locks import release_scoped_lock
-                release_scoped_lock("nostr", self._lock_key)
-            except Exception:
-                logger.debug("Failed to release Nostr scoped lock", exc_info=True)
-            self._lock_key = None
+        for task in list(self._tasks):
+            task.cancel()
+        self._release_platform_lock()
         if self.client:
             await self.client.disconnect()
             self.client = None
@@ -190,18 +216,24 @@ class NostrAdapter(BasePlatformAdapter):
         if not self.client:
             return
 
-        # NIP-17 gift-wrapped DMs (kind 1059) plus NIP-44 direct DMs (kind 44).
-        filter_obj = Filter().kinds([Kind(1059), Kind(44)])
-        try:
-            await self.client.subscribe(filter_obj)
-        except Exception:
-            logger.exception("Nostr subscribe failed")
-
         handler = _NotificationHandler(self)
         try:
             await self.client.handle_notifications(handler)
-        except Exception as e:
-            logger.exception("Nostr notification handler terminated: %s", e)
+        except Exception:
+            logger.exception("Nostr notification handler terminated")
+
+        # The loop ended while we are still supposed to be connected: tell the
+        # gateway (not just the log), so the adapter is queued for reconnect.
+        if self._listening:
+            self._set_fatal_error(
+                "listener_terminated",
+                "Nostr notification loop ended unexpectedly",
+                retryable=True,
+            )
+            try:
+                await self._notify_fatal_error()
+            except Exception:
+                logger.exception("Nostr fatal-error notification failed")
 
     def _mark_seen(self, event_id_hex: str) -> bool:
         """Record an event id as seen.
@@ -241,7 +273,12 @@ class NostrAdapter(BasePlatformAdapter):
             logger.exception("Error in _process_event: %s", e)
 
     async def _handle_gift_wrap(self, event):
-        """Unwrap a NIP-17 gift wrap (kind 1059) and decrypt its NIP-44 payload."""
+        """Unwrap a NIP-17 gift wrap (kind 1059).
+
+        After standard unwrapping the kind-14 rumor ALREADY carries the
+        plaintext message — no second NIP-44 decryption (interoperability with
+        standard NIP-17 peers).
+        """
         if not self.client or not self.signer:
             logger.warning("Nostr: cannot unwrap gift wrap without client/signer")
             return
@@ -249,8 +286,7 @@ class NostrAdapter(BasePlatformAdapter):
             unwrapped = await self.client.unwrap_gift_wrap(event)
             sender_pk = unwrapped.sender()          # real author of the wrapped DM
             rumor = unwrapped.rumor()                # kind-14 rumor carrying the payload
-            ciphertext = rumor.content()
-            plaintext = await self.signer.nip44_decrypt(sender_pk, ciphertext)
+            plaintext = rumor.content()
             sender_hex = sender_pk.to_hex()
             event_id = rumor.id().to_hex()
             created_at = rumor.created_at().as_secs()
@@ -307,18 +343,8 @@ class NostrAdapter(BasePlatformAdapter):
             return SendResult(success=False, error="Not connected to Nostr relays")
         try:
             recipient_pk = PublicKey.parse(chat_id)
-            # NIP-44 encrypt the DM payload to the recipient.
-            ciphertext = await self.signer.nip44_encrypt(recipient_pk, content)
-            # Build the inner kind-14 rumor (NIP-17).
-            rumor = EventBuilder.private_msg_rumor(recipient_pk, ciphertext).build(self.keys.public_key())
-            # Gift-wrap the rumor into a kind-1059 event (NIP-17/NIP-59).
-            wrapped = await gift_wrap(
-                self.signer,
-                recipient_pk,
-                rumor,
-                [Tag.public_key(recipient_pk)],
-            )
-            output = await self.client.send_event(wrapped)
+            output = await _send_nip17_dm(
+                self.client, self.signer, self.keys, recipient_pk, content)
             return SendResult(success=True, message_id=output.id.to_hex())
         except Exception as e:
             logger.exception("Failed to send Nostr message: %s", e)
@@ -363,14 +389,12 @@ def check_nostr_requirements() -> bool:
 
 def validate_config(config) -> bool:
     extra = getattr(config, "extra", {}) or {}
-    nsec = os.getenv("NOSTR_NSEC") or extra.get("nsec", "")
-    return bool(nsec)
+    return bool(extra_or_secret(extra, "nsec", "NOSTR_NSEC", ""))
 
 
 def is_connected(config) -> bool:
     extra = getattr(config, "extra", {}) or {}
-    nsec = os.getenv("NOSTR_NSEC") or extra.get("nsec", "")
-    return bool(nsec)
+    return bool(extra_or_secret(extra, "nsec", "NOSTR_NSEC", ""))
 
 
 def interactive_setup() -> None:
@@ -396,11 +420,19 @@ def interactive_setup() -> None:
     print_info("   Requires a Nostr nsec private key and relay URLs.")
     print()
 
-    nsec = prompt("Nostr nsec private key", default=existing_nsec or "", password=True)
-    if not nsec:
+    # Never pass the existing private key as the prompt DEFAULT: setup renders
+    # defaults in the question text even when password=True, which would print
+    # the key. Empty default; a blank answer keeps the stored key.
+    nsec = prompt(
+        "Nostr nsec private key" + (" (blank keeps current)" if existing_nsec else ""),
+        default="",
+        password=True,
+    )
+    if nsec.strip():
+        save_env_value("NOSTR_NSEC", nsec.strip())
+    elif not existing_nsec:
         print_warning("nsec is required — skipping Nostr setup")
         return
-    save_env_value("NOSTR_NSEC", nsec.strip())
 
     print()
     default_relays = ",".join(DEFAULT_RELAYS)
@@ -427,21 +459,24 @@ def interactive_setup() -> None:
 
 
 def _env_enablement() -> dict | None:
-    nsec = os.getenv("NOSTR_NSEC", "").strip()
+    nsec = extra_or_secret({}, "nsec", "NOSTR_NSEC", "")
     if not nsec:
         return None
     seed: dict = {
         "nsec": nsec,
     }
-    relays = os.getenv("NOSTR_RELAYS", "").strip()
+    relays = extra_or_secret({}, "relays", "NOSTR_RELAYS", "")
     if relays:
         seed["relays"] = [r.strip() for r in relays.split(",") if r.strip()]
 
-    home = os.getenv("NOSTR_HOME_CHANNEL", "").strip()
+    home = extra_or_secret({}, "home_channel", "NOSTR_HOME_CHANNEL", "")
+    if isinstance(home, dict):
+        home = home.get("chat_id", "")
     if home:
         seed["home_channel"] = {
             "chat_id": home,
-            "name": os.getenv("NOSTR_HOME_CHANNEL_NAME", home),
+            "name": extra_or_secret({}, "home_channel_name",
+                                    "NOSTR_HOME_CHANNEL_NAME", home),
         }
     return seed
 
@@ -455,23 +490,21 @@ async def _standalone_send(
     media_files: Optional[list[str]] = None,
     force_document: bool = False,
 ) -> dict[str, Any]:
-    """Open an ephemeral Nostr connection, send a NIP-44 + NIP-17 DM, disconnect.
+    """Open an ephemeral Nostr connection, send a NIP-17 gift-wrapped DM, disconnect.
 
     Used by ``hermes cron`` when the gateway runner is not in the same
     process.  Without this hook, ``deliver=nostr`` cron jobs fail with
-    ``No live adapter for platform``.
+    ``No live adapter for platform``. Shares the SDK connection and the
+    standard DM flow with the live adapter.
     """
-    import os
-    from nostr_sdk import Keys as StandaloneKeys, Client as StandaloneClient, NostrSigner as StandaloneSigner
-    from nostr_sdk import PublicKey as StandalonePublicKey, Tag as StandaloneTag
-    from nostr_sdk import EventBuilder as StandaloneEventBuilder, gift_wrap as standalone_gift_wrap
+    from nostr_sdk import PublicKey as StandalonePublicKey
 
     extra = getattr(pconfig, "extra", {}) or {}
-    nsec = os.getenv("NOSTR_NSEC") or extra.get("nsec", "")
+    nsec = extra_or_secret(extra, "nsec", "NOSTR_NSEC", "")
     if not nsec:
         return {"error": "Nostr standalone send: NOSTR_NSEC must be configured"}
 
-    relays = os.getenv("NOSTR_RELAYS", "") or extra.get("relays", DEFAULT_RELAYS)
+    relays = extra_or_secret(extra, "relays", "NOSTR_RELAYS", "") or DEFAULT_RELAYS
     if isinstance(relays, str):
         relay_list = [r.strip() for r in relays.split(",") if r.strip()]
     else:
@@ -480,35 +513,20 @@ async def _standalone_send(
     if not relay_list:
         return {"error": "Nostr standalone send: no relays configured"}
 
+    client = None
     try:
-        keys = StandaloneKeys.parse(nsec)
-        signer = StandaloneSigner.keys(keys)
-        client = StandaloneClient(signer)
-
-        for relay in relay_list:
-            client.add_relay(relay)
-
-        await client.connect()
-
+        client, keys, signer = await _connect_sdk(nsec, relay_list)
         recipient_pk = StandalonePublicKey.parse(chat_id)
-        # NIP-44 encrypt the DM payload to the recipient.
-        ciphertext = await signer.nip44_encrypt(recipient_pk, message)
-        # Build the inner kind-14 rumor (NIP-17).
-        rumor = StandaloneEventBuilder.private_msg_rumor(recipient_pk, ciphertext).build(keys.public_key())
-        # Gift-wrap the rumor into a kind-1059 event (NIP-17/NIP-59).
-        wrapped = await standalone_gift_wrap(
-            signer,
-            recipient_pk,
-            rumor,
-            [StandaloneTag.public_key(recipient_pk)],
-        )
-        output = await client.send_event(wrapped)
-        await client.disconnect()
-
+        output = await _send_nip17_dm(client, signer, keys, recipient_pk, message)
         return {"success": True, "message_id": output.id.to_hex()}
-
     except Exception as e:  # health: allow BLE001 -- cron delivery needs the error returned, not a raised crash
         return {"error": f"Nostr standalone send failed: {e}"}
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                logger.debug("Nostr standalone disconnect failed", exc_info=True)
 
 
 def register(ctx):

@@ -3,10 +3,12 @@ label: Nostr
 kind: platform
 version: 1.0.0
 description: >
-  Nostr gateway adapter for Hermes Agent.
-  Connects to Nostr relays and relays encrypted direct messages (NIP-44 v2
-  payloads, NIP-17 gift-wrapped kind-1059 events) between a Nostr keypair and
-  the Hermes agent.
+  Nostr gateway adapter for Hermes Agent — the DIRECT nostr-sdk option (no
+  daemon): connects to Nostr relays and relays encrypted direct messages
+  (NIP-44 v2 payloads, NIP-17 gift-wrapped kind-1059 events) between a Nostr
+  keypair and the Hermes agent. Unlike the daemon-backed catalog adapter
+  (plugin-catalog/nostr.yaml, hermes-nostr-gateway), keys live in Hermes
+  env/profile config and no separate gateway daemon is required.
 author: BigBossRabbit
 python_dependencies:
   - "nostr-sdk>=0.44,<0.45; sys_platform != 'android'"

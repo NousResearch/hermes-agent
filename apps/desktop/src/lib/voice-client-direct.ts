@@ -200,9 +200,11 @@ function transcriptFromSttJson(payload: unknown): string {
   return result.text.trim()
 }
 
-// Prefer literal JSON when a field is unfamiliar. A text-only object is
-// indistinguishable from a minimal provider response, so we unwrap it.
-const transcriptFields = new Set([
+// Conservative allowlist for speculative decoding of an already-extracted
+// transcript string (e.g. Bifrost double-encoding). A text-only object is
+// indistinguishable from a minimal nested envelope, so we unwrap it; any
+// unfamiliar key stops unwrapping so dictated literal JSON stays intact.
+const nestedTranscriptFields = new Set([
   'text',
   'usage',
   'logprobs',
@@ -218,8 +220,26 @@ const transcriptFields = new Set([
   'x_groq'
 ])
 
-function hasOnlyTranscriptFields(payload: object): boolean {
-  return Object.keys(payload).every(key => transcriptFields.has(key))
+function hasOnlyNestedTranscriptFields(payload: object): boolean {
+  return Object.keys(payload).every(key => nestedTranscriptFields.has(key))
+}
+
+function isJsonContentType(contentType?: null | string): boolean {
+  const mediaType = (contentType || '').split(';', 1)[0].trim().toLowerCase()
+
+  return (
+    mediaType === 'application/json' ||
+    mediaType === 'text/json' ||
+    /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/.test(mediaType)
+  )
+}
+
+// When no explicit JSON Content-Type is present (e.g. a bare-string/text-plain
+// response or a direct body-only call), treat the outer object as a provider
+// envelope only if all keys are recognized transcription fields (including
+// nullish `error`/`detail` slots already validated by `transcriptFromSttJson`).
+function isRecognizedOuterEnvelope(payload: object): boolean {
+  return Object.keys(payload).every(key => nestedTranscriptFields.has(key) || key === 'error' || key === 'detail')
 }
 
 /**
@@ -233,9 +253,11 @@ function hasOnlyTranscriptFields(payload: object): boolean {
  * unwrapped instead of dumped into the Desktop composer as raw JSON.
  * Some gateways (observed on Bifrost) double-encode: the outer `{ text }`
  * holds a *string* that is itself a JSON `{ text, usage }` envelope.
- * Both the HTTP body and an inner string can be literal dictated JSON.
+ * Outer transport-envelope extraction is kept separate from the conservative
+ * nested check so provider metadata (and empty-text silence) still unwraps
+ * while dictated literal JSON stays intact.
  */
-export function transcriptFromOpenAiMultipartBody(body: string): string {
+export function transcriptFromOpenAiMultipartBody(body: string, contentType?: null | string): string {
   const trimmed = String(body || '').trim()
 
   if (!trimmed) {
@@ -252,10 +274,19 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
       return trimmed
     }
 
-    if (parsed && typeof parsed === 'object' && ('text' in parsed || 'error' in parsed || 'detail' in parsed)) {
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      ('text' in parsed || 'error' in parsed || 'detail' in parsed)
+    ) {
       const text = transcriptFromSttJson(parsed) // Validate provider errors before considering literal speech.
 
-      return hasOnlyTranscriptFields(parsed) ? unwrapNestedTranscript(text) : trimmed
+      if (isJsonContentType(contentType) || isRecognizedOuterEnvelope(parsed)) {
+        return unwrapNestedTranscript(text)
+      }
+
+      return trimmed
     }
   }
 
@@ -274,11 +305,17 @@ function unwrapNestedTranscript(text: string): string {
       break
     }
 
-    if (!parsed || typeof parsed !== 'object' || !('text' in parsed) || typeof parsed.text !== 'string') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !('text' in parsed) ||
+      typeof parsed.text !== 'string'
+    ) {
       break
     }
 
-    if (!hasOnlyTranscriptFields(parsed)) {
+    if (!hasOnlyNestedTranscriptFields(parsed)) {
       break
     }
 
@@ -338,7 +375,11 @@ export function isSttSilenceHallucination(
  * dictation UI in "transcribing" forever — the browser applies no timeout of
  * its own to a POST that never answers.
  */
-async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): Promise<string> {
+async function sttFetch(
+  stt: DirectSttConfig,
+  url: string,
+  { onHeaders, ...init }: RequestInit & { onHeaders?: (headers: Headers) => void }
+): Promise<string> {
   const seconds = sttTimeoutSeconds(stt)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), seconds * 1000)
@@ -352,6 +393,8 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
     if (!response.ok) {
       throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`)
     }
+
+    onHeaders?.(response.headers)
 
     return body
   } catch (error) {
@@ -400,6 +443,7 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
   }
 
   if (stt.wire === 'openai-multipart') {
+    let contentType: null | string = null
     const form = new FormData()
     form.set('file', audio, sttFileName(audio))
 
@@ -419,10 +463,13 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${stt.api_key}` },
-      body: form
+      body: form,
+      onHeaders: headers => {
+        contentType = headers.get('content-type')
+      }
     })
 
-    const transcript = transcriptFromOpenAiMultipartBody(body)
+    const transcript = transcriptFromOpenAiMultipartBody(body, contentType)
 
     // Silence hallucination ("thank you" on quiet audio): treat as silence,
     // exactly like the relay endpoint, instead of submitting a phantom turn.

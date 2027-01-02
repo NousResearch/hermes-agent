@@ -116,6 +116,73 @@ describe('transcribeAudioClientDirect', () => {
     expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe(dictated)
   })
 
+  it.each([
+    ['JSON response with null error', JSON.stringify({ text: 'hello', error: null }), 'application/json', 'hello'],
+    [
+      'JSON response with unfamiliar metadata',
+      JSON.stringify({ text: 'hello', request_id: 'req_123', provider_meta: { ms: 42 } }),
+      'application/json; charset=utf-8',
+      'hello'
+    ],
+    ['JSON silence with null error', JSON.stringify({ text: '', error: null }), 'application/json', ''],
+    [
+      'JSON silence with unfamiliar metadata',
+      JSON.stringify({ text: '  ', request_id: 'req_123', status: 'ok' }),
+      'application/json',
+      ''
+    ],
+    ['headerless response with null error', JSON.stringify({ text: 'hello', error: null }), undefined, 'hello'],
+    ['headerless silence with null error', JSON.stringify({ text: '', error: null }), undefined, ''],
+    [
+      'JSON response wrapping dictated literal JSON and metadata',
+      JSON.stringify({ text: dictated, error: null, request_id: 'req_123' }),
+      'application/json',
+      dictated
+    ],
+    [
+      'JSON response wrapping dictated JSON containing null error',
+      JSON.stringify({ text: '{"text":"draft","error":null}', error: null }),
+      'application/json',
+      '{"text":"draft","error":null}'
+    ],
+    [
+      'JSON double-encoded envelope with outer metadata wrapping dictated JSON',
+      JSON.stringify({
+        text: JSON.stringify({ text: dictated, usage: null, languages: [] }),
+        request_id: 'req_123'
+      }),
+      'application/json',
+      dictated
+    ],
+    [
+      'plain-text response containing dictated JSON with extra keys',
+      '{"text":"hello","extra":1}',
+      'text/plain; charset=utf-8',
+      '{"text":"hello","extra":1}'
+    ]
+  ])('handles %s', async (_label, body, contentType, expected) => {
+    mockDesktopApi({ ok: true, stt: directStt, tts: relay })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, contentType ? { headers: { 'Content-Type': contentType } } : undefined))
+    )
+
+    expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe(expected)
+  })
+
+  it.each([JSON.stringify({ text: 'hello', error: 'bad request' }), JSON.stringify({ detail: 'invalid audio' })])(
+    'still rejects provider error JSON %s before literal handling',
+    async body => {
+      mockDesktopApi({ ok: true, stt: directStt, tts: relay })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(body, { headers: { 'Content-Type': 'application/json' } }))
+      )
+
+      await expect(transcribeAudioClientDirect(new Blob(['x']))).rejects.toThrow(/transcription.*response/i)
+    }
+  )
+
   it('POSTs multipart to the provider and returns the transcript', async () => {
     mockDesktopApi({ ok: true, stt: directStt, tts: relay })
 
@@ -634,6 +701,43 @@ describe('transcriptFromOpenAiMultipartBody', () => {
 
   it('rejects a provider error instead of inserting it as dictation', () => {
     expect(() => transcriptFromOpenAiMultipartBody('{"error":"nope"}')).toThrow(/transcription.*response/i)
+    expect(() => transcriptFromOpenAiMultipartBody('{"text":"hello","error":"bad"}', 'application/json')).toThrow(
+      /transcription.*response/i
+    )
+  })
+
+  it('extracts .text from JSON transport envelopes with additional metadata or empty text', () => {
+    expect(
+      transcriptFromOpenAiMultipartBody(
+        JSON.stringify({ text: 'hello', request_id: 'req_1', status: 'ok' }),
+        'application/json; charset=utf-8'
+      )
+    ).toBe('hello')
+    expect(
+      transcriptFromOpenAiMultipartBody(
+        JSON.stringify({ text: 'hello', custom_meta: true }),
+        'application/vnd.provider+json'
+      )
+    ).toBe('hello')
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: '', error: null }), 'application/json')).toBe('')
+    expect(
+      transcriptFromOpenAiMultipartBody(JSON.stringify({ text: '  ', request_id: 'req_1' }), 'application/json')
+    ).toBe('')
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: 'hello', error: null }))).toBe('hello')
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: '', error: null }))).toBe('')
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: '', detail: null }))).toBe('')
+  })
+
+  it('keeps dictated literal JSON intact inside metadata-bearing envelopes and plain-text bodies', () => {
+    const dictated = '{"text":"hello","extra":1}'
+    expect(
+      transcriptFromOpenAiMultipartBody(
+        JSON.stringify({ text: dictated, error: null, request_id: 'req_1' }),
+        'application/json'
+      )
+    ).toBe(dictated)
+    expect(transcriptFromOpenAiMultipartBody(dictated, 'text/plain; charset=utf-8')).toBe(dictated)
+    expect(transcriptFromOpenAiMultipartBody(dictated)).toBe(dictated)
   })
 
   it('unwraps a double-encoded JSON envelope (Bifrost gateway)', () => {

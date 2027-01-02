@@ -265,3 +265,21 @@ def local_display_config(display: Any) -> dict[str, Any]:
             value = {**display[key], **value}
         display[key] = _normalise(key, value)
     return display
+
+
+# Platforms where interim assistant text requires an explicit per-platform opt-in (matches gateway/run_turn.py).
+_INTERIM_PLATFORM_OPT_IN = frozenset({"mattermost"})
+
+
+def interim_assistant_messages_enabled(user_config: Any, platform: Any) -> bool:
+    """Whether interim assistant messages reach the user on *platform* (matches gateway/run_turn.py)."""
+    key = str(platform or "").strip().lower()
+    if key in ("", "local"):
+        key = LOCAL_DISPLAY_KEY
+    if key in _INTERIM_PLATFORM_OPT_IN:
+        display = user_config.get("display") if isinstance(user_config, dict) else None
+        plats = display.get("platforms") if isinstance(display, dict) else None
+        p_cfg = plats.get(key) if isinstance(plats, dict) else None
+        if not isinstance(p_cfg, dict) or p_cfg.get("interim_assistant_messages") is None:
+            return False
+    return bool(resolve_display_setting(user_config or {}, key, "interim_assistant_messages", True))

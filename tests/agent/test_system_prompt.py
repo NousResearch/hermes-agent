@@ -389,6 +389,103 @@ class TestFollowThroughBlock:
             {"platform": "api_server"}, {"platform": "curator"}, {"platform": "homeassistant"}, {"_oneshot_session": True}))
         assert not told("anthropic/claude-opus-5.6") and not told("google/gemini-4-hydrogen")
 
+    def test_non_gpt_models_get_interim_preamble_only_where_interim_text_reaches_a_person(self, tmp_path):
+        import yaml
+        from agent.model_guidance.follow_through import GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, INTERIM_PREAMBLE_GUIDANCE
+        from agent.runtime_scope import bind_profile_scope
+        from hermes_cli.plugins import discover_plugins
+
+        home = tmp_path / "home"
+        home.mkdir()
+        cfg_file = home / "config.yaml"
+
+        def write_cfg(data):
+            cfg_file.write_text("" if not data else yaml.safe_dump(data), encoding="utf-8")
+
+        def prompt_for(model, **fields):
+            fields = {"valid_tool_names": ["terminal"], "_tool_use_enforcement": "auto", **fields}
+            return _stable_prompt(_make_agent(model=model, **fields))
+
+        with bind_profile_scope(home):
+            discover_plugins()
+            write_cfg({})
+
+            # GPT with a callback set gets GPT_REPLY_GUIDANCE only — never duplicate progress instructions.
+            gpt_prompt = prompt_for("openai/gpt-6.3-astra", platform="telegram", interim_assistant_callback=lambda *_a: None)
+            assert GPT_REPLY_GUIDANCE in gpt_prompt and INTERIM_PREAMBLE_GUIDANCE not in gpt_prompt
+
+            # GPT keeps main's gate untouched (including GPT_BATCH_GUIDANCE) on low-tier, Mattermost, and interim=false.
+            for plat, disp in (
+                ("signal", {}),
+                ("email", {}),
+                ("mattermost", {}),
+                ("telegram", {"interim_assistant_messages": False}),
+            ):
+                write_cfg({"display": disp} if disp else {})
+                gp = prompt_for("openai/gpt-6.3-astra", platform=plat, valid_tool_names=["terminal", "execute_code"])
+                assert GPT_REPLY_GUIDANCE in gp and GPT_BATCH_GUIDANCE in gp and INTERIM_PREAMBLE_GUIDANCE not in gp, (plat, disp)
+            write_cfg({})
+
+            # Claude and Gemini on Telegram, CLI, local, and Desktop get the short preamble (and not GPT's block).
+            for model in ("anthropic/claude-opus-5.6", "google/gemini-4-hydrogen"):
+                for plat in (None, "local", "cli", "desktop", "telegram"):
+                    p = prompt_for(model, platform=plat)
+                    assert INTERIM_PREAMBLE_GUIDANCE in p and GPT_REPLY_GUIDANCE not in p, (model, plat)
+
+            # Excluded platforms, unattended runs, one-shots, no tools, disabled follow-through, and non-follow-through models get none.
+            claude = "anthropic/claude-opus-5.6"
+            for off in (
+                {"platform": "api_server"}, {"platform": "curator"}, {"platform": "batch"},
+                {"platform": "homeassistant"}, {"platform": "raft"}, {"platform": "a2a"},
+                {"platform": "cron"}, {"platform": "subagent"}, {"platform": "webhook"},
+                {"_delegate_depth": 1}, {"_oneshot_session": True},
+                {"valid_tool_names": []}, {"_tool_use_enforcement": False},
+            ):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, **off), off
+            for non_ft_model in ("nousresearch/hermes-4-405b", "nvidia/nemotron-3.5-super-vl"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(non_ft_model, platform="telegram"), non_ft_model
+
+            # Stock empty config.yaml with real platform registry: all 5 low/minimal platforms default interim OFF.
+            for low_plat in ("signal", "email", "whatsapp_cloud", "bluebubbles", "photon"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform=low_plat), low_plat
+            write_cfg({"display": {"platforms": {"signal": {"interim_assistant_messages": True}}}})
+            assert INTERIM_PREAMBLE_GUIDANCE in prompt_for(claude, platform="signal")
+            write_cfg({})
+
+            # Mattermost requires an explicit per-platform opt-in even when global interim is True (or platform is null).
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="mattermost")
+            write_cfg({"display": {"interim_assistant_messages": True}})
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="mattermost")
+            write_cfg({"display": {"platforms": {"mattermost": {"interim_assistant_messages": None}}}})
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="mattermost")
+            write_cfg({"display": {"platforms": {"mattermost": {"interim_assistant_messages": True}}}})
+            assert INTERIM_PREAMBLE_GUIDANCE in prompt_for(claude, platform="mattermost")
+
+            # Local CLI overrides (display.platforms.cli.interim_assistant_messages) win over global setting.
+            write_cfg({"display": {"platforms": {"cli": {"interim_assistant_messages": False}}}})
+            for plat in (None, "local", "cli"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform=plat), plat
+            write_cfg({"display": {"interim_assistant_messages": False, "platforms": {"cli": {"interim_assistant_messages": True}}}})
+            for plat in (None, "local", "cli"):
+                assert INTERIM_PREAMBLE_GUIDANCE in prompt_for(claude, platform=plat), plat
+
+            # Global display.interim_assistant_messages: false suppresses the line on Telegram, CLI, and Desktop.
+            write_cfg({"display": {"interim_assistant_messages": False}})
+            for plat in ("telegram", "cli", "desktop"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform=plat), plat
+
+            # Frozen at first prompt build (prompt cache stability): later config flip does not alter rebuild bytes.
+            write_cfg({"display": {"interim_assistant_messages": True}})
+            agent = _make_agent(model=claude, platform="desktop", valid_tool_names=["terminal"], _tool_use_enforcement="auto")
+            first = _stable_prompt(agent)
+            assert INTERIM_PREAMBLE_GUIDANCE in first
+            write_cfg({"display": {"interim_assistant_messages": False}})
+            assert _stable_prompt(agent) == first
+
+            # Unreadable/corrupt config.yaml fails closed (off) rather than claiming interim text is shown.
+            cfg_file.write_text(":::bad: [yaml\n", encoding="utf-8")
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="telegram")
+
     def test_gpt_is_told_to_batch_with_a_helper_only_when_it_can_run_one(self):
         from agent.model_guidance.follow_through import GPT_BATCH_GUIDANCE
 

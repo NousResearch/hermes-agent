@@ -21,7 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.model_guidance.follow_through import (
-    FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
+    FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE,
+    INTERIM_PREAMBLE_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
 )
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -687,11 +688,37 @@ def _follow_through_block(agent: Any) -> Optional[str]:
 _NO_PROGRESS_NOTES_PLATFORMS = frozenset({"api_server", "curator", "batch", "homeassistant", "raft", "a2a"})
 
 
+def _interim_messages_on(agent: Any) -> bool:
+    """Whether ``display.interim_assistant_messages`` delivers interim text on this agent's surface.
+
+    Reads the effective user config (no ``DEFAULT_CONFIG`` merge, matching the gateway) so platform
+    display tiers stay intact. Frozen on *agent* at the first prompt build (like ``_no_person_asked``)
+    for cache stability, and fails closed (False) if config cannot be read.
+    """
+    cached = getattr(agent, "_interim_messages_on", None)
+    if not isinstance(cached, bool):
+        try:
+            from gateway.display_config import interim_assistant_messages_enabled
+            from hermes_cli.config import get_config_path
+            from hermes_cli.config_effective import load_user_config_effective
+            cfg = load_user_config_effective(get_config_path(), fail_closed=True, backup=False)
+            cached = interim_assistant_messages_enabled(cfg, getattr(agent, "platform", None))
+        except Exception:  # health: allow BLE001 -- fail closed when config cannot be read
+            cached = False
+        agent._interim_messages_on = cached
+    return cached
+
+
+def _surface_allows_progress_notes(agent: Any) -> bool:
+    """Main's platform and one-shot gate for interactive progress guidance."""
+    from agent.oneshot_footprint import agent_is_oneshot
+    return getattr(agent, "platform", None) not in _NO_PROGRESS_NOTES_PLATFORMS and not agent_is_oneshot(agent)
+
+
 def _gets_gpt_reply_guidance(agent: Any) -> bool:
     """A GPT model whose progress notes reach a person apart from the answer. A one-shot prints one reply and exits."""
-    from agent.oneshot_footprint import agent_is_oneshot
     return (any(name in (agent.model or "").lower() for name in ("gpt", "codex"))
-            and getattr(agent, "platform", None) not in _NO_PROGRESS_NOTES_PLATFORMS and not agent_is_oneshot(agent))
+            and _surface_allows_progress_notes(agent))
 
 
 def _guidance_parts(agent: Any) -> list[str]:
@@ -716,8 +743,11 @@ def _guidance_parts(agent: Any) -> list[str]:
     follow_through = _follow_through_block(agent)
     if follow_through:
         parts.append(follow_through)
-        if follow_through is FOLLOW_THROUGH_GUIDANCE and _gets_gpt_reply_guidance(agent):
-            parts.append(GPT_REPLY_GUIDANCE + ("\n" + GPT_BATCH_GUIDANCE if "execute_code" in agent.valid_tool_names else ""))
+        if follow_through is FOLLOW_THROUGH_GUIDANCE:
+            if _gets_gpt_reply_guidance(agent):
+                parts.append(GPT_REPLY_GUIDANCE + ("\n" + GPT_BATCH_GUIDANCE if "execute_code" in agent.valid_tool_names else ""))
+            elif _surface_allows_progress_notes(agent) and _interim_messages_on(agent):
+                parts.append(INTERIM_PREAMBLE_GUIDANCE)
         if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
     return parts

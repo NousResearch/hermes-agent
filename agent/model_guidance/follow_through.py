@@ -42,6 +42,13 @@ GPT_BATCH_GUIDANCE = (
     "meant for a person for that person, as you would for a single item: pass it in the row, never build it from a template."
 )
 
+# Shorter interim-update line for non-GPT models where interim text reaches the user (GPT gets GPT_REPLY_GUIDANCE above, never both).
+INTERIM_PREAMBLE_GUIDANCE = (
+    "Text before a tool call is shown immediately while tools run. Before tool work, write one short plain "
+    "sentence saying what you'll do, then call the tools in the same response. On longer work, add a one-line "
+    "update on findings, course changes, or blockers (one line per batch, not narrating each call)."
+)
+
 # Where no person asked (``side_question_lease.no_person_asked``) nobody can stop a repair, so a saved "check nginx" stays a check.
 UNATTENDED_FOLLOW_THROUGH_GUIDANCE = (
     "# Following through\n"

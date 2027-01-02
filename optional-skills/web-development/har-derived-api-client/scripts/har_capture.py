@@ -13,10 +13,21 @@ NOTE: a failing action raises before the HAR is flushed -- you get no file.
 Fix the selector (try --headed to watch) and rerun.
 """
 import argparse
+import contextlib
+import os
+import stat
 import sys
 import time
 
 from playwright.sync_api import sync_playwright
+
+
+def _owner_only(path: str) -> None:
+    """Drop group/other access from an existing HAR file. The owner's own bits stay, so a file
+    made read-only on purpose still refuses the write; another user's file is left as it is."""
+    if os.path.isfile(path):
+        with contextlib.suppress(PermissionError):
+            os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) & 0o700)
 
 
 def run_action(page, spec: str) -> None:
@@ -46,6 +57,11 @@ def main() -> int:
                     help="fill:SEL:TEXT | press:SEL:KEY | click:SEL | goto:URL | sleep:SECS")
     ap.add_argument("--headed", action="store_true")
     args = ap.parse_args()
+
+    # A HAR holds live cookies and tokens. The Playwright driver writes it and inherits this mask, so
+    # a new file is readable only by its owner. An existing one keeps its mode: tighten that first.
+    os.umask(0o077)
+    _owner_only(args.har_path)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chromium", headless=not args.headed)

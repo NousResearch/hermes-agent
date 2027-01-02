@@ -19,7 +19,7 @@ can call it directly with plain HTTP — far cheaper and faster than
 browser-controlling the page on every request. Credit: trick by Jared Longster,
 popularized by Dax (thdxr). This captures and replays; it does NOT bypass
 auth, solve CAPTCHAs, or defeat bot-detection — if the site needs a logged-in
-session, you carry its headers/cookies forward, you don't forge them.
+session, the client sends the login headers your browser sent, it doesn't forge them.
 
 The scripts are stdlib-plus-Playwright: capture needs Playwright, derivation
 is pure stdlib, replay needs only `requests`/`httpx` (or `curl`).
@@ -44,7 +44,7 @@ HAR recording works differently in each case (see How to Run).
   - `pip install playwright` then `playwright install chromium --no-shell`
   - (If a system Playwright already has browsers under `~/.cache/ms-playwright`, reuse it.)
 - `requests` or `httpx` for the replay step (stdlib `urllib` also works).
-- No API keys. Any keys/tokens the client needs are the ones the HAR captured.
+- No API keys. The cookies/tokens the client needs are the ones the HAR captured; `har_to_client.py` saves them to a private file the client loads.
 - For the CDP path (`har_capture_cdp.py`): a reachable CDP endpoint. On Hermes,
   run `/browser connect` to print the active endpoint, or read `BROWSER_CDP_URL`
   / `browser.cdp_url` in config. Cloud backends expose it as `cdpUrl`/`connectUrl`.
@@ -69,7 +69,7 @@ unavailable on a connected browser.
 
 Then, for either path:
 
-- `har_to_client.py` — filters the HAR to XHR/fetch/JSON, groups by endpoint, and prints params, headers, bodies, and replay hints (User-Agent / cookie / auth).
+- `har_to_client.py` — filters the HAR to XHR/fetch/JSON, groups by endpoint, and prints params, headers, bodies, and replay hints (User-Agent / login headers). Credential values print as `[hidden]`; cookie, authorization and token headers go to `out.login.json` next to the HAR.
 
 Resolve paths against this skill's directory. Canonical loop:
 
@@ -87,7 +87,8 @@ python3 scripts/har_capture_cdp.py "ws://HOST/devtools/browser/..." out.har \
 # 2. Derive — read the endpoints out of the HAR
 python3 scripts/har_to_client.py out.har --host SITE --max-body 400
 
-# 3. Replay — write a tiny client from the printed endpoint (see Procedure)
+# 3. Replay — write a tiny client from the printed endpoint (see Procedure);
+#    for a logged-in site it loads out.login.json when it runs
 ```
 
 ## Quick Reference
@@ -102,11 +103,14 @@ har_capture_cdp.py <cdp_url> <out.har> [--goto URL] [--wait S] [--action SPEC ..
   same action SPEC; attaches to an existing CDP browser and does NOT close it
   use for cloud backends (Browserbase/Browser-Use/Firecrawl) & /browser connect
 
-har_to_client.py <in.har> [--host SUBSTR] [--include-static] [--max-body N]
+har_to_client.py <in.har> [--host SUBSTR] [--include-static] [--max-body N] [--show-secrets]
   default: keeps only XHR/fetch/JSON; --host narrows to one domain
   prints per endpoint: query params, non-boring req headers, req body sample,
                        response status/content-type + body sample
-  prints "### Replay hints": the browser User-Agent, cookie/auth presence
+  prints "### Replay hints": the browser User-Agent, names of the login headers
+  writes <in>.login.json: {"METHOD URL": {header: value}}, readable only by you;
+  a run that saves headers replaces it, so for several hosts run once without --host
+  --show-secrets prints credential values instead and writes no file
 ```
 
 ## Procedure
@@ -115,7 +119,7 @@ har_to_client.py <in.har> [--host SUBSTR] [--include-static] [--max-body N]
 1. **Find the interaction.** Open the site with `browser_exec` (`new_tab(url)` + `wait_for_load()`, or a `--headed` capture) to see which selector to type into / click via `js()`, and confirm a JSON XHR fires: `js("performance.getEntriesByType('resource').filter(e => ['xmlhttprequest','fetch'].includes(e.initiatorType)).map(e => e.name)")`.
 2. **Capture the HAR** via the `terminal` tool. Order `--action` to reach the request: `fill` the box, then `sleep` long enough for the debounced XHR, and always leave `--wait` at the end so late responses flush. Both capturers embed response bodies, so the derived client sees real payload shapes.
 3. **Derive** with `har_to_client.py --host <domain>`. Read off: the method, the URL/path template (numeric/UUID segments collapse to `{id}`), query params, request-body JSON, and the `### Replay hints` block.
-4. **Write the client.** Recreate the request exactly — same method, path, query params, body. Send the headers the site actually needs: at minimum copy the **User-Agent** from the replay hints. If hints report cookies or an auth/token header, resend those too.
+4. **Write the client.** Recreate the request exactly — same method, path, query params, body. Send the headers the site actually needs: at minimum copy the **User-Agent** from the replay hints. If the hints list login headers, the client loads them from the login file when it runs (below). Never paste a credential value into the client, a command or a reply, and don't open the login file or the HAR to look for one.
 5. **Test browserless.** Run the client with the `terminal` tool and confirm it returns the same data the browser saw. This is the payoff: no browser in the loop.
 6. **(Optional) Wrap as a CLI** — a small `argparse` script over the derived call, e.g. `search.py "frank herbert"`.
 
@@ -134,13 +138,26 @@ for p in r.json()["pages"]:
     print(p["title"], "-", p.get("description"))
 ```
 
+For a logged-in site, load the endpoint's login headers at run time; the key is the `METHOD URL` printed after `===`:
+
+```python
+import json, requests
+LOGIN = json.load(open("/path/to/out.login.json"))
+headers = {"accept": "application/json", "User-Agent": "Mozilla/5.0 ..."}  # from the summary
+headers.update(LOGIN["GET https://api.SITE/v1/me"])
+r = requests.get("https://api.SITE/v1/me", headers=headers, timeout=15, allow_redirects=False)
+```
+
+Once the client works, delete the HAR: the client no longer needs it. Keep the login file for as long as the client is used.
+
 ## Pitfalls
 
 - **Default library User-Agent gets 403.** Many sites (Wikipedia, Cloudflare-fronted APIs) reject `python-requests/x.y`. Always send the browser UA from the replay hints. This is the #1 reason a derived client fails when the browser succeeded.
 - **A failed `--action` aborts before the HAR flushes** — you get no file. If capture errors on a selector, the run produced nothing; fix the selector (use `--headed` to watch) and rerun. Don't debug a missing HAR.
 - **Server-rendered pages have no XHR** to derive — `har_to_client.py` prints "No API-looking entries". The data came in the HTML; scrape it or find the interaction that does fetch JSON.
 - **Debounced/typeahead XHRs need a real pause.** Add `--action "sleep:3"` after `fill`; typing alone won't have fired the request when the HAR closes.
-- **Auth/session endpoints** need the captured `Cookie`/`Authorization` header, and those expire. The derived client is only as durable as the credential; re-capture when it 401s. HARs contain live secrets — treat `out.har` as sensitive and delete it after deriving.
+- **Auth/session endpoints** need the captured `Cookie`/`Authorization` header, and those expire. The derived client is only as durable as the credential; re-capture when it 401s. HARs contain live secrets — treat `out.har` as sensitive and delete it after deriving. The HAR and `out.login.json` are readable only by your own user (POSIX permissions; on Windows the access rights of their folder apply, so keep them under your user profile).
+- **The login file holds headers only.** A credential the site takes in a query param or body field shows as `[hidden]` and is not saved; use `--show-secrets` to see it only if the user agrees. Hiding goes by field name and by the values found in login headers and under those names, so an oddly named field can still show one.
 - **`record_har_content="embed"` makes big HARs.** Use `--max-body` to cap what's printed; the file itself can be large for media-heavy pages.
 - **Endpoints shift.** Sites change private APIs without notice. Re-run the capture→derive loop when a client breaks rather than patching URLs by hand.
 - **Wrong capturer = empty/no HAR.** `har_capture.py` on a cloud/CDP backend records nothing (it launches its own local browser instead of the one you meant). `har_capture_cdp.py` needs the endpoint; on Hermes get it from `/browser connect` or `BROWSER_CDP_URL`. Match the capturer to the pathway (How to Run table).

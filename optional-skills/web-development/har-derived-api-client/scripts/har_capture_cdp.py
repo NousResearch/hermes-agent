@@ -20,11 +20,22 @@ Usage:
 """
 import argparse
 import base64
+import contextlib
 import json
+import os
+import stat
 import sys
 import time
 
 from playwright.sync_api import sync_playwright
+
+
+def _owner_only(path: str) -> None:
+    """Drop group/other access from an existing HAR file. The owner's own bits stay, so a file
+    made read-only on purpose still refuses the write; another user's file is left as it is."""
+    if os.path.isfile(path):
+        with contextlib.suppress(PermissionError):
+            os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) & 0o700)
 
 
 def run_action(page, spec: str) -> None:
@@ -125,7 +136,11 @@ def main() -> int:
     har = {"log": {"version": "1.2",
                    "creator": {"name": "har_capture_cdp", "version": "0.1"},
                    "entries": entries}}
-    with open(args.har_path, "w", encoding="utf-8") as f:
+    # A HAR holds live cookies and tokens: an existing file is tightened before the content goes
+    # in, a new one is created for its owner only (the explicit mode also holds under a folder ACL).
+    _owner_only(args.har_path)
+    fd = os.open(args.har_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(har, f)
     print(f"HAR written: {args.har_path} ({len(entries)} entries)")
     return 0

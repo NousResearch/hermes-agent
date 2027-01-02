@@ -135,10 +135,11 @@ def _token_endpoint(region: str) -> str:
     return "https://dashscope.aliyuncs.com" if region.startswith("cn-") else "https://dashscope-intl.aliyuncs.com"
 
 
-def _mint_token(api_key: str, region: str, ttl_s: int) -> tuple[str, Any]:
+def _mint_token(api_key: str, region: str, ttl_s: int, key_source: str) -> tuple[str, Any]:
     """``POST /api/v1/tokens``; returns ``(st-token, expires_at)``.
 
-    Raises ``live_auth.VendorRefusal`` with Bailian's status and body excerpt on an HTTP error.
+    Raises ``live_auth.KeyRejected`` (the vendor's reason and the one place to replace the key)
+    when Bailian refuses the key, else ``RuntimeError``.
     """
     url = f"{_token_endpoint(region)}/api/v1/tokens?expire_in_seconds={ttl_s}"
     req = urllib.request.Request(url, method="POST", headers={"Authorization": f"Bearer {api_key}"})
@@ -146,7 +147,12 @@ def _mint_token(api_key: str, region: str, ttl_s: int) -> tuple[str, Any]:
         with open_credentialed_url(req, timeout=HTTP_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raise live_auth.VendorRefusal(exc.code, exc.read().decode("utf-8", "replace")[:400]) from exc
+        detail = exc.read().decode("utf-8", "replace")[:400]
+        reason = live_auth.vendor_reason(detail)
+        if live_auth.rejects_key(exc.code, detail):
+            raise live_auth.KeyRejected("Qwen-Audio-Realtime", "DashScope", exc.code, reason,
+                                        key_source) from exc
+        raise RuntimeError(f"Qwen-Audio-Realtime token mint refused ({exc.code}): {reason}") from exc
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         raise RuntimeError(f"Qwen-Audio-Realtime token mint failed: {exc}") from exc
     token = str(data.get("token") or "").strip()
@@ -159,16 +165,17 @@ def _mint_token(api_key: str, region: str, ttl_s: int) -> tuple[str, Any]:
 def create_qwen_session(req: Any, voice: dict[str, Any]) -> dict[str, Any]:
     """Mint the ephemeral token and return the renderer's connection grant.
 
-    Raises ``MissingLiveCredential`` without a credential, ``RuntimeError``/``VendorRefusal``
-    when Bailian refuses the mint.
+    Raises ``MissingLiveCredential`` without a credential, ``live_auth.KeyRejected`` when Bailian
+    refuses the key, else ``RuntimeError``.
     """
     api_key, workspace, region = _resolve(voice)
     if not api_key or not workspace:
         raise MissingLiveCredential(NO_CREDENTIAL_REASON)
     section = _section(voice)
+    key_source = "voice.qwen_live.api_key" if section.get("api_key") else "DASHSCOPE_API_KEY"
     model = str(getattr(req, "model", "") or section.get("model") or DEFAULT_QWEN_LIVE_MODEL)
     ttl = int(section.get("token_ttl_seconds") or DEFAULT_TOKEN_TTL_SECONDS)
-    token, expires_at = _mint_token(api_key, region, ttl)
+    token, expires_at = _mint_token(api_key, region, ttl, key_source)
     url = (f"wss://{workspace}.{region}.maas.aliyuncs.com"
            f"/api-ws/v1/realtime?model={urllib.parse.quote(model)}"
            f"&api_key={urllib.parse.quote(token)}")

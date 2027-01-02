@@ -14,14 +14,15 @@ import urllib.error
 
 import pytest
 
-from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy, qwen_live
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
 from speech.voice import live_auth
 from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLiveCredential
 
 _KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30,
          "elevenlabs-live": "sk_eleven_test"}
-_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live"]
+_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live", "qwen-live"]
+_KEYS["qwen-live"] = "***"  # test-only DashScope key; real keys live in config.yaml / env
 _HANDOFF_TOOLS = ["ask_hermes", "steer_hermes", "cancel_hermes"]
 
 
@@ -60,6 +61,14 @@ def keys(monkeypatch):
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
     monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: key_for("elevenlabs-live"))
+
+    def _qwen_resolve(_voice):
+        # qwen_live._resolve returns (api_key, workspace_id, region); keep it deterministic so
+        # availability follows keys.available exactly like the other engines.
+        key = key_for("qwen-live")
+        return (key, "ws-test" if key else "", "cn-beijing")
+
+    monkeypatch.setattr(qwen_live, "_resolve", _qwen_resolve)
     return state
 
 
@@ -89,6 +98,14 @@ def vendor(monkeypatch):
     monkeypatch.setattr(grok_live, "open_credentialed_url", xai)
     monkeypatch.setattr(gemini_live, "open_credentialed_url", google)
     monkeypatch.setattr(elevenlabs_live, "open_credentialed_url", eleven)
+
+    def qwen(req, timeout=0):
+        # qwen_live mints an ephemeral token via POST /api/v1/tokens (no body; the key rides in
+        # the Authorization header). Capture the request, answer with Bailian's token shape.
+        sent["qwen-live"] = {"url": req.full_url, "auth": req.get_header("Authorization")}
+        return _Resp({"token": "st-test-ephemeral", "expires_at": 1})
+
+    monkeypatch.setattr(qwen_live, "open_credentialed_url", qwen)
     return sent
 
 
@@ -162,6 +179,8 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
         "gemini-live": lambda: (body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
                                 [d["name"] for d in body["bidiGenerateContentSetup"]["tools"][0]["functionDeclarations"]]),
         "elevenlabs-live": lambda: (body["session"]["instructions"], [t["name"] for t in body["session"]["tools"]]),
+        "qwen-live": lambda: (result["session_update"]["session"]["instructions"],
+                              [t["name"] for t in result["session_update"]["session"]["tools"]]),
     }[engine]()
     assert LIVE_PERSONA in instructions
     assert tools in (None, _HANDOFF_TOOLS)
@@ -185,6 +204,7 @@ def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, mon
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["generationConfig"]["speechConfig"]
         ["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
         "elevenlabs-live": lambda: body["session"]["audio"]["output"]["voice"],
+        "qwen-live": lambda: result["session_update"]["session"]["voice"],
     }[engine]()
     assert sent and sent == VOICE_DEFAULTS[engine.replace("-", "_")]["voice"]
 
@@ -206,6 +226,7 @@ def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
         "elevenlabs-live": lambda: body["session"]["instructions"],
+        "qwen-live": lambda: result["session_update"]["session"]["instructions"],
     }[engine]()
     assert instructions.index("Always reply in Indonesian.") < instructions.index("Speak slowly.")
 
@@ -264,6 +285,8 @@ _KEY_REFUSALS = {
     "elevenlabs-live": (401, {"detail": {"type": "authentication_error", "code": "unauthorized",
                                          "message": "Invalid API key", "status": "invalid_api_key"}},
                         "ElevenLabs", "Invalid API key", "ELEVENLABS_API_KEY"),
+    "qwen-live": (401, {"code": "InvalidApiKey", "message": "Invalid API-key provided."},
+                  "DashScope", "Invalid API-key provided", "DASHSCOPE_API_KEY"),
 }
 
 
@@ -275,7 +298,7 @@ def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace
     def refuse(req, timeout=0):
         raise urllib.error.HTTPError(req.full_url, status, "refused", {}, io.BytesIO(json.dumps(body).encode()))
 
-    for module in (live, grok_live, gemini_live, elevenlabs_live):
+    for module in (live, grok_live, gemini_live, elevenlabs_live, qwen_live):
         monkeypatch.setattr(module, "open_credentialed_url", refuse)
     keys.available = {engine}
     _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})

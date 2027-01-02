@@ -4,9 +4,13 @@ import { useStore } from '@nanostores/react'
 import { type FC, memo, useCallback, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { $overviewPaneVisible, showOverviewPane, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
 import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { TILE_PANE_PREFIX } from '@/store/session-focus'
+import { $portalShell } from '@/store/shell-variant'
+import { $shownDelegation, delegationDisclosureId } from '@/store/shown-delegation'
 import { $delegationOutcomesBySession, $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -129,30 +133,34 @@ function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
   )
 }
 
-/**
- * A `delegate_task` call, as the fan-out it is.
- *
- * The generic tool row can only say "Delegated 2 tasks" and hand over a blob
- * of JSON — the work itself happens in child sessions the transcript never
- * sees. This lists those children by the goals the user gave, each with its
- * own status in words and its activity folded underneath.
- *
- * A background fan-out keeps this card for good: its title folds the list away
- * and back, and remembers which. Subagents the turn waited for end up in the
- * turn's work summary instead, as "2 tasks complete".
- */
-export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = memo(function DelegateTool({
+type DelegateCall = Pick<ToolPart, 'args' | 'result' | 'toolCallId'>
+
+/** How many subagents a call started and how far they are. The counts are the call's own tasks; a helper
+ *  belongs to the agent that started it. */
+function DelegateTitle({ rows }: { rows: readonly DelegateRow[] }) {
+  const { t } = useI18n()
+  const own = useMemo(() => rows.filter(row => !row.helper), [rows])
+
+  return (
+    <span className="flex min-w-0 items-baseline gap-2">
+      <span className={SCAFFOLD_LABEL_CLASS}>{t.statusStack.subagents(own.length)}</span>
+      {own.length > 1 && <DelegateProgressLine rows={own} />}
+    </span>
+  )
+}
+
+/** A call's title over its list of subagents. The title folds the list away and back, and remembers which. */
+export const DelegateCard: FC<DelegateCall & { defaultOpen?: boolean }> = memo(function DelegateCard({
   args,
+  defaultOpen = true,
   result,
   toolCallId
 }) {
   const rows = useDelegateRows(args, result, toolCallId)
   const tasks = useMemo(() => rows.map(taskOf), [rows])
-  // The counts are this call's own tasks; a helper belongs to the agent that started it.
-  const own = useMemo(() => rows.filter(row => !row.helper), [rows])
-  const { t } = useI18n()
-  const disclosureId = `delegate-card:${toolCallId ?? ''}`
-  const open = useStore($toolDisclosureOpen(disclosureId)) ?? true
+  const disclosureId = delegationDisclosureId(toolCallId)
+  const working = rows.some(row => row.status === 'running' || row.status === 'queued')
+  const open = useStore($toolDisclosureOpen(disclosureId)) ?? (defaultOpen || working)
   const toggle = useCallback(() => setToolDisclosureOpen(disclosureId, !open), [disclosureId, open])
 
   if (tasks.length === 0) {
@@ -163,13 +171,60 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
     <div data-delegate-card="" data-slot="tool-block">
       <div data-conversation-scaffold="" data-slot="delegate-card-title">
         <ScaffoldRow onToggle={toggle} open={open}>
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className={SCAFFOLD_LABEL_CLASS}>{t.statusStack.subagents(own.length)}</span>
-            {own.length > 1 && <DelegateProgressLine rows={own} />}
-          </span>
+          <DelegateTitle rows={rows} />
         </ScaffoldRow>
       </div>
       {open && <WorkTaskList tasks={tasks} />}
     </div>
   )
+})
+
+/** The chat's one line for a call: it shows the call's list in the side panel, and puts the panel away again. */
+function DelegateLine({ args, result, toolCallId = '' }: DelegateCall) {
+  const view = useSessionView()
+  const rows = useDelegateRows(args, result, toolCallId)
+  const panelOpen = useStore($overviewPaneVisible)
+  const shown = useStore($shownDelegation)?.toolCallId === toolCallId && panelOpen
+
+  const show = useCallback(() => {
+    const paneId = view.kind === 'tile' ? `${TILE_PANE_PREFIX}${view.$storedId.get() ?? ''}` : 'workspace'
+
+    if (shown) {
+      toggleOverviewPane(paneId)
+
+      return
+    }
+
+    setToolDisclosureOpen(delegationDisclosureId(toolCallId), true)
+    $shownDelegation.set({ toolCallId })
+    showOverviewPane(paneId)
+  }, [shown, toolCallId, view])
+
+  if (rows.length === 0) {
+    return null
+  }
+
+  return (
+    <div data-conversation-scaffold="" data-delegate-card="" data-slot="tool-block">
+      <ScaffoldRow onToggle={show} open={shown}>
+        <DelegateTitle rows={rows} />
+      </ScaffoldRow>
+    </div>
+  )
+}
+
+/**
+ * A `delegate_task` call, as the fan-out it is.
+ *
+ * The generic tool row can only say "Delegated 2 tasks" and hand over a blob
+ * of JSON — the work itself happens in child sessions the transcript never
+ * sees. The chat keeps one line with the counts; the side panel's Overview
+ * lists the children by the goals the user gave (app/redesign/overview-subagents.tsx).
+ * Classic has no Overview, so there the list stays under its title.
+ *
+ * A background fan-out keeps its line for good. Subagents the turn waited for
+ * end up in the turn's work summary instead, as "2 tasks complete".
+ */
+export const DelegateTool: FC<DelegateCall> = memo(function DelegateTool(call) {
+  return useStore($portalShell) ? <DelegateLine {...call} /> : <DelegateCard {...call} />
 })

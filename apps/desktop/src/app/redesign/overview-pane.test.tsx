@@ -18,6 +18,8 @@ import { registry } from '@/contrib/registry'
 import type * as HermesApi from '@/hermes'
 import type { CronJob, ProfileInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
+import type { ChatMessage } from '@/lib/chat-messages'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import {
   $groupOverviews,
   type ActiveGroupOverview,
@@ -52,6 +54,7 @@ import {
   setSessions
 } from '@/store/session'
 import { $lastApprovalContentPane } from '@/store/session-focus'
+import { $sessionStates } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { registerToolPanelPane, unregisterToolPanelPane } from '@/store/tool-panel-panes'
 import type { SessionInfo } from '@/types/hermes'
@@ -250,6 +253,49 @@ describe('OverviewPane', () => {
       expect(api.pauseCronJob).toHaveBeenCalledWith('brief', { connectionId: null, listed: true, profile: 'default' })
     )
     await waitFor(() => expect(screen.queryByRole('switch', { name: 'Disable Morning brief' })).toBeNull())
+  })
+
+  it('lists the chat’s delegations newest first, the newest open, and none of another chat', async () => {
+    const delegation = (id: string, goal: string) => ({
+      args: { tasks: [{ goal }] },
+      argsText: '',
+      result: { delegation_id: id, goals: [goal], status: 'dispatched' },
+      toolCallId: id,
+      toolName: 'delegate_task',
+      type: 'tool-call' as const
+    })
+
+    const chat = (id: string, parts: ReturnType<typeof delegation>[]) =>
+      createClientSessionState(id, [{ id: `${id}-1`, parts, role: 'assistant' } as ChatMessage])
+
+    setSessions([row('fanned', 'Release')])
+    setSelectedStoredSessionId('fanned')
+    setActiveSessionId('runtime-fanned')
+    $sessionStates.set({
+      'runtime-fanned': chat('fanned', [delegation('old', 'Check links'), delegation('new', 'Write notes')]),
+      'runtime-other': chat('other', [delegation('foreign', 'Not mine')])
+    })
+
+    try {
+      const { container } = renderPane()
+      const section = await waitFor(() => {
+        const found = container.querySelector<HTMLElement>('[data-section="subagents"]')
+        expect(found).not.toBeNull()
+
+        return found!
+      })
+
+      expect(within(section).getAllByRole('button', { name: /1 subagent/i })).toHaveLength(2)
+      expect([...section.querySelectorAll('[data-task-id] .work-task-name')].map(node => node.textContent)).toEqual([
+        'Write notes'
+      ])
+
+      fireEvent.click(within(section).getAllByRole('button', { name: /1 subagent/i })[1]!)
+      expect(within(section).getByText('Check links')).toBeTruthy()
+      expect(within(section).queryByText('Not mine')).toBeNull()
+    } finally {
+      act(() => $sessionStates.set({}))
+    }
   })
 
   it('sends Review to the chat’s approval stack', async () => {

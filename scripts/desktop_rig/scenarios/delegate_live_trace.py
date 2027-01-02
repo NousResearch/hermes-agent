@@ -7,8 +7,8 @@ agent that started it, a failed one, and the results that stay when all are done
 The turn's text and every goal are plain sentences; what the fake model does for each is kept in the run's
 ``steps.json``. ``TRACE_THEME=light`` shoots light mode, ``TRACE_WIDTH`` another window width. ``timeline`` keeps what
 the rows said over time; ``helper_steps`` counts the helper's own tool calls that reached this window; ``card`` counts
-the frames in which the list was gone or redrawn once it had shown up, and its largest jump. ``TRACE_CONTROLS=1`` also
-steers a subagent and a helper, folds the list, opens a subagent's chat and reloads the app.
+the frames in which the chat's line was gone or redrawn once it had shown up, and its largest jump. ``TRACE_CONTROLS=1`` also
+steers a subagent and a helper, folds the list, closes the panel, opens a subagent's chat and reloads the app.
 """
 
 import json
@@ -57,7 +57,8 @@ def _script(workdir):
 
 
 READ = f"""(async () => {{
-  const card = [...document.querySelectorAll('{CARD}')].pop();
+  const cards = [...document.querySelectorAll('{CARD}')];
+  const card = cards.find(c => c.querySelector('[data-task-id]')) ?? cards.at(-1);
   const {{ $subagentsBySession, $settledSubagentsBySession }} = await import('/src/store/subagents.ts');
   const all = [...Object.values($subagentsBySession.get()).flat(), ...Object.values($settledSubagentsBySession.get()).flat()];
   const helper = all.find(i => i.goal.startsWith('List what changed'));
@@ -77,7 +78,7 @@ WATCH = """(() => {
   const w = window.rigCard = {gone: 0, redrawn: 0, jump: 0, seen: 0, moves: []};
   let last = null, top = 0, t0 = 0;
   const tick = () => {
-    const card = document.querySelector('[data-delegate-card]');
+    const card = document.querySelector('[data-slot="aui_thread-viewport"] [data-delegate-card]');
     if (card) {
       const y = card.getBoundingClientRect().top;
       t0 = t0 || performance.now();
@@ -108,6 +109,27 @@ def _expand(leg):
             leg.click(selector="[data-rig-expand]", timeout=2)
         except TimeoutError:
             pass  # the turn settled and redrew its line in between; the next poll finds the new one
+
+
+LINE = '[data-slot="aui_thread-viewport"] [data-delegate-card] [data-slot="disclosure-row-toggle"]'
+
+
+def _show(leg):
+    """Click the chat's line; the rows the side panel then lists."""
+    leg.shot("chat-line")
+    leg.click(selector=LINE, timeout=5)
+    leg.hold(1)
+    return leg.eval("document.querySelectorAll('.portal-overview [data-task-id]').length")
+
+
+def _hide(leg):
+    """Click the line again: the panel goes away and the chat still holds its one line."""
+    leg.click(selector=LINE, timeout=5)
+    leg.hold(1)
+    state = leg.eval(f"[document.querySelectorAll('[data-task-id]').length, document.querySelectorAll('{LINE}').length]")
+    leg.shot("panel-away")
+    leg.click(selector=LINE, timeout=5)
+    return state
 
 
 def _row(leg, goal, inner):
@@ -192,17 +214,19 @@ def _start(leg):
 
 
 def _watch(leg):
-    timeline, started, shots, seen = [], time.monotonic(), {12: "working", 30: "midway"}, False
+    timeline, started, shots, seen = [], time.monotonic(), {13: "working", 33: "midway"}, False
     missing = 0
-    actions = {
-        11: ("steer_helper", lambda: _steer(leg, "List what changed", SECOND, "steer-helper")),
-        17: ("steer", lambda: _steer(leg, "Run the full test suite", FIRST, "steer")),
+    actions = {} if os.environ.get("TRACE_LIST_IN_CHAT") else {5: ("panel_rows", lambda: _show(leg))}
+    actions |= {
+        13: ("steer_helper", lambda: _steer(leg, "List what changed", SECOND, "steer-helper")),
+        19: ("steer", lambda: _steer(leg, "Run the full test suite", FIRST, "steer")),
         25: ("rows_while_folded", lambda: _fold(leg)),
+        29: ("panel_away", lambda: _hide(leg)),
     } if os.environ.get("TRACE_CONTROLS") else {}
     while time.monotonic() - started < 200:
         now = leg.eval(READ) or {}
         missing = missing + 1 if seen and not now.get("rows") else 0
-        if missing > 6:  # gone for good, not just redrawn
+        if missing > 6 and not leg.eval(f"!!document.querySelector('{LINE}')"):  # gone for good, not just redrawn
             _expand(leg)
         seen = seen or bool(now.get("live"))
         elapsed = time.monotonic() - started

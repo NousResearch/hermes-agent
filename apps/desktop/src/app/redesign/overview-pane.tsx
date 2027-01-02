@@ -61,6 +61,7 @@ import { $sessionStates } from '@/store/session-states'
 import { $toolProgress } from '@/store/tool-progress'
 
 import { OVERVIEW_STATUS_LABELS, useDebouncedOverviewStatus } from './overview-status'
+import { OverviewSubagents } from './overview-subagents'
 
 export const OVERVIEW_PANE_ID = 'portal-overview'
 
@@ -584,6 +585,8 @@ function OverviewPaneContent() {
             </div>
           </section>
         )}
+
+        <OverviewSubagents focusedId={focusedId} />
 
         <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile || 'default'} />
 

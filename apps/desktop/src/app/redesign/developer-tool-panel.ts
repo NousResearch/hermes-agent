@@ -994,4 +994,11 @@ export function toggleOverviewPane(targetPaneId?: string): boolean {
   return true
 }
 
+/** Bring Overview into view for a chat pane, wherever it is: closed, behind another tab, or on another chat. */
+export function showOverviewPane(targetPaneId: string): void {
+  if (!$overviewPaneVisible.get() || ($lastApprovalContentPane.get() ?? targetPaneId) !== targetPaneId) {
+    toggleOverviewPane(targetPaneId)
+  }
+}
+
 registerToolPanelPreparer(prepareDeveloperToolPanel)

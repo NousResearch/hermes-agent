@@ -17,6 +17,8 @@ export interface TraceInk {
 /** Room right of "now" for the live dot and the curve back to the parent. */
 const END_ROOM = 14
 const DOT = 3
+/** Farthest a branch runs from one line to the next with no text between them. */
+const NEAR_PX = 48
 /** A pulse's grain: a solid foot that breaks up towards the top. */
 const COLUMNS = [
   [-DOT, 2],
@@ -44,22 +46,33 @@ function paintPulse(ctx: CanvasRenderingContext2D, x: number, y: number, height:
 function paintLine(ctx: CanvasRenderingContext2D, lane: TraceLane, startX: number, endX: number) {
   const { failed, parentY, trace, y } = lane
 
-  ctx.beginPath()
+  const alpha = ctx.globalAlpha
 
-  if (parentY !== undefined && startX > END_ROOM) {
-    ctx.moveTo(startX - END_ROOM, parentY)
-    ctx.bezierCurveTo(startX - 2, parentY, startX - END_ROOM, y, startX + 2, y)
-  } else {
-    ctx.moveTo(Math.max(0, startX), y)
+  ctx.beginPath()
+  ctx.moveTo(Math.max(0, startX), y)
+  ctx.lineTo(Math.max(0, endX), y)
+  ctx.stroke()
+
+  if (parentY === undefined) {
+    return
   }
 
-  ctx.lineTo(Math.max(0, endX), y)
+  // A branch that reaches past its neighbour crosses the text in between: keep it under the words.
+  ctx.globalAlpha = y - parentY > NEAR_PX ? alpha * 0.4 : alpha
+  ctx.beginPath()
 
-  if (parentY !== undefined && trace.endedAt !== undefined && !failed && endX > 0) {
+  if (startX > END_ROOM) {
+    ctx.moveTo(startX - END_ROOM, parentY)
+    ctx.bezierCurveTo(startX - 2, parentY, startX - END_ROOM, y, startX, y)
+  }
+
+  if (trace.endedAt !== undefined && !failed && endX > 0) {
+    ctx.moveTo(endX, y)
     ctx.bezierCurveTo(endX + 10, y, endX, parentY, endX + END_ROOM, parentY)
   }
 
   ctx.stroke()
+  ctx.globalAlpha = alpha
 }
 
 function paintEnd(ctx: CanvasRenderingContext2D, lane: TraceLane, endX: number, now: number, ink: TraceInk, still: boolean) {

@@ -4,10 +4,14 @@ import { Profiler } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
 import * as gateway from '@/store/gateway'
+import { $overviewOpen, closeOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $activeSessionId, setSessionOwnerHint } from '@/store/session'
+import { $shownDelegation } from '@/store/shown-delegation'
 import {
   $delegationOutcomesBySession,
   $settledSubagentsBySession,
@@ -21,7 +25,7 @@ import {
 import { setToolDisclosureOpen } from '@/store/tool-view'
 import * as windowsStore from '@/store/windows'
 
-import { DelegateTool } from './delegate'
+import { DelegateCard, DelegateTool } from './delegate'
 import { headline } from './work-task'
 
 const SESSION = 'session-delegate-task-test'
@@ -55,7 +59,7 @@ function renderCard(args: unknown = TWO_TASKS, result?: unknown, toolCallId = 'c
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={view()}>
-        <DelegateTool args={args} result={result} toolCallId={toolCallId} />
+        <DelegateCard args={args} result={result} toolCallId={toolCallId} />
       </SessionViewProvider>
     </I18nProvider>
   )
@@ -363,6 +367,34 @@ describe('live rows', () => {
   })
 })
 
+describe('the chat line', () => {
+  it('keeps the list out of the chat and shows it in the side panel, then puts the panel away', () => {
+    const call = { args: { tasks: [{ goal: 'Audit' }, { goal: 'Docs' }] }, result: { delegation_id: 'deleg_line', goals: ['Audit', 'Docs'], status: 'dispatched' } }
+    $layoutTree.set(split('row', [group(['workspace']), group([OVERVIEW_PANE_ID])]))
+    setTreePaneHidden(OVERVIEW_PANE_ID, true)
+
+    try {
+      const { container, getByRole } = render(
+        <I18nProvider configClient={null}>
+          <DelegateTool args={call.args} result={call.result} toolCallId="call-line" />
+        </I18nProvider>
+      )
+      const line = getByRole('button', { name: /2 subagents/i })
+
+      expect(container.querySelector('[data-task-id]')).toBeNull()
+      expect(line.getAttribute('aria-expanded')).toBe('false')
+
+      fireEvent.click(line)
+      expect($overviewOpen.get()).toBe(true)
+      expect($shownDelegation.get()).toEqual({ toolCallId: 'call-line' })
+    } finally {
+      closeOverviewPane()
+      $shownDelegation.set(null)
+      $layoutTree.set(null)
+    }
+  })
+})
+
 describe('delegate card after its children are pruned', () => {
   const goals = ['Audit the repo', 'Write notes']
 
@@ -596,14 +628,14 @@ describe('delegate card with waiting children', () => {
       <I18nProvider configClient={null} initialLocale="en">
         <SessionViewProvider value={view()}>
           <Profiler id="done" onRender={count}>
-            <DelegateTool
+            <DelegateCard
               args={{ tasks: [{ goal: 'Old one' }, { goal: 'Old two' }] }}
               result={JSON.stringify({ delegation_id: 'del-done', status: 'dispatched' })}
               toolCallId="call-done"
             />
           </Profiler>
           <Profiler id="live" onRender={count}>
-            <DelegateTool
+            <DelegateCard
               args={{ tasks: goals.map(goal => ({ goal })) }}
               result={JSON.stringify({ delegation_id: 'del-live', status: 'dispatched' })}
               toolCallId="call-live"

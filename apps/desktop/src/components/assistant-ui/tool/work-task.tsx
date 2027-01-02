@@ -212,6 +212,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
       <div
         className="work-task-row"
         data-conversation-scaffold=""
+        data-helper={task.helper ? '' : undefined}
         style={task.helper ? ({ '--work-task-depth': task.helper.depth } as CSSProperties) : undefined}
       >
         <div className="work-task-name" title={task.goal}>

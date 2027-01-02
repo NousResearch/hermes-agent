@@ -869,6 +869,28 @@ def test_binary_sniff_reads_prefix_only(tmp_path: Path):
     assert read_calls and max(read_calls) <= 4096
 
 
+@pytest.mark.parametrize(("name", "mime", "content", "inlined"), [
+    ("deploy.sh", "application/x-sh", b"#!/bin/sh\necho hi\n", True),
+    ("data.csv", "application/vnd.ms-excel", b"a,b\n1,2\n", True),  # the type Office registers on Windows
+    ("excel.csv", "application/vnd.ms-excel", b"a,b\n" * 2000 + b"caf\xe9,1\n", False),  # cp1252, past the sniff
+    ("scan.pdf", "application/pdf", b"%PDF-1.4\n% ascii only\n", False),
+    ("letter.rtf", "application/msword", b"{\\rtf1 hi}\n", False),
+    ("key.p12", "application/x-pkcs12", b"\x30\x82\x0a\xff", False),
+])
+def test_non_text_mime_type_does_not_make_a_text_file_binary(
+    tmp_path: Path, monkeypatch, name: str, mime: str, content: bytes, inlined: bool,
+):
+    """Regression for #181509. The type is pinned: on Windows it comes from the registry."""
+    from agent import context_references
+
+    monkeypatch.setattr(context_references.mimetypes, "guess_type", lambda _name: (mime, None))
+    (tmp_path / name).write_bytes(content)
+    result = context_references.preprocess_context_references(f"Read @file:{name}", cwd=tmp_path, context_length=100_000)
+    assert (content.decode("utf-8", "replace") in result.message) is inlined
+    assert (f"It is available on disk at `{tmp_path / name}`" in result.message) is not inlined
+    assert not result.warnings
+
+
 def test_folder_listing_caps_line_count_io(tmp_path: Path, monkeypatch):
     from agent import context_references
     from agent.context_references import preprocess_context_references

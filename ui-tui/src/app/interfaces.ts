@@ -12,7 +12,7 @@ import type {
 } from '@hermes/shared/gateway-types'
 import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'react'
 
-import type { PasteEvent } from '../components/textInput.js'
+import type { PasteEvent, TextInputGhostApi } from '../components/textInput.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
@@ -522,6 +522,7 @@ export interface InputHandlerContext {
   composer: {
     actions: ComposerActions
     /** Live TextInput buffer ref, updated synchronously on every keystroke before deferred flushes. */
+    ghostApiRef?: MutableRefObject<null | TextInputGhostApi>
     liveInputRef?: MutableRefObject<string>
     refs: ComposerRefs
     state: ComposerState
@@ -688,6 +689,7 @@ export interface AppLayoutComposerProps {
   compIdx: number
   completions: CompletionItem[]
   empty: boolean
+  ghostApiRef?: MutableRefObject<null | TextInputGhostApi>
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
   input: string
   inputBuf: string[]

@@ -39,7 +39,7 @@ def updates(monkeypatch):
     return module
 
 
-def _install(home):
+def _install(home, plugin=ART):
     home.mkdir(parents=True, exist_ok=True)
     (home / "profile.yaml").write_text(
         "catalog_id: illustrator\ncatalog_version: '0.9'\n"
@@ -53,7 +53,7 @@ def _install(home):
                 "installed_at": "2026-01-01T00:00:00Z",
                 "source": "bundled:illustrator",
                 "revision": "1.0",
-                "plugins": [ART],
+                "plugins": [plugin],
                 "env_requires": [{"name": "CANVAS_KEY", "description": "For saving"}],
                 "connectors": [{"slug": "cloud", "name": "Cloud storage"}],
                 "mcp_servers": [
@@ -166,7 +166,7 @@ def test_a_preview_says_whether_a_new_copys_server_starts_on(
         "envRequires": [],
         "mcpServers": [server],
     }
-    monkeypatch.setattr(agent_catalog, "catalog_entries_payload", lambda: [row])
+    monkeypatch.setattr(agent_catalog, "catalog_entries_payload", lambda **_: [row])
     (daemon.beta / "SOUL.md").touch()
     response = daemon.client.get(
         SETUP, params={"id": "desk"}, headers=daemon.beta_ticket()
@@ -197,6 +197,8 @@ def test_catalog_only_uses_shipped_studio_without_a_copy_or_release_preview(
     assert status["plugins"] and all(
         p["profile"] == "beta"
         and p["status"] == "preview"
+        and p["ref"]
+        and p["ref"] == p["catalog_ref"]
         and not p["action"]
         and not p["missing_env"]
         for p in status["plugins"]
@@ -475,6 +477,11 @@ def test_legacy_setup_keeps_disclosures_without_inventing_authority(daemon, upda
         )
     )
     updates.preview_market_update.side_effect = OSError("unavailable")
+    listed = {"name": "art", "sha": ART["ref"], "repo": "https://github.com/example/art"}
+    (daemon.beta / "cache").mkdir(exist_ok=True)
+    (daemon.beta / "cache/plugin-catalog.json").write_text(
+        json.dumps({"entries": [listed], "removed": []})
+    )
     status = daemon.client.get(SETUP, params=COPY, headers=daemon.owner).json()
     assert status["version"] == "0.1" and status["update"] is None
     assert (
@@ -497,7 +504,7 @@ def test_new_candidate_only_with_its_exact_review_then_reread_after_apply(
     # The service double supplies an offline candidate instead of resolving a release.
     stage = tmp_path / "release"
     stage.mkdir()
-    plugin = {**ART, "name": "brushes"}
+    plugin = {"name": "brushes", "required": False}
     cache = agent.beta / "cache/plugin-catalog.json"
     cache.write_text(
         cache.read_text()
@@ -1015,3 +1022,46 @@ def test_catalog_include_entries_false_is_offline_and_validates_query(
     assert client.get(CATALOG + "?include_entries=false&include_entries=true").status_code == 400
     assert client.get(CATALOG, params={"include_entries": "maybe"}).status_code == 422
     assert (home / "profiles/coach/distribution.yaml").is_file()
+
+
+def test_only_prepare_is_bound_to_the_commit_the_catalog_reviews(
+    daemon, updates, monkeypatch
+):
+    from hermes_cli import plugins_activation
+
+    _install(daemon.beta, {"name": "art", "required": False})
+    monkeypatch.setattr(
+        plugins_activation,
+        "activate_plugin_now",
+        lambda name, **kw: {"gateway_reloaded": True},
+    )
+
+    def check(**fields):
+        return daemon.client.post(
+            SETUP, json={**REVIEW, **fields}, headers=daemon.beta_ticket()
+        )
+
+    (row,) = daemon.client.get(SETUP, params=COPY, headers=daemon.owner).json()["plugins"]
+    assert (row["status"], row["ref"]) == ("missing", REVIEW["ref"])
+    newer = "d" * 40
+    cache = daemon.beta / "cache/plugin-catalog.json"
+    cache.write_text(cache.read_text().replace(REVIEW["ref"], newer))
+    assert check(phase="prepare").status_code == 409
+    assert check(phase="prepare", ref=newer).status_code == 200
+
+    _seed_plugin(daemon.beta, enabled=True)  # installed just before the catalog moved
+    verified = check(phase="verify")
+    assert verified.status_code == 200, verified.text
+    row = verified.json()["plugin"]
+    assert (row["status"], row["ref"], row["installed_ref"]) == (
+        "needs_consent",
+        newer,
+        REVIEW["ref"],
+    )
+    approved = check(
+        phase="approve",
+        installed_ref=row["installed_ref"],
+        capabilities=["conversation.cards"],
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["plugin"]["status"] == "ready"

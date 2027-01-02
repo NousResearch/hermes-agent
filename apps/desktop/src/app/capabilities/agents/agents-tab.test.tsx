@@ -11,7 +11,7 @@ import { resetAgentStarters } from '@/store/agent-starters'
 
 import { paper, rows, tutor } from './agent-fixtures'
 import { AgentsTab } from './agents-tab'
-import { AgentNameTaken, useAgentCatalog } from './catalog'
+import { AgentNameTaken, parseAgentCatalog, useAgentCatalog } from './catalog'
 
 const api = vi.hoisted(() => ({
   installed: [] as CatalogProfile[],
@@ -298,19 +298,49 @@ it('lists the machine’s own release of a bundled agent and the hosted release 
   expect(unknown.id).toBe('newest')
 })
 
-it('keeps the plugin pin the machine will install when only a bundled agent’s pin moved', async () => {
-  const pinned = (ref: string): AgentCatalogRow => ({
+it('puts the machine’s own newer card of a bundled agent before an older hosted one', async () => {
+  const hosted = { ...paper, version: '1.0', featured: 1 }
+  const own = { ...paper, version: '2.0', manifest_version: 2, featured: undefined }
+  const remote = { ...tutor, version: '2.0', manifest_version: 2 }
+  fetchCatalog.mockResolvedValueOnce(Response.json([hosted, { ...tutor, version: '1.0' }]))
+  const { result } = renderHook(() => useAgentCatalog([own, remote], []), {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  })
+  await waitFor(() => expect(result.current.cards).toHaveLength(2))
+  const [bundled, community] = result.current.cards
+  expect(bundled).toMatchObject({ version: '2.0', newerFormat: true, bundled: true, featured: 1, tools: [] })
+  expect(bundled.imageUrl).toContain(`${paper.name}/avatar.webp`)
+  // Only a bundled agent comes from the machine.
+  expect(community).toMatchObject({ version: '1.0', bundled: false })
+  expect(community.newerFormat).toBeUndefined()
+})
+
+it.each(['yes', 1, undefined])('does not take a newer card for bundled when it says %s', value => {
+  const row = { ...paper, manifest_version: 2, bundled: value } as unknown as AgentCatalogRow
+  expect(parseAgentCatalog([row])[0]).toMatchObject({ bundled: false, imageUrl: null })
+})
+
+it('does not say that an agent in a newer format asks for no tools', async () => {
+  fetchCatalog.mockResolvedValueOnce(Response.json([{ ...paper, manifestVersion: 2 }]))
+  const sheet = await details()
+  expect(sheet.getByText('Device access unknown')).toBeTruthy()
+  expect(sheet.queryByText('No tools requested')).toBeNull()
+  expect(sheet.queryByText(/Listed by the author|listed by author/)).toBeNull()
+})
+
+it('keeps the machine’s plugin declaration when only a bundled agent’s plugins differ', async () => {
+  const listing = (required: boolean): AgentCatalogRow => ({
     ...paper,
     version: '1.0',
-    plugins: [{ name: 'art', ref, required: true }]
+    plugins: [{ name: 'art', required }]
   })
-  fetchCatalog.mockResolvedValueOnce(Response.json([pinned('b'.repeat(40))]))
-  const entries = [pinned('a'.repeat(40))]
+  fetchCatalog.mockResolvedValueOnce(Response.json([listing(false)]))
+  const entries = [listing(true)]
   const { result } = renderHook(() => useAgentCatalog(entries, []), {
     wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   })
   await waitFor(() => expect(result.current.cards).toHaveLength(1))
-  expect(result.current.cards[0].plugins).toEqual([{ name: 'art', ref: 'a'.repeat(40), required: true }])
+  expect(result.current.cards[0].plugins).toEqual([{ name: 'art', ref: '', required: true }])
 })
 
 it('shows what each MCP server runs, contacts and is sent, and who wrote the agent, before it is added', async () => {

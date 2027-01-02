@@ -205,14 +205,19 @@ def test_a_full_clone_updates_itself_and_never_the_original(catalog):
 
 
 def test_studio_requires_new_review_and_real_profile_readiness(catalog):
+    shipped = dist.read_manifest(catalog.package(STUDIO), catalog=True)
+    assert shipped and shipped.plugins
+    declarations = [p.model_dump() for p in shipped.plugins]
+    # A copy installed while agents still carried a ref for each plugin.
+    older = [{**p, "ref": "a" * 40} for p in declarations]
+    catalog.release(STUDIO, "1.0.0", plugins=older)
     home = catalog.install(STUDIO)
-    catalog.release(STUDIO)
+    catalog.release(STUDIO, plugins=declarations)
     optional = updates.preview_market_update(STUDIO, COPY)
     assert optional and optional["can_apply"]
     assert all(not row["required"] and not row["ready"] for row in optional["plugins"])
-    declarations = [
-        {k: row[k] for k in ("name", "ref", "required")} for row in optional["plugins"]
-    ]
+    assert [{k: row[k] for k in ("name", "required")} for row in optional["plugins"]] == declarations
+    assert all(row["ref"] and row["ref"] == row["catalog_ref"] for row in optional["plugins"])
     music = next(row for row in declarations if row["name"] == "elevenlabs-music")
     music["required"] = True
     catalog.release(STUDIO, plugins=declarations)
@@ -233,7 +238,7 @@ def test_studio_requires_new_review_and_real_profile_readiness(catalog):
 
     # Simulate the separate Plugins flow's on-disk results with an inert tree.
     # No plugin code, installer or online setup is run.
-    key, pin = row["name"], row["ref"]
+    key, pin = row["name"], "b" * 40  # an earlier reviewed release of the plugin
     folder = home / "plugins" / key
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "__init__.py").touch()
@@ -278,6 +283,49 @@ def test_studio_requires_new_review_and_real_profile_readiness(catalog):
     ]
     assert snapshot(folder.parent) == before
     assert (home / "config.yaml").read_text() == f"plugins: {{enabled: [{key}]}}\n"
+
+
+def test_update_accepts_an_earlier_plugin_when_the_new_one_needs_newer_hermes(
+    catalog, monkeypatch
+):
+    monkeypatch.setattr(
+        "hermes_cli.plugins_manifest.running_hermes_version", lambda: "1.0.0"
+    )
+    home = catalog.install()
+    key = "elevenlabs-music"
+    catalog.release(plugins=[{"name": key, "required": True}])
+    shipped = plugin_catalog.get_catalog_entry(key)
+    assert shipped
+    item = {
+        "name": key,
+        "repo": shipped.repo,
+        "subdir": shipped.subdir,
+        "sha": "b" * 40,
+        "requires_hermes": ">=9999",
+    }
+    monkeypatch.setattr(
+        plugin_catalog, "fetch_live_catalog", lambda **_: {"entries": [item]}
+    )
+    absent = updates.preview_market_update(PULSE, COPY)
+    assert absent and not absent["can_apply"]
+    assert [row["status"] for row in absent["plugins"]] == ["incompatible"]
+
+    earlier = "a" * 40
+    folder = home / "plugins" / key
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "plugin.yaml").write_text(f"name: {key}\n")
+    (folder / "__init__.py").touch()
+    record = {
+        "source": shipped.install_identifier,
+        "revision": earlier,
+        "catalog": {"name": key, "repo": shipped.repo, "sha": earlier, "pin": earlier},
+    }
+    (folder.parent / ".install-metadata.json").write_text(json.dumps({key: record}))
+    (home / "config.yaml").write_text(f"plugins: {{enabled: [{key}]}}\n")
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["can_apply"]
+    (row,) = review["plugins"]
+    assert (row["status"], row["installed_ref"]) == ("ready", earlier)
 
 
 def test_update_names_a_newly_required_key_the_copy_does_not_have(catalog, monkeypatch):
@@ -587,6 +635,7 @@ def test_hosted_plugin_pin_uses_the_named_copys_review_cache(catalog, monkeypatc
     assert review and review["can_apply"]
     (row,) = review["plugins"]
     assert row["status"] == "missing" and row["identifier"] == item["repo"]
+    assert row["ref"] == pin
     assert (
         updates.apply_market_update(PULSE, COPY, expected_token=review["token"])[
             "version"

@@ -14,6 +14,8 @@ import {
   searchText
 } from '../catalog/catalog-data'
 
+import { manifestVersion, newerFormat } from './gateway-support'
+
 /** The catalog slug stays in id; name is the display title used by Market cards. */
 export interface AgentRecipe extends CatalogEntry {
   tier: AgentCatalogRow['tier']
@@ -32,6 +34,8 @@ export interface AgentRecipe extends CatalogEntry {
   bundled: boolean
   /** Removed from the catalog: only what the installed copy records is known. */
   unlisted?: boolean
+  /** Listed in a format this app cannot read. Only what a card shows is kept. */
+  newerFormat?: boolean
 }
 
 const avatars = import.meta.glob<string>('../../../../../../agent-catalog/bundled/*/avatar.webp', {
@@ -141,14 +145,33 @@ function agentRecipe(row: AgentCatalogRow): AgentRecipe {
   }
 }
 
+/** All that is read from a listing in a newer format. */
+function cardOnly(row: AgentCatalogRow): AgentRecipe {
+  const { name, title, description, maintainer, tier, category, version, repo, sha, subdir, bundled, tags, image } = row
+  const card = { name, title, description, maintainer, tier, category, version, tags, toolsets: [] }
+  return {
+    ...agentRecipe({
+      ...card,
+      repo: text(repo),
+      sha,
+      subdir: text(subdir),
+      bundled: bundled === true,
+      image: text(image)
+    }),
+    newerFormat: true
+  }
+}
+
 export function parseAgentCatalog(data: unknown) {
   if (!Array.isArray(data)) {
     throw new Error('Invalid agent catalog')
   }
   const entries = new Map<string, AgentRecipe>()
   for (const row of data) {
+    const format = row ? manifestVersion(row) : undefined
     if (
       row &&
+      format &&
       typeof row.name === 'string' &&
       row.name &&
       typeof row.title === 'string' &&
@@ -157,10 +180,10 @@ export function parseAgentCatalog(data: unknown) {
       typeof row.description === 'string' &&
       typeof row.maintainer === 'string' &&
       ['official', 'verified', 'community'].includes(row.tier) &&
-      Array.isArray(row.toolsets) &&
-      row.toolsets.every((key: unknown) => typeof key === 'string')
+      (newerFormat(format) ||
+        (Array.isArray(row.toolsets) && row.toolsets.every((key: unknown) => typeof key === 'string')))
     ) {
-      entries.set(row.name, agentRecipe(row))
+      entries.set(row.name, newerFormat(format) ? cardOnly(row) : agentRecipe(row))
     }
   }
   if (data.length && !entries.size) {
@@ -199,7 +222,7 @@ export function useAgentCatalog(entries: AgentCatalogRow[] | undefined, installe
     // Add checks the card against what the machine will install. Only the ranking stays the feed's.
     const own = new Map(machine?.filter(row => row.bundled).map(row => [row.id, row]))
     return feed.data.map(row => {
-      const local = row.bundled ? own.get(row.id) : undefined
+      const local = row.bundled || row.newerFormat ? own.get(row.id) : undefined
       return local ? { ...local, featured: row.featured } : row
     })
   }, [feed.data, feed.isError, machine])

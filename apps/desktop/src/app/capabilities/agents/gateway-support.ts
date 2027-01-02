@@ -49,3 +49,22 @@ export function refusal(error: unknown) {
   }
   return { status: Number(status), detail: typeof detail === 'string' ? detail : '' }
 }
+
+/** The newest agent format this app reads. */
+const SUPPORTED_MANIFEST_VERSION = 1
+
+/** A listing's format number, 1 when absent, or undefined when it is not a positive integer. */
+export function manifestVersion(row: { manifestVersion?: unknown; manifest_version?: unknown }) {
+  const version = row.manifestVersion ?? row.manifest_version ?? 1
+  return typeof version === 'number' && Number.isInteger(version) && version > 0 ? version : undefined
+}
+
+export const newerFormat = (version: number | undefined) => (version ?? 1) > SUPPORTED_MANIFEST_VERSION
+
+const NEWER_HERMES = 'This agent needs a newer version of Hermes. Update Hermes first.'
+
+/** The gateway's own words when only a newer Hermes on that machine can read the agent. */
+export function newerHermesDetail(error: unknown) {
+  const answer = refusal(error)
+  return answer?.status === 400 && answer.detail === NEWER_HERMES ? answer.detail : undefined
+}

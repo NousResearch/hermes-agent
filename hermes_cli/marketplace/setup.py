@@ -20,7 +20,7 @@ from hermes_cli.marketplace.dependencies import (
     Attempt,
     Dependency,
     ReviewChanged,
-    inspect_dependencies,
+    inspect_declared,
     prepare_dependency,
     verify_dependency,
 )
@@ -73,13 +73,13 @@ def _reviewed_manifest(home: Path) -> distribution.DistributionManifest:
         != ownership.file_print(descriptor, raw)
     ):
         raise SetupError(_MISMATCH)
-    mf = distribution.read_manifest(home, catalog=True)
+    mf = distribution.read_manifest(home, catalog=True, installed=True)
     if (
         not mf
         or not mf.installed_at
         or baseline.catalog_id != mf.catalog_id
         or baseline.version != mf.version
-        or baseline.plugins != tuple(sorted(item.name for item in mf.plugins))
+        or not mf.lists_plugins(baseline.plugins)
     ):
         raise SetupError(_MISMATCH)
     # A renamed, cloned or imported copy keeps the manifest's original name, which the receipt covers.
@@ -205,7 +205,8 @@ def _attempt(target: _Target, row: Dependency, verb: str) -> Dependency:
 def _review(target: _Target, row: Dependency) -> Dependency:
     requirement = "required" if row.required else "optional"
     print(f"\n{row.title or row.name} ({row.name}, {requirement}) — {row.status}")
-    print(f"  {row.identifier or 'Requested pin'} @ {row.ref} {row.tier}")
+    if row.identifier:
+        print(f"  {row.identifier} @ {row.ref} {row.tier}")
     if row.installed:
         print(
             f"  Installed: {row.plugin_key} @ {row.installed_ref}; enabled: {'yes' if row.enabled else 'no'}"
@@ -260,15 +261,17 @@ def setup_agent_plugins(profile: str) -> list[Dependency]:
     try:
         with bind_profile_scope(home, hydrate_secrets=False):
             target = _Target.load(profile, home)
-            rows = inspect_dependencies(
-                [p.model_dump() for p in target.manifest.plugins], profile=profile
-            )
+            rows = inspect_declared(target.manifest.plugins, profile=profile)
             print(
                 f"Marketplace plugins for {profile} (agent only; readiness is not a live connection test)."
             )
-            if not rows:
+            if target.manifest.unread_plugins:
+                print(distribution.NewerHermesRequired())
+            elif not rows:
                 print("No plugin dependencies.")
             results = [_review(target, row) for row in rows]
+    except distribution.NewerHermesRequired as exc:
+        raise SetupError(str(exc)) from None
     except (distribution.DistributionError, PackError, ValueError, OSError):
         raise SetupError(_MISMATCH) from None
     if any(not row.ready for row in results):

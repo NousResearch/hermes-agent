@@ -261,6 +261,8 @@ def load_catalog_entries(
             "addedAt": history.get("addedAt"),
             "updatedAt": history.get("updatedAt"),
         }
+        if raw.get("manifest_version", 1) != 1:
+            entry["manifestVersion"] = raw["manifest_version"]
         entries.append(entry)
     return entries
 

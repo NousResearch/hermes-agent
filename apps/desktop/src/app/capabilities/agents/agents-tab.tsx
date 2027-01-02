@@ -182,6 +182,7 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
             copies={copies}
             key={copies.length === 1 ? copies[0] : undefined}
             market={market}
+            newerFormat={recipe.newerFormat}
             onOpen={() => open(entry)}
             removed={copies.length > 0 && market.installed.every(row => row.id !== entry.id || row.recalled)}
             title={entry.name}

@@ -721,6 +721,21 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
         return _stale_live_cache(cache)
 
 
+_early_refresh_failed_until = 0.0  # a read of a fresh saved copy clears _live_fetch_failed_until
+
+
+def refresh_live_catalog_early() -> bool:
+    """Download the live catalog before its TTL ends, for a caller missing an entry. False when no
+    attempt was made: one failed, or the saved copy was written, within the failure window."""
+    global _early_refresh_failed_until
+    if (live_fetch_recently_failed() or time.time() < _early_refresh_failed_until
+            or live_cache_signature(LIVE_CATALOG_FAILURE_TTL_SECONDS)):
+        return False
+    fetch_live_catalog(force=True)
+    _early_refresh_failed_until = _live_fetch_failed_until
+    return True
+
+
 _in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no usable in-tree time
 
 

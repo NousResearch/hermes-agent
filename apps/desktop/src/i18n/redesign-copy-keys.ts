@@ -55,6 +55,7 @@ import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
 import { settingDirectiveCopy } from '@/components/assistant-ui/setting-directive-copy'
+import { localAgentCopy } from '@/components/local-agent/local-agent-copy'
 import { lightSetupCopy } from '@/components/remote-setup/light-setup-copy'
 
 import type { RedesignCopy } from './redesign-copy'
@@ -91,6 +92,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   lightRipgrepCopy,
   lightSetupCopy,
   lightToolsCopy,
+  localAgentCopy,
   machineVersionCopy,
   newSessionCopy,
   overviewActionsCopy,

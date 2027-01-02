@@ -13,7 +13,7 @@ export interface AppPackDependency {
   description?: string
   required: boolean
   ref?: string
-  /** The commit the plugin catalog reviews now. It may be newer than the agent's own `ref`. */
+  /** The commit the plugin catalog reviews now. An older backend can report another one as `ref`. */
   catalogRef?: string
   desktopStatus?: 'ready' | 'missing' | 'disabled' | 'failed' | 'blocked'
   scope?: 'agent' | 'desktop' | 'both'
@@ -43,6 +43,8 @@ export interface AppPackDependency {
   identifier?: string
   pluginKey?: string
   installedRef?: string
+  /** The backend accepted the installed commit, which may be an earlier catalog release. */
+  acceptedInstall?: boolean
   pendingCapabilities?: readonly string[]
   pendingCapabilityDescriptions?: Readonly<Record<string, string>>
   canApproveCapabilities?: boolean
@@ -70,9 +72,15 @@ export function appPackConfigureHref(owner: AppPackOwner, item: AppPackDependenc
   }
 }
 
-/** The agent's own ref, or the commit the plugin catalog has reviewed since. */
-function atReviewedPin(origin: PluginRecord['packageOrigin'], { ref, catalogRef }: AppPackDependency) {
-  return [ref, catalogRef].some(pin => Boolean(pin) && [origin?.pin, origin?.sha].includes(pin))
+const ACCEPTED_INSTALLS = new Set(['ready', 'disabled', 'needs_setup', 'needs_consent'])
+
+/** The reviewed ref, the catalog's current commit, or the installed commit the backend accepted. */
+function atReviewedPin(
+  origin: PluginRecord['packageOrigin'],
+  { ref, catalogRef, installedRef, acceptedInstall }: AppPackDependency
+) {
+  const pins = [ref, catalogRef, acceptedInstall ? installedRef : undefined]
+  return pins.some(pin => Boolean(pin) && [origin?.pin, origin?.sha].includes(pin))
 }
 
 /** Only Desktop knows whether its half is present and switched on. A ready agent half
@@ -140,8 +148,8 @@ function reportMatches(
     (!owner || (isAppPackOwner(owner) && report.profile === owner.profile)) &&
     report.name === item.name &&
     report.required === item.required &&
-    item.ref &&
-    COMMIT_SHA_RE.test(item.ref) &&
+    // A recalled, unlisted or unsupported plugin has no commit to report. An unverified row stays unknown.
+    (item.ref ? COMMIT_SHA_RE.test(item.ref) : ['recalled', 'not_found', 'incompatible'].includes(report.status)) &&
     report.ref === item.ref
   )
 }
@@ -176,7 +184,7 @@ export function appPackPlugin(
     }
   }
   // An empty catalog_ref means the plugin was not found or could not be read. A
-  // different one only means the catalog has reviewed a newer commit than the agent's own ref.
+  // different one comes from an older backend, where an agent kept its own ref.
   if (!COMMIT_SHA_RE.test(report.catalog_ref)) {
     return { ...item, status: 'blocked' }
   }
@@ -198,6 +206,7 @@ export function appPackPlugin(
     identifier: report.identifier,
     pluginKey: report.plugin_key,
     installedRef: report.installed_ref,
+    acceptedInstall: report.installed && ACCEPTED_INSTALLS.has(report.status),
     pendingCapabilities: report.pending_capabilities,
     pendingCapabilityDescriptions: report.pending_capability_descriptions
   }

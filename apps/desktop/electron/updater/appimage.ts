@@ -26,6 +26,8 @@ export interface AppImageStrategyDeps {
   unpackDownload?: (file: string) => Promise<void>
   /** Light carries no agent and owns no saved state, so its update skips the saved-state check. */
   light?: boolean
+  /** Fetch what must be in place before `version` is installed. Rejects to keep the running app. */
+  prepareCompanion?: (version: string, onProgress: (percent: number) => void) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check on the downloaded AppImage before teardown/swap. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   beforeInstall: () => Promise<void>
@@ -224,6 +226,10 @@ export class AppImageStrategy implements UpdaterStrategy {
           if (outcome.kind === 'not-replaceable') {
             return this.notReplaceable(outcome.info)
           }
+
+          await this.deps.prepareCompanion?.(outcome.version, percent =>
+            this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update for this computer.', percent })
+          )
 
           const compat = this.deps.light ? null : await this.checkStateCompat(outcome.files)
 

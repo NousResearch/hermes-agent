@@ -636,7 +636,8 @@ def _render_market_update(name: str, review: dict) -> None:
         print("  Plugins for this version (this update does not install, enable or grant permissions):")
     for row in review["plugins"]:
         need = "required" if row["required"] else "optional"
-        print(f"    {row['name']} @ {row['ref']} ({need}, {row['status']})")
+        at = f" @ {row['ref']}" if row["ref"] else ""
+        print(f"    {row['name']}{at} ({need}, {row['status']})")
         if row["installed"]:
             print(f"      Installed: {row['installed_ref'] or 'unknown revision'}; enabled: {'yes' if row['enabled'] else 'no'}")
         if row["pending_capabilities"]:
@@ -694,7 +695,7 @@ def _review_market_update(name: str, home: Path) -> None:
 
 def _profile_market_update(args, name: str, home: Path) -> None:
     from hermes_cli.marketplace.lifecycle import RecoveryRequired, StalePreview
-    from hermes_cli.profile_distribution import DistributionError
+    from hermes_cli.profile_distribution import DistributionError, NewerHermesRequired
     from tools.skill_revocation import SkillRevoked
 
     if getattr(args, "force_config", False):
@@ -709,6 +710,8 @@ def _profile_market_update(args, name: str, home: Path) -> None:
         _die("This release contains a revoked skill or source. The update was refused.")
     except RecoveryRequired:
         _die("An earlier update may be incomplete. Review recovery in Agents Marketplace before retrying.")
+    except NewerHermesRequired as exc:
+        _die(str(exc))
     except (DistributionError, ValueError, OSError):
         _die("Cannot verify or update this copy. Check the installation and release in Agents Marketplace.")
 
@@ -723,7 +726,7 @@ def _profile_update(args):
         # A locally edited or missing distribution.yaml must never select the generic updater.
         if os.path.lexists(home / RECEIPT) or _has_catalog_receipt(home):
             return _profile_market_update(args, canon, home)
-        current = read_manifest(home)
+        current = read_manifest(home, installed=True)
         if current and current.catalog_id:
             _die("Cannot verify this agent's installation. Review it in Agents Marketplace.")
         if current is None:

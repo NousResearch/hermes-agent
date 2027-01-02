@@ -1663,6 +1663,8 @@ export const ChatBar = memo(function ChatBar({
         disabled={historyGhostDisabled(inputDisabled, composerAutopredict)}
         editorRef={editorRef}
         onBeforeAccept={recordUndoPoint}
+        onDismissPriority={promptSuggestion.dismiss}
+        prioritySuggestion={promptSuggestion.inlineOffer}
         trigger={trigger}
       />
       <PromptSuggestionHint editorRef={editorRef} suggestion={promptSuggestion} />

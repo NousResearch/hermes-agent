@@ -17,7 +17,7 @@ import shlex
 import subprocess
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from hermes_cli import agent_files
 from hermes_cli.plugin_validate import ValidationReport
@@ -291,9 +291,9 @@ def _check_package(report: ValidationReport, root: Path) -> AgentPackage | None:
     from hermes_cli import agent_catalog, profile_distribution as distribution
 
     try:
-        if distribution.read_manifest(root, catalog=True) is None:
+        if distribution.read_manifest(root, catalog=True, strict=True) is None:
             raise ValueError(f"no {distribution.MANIFEST_FILENAME} at the package root")
-        package = agent_catalog._distribution_package(root)
+        package = agent_catalog._distribution_package(root, strict=True)
         if package.name.startswith(RESERVED_NAME_PREFIX):
             raise ValueError(f"name must not start with {RESERVED_NAME_PREFIX!r}; it is reserved")
         if package.category not in agent_catalog.CATALOG_CATEGORIES:
@@ -386,7 +386,7 @@ def _load_listing(path: Path, root: Path) -> AgentCatalogEntry | None:
         if root != (path.parent / "bundled" / path.stem).resolve():
             raise ValueError("bundled: true is only for packages under agent-catalog/bundled/, which Nous adds")
         return None  # No pin; scripts/validate_agent_catalog.py compares it with its package.
-    entry = agent_catalog.entry_from_mapping(data, path.name)
+    entry = agent_catalog.entry_from_mapping(data, path.name, strict=True)
     if entry is None:
         raise ValueError(
             f"invalid listing; `python3 scripts/validate_agent_catalog.py {path}` names the field"
@@ -399,6 +399,9 @@ def _check_listing(
 ) -> None:
     from hermes_cli import agent_catalog
 
+    if pinned := [p.name for p in entry.plugins if p.ref]:
+        report.add("listing matches package", False, _ref_problem(pinned))
+        return
     shipped, listed = agent_catalog._review(package), agent_catalog._review(entry)
     different = sorted(key for key in shipped if shipped[key] != listed[key])
     if different:
@@ -406,46 +409,39 @@ def _check_listing(
         report.add("listing matches package", False, detail)
         return
     try:
-        agent_catalog.read_market_package(root, entry)  # what an install runs on this commit
+        # What an install runs on this commit. A plugin added beside the agent is not published yet.
+        agent_catalog.read_market_package(root, entry, live=False, strict=True)
     except (OSError, ValueError) as exc:
         report.add("listing matches package", False, _reason(exc))
         return
     report.add("listing matches package", True)
 
 
-def _reviewed_shas(name: str) -> set[str]:
-    """What the plugin catalog reviews now: this checkout's entry and any cached live copy."""
-    from hermes_cli import plugin_catalog
+def _plugin_listed(name: str) -> bool:
+    """Whether this checkout's plugin catalog, or a cached live copy, offers *name*."""
+    from hermes_cli import agent_catalog
 
-    removed = plugin_catalog.cached_removed_entries()
-    if plugin_catalog.match_removed(name, removed):
-        return set()
-    path = plugin_catalog.get_catalog_dir() / f"{name}.yaml"
-    shipped: Any = plugin_catalog._read_yaml(path) if path.is_file() else None
-    local = plugin_catalog.entry_from_mapping(shipped, path.name) if shipped else None
-    live = plugin_catalog.load_catalog_cached() or []
-    return {
-        e.sha
-        for e in (local, *live)
-        if e is not None
-        and e.name == name
-        and not plugin_catalog.match_removed(e.name, removed)
-        and not plugin_catalog.match_removed(e.repo, removed)
-    }
+    try:
+        agent_catalog._reviewed_plugins([agent_catalog.PluginDecl(name=name)])
+    except ValueError:
+        return False
+    return True
 
 
-def _check_plugin_refs(report: ValidationReport, package: AgentPackage) -> None:
-    """An agent keeps its own ref after admission, so it must be a reviewed commit when it goes in."""
+def _ref_problem(names: list[str]) -> str:
+    # Hermes 1.1.3 would install whatever commit a ref names.
+    return f"remove ref, an agent gets the plugin catalog's current version: {_listed(names)}"
+
+
+def _check_plugins(report: ValidationReport, package: AgentPackage) -> None:
     if not package.plugins:
         return
-    stale = [p.name for p in package.plugins if p.ref not in _reviewed_shas(p.name)]
-    report.add(
-        "plugin refs",
-        not stale,
-        f"set ref to the sha in plugin-catalog/<name>.yaml: {', '.join(stale)}"
-        if stale
-        else "each ref is the plugin catalog's reviewed commit",
-    )
+    pinned = [p.name for p in package.plugins if p.ref]
+    unlisted = [p.name for p in package.plugins if not _plugin_listed(p.name)]
+    problems = [_ref_problem(pinned)] if pinned else []
+    if unlisted:
+        problems.append(f"not in plugin-catalog/ or removed from it: {_listed(unlisted)}")
+    report.add("plugins", not problems, "; ".join(problems) or "each is in the plugin catalog")
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -618,7 +614,7 @@ def validate_agent_dir(root: Path, catalog_entry: Path | None = None) -> Validat
                 if package is not None:
                     _check_listing(report, root, package, entry)
     if package is not None:
-        _check_plugin_refs(report, package)
+        _check_plugins(report, package)
         _check_mcp_servers(report, package)
     texts = [*files, *listing]
     fields = _decoded(texts)

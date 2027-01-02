@@ -45,7 +45,6 @@ def test_directory_report_and_malformed_yaml(tmp_path):
         {
             **ENTRY,
             "subdir": "agents/weekly-briefing",
-            "future_key": 1,
             "requires_hermes": ">=0.19, <1.0.0",
             "image": f"https://raw.githubusercontent.com/Example/briefing/{'b' * 40}/a.webp",
         },
@@ -57,7 +56,7 @@ def test_directory_report_and_malformed_yaml(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
     assert report["ok"] and len(report["files"]) == 2
-    assert "future_key" in report["files"][0]["warnings"][0]
+    assert report["files"][0]["warnings"] == []
 
     (tmp_path / "broken.yaml").write_text("name: [oops", encoding="utf-8")
     _write(tmp_path / "removed.yaml", {"removed": [{}]})
@@ -368,10 +367,10 @@ def test_bundle_requires_soul_valid_routines_and_no_symlinks(tmp_path):
         ("repo", "https://github.com/org/repo?ref=main"),
         ("subdir", "some path"),
         ("subdir", "agents/*"),
-        ("plugins", [{"name": "tool"}]),
+        ("plugins", [{"name": "tool", "ref": "b" * 40}]),
         ("plugins", [{"name": "tool", "ref": "main"}]),
-        ("plugins", [{"name": "tool", "ref": "b" * 40, "repo": ENTRY["repo"]}]),
-        ("plugins", [{"name": "tool", "ref": "b" * 40, "required": "false"}]),
+        ("plugins", [{"name": "tool", "repo": ENTRY["repo"]}]),
+        ("plugins", [{"name": "tool", "required": "false"}]),
         ("env_requires", [{"name": "MY_VAR", "value": "inline"}]),
         ("connectors", [{"slug": "mail"}, {"slug": "mail"}]),
         (
@@ -391,7 +390,7 @@ def test_bundle_requires_soul_valid_routines_and_no_symlinks(tmp_path):
             [{"name": "docs", "url": "https://example.org/mcp", "command": "docs"}],
         ),
         ("mcp_servers", [{"name": "docs", "headers": {"Authorization": "inline"}}]),
-        ("plugins", [{"name": "tool", "ref": "c" * 40}] * 2),
+        ("plugins", [{"name": "tool"}] * 2),
         ("source", "./local"),
     ],
 )
@@ -422,17 +421,22 @@ def test_community_plugin_must_be_listed_and_not_removed(tmp_path):
     agents.mkdir()
     plugins = tmp_path / "plugin-catalog"
     plugins.mkdir()
-    dep = {"name": "draw", "ref": "b" * 40, "required": False}
+    dep = {"name": "draw", "required": False}
     path = _write(agents / "briefing.yaml", {**ENTRY, "plugins": [dep]})
     removed = _write(plugins / "removed.yaml", {"removed": []})
     assert "draw" in str(validator.validate_file(path)[0])
     source = {
         "name": "draw",
         "repo": "https://github.com/example/draw",
-        "sha": dep["ref"],
+        "sha": "b" * 40,
     }
     target = _write(plugins / "draw.yaml", source)
     assert _run(path).returncode == 0
+    _write(path, {**ENTRY, "plugins": [{**dep, "ref": source["sha"]}]})
+    assert validator.validate_file(path)[0] == [
+        "plugins[0]: remove ref, an agent gets the plugin catalog's current version"
+    ]
+    _write(path, {**ENTRY, "plugins": [dep]})
     # A later plugin release must not turn an agent nobody touched red.
     _write(target, {**source, "sha": "c" * 40})
     assert _run(path).returncode == 0
@@ -501,7 +505,7 @@ def distribution(tmp_path):
         ("manifest", "version", "2.0.0"),
         ("manifest", "description", "Different."),
         ("manifest", "connectors", [{"slug": "bad id"}]),
-        ("manifest", "plugins", [{"name": "draw", "ref": "latest"}]),
+        ("manifest", "plugins", [{"name": "draw", "ref": "b" * 40}]),
         ("marketplace", "title", "Different"),
         ("marketplace", "playbooks", [{"name": "brief"}]),
         ("marketplace", "tags", ["extra"]),

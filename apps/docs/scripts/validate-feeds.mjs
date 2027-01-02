@@ -22,7 +22,8 @@ const servers = z.array(z.strictObject({
   ...requirement, url: optionalString, command: optionalString, args: z.array(z.string()).optional(),
   headers: serverValues.optional(), env: serverValues.optional(), auth: optionalString,
 })).optional();
-const dependency = z.strictObject({ name: text, ref: z.string().regex(/^[0-9a-f]{40}$/), required: z.boolean() });
+const dependency = z.strictObject({ name: text, required: z.boolean() });
+const format = z.int().min(2).optional(); // omitted for format 1
 const preview = {
   name: z.string().regex(/^[a-z0-9_-]{1,64}$/), bundled: z.boolean().default(false),
   repo: z.string().default(''), sha: z.string().default(''), subdir: z.string().default(''),
@@ -37,12 +38,12 @@ const preview = {
   })).optional(),
 };
 const listing = z.strictObject({
-  ...preview, plugins: z.array(dependency).optional(), mcp_servers: servers, env_requires: env,
+  ...preview, manifest_version: format, plugins: z.array(dependency).optional(), mcp_servers: servers, env_requires: env,
   not_my_job: optionalString, requires_hermes: optionalString, docs_url: optionalString,
 });
 const gallery = z.strictObject({
-  ...preview, mcpServers: servers, envRequires: env, notMyJob: optionalString, requiresHermes: optionalString,
-  // Legacy bundles may enrich only the page with descriptions, not install pins.
+  ...preview, manifestVersion: format, mcpServers: servers, envRequires: env, notMyJob: optionalString, requiresHermes: optionalString,
+  // Legacy bundles may enrich only the page with descriptions.
   plugins: z.array(z.union([dependency, z.strictObject(requirement)])),
   maintainerSlug: optionalString, shaShort: optionalString, docsUrl: optionalString, avatarPath: z.string(),
   featured: z.int().positive().nullish(), addedAt: timestamp.nullish(), updatedAt: timestamp.nullish(),
@@ -221,10 +222,13 @@ function checkPreview(entry, agent, plugins) {
     const key = field.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
     if (!isDeepStrictEqual(value, agent[key])) throw new Error(`Agent previews disagree for ${entry.name}: ${field}`);
   }
-  if (!entry.plugins && agent.plugins.some(dep => !entry.bundled || 'ref' in dep)) {
+  if (entry.manifest_version !== agent.manifestVersion) {
+    throw new Error(`Agent previews disagree for ${entry.name}: manifest_version`);
+  }
+  if (!entry.plugins && !entry.bundled && agent.plugins.length) {
     throw new Error(`Unexpected plugin dependency for ${entry.name}`);
   }
-  // An agent keeps its own ref, as a plugin pack does; the plugin itself must still be listed.
+  // Setup installs the plugin catalog's current commit, so the plugin must still be listed.
   for (const { name } of entry.plugins ?? []) {
     const pin = plugins.pins.get(name);
     if (!pin || removed(pin, plugins.removed)) {

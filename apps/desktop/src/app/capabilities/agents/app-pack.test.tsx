@@ -160,6 +160,8 @@ it('only offers the actions admitted by the matching profile report', () => {
   ]) {
     expect(appPackPlugin(owner, plugin, { ...report, ...change }).action).toBeUndefined()
   }
+  const unpinned = { ...report, ref: '' }
+  expect(appPackPlugin(owner, unpinned, unpinned)).toMatchObject({ status: 'unknown' })
   const installed = {
     ...report,
     installed: true,
@@ -178,7 +180,7 @@ it('only offers the actions admitted by the matching profile report', () => {
   ).toMatchObject({ action: 'configure', status: 'disabled' })
 })
 
-it('installs the commit the agent names when the plugin catalog has reviewed a newer one', async () => {
+it('installs the commit an older backend names for the agent when the plugin catalog has reviewed a newer one', async () => {
   const newer = 'b'.repeat(40)
   const report = {
     profile: owner.profile,
@@ -282,7 +284,13 @@ it.each([
   expect(actions.verifyInstall).toHaveBeenCalledExactlyOnceWith(owner, plugin, outcome)
 })
 
-it.each([true, false])('only reminds about missing keys on leaving unfinished setup (save: %s)', async save => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true]
+])('only reminds about missing keys on leaving unfinished setup (save: %s, catalog moved: %s)', async (save, moved) => {
+  const later = moved ? { ref: 'b'.repeat(40), installedRef: ref, acceptedInstall: true } : {}
   const view = render(<AppPack {...props} />)
   click(c.review)
   await screen.findByText('Post cards')
@@ -290,7 +298,7 @@ it.each([true, false])('only reminds about missing keys on leaving unfinished se
   click('Install')
   await waitFor(() => expect(actions.refresh).toHaveBeenCalledWith(owner))
   const item = { ...plugin, status: 'needsCredentials', action: 'configure', missingEnv: ['ART_KEY'] } as const
-  view.rerender(<AppPack {...props} dependencies={[item]} />)
+  view.rerender(<AppPack {...props} dependencies={[save ? item : { ...item, ...later }]} />)
   const warnings = () => $notifications.get().filter(note => note.kind === 'warning')
   expect.soft(warnings().map(note => note.message)).toEqual(['Other warning'])
   if (save) {
@@ -302,7 +310,7 @@ it.each([true, false])('only reminds about missing keys on leaving unfinished se
     await waitFor(() => expect(screen.queryByPlaceholderText('ART_KEY')).toBeNull())
     click('Done')
     await waitFor(() => expect(actions.refresh).toHaveBeenCalledTimes(2))
-    view.rerender(<AppPack {...props} dependencies={[{ ...plugin, status: 'ready', action: undefined }]} />)
+    view.rerender(<AppPack {...props} dependencies={[{ ...plugin, ...later, status: 'ready', action: undefined }]} />)
     expect(screen.getByText('1 of 1 set up')).toBeTruthy()
     expect.soft(warnings().map(note => note.message)).toEqual(['Other warning'])
   }
@@ -310,6 +318,7 @@ it.each([true, false])('only reminds about missing keys on leaving unfinished se
   if (save) {
     expect(warnings().map(note => note.message)).toEqual(['Other warning'])
   } else {
+    expect(warnings().filter(note => note.message.includes('ART_KEY'))).toHaveLength(1)
     warnings()
       .find(note => note.message.includes('ART_KEY'))
       ?.action?.onClick()
@@ -700,11 +709,11 @@ it('includes the server focus parameter on MCP configure links', () => {
   expect(url.searchParams.get('server')).toBe('wire')
 })
 
-it('reports a removed plugin before Add and shows its status and reason after it', () => {
+it.each([ref, ''])('reports a removed plugin before Add and shows its status and reason after it (ref: %j)', pin => {
   const report = {
     profile: owner.profile,
     name: plugin.name,
-    ref: plugin.ref!,
+    ref: pin,
     required: plugin.required,
     catalog_ref: '',
     identifier: '',
@@ -715,12 +724,12 @@ it('reports a removed plugin before Add and shows its status and reason after it
     enabled: false,
     removed_reason: 'Steals API keys'
   }
-  const noCost = { ...plugin, cost: undefined }
+  const noCost = { ...plugin, ref: pin, cost: undefined }
   const preview = appPackPlugin(null, noCost, report)
   expect(preview).toMatchObject({ status: 'recalled', removedReason: 'Steals API keys' })
   expect(preview.action).toBeUndefined()
 
-  const installed = appPackPlugin(owner, noCost, { ...report, catalog_ref: plugin.ref!, installed: true })
+  const installed = appPackPlugin(owner, noCost, { ...report, catalog_ref: pin, installed: true })
   expect(installed).toMatchObject({ status: 'recalled', removedReason: 'Steals API keys' })
   expect(installed.action).toBeUndefined()
 

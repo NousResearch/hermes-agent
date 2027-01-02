@@ -124,6 +124,9 @@ def market(root, monkeypatch):
 
 def test_confirm_exact_review_once(market, monkeypatch, capsys):
     home, service, review = market
+    review["plugins"].append(
+        Dependency("artist", "gone", "", False, status="not_found").to_dict()
+    )
 
     def accept(prompt):
         output = capsys.readouterr().out
@@ -138,8 +141,8 @@ def test_confirm_exact_review_once(market, monkeypatch, capsys):
                 "config.yaml",
                 "ink",
                 "optional",
-                "a" * 40,
-                "missing",
+                f"ink @ {'a' * 40} (optional, missing)",
+                "    gone (optional, not_found)",
                 "Agents Marketplace",
             )
         )

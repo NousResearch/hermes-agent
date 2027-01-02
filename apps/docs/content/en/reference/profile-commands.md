@@ -449,7 +449,7 @@ hermes profile validate <path> [--catalog-entry FILE] [--json]
 ```
 
 Runs the agent catalog's admission checks on a package directory: private files, symlinks, keys, unreadable
-files, hidden text, `distribution.yaml`, plugin commits, MCP servers and the security scan. It reads every file,
+files, hidden text, `distribution.yaml`, plugins, MCP servers and the security scan. It reads every file,
 runs none of them, and lists all files, scripts and web addresses. Exits 1 when a check fails. See
 [Submitting an agent](../developer-guide/agent-catalog-submission.md).
 
@@ -500,7 +500,9 @@ hermes profile setup <name>
 
 Shows the plugins an agent from Hermes Market asks for and whether each one is
 ready. In a terminal, it offers to install or enable each plugin separately;
-the default is no. Without a terminal, it only reports.
+the default is no. Without a terminal, it only reports. An install uses the
+plugin catalog's current version. A plugin already installed from an earlier
+catalog version still counts.
 
 It covers plugins only. It lists missing plugin keys but does not ask for them;
 set those in the agent's **Keys** settings. The command exits with status 1

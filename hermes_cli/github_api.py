@@ -27,6 +27,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 GITHUB_TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
+GITHUB_REQUEST_TIMEOUT_SECONDS = 30
 _GH_CLI_TIMEOUT_SECONDS = 3
 # Prefixed tokens (ghp_/gho_/ghu_/ghs_/ghr_), fine-grained PATs (github_pat_) and the
 # 40-hex tokens issued before the prefixes. Anything else in a gh capture is wrapper output.
@@ -117,10 +118,10 @@ def describe_github_failure(exc: BaseException, authenticated: bool, now: Option
     if isinstance(exc, urllib.error.URLError):
         reason = exc.reason
         if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
-            return "api.github.com did not answer within 10 seconds."
+            return f"api.github.com request timed out (per-attempt timeout: {GITHUB_REQUEST_TIMEOUT_SECONDS} seconds)."
         return f"Connection to api.github.com failed ({reason}) — check your connection, firewall or proxy."
     if isinstance(exc, TimeoutError):
-        return "api.github.com did not answer within 10 seconds."
+        return f"api.github.com request timed out (per-attempt timeout: {GITHUB_REQUEST_TIMEOUT_SECONDS} seconds)."
     return f"api.github.com: {exc}"
 
 

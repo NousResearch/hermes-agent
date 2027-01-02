@@ -359,7 +359,7 @@ class InsightsEngine:
 
     _TOP_METRICS = (
         ("Most messages", lambda s: s.get("message_count") or 0, "{} msgs"),
-        ("Most tokens", lambda s: (s.get("input_tokens") or 0) + (s.get("output_tokens") or 0), "{:,} tokens"),
+        ("Most tokens", lambda s: sum(s.get(k) or 0 for k in _TOKEN_KEYS), "{:,} tokens"),
         ("Most tool calls", lambda s: s.get("tool_call_count") or 0, "{} calls"),
     )
 

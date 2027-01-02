@@ -255,6 +255,19 @@ class TestInsightsPopulated:
         assert models["deepseek-v4-pro"]["total_tokens"] == 48000
         assert models["claude-opus-4.8"]["total_tokens"] == 54000
 
+    def test_most_tokens_counts_the_same_tokens_as_the_total(self, db):
+        """With prompt caching nearly all of a session's tokens are cache reads."""
+        seed_session(db, session_id="cached", source="cli", model="test")
+        seed_usage(db, "cached", input_tokens=500, output_tokens=200,
+                   cache_read_tokens=500_000, cache_write_tokens=100_000)
+        seed_session(db, session_id="uncached", source="cli", model="test")
+        seed_usage(db, "uncached", input_tokens=5_000, output_tokens=2_000)
+
+        report = InsightsEngine(db, persistence=db).generate(days=30)
+        top = next(t for t in report["top_sessions"] if t["label"] == "Most tokens")
+        assert (top["session_id"], top["value"]) == ("cached", "600,700 tokens")
+        assert report["overview"]["total_tokens"] == 600_700 + 7_000
+
     def test_overview_cost_matches_per_model_stored_cost(self, db):
         seed_session(db, session_id="cost", source="cli", model="model-a")
         seed_usage(db,

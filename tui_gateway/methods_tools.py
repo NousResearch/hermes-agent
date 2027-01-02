@@ -1963,12 +1963,13 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5001, "shell.exec unavailable: approval safety module not importable")
 
     def done(result):
+        from gateway.session_shell import _clip_tail_marked
         redact = _tools_mod("agent.redact").redact_sensitive_text
         # Unlike the interactive CLI, this output crosses the RPC boundary and can be persisted
         # in the transcript. Redact before tailing so a credential crossing the slice boundary
         # cannot survive as two unmatched fragments.
-        stdout = redact(result.stdout or "", force=True, redact_url_credentials=True)[-4000:]
-        stderr = redact(result.stderr or "", force=True, redact_url_credentials=True)[-2000:]
+        stdout = _clip_tail_marked(redact(result.stdout or "", force=True, redact_url_credentials=True), 4000)
+        stderr = _clip_tail_marked(redact(result.stderr or "", force=True, redact_url_credentials=True), 2000)
         return _ok(rid, {"stdout": stdout, "stderr": stderr, "code": result.returncode})
 
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).

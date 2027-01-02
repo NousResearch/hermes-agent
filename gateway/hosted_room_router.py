@@ -160,6 +160,18 @@ ROUTER_SYSTEM_PROMPT = (
     'Reply with only a JSON object and nothing else: {"members": ["handle", ...]} or {"members": "everyone"}.')
 
 
+def _clip_marked(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    total = len(text)
+    probe = f" ... [truncated: {total} chars omitted]"
+    keep = max(0, limit - len(probe))
+    if keep <= 0:
+        return f"[truncated: {total} chars]"[:limit]
+    omitted = total - keep
+    return f"{text[:keep]} ... [truncated: {omitted} chars omitted]"
+
+
 def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[Mapping[str, str]],
                   recent: Sequence[Mapping[str, str]], message: str, attachments: Sequence[str] = ()) -> str:
     """The router's user message: the room, its members (handle, name, role) and the last few messages.
@@ -168,17 +180,17 @@ def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[
     if purpose:
         lines.append(f"Purpose: {purpose}")
     if notes:
-        lines.append(f"Notes: {notes[:2000]}")
+        lines.append(f"Notes: {_clip_marked(notes, 2000)}")
     lines += ["", "Members:"]
     for member in roster:
-        role = " ".join(str(member.get("description") or "").split())[:300]
+        role = _clip_marked(" ".join(str(member.get("description") or "").split()), 300)
         name = member.get("name") or ""
         lines.append(f"- @{member['handle']}" + (f" ({name})" if name and name != member["handle"] else "")
                      + (f": {role}" if role else ""))
     if recent:
         lines += ["", "Recent messages (oldest first):"]
         lines += [f"  {item['author']}: {_one_line(item['text'])}" for item in recent]
-    lines += ["", "The user's new message:", f"  {message[:20000]}"]
+    lines += ["", "The user's new message:", f"  {_clip_marked(message, 20000)}"]
     if attachments:
         lines.append("Attached files: " + ", ".join(attachments))
     return "\n".join(lines)

@@ -289,6 +289,26 @@ def _provider_credential_present(provider: str) -> bool:
         str((auth.get_provider_auth_state("minimax-oauth") or {}).get("refresh_token") or "").strip())
 
 
+def _moa_aggregator_provider(cfg: dict, preset_name: str) -> str:
+    """Acting aggregator provider of the selected MoA preset, else ``""``.
+
+    Matches ``agent.moa_loop.build_moa_facade``: an unset or unknown preset falls back
+    to ``moa.default_preset`` (or ``"default"``), and a recursive ``moa`` slot is ignored.
+    """
+    from agent.errors import MoAPresetNotFoundError
+    from hermes_cli.moa_config import resolve_moa_preset
+    moa_cfg = cfg.get("moa")
+    if not isinstance(moa_cfg, dict):
+        moa_cfg = {}
+    try:
+        preset = resolve_moa_preset(moa_cfg, preset_name or None)
+    except MoAPresetNotFoundError:
+        preset = resolve_moa_preset(moa_cfg, None)
+    agg = preset.get("aggregator") if isinstance(preset, dict) else None
+    agg_provider = str(agg.get("provider") or "").strip() if isinstance(agg, dict) else ""
+    return "" if agg_provider.lower() == "moa" else agg_provider
+
+
 def _config_credential_source(cfg: dict) -> str:
     """Where a turn of the configured provider finds its credential, else ``""``.
 
@@ -296,7 +316,8 @@ def _config_credential_source(cfg: dict) -> str:
     names the provider a turn would use (an ``auto`` config picks it from env keys, the credential
     pool or a signed-in OAuth provider), then that provider's own credential lookup answers, so
     every registry provider's ``api_key_env_vars``, a ``hermes auth add`` pool key and an OAuth
-    login all count. A custom endpoint is a working setup without a key (a local llama.cpp or
+    login all count. A virtual ``moa`` config checks the active preset's aggregator slot. A
+    custom endpoint is a working setup without a key (a local llama.cpp or
     ollama server); a remote base URL under ``auto`` with no key is not (#119105).
     """
     from hermes_cli.auth import resolve_provider
@@ -306,6 +327,17 @@ def _config_credential_source(cfg: dict) -> str:
     if not isinstance(model_cfg, dict):
         model_cfg = {}
     provider_raw = str(model_cfg.get("provider") or "").strip()
+    default_model = str(model_cfg.get("default") or model_cfg.get("model") or "").strip()
+    moa_preset_override = (
+        default_model.split(":", 1)[1].strip()
+        if default_model.lower().startswith("moa:")
+        else ""
+    )
+    if provider_raw.lower() == "moa" or (provider_raw.lower() in {"", "auto"} and moa_preset_override):
+        agg_provider = _moa_aggregator_provider(cfg, moa_preset_override or default_model)
+        if not agg_provider:
+            return ""
+        return _config_credential_source({**cfg, "model": {"provider": agg_provider}})
     # A named entry's route reads the entry's own credential, never model.api_key / model.key_env.
     field = _custom_entry_field_reader(cfg, provider_raw)
     if field is not None:

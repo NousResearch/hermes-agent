@@ -333,3 +333,20 @@ def test_leading_slash_prefers_a_real_absolute_path(tmp_path, monkeypatch):
 
     # `/etc` exists on any POSIX box, so the absolute reading must hold.
     assert not any("decoy.conf" in t for t in texts), texts
+
+
+# ── Windows mounts: device-namespace / cross-drive candidates must not crash ──
+# #147719: ntpath.relpath(r"\\.\C:\foo", "C:") raises ValueError, which used to
+# bubble out of _dir_listing_items and kill the whole complete.path reply
+# (error 5021). The helper now returns None and the candidate is skipped.
+# The second relpath (the `~/` branch) had the same unguarded call.
+
+
+def test_safe_relpath_skips_device_namespace_and_cross_drive():
+    import ntpath
+
+    from tui_gateway.methods_complete import _safe_relpath
+
+    assert _safe_relpath(ntpath, r"\\.\C:\foo", "C:") is None
+    assert _safe_relpath(ntpath, r"D:\proyecto\archivo.txt", "C:/Users/mgser") is None
+    assert _safe_relpath(ntpath, r"C:\Users\mgser\proyecto", "C:/Users/mgser") == "proyecto"

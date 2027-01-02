@@ -67,6 +67,7 @@
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.TOKEN_ENDPOINT_TIMEOUT_SEC": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.exchange_token": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.load_config_section": 1,
+    "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.lost_setting_reason": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.parse_json_body": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.parse_leeway": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.pkce_login_start": 1,

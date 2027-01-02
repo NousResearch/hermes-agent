@@ -110,7 +110,7 @@ Which sign-in providers can admit more than one account:
 | Username/password (`basic`) | One: the configured username |
 | Nous Portal (`nous`) | One: the Nous account that registered this Webapp |
 | Deployment session token (`session-token`) | One provisioned token |
-| Self-hosted OIDC (`self-hosted`) | **Every account your IdP lets into the app**; Hermes cannot tell how many |
+| Self-hosted OIDC (`self-hosted`) | **Every account your IdP lets into the app**, or only those in [`allowed_emails`](#limiting-sign-in-to-listed-accounts) when set; Hermes cannot tell how many |
 | Third-party provider plugin | Unknown, unless the plugin sets `single_account = True` |
 
 When the sign-in gate engages with a provider that can admit more than one account, the gateway logs a warning once at startup, `hermes doctor` shows it under **Dashboard Sign-in**, and Desktop's **Web Access** pane shows it while the Webapp is served. The warning stays even when your IdP app is limited to one account, because Hermes cannot see that setting. Restrict the app to yourself in the IdP, or give each person their own profile or instance.
@@ -311,6 +311,7 @@ dashboard:
       scopes: "openid profile email"                             # optional (default)
       # client_secret: ""                                        # optional; prefer HERMES_DASHBOARD_OIDC_CLIENT_SECRET in .env
       id_token_leeway: 60                                        # optional; seconds of clock-skew tolerance
+      # allowed_emails: ["you@example.com"]                      # optional; only these accounts may sign in
 ```
 
 **Environment overrides** (non-empty env wins over `config.yaml`):
@@ -326,7 +327,7 @@ In your IdP, register an Authorization Code + PKCE (`S256`) client and add `<web
 
 ### Claims verification
 
-Every account your IdP admits acts as the machine owner ([one owner per Hermes](#one-owner-per-hermes)). Restrict the application to your own account in the IdP (for example Okta app assignment, Microsoft Entra "Assignment required", or a single-user Google Workspace assignment). Hermes warns at startup and in `hermes doctor` whenever `self-hosted` is configured because it cannot inspect your IdP's assignment rules.
+Every account your IdP admits acts as the machine owner ([one owner per Hermes](#one-owner-per-hermes)). Restrict the application to your own account in the IdP (for example Okta app assignment, Microsoft Entra "Assignment required", or a single-user Google Workspace assignment). If your IdP cannot do that (a Google app published "In production" admits any Google account), list the accounts in `allowed_emails`, below. Hermes warns at startup and in `hermes doctor` whenever `self-hosted` is configured because it cannot inspect your IdP's assignment rules.
 
 The plugin verifies the OIDC **ID token** (`RS256` / `ES256`) against the discovered `jwks_uri`, pinning `iss` and `aud` to your configured `issuer` and `client_id`. Time claims (`exp`/`nbf`/`iat`) allow `id_token_leeway` seconds of clock skew (default `60`; `0` for strict verification; invalid values fail closed to `0`). Claims map onto the session as:
 
@@ -338,6 +339,14 @@ The plugin verifies the OIDC **ID token** (`RS256` / `ES256`) against the discov
 | `org_id` | `org_id` / `organization`, else joined `groups` |
 
 The access token is treated as opaque. Endpoint URLs must be HTTPS (loopback `http://` is permitted for local development IdPs), and the discovery document's `issuer` must match your configured issuer (a trailing-slash difference is tolerated). Refresh tokens, when issued by the IdP, drive silent re-auth via `refresh_token`, and logout calls RFC 7009 `revocation_endpoint` when advertised.
+
+#### Limiting sign-in to listed accounts
+
+`dashboard.oauth.self_hosted.allowed_emails` (`config.yaml` only) limits sign-in to the addresses you list. Hermes checks it at sign-in, at refresh and on every request; restart the gateway after changing it, and sessions of accounts that are no longer listed end.
+
+- Upper and lower case do not matter, and dots before `@gmail.com` are ignored, as Google does.
+- The ID token must carry `email`, at refresh too, so keep the `email` scope. An account whose `email_verified` claim is present but not `true` is refused. Some IdPs send `false` until you map or verify the address there.
+- A list that is set but names no address turns the provider off instead of letting everyone in. So does a `config.yaml` that cannot be read, yours or the administrator's managed one, or that `--ignore-user-config` skips, when Hermes cannot rule out that it sets a list. Leave the key out to let in every account your IdP admits.
 
 ### Worked example: Keycloak
 

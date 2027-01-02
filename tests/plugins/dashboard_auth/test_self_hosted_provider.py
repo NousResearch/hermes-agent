@@ -27,13 +27,18 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 
 import plugins.dashboard_auth.self_hosted as oidc_plugin
+from hermes_cli import web_server
+from hermes_cli.config import get_config_path, load_config
 from hermes_cli.dashboard_auth import (
     InvalidCodeError,
     ProviderError,
     RefreshExpiredError,
     Session,
+    clear_providers,
+    register_provider,
 )
 
 _ISSUER = "https://auth.example.com/application/o/hermes"
@@ -130,6 +135,7 @@ def _make_provider(
     scopes: str | None = None,
     client_secret: str | None = None,
     auth_methods: Any = "__unset__",
+    allowed_emails: Any = None,
 ):
     """Construct a provider with discovery + JWKS stubbed (no network).
 
@@ -137,12 +143,15 @@ def _make_provider(
     overrides ``token_endpoint_auth_methods_supported`` in the seeded discovery
     doc (pass a list, or ``None`` to omit the key entirely); left unset, the
     discovery doc carries no auth-methods key (the absent-key default).
+    ``allowed_emails`` is the raw allowlist surface (list or comma-separated string).
     """
     kwargs: dict[str, Any] = {"issuer": _ISSUER, "client_id": _CLIENT_ID}
     if scopes is not None:
         kwargs["scopes"] = scopes
     if client_secret is not None:
         kwargs["client_secret"] = client_secret
+    if allowed_emails is not None:
+        kwargs["allowed_emails"] = allowed_emails
     p = oidc_plugin.SelfHostedOIDCProvider(**kwargs)
     # Pre-seed discovery so nothing hits the network.
     disco = dict(_DISCOVERY_DOC)
@@ -707,6 +716,132 @@ class TestVerifySession:
             provider.verify_session(access_token=token)
 
 
+# ---------------------------------------------------------------------------
+# Sign-in allowlist (allowed_emails)
+# ---------------------------------------------------------------------------
+
+
+class TestSigninAllowlist:
+    """``allowed_emails`` restricts which verified ``email`` claims may mint a Session.
+    With a Google consent app switched to 'In production', ANY Google account could
+    otherwise sign in and — one owner per Hermes — own the agent."""
+
+    def _login(self, provider, rsa_keypair, *, email="alice@example.org"):
+        id_token = _mint_id_token(rsa_keypair, email=email)
+        mock_resp = _mock_post(
+            200,
+            {
+                "id_token": id_token,
+                "token_type": "Bearer",
+                "refresh_token": "rt_initial",
+            },
+        )
+        with patch(
+            "plugins.dashboard_auth.self_hosted.httpx.post", return_value=mock_resp
+        ):
+            return provider.complete_login(
+                code="abc",
+                state="s",
+                code_verifier="vfy",
+                redirect_uri="https://hermes.example/auth/callback",
+            )
+
+    def test_allowed_email_mints_session(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        session = self._login(provider, rsa_keypair, email="alice@example.org")
+        assert isinstance(session, Session)
+        assert session.user_id == "usr_abc"
+
+    def test_disallowed_email_rejected_without_session(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        with pytest.raises(InvalidCodeError, match="sign-in rejected"):
+            self._login(provider, rsa_keypair, email="bob@example.org")
+
+    def test_no_list_admits_every_account(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair)
+        session = self._login(provider, rsa_keypair, email="bob@example.org")
+        assert isinstance(session, Session)
+
+    def test_gmail_dots_and_case_normalize(self, rsa_keypair):
+        # Google canonicalises dot-less gmail and folds case, so the allowlist
+        # entry and the IdP's claim compare equal after normalization.
+        provider = _make_provider(rsa_keypair, allowed_emails=["Alice@gmail.com"])
+        session = self._login(provider, rsa_keypair, email="a.l.i.c.e@GMAIL.COM")
+        assert isinstance(session, Session)
+
+    def test_non_gmail_dots_are_not_stripped(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        with pytest.raises(InvalidCodeError, match="sign-in rejected"):
+            self._login(provider, rsa_keypair, email="a.l.i.c.e@example.org")
+
+    def test_case_insensitive_for_any_domain(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["Alice@Example.ORG", "Zoë@Example.org"])
+        for email in ("ALICE@example.org", "zoë@example.org"):
+            assert isinstance(self._login(provider, rsa_keypair, email=email), Session)
+
+    def test_case_folding_is_ascii_only(self, rsa_keypair):
+        # str.lower() turns the Kelvin sign into a plain "k": another mailbox, not another spelling.
+        provider = _make_provider(rsa_keypair, allowed_emails=["mike@example.org"])
+        token = _mint_id_token(rsa_keypair, email="mi\u212ae@example.org")
+        assert provider.verify_session(access_token=token) is None
+
+    def test_missing_email_claim_fails_closed(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        with pytest.raises(InvalidCodeError, match="sign-in rejected"):
+            self._login(provider, rsa_keypair, email=None)
+
+    @pytest.mark.parametrize("verified, admitted", [
+        (True, True), ("true", True), (False, False), ("false", False), (None, False)])
+    def test_unverified_address_is_refused_only_with_a_list(self, rsa_keypair, verified, admitted):
+        token = _mint_id_token(
+            rsa_keypair, email="alice@example.org", extra_claims={"email_verified": verified})
+        listed = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        assert (listed.verify_session(access_token=token) is not None) is admitted
+        assert _make_provider(rsa_keypair).verify_session(access_token=token) is not None
+
+    def test_verify_session_returns_none_never_raises(self, rsa_keypair):
+        # The per-request mint point must reject cleanly (None -> middleware 401 ->
+        # refresh -> re-login), never raise through the provider scan as a 500.
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        token = _mint_id_token(rsa_keypair, email="bob@example.org")
+        assert provider.verify_session(access_token=token) is None
+        # ...while an allowed account still verifies.
+        ok = _mint_id_token(rsa_keypair, email="alice@example.org")
+        assert provider.verify_session(access_token=ok) is not None
+
+    def test_refresh_rejection_maps_to_refresh_expired(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        id_token = _mint_id_token(rsa_keypair, email="bob@example.org")
+        mock_resp = _mock_post(
+            200, {"id_token": id_token, "token_type": "Bearer", "refresh_token": "***"}
+        )
+        with patch(
+            "plugins.dashboard_auth.self_hosted.httpx.post", return_value=mock_resp
+        ):
+            with pytest.raises(RefreshExpiredError):
+                provider.refresh_session(refresh_token="rt_old")
+
+    def test_other_account_gets_no_session_through_the_real_routes(self, rsa_keypair, monkeypatch):
+        clear_providers()
+        register_provider(_make_provider(rsa_keypair, allowed_emails=["alice@example.org"]))
+        for name, value in (("bound_host", "fly-app.fly.dev"), ("bound_port", 443), ("auth_required", True)):
+            monkeypatch.setattr(web_server.app.state, name, value, raising=False)
+
+        def sign_in(email):
+            client = TestClient(web_server.app, base_url="https://fly-app.fly.dev")
+            start = client.get("/auth/login?provider=self-hosted", follow_redirects=False)
+            state = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(start.headers["location"]).query))["state"]
+            grant = _mock_post(200, {"id_token": _mint_id_token(rsa_keypair, email=email), "token_type": "Bearer"})
+            with patch("plugins.dashboard_auth.self_hosted.httpx.post", return_value=grant):
+                callback = client.get(f"/auth/callback?code=c&state={state}", follow_redirects=False)
+            return callback.status_code, client.get("/api/auth/me").status_code
+
+        try:
+            assert sign_in("alice@example.org") == (302, 200)
+            assert sign_in("bob@example.org") == (400, 401)
+        finally:
+            clear_providers()
+
 
 # ---------------------------------------------------------------------------
 # refresh_session + revoke_session
@@ -827,6 +962,133 @@ class TestPluginRegister:
         oidc_plugin.register(ctx)
         registered = ctx.register_dashboard_auth_provider.call_args.args[0]
         assert registered._client_secret == "cfg-secret"
+
+    # -- allowed_emails wiring ----------------------------------------------
+
+    def test_allowed_emails_from_config_list(self, patch_config, monkeypatch):
+        patch_config(
+            {
+                "self_hosted": {
+                    "issuer": _ISSUER,
+                    "client_id": _CLIENT_ID,
+                    "allowed_emails": ["Alice@Example.ORG"],
+                }
+            }
+        )
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == {"alice@example.org"}
+
+    @pytest.mark.parametrize("value", [
+        [], "", " , ", [""], ["me"], ["@"], ["@example.org"], ["me@"], None, False, True, 7, {"a@b.c": 1}])
+    def test_list_that_names_nobody_keeps_the_provider_off(self, patch_config, value):
+        patch_config({"self_hosted": {"issuer": _ISSUER, "client_id": _CLIENT_ID, "allowed_emails": value}})
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        ctx.register_dashboard_auth_provider.assert_not_called()
+        assert "allowed_emails" in oidc_plugin.LAST_SKIP_REASON
+
+    @pytest.fixture
+    def register_from_file(self, tmp_path, monkeypatch):
+        """Register through the real loader: issuer and client id from the environment, the rest
+        from config.yaml. ``good`` is a config that loaded before the file became *text*;
+        ``managed`` is the administrator's file. ``None`` as a text makes a file that cannot be
+        opened. Returns ``(allowed emails or None when the provider stayed off, skip reason)``."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "managed"))
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
+
+        def _write(path, text):
+            path.write_bytes(text) if text is not None else (path.unlink(missing_ok=True), path.mkdir())
+
+        def _register(text, good=None, managed=b""):
+            (tmp_path / "managed").mkdir(exist_ok=True)
+            _write(tmp_path / "managed" / "config.yaml", managed)
+            path = tmp_path / "config.yaml"
+            if good is not None:
+                path.write_text(good, encoding="utf-8")
+                load_config()
+            _write(path, text)
+            ctx = MagicMock()
+            oidc_plugin.register(ctx)
+            call = ctx.register_dashboard_auth_provider.call_args
+            return call.args[0]._allowed_emails if call else None, oidc_plugin.LAST_SKIP_REASON
+
+        return _register
+
+    _LIST = "dashboard:\n  oauth:\n    self_hosted:\n      allowed_emails: [me@example.org]\n"
+
+    @pytest.mark.parametrize("text, good", [
+        (_LIST.encode() + b" bad: [\n", None),
+        ("a: [\n# allowed_emails".encode("utf-16"), None),
+        (None, None),  # cannot be opened as a file
+        (None, "model: {default: x}\n"),  # ...and the good copy only says there was no list then
+        (_LIST.encode() + b" bad: [\n", "model: {default: x}\n")])  # the good copy predates the list
+    def test_unreadable_config_does_not_drop_the_list(self, register_from_file, text, good):
+        emails, reason = register_from_file(text, good)
+        assert emails is None
+        assert f"{get_config_path()} could not be read" in reason
+
+    @pytest.mark.parametrize("text, good, emails", [
+        (b"model: [\n", None, set()),
+        (None, _LIST, {"me@example.org"}),
+        (b"allowed_emails: [\n", _LIST, {"me@example.org"})])
+    def test_unreadable_config_keeps_a_known_answer(self, register_from_file, text, good, emails):
+        assert register_from_file(text, good) == (emails, "")
+
+    @pytest.mark.parametrize("user", [b"", _LIST.encode()])  # the administrator's list outranks the user's
+    @pytest.mark.parametrize("managed", [_LIST.encode() + b" bad: [\n", None])
+    def test_unreadable_managed_config_does_not_drop_the_list(self, register_from_file, tmp_path, user, managed):
+        emails, reason = register_from_file(user, managed=managed)
+        assert emails is None
+        assert f"{tmp_path / 'managed' / 'config.yaml'} could not be read" in reason
+
+    @pytest.mark.parametrize("managed, emails", [
+        (b"model: [\n", set()), (b"model: {default: x}\n", set()), (_LIST.encode(), {"me@example.org"})])
+    def test_managed_config_keeps_a_known_answer(self, register_from_file, managed, emails):
+        assert register_from_file(b"", managed=managed) == (emails, "")
+
+    def test_managed_list_missed_by_the_config_load_is_not_dropped(self, register_from_file, monkeypatch):
+        # The administrator's file was broken for load_config() and is repaired by the time it is checked.
+        monkeypatch.setattr("hermes_cli.config.load_config", dict)
+        assert register_from_file(b"", managed=self._LIST.encode())[0] is None
+
+    @pytest.mark.parametrize("text", [_LIST.encode(), None])
+    def test_ignored_user_config_does_not_drop_the_list(self, register_from_file, monkeypatch, text):
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        emails, reason = register_from_file(text)
+        assert emails is None
+        assert f"{get_config_path()} is ignored in this run" in reason
+        assert "without --ignore-user-config" in reason
+
+    @pytest.mark.parametrize("text, managed, emails", [
+        (b"model: {default: x}\n", b"", set()), (_LIST.encode(), _LIST.encode(), {"me@example.org"})])
+    def test_ignored_user_config_keeps_a_known_answer(self, register_from_file, monkeypatch, text, managed, emails):
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        assert register_from_file(text, managed=managed) == (emails, "")
+        get_config_path().unlink()  # no file, so no list to lose
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        ctx.register_dashboard_auth_provider.assert_called_once()
+
+    def test_config_loader_error_does_not_drop_the_list(self, register_from_file, monkeypatch):
+        monkeypatch.setattr("hermes_cli.config.load_config", MagicMock(side_effect=RuntimeError("boom")))
+        assert register_from_file(self._LIST.encode())[0] is None
+        get_config_path().unlink()  # no file, so no list to lose
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        ctx.register_dashboard_auth_provider.assert_called_once()
+
+    def test_absent_allowed_emails_keeps_allow_all(self, patch_config, monkeypatch):
+        patch_config(
+            {"self_hosted": {"issuer": _ISSUER, "client_id": _CLIENT_ID}}
+        )
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == frozenset()
 
 
 

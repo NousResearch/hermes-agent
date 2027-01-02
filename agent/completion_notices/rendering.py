@@ -252,9 +252,12 @@ def _auto_resume_lines(r: dict) -> list[str]:
 
 
 def format_manual_continue_hint(sid: str, *, until: float, has_worktree: bool = False) -> str:
-    """One-sentence manual continuation hint naming the exact subagent_id and absolute UTC expiry."""
+    """One-sentence manual continuation hint naming the exact subagent_id and optional UTC expiry."""
     kept = "kept its conversation and worktree" if has_worktree else "kept its conversation"
-    limit = time.strftime(" until %Y-%m-%d %H:%M UTC", time.gmtime(until)) if until != float("inf") else ""
+    try:
+        limit = time.strftime(" until %Y-%m-%d %H:%M UTC", time.gmtime(until))
+    except (OverflowError, OSError, ValueError):
+        limit = ""
     return (
         f"Subagent {sid} {kept} and can be continued{limit}: "
         f"delegate_task(action='continue', subagent_id='{sid}', message=...); "

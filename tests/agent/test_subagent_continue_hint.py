@@ -213,10 +213,11 @@ def test_recorded_timeout_wins_over_running_worker(tmp_path):
 
 
 @pytest.mark.parametrize("timeout", [False, True])
-def test_infinite_ttl_keeps_the_hint_without_a_deadline(tmp_path, timeout):
+@pytest.mark.parametrize("ttl", [".inf", "100000000000000000"])
+def test_unrepresentable_expiry_keeps_the_hint_without_a_deadline(tmp_path, timeout, ttl):
     from agent.completion_notices.rendering import format_process_notification
 
-    text = format_process_notification(_recover_running_pair(tmp_path, ttl=".inf", timeout=timeout))
+    text = format_process_notification(_recover_running_pair(tmp_path, ttl=ttl, timeout=timeout))
     assert "can be continued: delegate_task(action='continue', subagent_id='sa-allcut-b'" in text
 
 

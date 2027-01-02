@@ -89,6 +89,22 @@ def test_refresh_outage_keeps_the_sign_in_and_waits_for_retry_after(
         assert signed_in.error is None
 
 
+@pytest.mark.parametrize("status", [200, 400, 403, 407])
+def test_a_network_filter_page_answering_the_refresh_keeps_the_sign_in(hermes_home, monkeypatch, status) -> None:
+    """The page never came from the authorization server, so the grant is still good."""
+    with RunningFakeOAuthServer() as srv:
+        signed_in = _SignedIn(hermes_home, srv, monkeypatch)
+        srv.config.refresh_failure = (status, None)
+        srv.config.refresh_page = "<html><body>Blocked by policy</body></html>"
+        assert signed_in.get() == [("/token", None)]  # no anonymous resource request, no authorization
+        assert _classify_mcp_failure(signed_in.error) == "transient", signed_in.error
+        assert "network filter" in str(signed_in.error)
+
+        srv.config.refresh_failure = None
+        signed_in.skew = 2
+        assert signed_in.get() == [("/token", None), ("/mcp", f"Bearer {srv.config.refreshed_token}")]
+
+
 def test_another_grant_does_not_wait_out_the_first_ones_retry_after(hermes_home, monkeypatch) -> None:
     with RunningFakeOAuthServer() as srv:
         signed_in = _SignedIn(hermes_home, srv, monkeypatch)

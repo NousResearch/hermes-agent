@@ -17,6 +17,7 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
     scoped_home,
 )
+from tests.waiting import wait_until
 from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
@@ -555,6 +556,22 @@ def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> No
         assert "bad_hdr" not in mcp_servers_ready()
         rows = get_mcp_status()
         assert any(r["name"] == "bad_hdr" and not r["connected"] for r in rows)
+
+
+def test_a_network_filter_page_is_an_outage_and_the_saved_api_key_works_again_after_it(hermes_home, monkeypatch) -> None:
+    """A 403 page from a filter says nothing about the key, so the timed retry connects with nothing changed."""
+    monkeypatch.setattr("tools.mcp.models._MAX_INITIAL_CONNECT_RETRIES", 0)
+    monkeypatch.setattr("tools.mcp.models._PARKED_RETRY_INTERVAL", 0.5)
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.require_bearer, srv.faults.blocked_by_filter = "good-tok", True
+        hermes_home.write_config({"mcp_servers": {"filtered": {
+            "url": srv.url, "headers": {"Authorization": "Bearer good-tok"}}}})
+        discover_mcp_tools()
+        [row] = [r for r in get_mcp_status() if r["name"] == "filtered"]
+        assert not row.get("credentials_rejected") and "network filter" in row["error"], row
+
+        srv.faults.blocked_by_filter = False
+        wait_until(lambda: registry.get_entry("mcp__filtered__read_item") is not None, timeout=10.0, what="the tools came back")
 
 
 def test_shared_reconcile_updates_only_the_borrowers_utilities(tmp_path) -> None:

@@ -773,6 +773,8 @@ A running messaging gateway (`hermes gateway run`) also watches `config.yaml` on
 
 **Rejected header credentials.** A remote server that authenticates with a configured header (a static `Authorization: Bearer …` in `headers`, no `auth: oauth`) and answers 401 or 403 while connecting parks at once, with `credentials rejected (HTTP 401)` in the log, and stops retrying: neither the periodic self-probe nor new sessions resend a header that was already refused. Put the new token into `config.yaml` (or the `.env` variable the header references); the parked server reconnects on its next self-probe after the change, or immediately on `/reload mcp`.
 
+**Blocked by the network.** When a web filter, proxy, VPN or firewall answers with its own web page instead of letting the request through, Hermes says so and treats it as an outage. Your saved key or sign-in is kept, you do not need to sign in again, and the server reconnects on its next try after the block ends (or at once on `/reload mcp`).
+
 ### Toolsets
 
 Each configured MCP server also creates a runtime toolset when it contributes at least one registered tool:
@@ -893,8 +895,9 @@ Streamable HTTP: Server returned an error response (HTTP 400 from POST http://ho
 
 Read the status and body first: a `400`/`405` on the `initialize` POST usually means the endpoint
 speaks SSE only (set `transport: sse`) or a proxy in front of it rejects the request; a `401`/`403`
-means the token or OAuth grant is wrong; an HTML body means the URL points at a web page, not an MCP
-endpoint. `hermes logs --level debug` additionally shows the exact endpoint each connect attempt used.
+means the token or OAuth grant is wrong; an HTML body with `403` or `407` means a web filter or proxy is
+probably blocking the server; an HTML body with another status means the URL points at a web page, not an
+MCP endpoint. `hermes logs --level debug` additionally shows the exact endpoint each connect attempt used.
 
 ### A server's response is too large
 

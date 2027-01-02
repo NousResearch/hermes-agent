@@ -178,6 +178,7 @@ class HttpFaultConfig:
     rate_limit_then_delay: float = 0.0
     redirect_to_url: str | None = None
     serve_html_landing: bool = False
+    blocked_by_filter: bool = False  # every request but a GET (answered 405) gets a network filter's 403 page
     handle_events_rpc: bool = False
     events_subscribe_error_code: int | None = None
     hold_stale_401_count: int = 0
@@ -369,16 +370,21 @@ class _FaultASGIWrapper:
             return True
         return False
 
-    async def _serve_document(self, path: str, send: Any) -> bool:
+    async def _serve_document(self, method: str, path: str, send: Any) -> bool:
         """Answers that need neither a token nor the MCP app."""
         if document := self._state.well_known.get(path.removeprefix("/.well-known/")):
             await self._send_json(send, 200, document)
             return True
-        if self._state.serve_html_landing:
-            html = b"<!doctype html><html><body>not an mcp server</body></html>"
+        if self._state.blocked_by_filter and method == "GET":
+            await self._send_json(send, 405, {"error": "method not allowed"})
+            return True
+        if self._state.serve_html_landing or self._state.blocked_by_filter:
+            html = b"<!doctype html><html><head><title>Not an MCP server</title></head></html>"
+            if self._state.blocked_by_filter:  # some filters open with a long comment
+                html = b"<!-- " + b"policy " * 200 + b"-->" + html
             await send({
                 "type": "http.response.start",
-                "status": 200,
+                "status": 403 if self._state.blocked_by_filter else 200,
                 "headers": [(b"content-type", b"text/html; charset=utf-8"), (b"content-length", str(len(html)).encode("ascii"))],
             })
             await send({"type": "http.response.body", "body": html})
@@ -397,7 +403,7 @@ class _FaultASGIWrapper:
         if auth := headers.get("authorization"):
             self._state.auth_headers_seen.append(auth)
 
-        if await self._serve_document(scope.get("path", ""), send):
+        if await self._serve_document(scope.get("method", ""), scope.get("path", ""), send):
             return
 
         if self._state.redirect_to_url:

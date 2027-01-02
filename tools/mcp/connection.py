@@ -1361,11 +1361,28 @@ class MCPServerTask:
 
     def _credentials_rejection_recorded(self) -> bool:
         """A 401/403 to configured header credentials, or a 401 to a server sent none: either way
-        every retry with the same inputs gets the same answer, so it is auth, not a transient fault."""
+        every retry with the same inputs gets the same answer, so it is auth, not a transient fault. A page
+        from a network filter says nothing about the credentials."""
         status = self._http_rejection.get("status")
-        if self._auth_type == "oauth":
+        if self._auth_type == "oauth" or self._blocked_notice() is not None:
             return False
         return status in (401, 403) if self._sends_header_credentials else status == 401
+
+    def _blocked_notice(self) -> Optional[str]:
+        """What to say when the last HTTP rejection was a filter's web page, else None. A 401 page stays an
+        auth refusal: filters answer 403, or 407 for their own sign-in."""
+        rejection = self._http_rejection
+        return rejection.get("blocked") or None if rejection.get("status") in (403, 407) else None
+
+    def _blocked_error(self, exc: BaseException) -> Optional[ConnectionError]:
+        """The transient connect error when *exc* is a filter's answer to the MCP request itself: retried and
+        self-probed like any outage. A sign-in that failed after a blocked metadata lookup keeps its own error."""
+        notice = self._blocked_notice()
+        status = getattr(getattr(_unwrap_exception_group(exc), "response", None), "status_code", None)
+        if notice is None or not (_is_streamable_http_rejection(exc) or status in (403, 407)):
+            return None
+        seen = self._http_rejection
+        return ConnectionError(f"MCP server '{self.name}': {notice} (HTTP {seen['status']} from {seen['method']} {seen['url']})")
 
     def _rate_limited(self) -> bool:
         """The last HTTP rejection was a 429: the host is throttling, not refusing the protocol or transport."""
@@ -1406,7 +1423,8 @@ class MCPServerTask:
         try:
             return await self._serve_transport(self._sse_transport(*common, read_timeout=read_timeout), "SSE", connect_timeout)
         except Exception as exc:
-            rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure()
+            rejected = (self._credentials_rejection(handshake_before) or self._rate_limit_failure()
+                        or self._blocked_error(exc))
             if rejected is not None:
                 raise rejected from exc
             raise
@@ -1522,7 +1540,10 @@ class MCPServerTask:
             rate_limited = self._rate_limit_failure()
             if rate_limited is not None:
                 raise rate_limited from exc
+            blocked = self._blocked_error(exc)  # read now: the SSE leg below replaces the recorded rejection
             if self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
+                if blocked is not None:
+                    raise blocked from exc
                 if http_detail != str(_unwrap_exception_group(exc)):
                     raise ConnectionError(f"MCP server '{self.name}': Streamable HTTP connect failed ({http_detail})") from exc
                 raise
@@ -1533,7 +1554,8 @@ class MCPServerTask:
             except Exception as sse_exc:
                 if self._ever_connected:
                     raise
-                rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure()
+                rejected = (self._credentials_rejection(handshake_before) or self._rate_limit_failure()
+                            or blocked or self._blocked_error(sse_exc))
                 # A throttled SSE leg still proved Streamable HTTP is refused: keep the latch, so the
                 # retry after the wait does not send the rate-limited host another doomed POST.
                 if not isinstance(rejected, _errors.McpRateLimitedError):

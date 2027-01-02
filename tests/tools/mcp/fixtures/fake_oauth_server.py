@@ -21,6 +21,7 @@ class OAuthServerConfig:
     dcr_error_page: str = ""
     reject_refresh: bool = False
     refresh_failure: tuple[int, str | None] | None = None  # (status, Retry-After) while the token endpoint is down
+    refresh_page: str = "unavailable"  # what refresh_failure answers with
     require_bearer: bool = False  # answer an unauthenticated GET of the resource path with 401
     refuses_refresh_grant: bool = False  # not advertised, refused at registration, never issued
     device_pending_polls: int = 1
@@ -201,7 +202,7 @@ class RunningFakeOAuthServer:
                     if grant == "refresh_token":
                         if parent.config.refresh_failure:
                             status, retry_after = parent.config.refresh_failure
-                            self._send(status, "unavailable", {"Retry-After": retry_after} if retry_after else None)
+                            self._send(status, parent.config.refresh_page, {"Retry-After": retry_after} if retry_after else None)
                             return
                         if parent.config.reject_refresh:
                             self._send(400, {"error": "invalid_grant"})

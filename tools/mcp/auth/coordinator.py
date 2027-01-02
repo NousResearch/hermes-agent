@@ -43,6 +43,7 @@ from tools.mcp.auth.unusual_servers import (
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
+from tools.mcp.network_block import blocked_notice
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,8 @@ def _plain_registration_error(message: str) -> str:
     lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"
     status = re.search(r"\b[1-5]\d\d\b", lead)
     phrase = http.client.responses.get(int(status[0]), "") if status else ""
+    if status and status[0] in ("403", "407"):
+        return f"{lead} {phrase}".strip() + f". {blocked_notice(message)}."
     titled = f' titled "{title[:120]}"' if title else ""
     return (f"{lead} {phrase}".strip() + f". The server sent a web page{titled} instead of registering Hermes. "
             "Check the server URL. If the server needs an API key, set it under `headers`. If it needs a "
@@ -1220,6 +1223,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
+            if response.status_code in (403, 407) and (blocked := blocked_notice(response.text)):
+                raise OAuthTokenError(f"Token exchange failed ({response.status_code}). {_sanitize_error(blocked)}.")
             excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
             raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
@@ -1282,16 +1287,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 )
                 return True
             if response.status_code == 429 or 500 <= response.status_code <= 599:
-                from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
-
-                delay = parse_retry_after_seconds(response.headers)
-                self._hermes_refresh_wait = (  # 0 also means a negative or past value
-                    getattr(self.context.current_tokens, "refresh_token", None),
-                    time.monotonic() + min(delay or 1.0, _MAX_REFRESH_WAIT_SECONDS))
-                # False would make the SDK send an anonymous resource request and enter full
-                # authorization; an auth error would park the server until a new sign-in.
-                raise ConnectionError(
-                    f"MCP OAuth refresh temporarily unavailable (HTTP {response.status_code})")
+                raise self._hermes_refresh_outage(response)
+            if response.status_code not in (401, 404):  # some servers send their own page with these
+                await self._hermes_raise_if_blocked(response)
             self.context.clear_tokens()
             return False
         from httpx import HTTPError
@@ -1300,7 +1298,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         try:
             token_response = OAuthToken.model_validate_json(await response.aread())
         except (HTTPError, ValidationError):
+            token_response = None
+        if token_response is None:
             self._hermes_logger.warning("Invalid refresh response: %s", response.status_code)
+            await self._hermes_raise_if_blocked(response)
             self.context.clear_tokens()
             return False
         # RFC 6749 §6: a refresh response may omit refresh_token (AS does not rotate) and scope
@@ -1318,6 +1319,24 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         await self._store_tokens(token_response)
         self._hermes_refused_token = None
         return True
+
+    def _hermes_refresh_outage(self, response, why: str = "") -> ConnectionError:
+        """The error for a refresh the grant is not to blame for, after noting when it may be sent again.
+        Returning False instead would make the SDK send an anonymous resource request and enter full
+        authorization; an auth error would park the server until a new sign-in."""
+        from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
+
+        delay = parse_retry_after_seconds(response.headers)
+        self._hermes_refresh_wait = (  # 0 also means a negative or past value
+            getattr(self.context.current_tokens, "refresh_token", None),
+            time.monotonic() + min(delay or 1.0, _MAX_REFRESH_WAIT_SECONDS))
+        return ConnectionError(f"MCP OAuth refresh temporarily unavailable (HTTP {response.status_code}){why}")
+
+    async def _hermes_raise_if_blocked(self, response) -> None:
+        """A filter's web page never reached the authorization server, so the saved grant is still good."""
+        notice = blocked_notice((await response.aread()).decode("utf-8", "replace"))
+        if notice is not None:
+            raise self._hermes_refresh_outage(response, f". {_sanitize_error(notice)}. The saved sign-in is kept")
 
     async def _hermes_reload_tokens_after_refresh_failure(self) -> bool:
         """Re-read tokens from disk after a rejected refresh.

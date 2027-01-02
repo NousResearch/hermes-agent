@@ -17,7 +17,9 @@ export function createEventDeduper(intervalMs = DEDUPE_INTERVAL_MS) {
 
   return function isDuplicate(key: string, now = Date.now(), ttlMs = intervalMs): boolean {
     for (const [k, entry] of lastSeenAt) {
-      if (now - entry.at >= entry.ttl) {
+      // A host clock correction can move wall time backwards. Future claims
+      // are stale rather than suppressing events until the clock catches up.
+      if (now < entry.at || now - entry.at >= entry.ttl) {
         lastSeenAt.delete(k)
       }
     }

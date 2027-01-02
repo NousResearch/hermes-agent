@@ -53,3 +53,11 @@ test('a spoken reply can be claimed again once the speech TTL elapses', () => {
   assert.equal(owns('speak:m1', 0), true)
   assert.equal(owns('speak:m1', 60_000), true)
 })
+
+test('clock rollback starts a fresh window instead of suppressing events until catch-up', () => {
+  const isDup = createEventDeduper(1000)
+
+  assert.equal(isDup('turnDone:s1', 10_000), false)
+  assert.equal(isDup('turnDone:s1', 5_000), false, 'older wall clock cannot make a claim live for 5 seconds')
+  assert.equal(isDup('turnDone:s1', 5_100), true, 'dedupe resumes from the rollback observation')
+})

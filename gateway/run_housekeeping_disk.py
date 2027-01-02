@@ -203,7 +203,8 @@ async def _post(runner, profile, home, advice) -> bool:
 
             async def _send(platform=platform, home_ch=home_ch, transport=transport, message=message):
                 sent.append(await runner._send_home_channel_message(
-                    platform, home_ch, transport, message, "Auto-prune prompt failed for %s:%s: %s"))
+                    platform, home_ch, transport, message, "Auto-prune prompt failed for %s:%s: %s",
+                    system_notice=True))
 
             await present_notification(_send, platform=platform)
             delivered = delivered or any(sent)

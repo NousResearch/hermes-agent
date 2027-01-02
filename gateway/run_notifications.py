@@ -476,26 +476,26 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     continue
                 yield profile, platform, platform_cfg, home, transport
 
-    async def _send_home_channel_message(self, platform, home, transport, message: str, failure_fmt: str) -> bool:
+    async def _send_home_channel_message(
+        self, platform, home, transport, message: str, failure_fmt: str, *, system_notice: bool = False,
+    ) -> bool:
         """Best-effort send to one home channel; True on success, failures logged with ``failure_fmt``."""
         from gateway.run import _non_conversational_metadata
         try:
             metadata = self._thread_metadata_for_target(platform, home.chat_id, home.thread_id, adapter=transport.adapter)
+            if system_notice and getattr(platform, "value", platform) == "push":
+                # An unthreaded delivery creates a chat before the push relay reports success.
+                metadata = {**(metadata or {}), "kind": "system"}
             if transport.is_relay:
-                metadata = dict(metadata or {})
-                if home.user_id:
-                    metadata["user_id"] = home.user_id
-                if home.scope_id:
-                    metadata["scope_id"] = home.scope_id
+                metadata = {**(metadata or {}), **{k: v for k in ("user_id", "scope_id") if (v := getattr(home, k))}}
             send_metadata = _non_conversational_metadata(metadata, platform=platform)
             if send_metadata is not None or transport.is_relay:
                 result = await transport.send(platform, str(home.chat_id), message, metadata=send_metadata)
             else:
                 result = await transport.adapter.send(str(home.chat_id), message)
-            if _send_failed(result):
+            if failed := _send_failed(result):
                 logger.warning(failure_fmt, platform.value, home.chat_id, _send_error(result))
-                return False
-            return True
+            return not failed
         except Exception as exc:
             logger.warning(failure_fmt, platform.value, home.chat_id, exc)
             return False

@@ -312,6 +312,33 @@ export const browseScrollRow = (
   key: { ctrl: boolean; downArrow: boolean; meta: boolean; shift: boolean; upArrow: boolean }
 ) => (key.ctrl || key.meta || key.shift ? 0 : key.upArrow || ch === 'k' ? -1 : key.downArrow || ch === 'j' ? 1 : 0)
 
+/** Overlays that own the keyboard but let scroll keys reach the transcript behind them. */
+const PROMPT_OVERLAYS: (keyof OverlayState)[] = [
+  'approval',
+  'billing',
+  'clarify',
+  'confirm',
+  'connection',
+  'find',
+  'rewind',
+  'subscription'
+]
+
+/** Overlays Ctrl+C simply closes, in precedence order, with the value that closes each. */
+const CTRL_C_CLOSES: [keyof OverlayState, false | null][] = [
+  ['modelPicker', false],
+  ['petPicker', false],
+  ['billing', null],
+  ['subscription', null],
+  ['skillsHub', false],
+  ['pluginsHub', false],
+  ['connectors', false],
+  ['mail', false],
+  ['sessions', false],
+  ['agents', false],
+  ['journey', false]
+]
+
 export function shouldFallThroughForScroll(
   key: {
     downArrow: boolean
@@ -519,8 +546,8 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return actions.cancelClarify()
     }
 
-    if (overlay.rewind) {
-      return patchOverlayState({ rewind: null })
+    if (overlay.rewind || overlay.find) {
+      return patchOverlayState({ find: null, rewind: null })
     }
 
     if (overlay.approval) {
@@ -573,27 +600,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return dismissSensitivePrompt(overlay, gateway.rpc, actions.sys)
     }
 
-    if (overlay.modelPicker) {
-      return patchOverlayState({ modelPicker: false })
-    }
+    const closable = CTRL_C_CLOSES.find(([key]) => overlay[key])
 
-    if (overlay.petPicker) {
-      return patchOverlayState({ petPicker: false })
-    }
-
-    if (overlay.billing) {
-      return patchOverlayState({ billing: null })
-    }
-
-    if (overlay.subscription) {
-      return patchOverlayState({ subscription: null })
-    }
-
-    const closeableOverlays = ['skillsHub', 'pluginsHub', 'connectors', 'mail', 'sessions', 'agents', 'journey'] as const
-    for (const key of closeableOverlays) {
-      if (overlay[key]) {
-        return patchOverlayState({ [key]: false })
-      }
+    if (closable) {
+      return patchOverlayState({ [closable[0]]: closable[1] })
     }
 
     if (overlay.widget) {
@@ -718,14 +728,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     []
   )
 
-  const promptOverlay =
-    overlay.approval ||
-    overlay.billing ||
-    overlay.clarify ||
-    overlay.confirm ||
-    overlay.connection ||
-    overlay.rewind ||
-    overlay.subscription
+  const promptOverlay = PROMPT_OVERLAYS.some(name => overlay[name])
 
   useInput((ch, key, event) => {
     const navigateCompletions =

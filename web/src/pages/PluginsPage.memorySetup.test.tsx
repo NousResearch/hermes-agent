@@ -3,8 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryProviderConfig, MemoryProviderSetupInfo, MemoryProviderSetupResponse } from "@/lib/api";
-import type { MemoryProviderInfo } from "@/lib/memory-provider-setup";
+import type { MemoryProviderConfig, MemoryProviderSetupResponse } from "@/lib/api";
+import type { MemoryProviderInfo, MemoryProviderSetupInfo } from "@/lib/memory-provider-setup";
 import PluginsPage from "./PluginsPage";
 
 const api = vi.hoisted(() => ({

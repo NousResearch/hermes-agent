@@ -1,9 +1,24 @@
 import type {
   MemoryProviderConfig,
   MemoryProviderField,
-  MemoryProviderSetupInfo,
   MemoryProviderSetupResponse,
 } from "@/lib/api";
+
+export interface MemoryProviderExternalDependency {
+  name: string;
+  install: string;
+  check: string;
+}
+
+export interface MemoryProviderSetupInfo {
+  pip_dependencies: string[];
+  python_dependencies_declared?: boolean;
+  external_dependencies: MemoryProviderExternalDependency[];
+  required_env: string[];
+  dependencies_installed: boolean;
+  /** Why `plugins.disabled` keeps this provider off; its dependencies were then not checked. */
+  parked_notice?: string | null;
+}
 
 export interface MemoryProviderInfo {
   name: string;
@@ -43,12 +58,13 @@ export function isNotActiveYet(provider: MemoryProviderInfo): boolean {
 }
 
 /** The provider as the open panel knows it: opening its settings checked the setup the list left alone.
- *  Until its own settings arrive, `config` is still the previously selected provider's and does not count. */
+ *  Until its own settings arrive, `config` is still the previously selected provider's and does not count.
+ *  The list does know that a provider is turned off, so that notice stays. */
 export function withOpenedSetup(
   provider: MemoryProviderInfo,
   config: MemoryProviderConfig | null,
 ): MemoryProviderInfo {
-  if (!provider.not_loaded) return provider;
+  if (!provider.not_loaded || provider.setup?.parked_notice) return provider;
   return { ...provider, setup: config?.name === provider.name ? config.setup : undefined };
 }
 

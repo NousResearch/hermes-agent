@@ -243,6 +243,67 @@ def test_a_parked_provider_while_another_is_selected_does_not_say_external_memor
     assert "plugins.disabled lists it" in detail and "external memory is off" not in detail, detail
 
 
+def test_setup_runs_no_install_step_of_a_parked_provider(client):
+    """``plugins.disabled`` keeps a provider's code from loading; its manifest's install commands are
+    its code too, and setup runs them in a shell."""
+    import shlex
+
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    marker = home / "install-step-ran"
+    (home / "plugins" / "ownprov" / "plugin.yaml").write_text(
+        "name: ownprov\nexternal_dependencies:\n"
+        f"  - name: sidecar\n    install: {shlex.quote(f'touch {marker}')}\n", encoding="utf-8")
+    _park(home, "ownprov")
+
+    resp = client.post("/api/memory/providers/ownprov/setup", json={})
+
+    assert resp.status_code == 409, resp.text
+    assert "plugins.disabled lists it" in resp.json()["detail"]
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("parked", [True, False], ids=["parked", "enabled"])
+def test_opening_provider_settings_runs_a_dependency_check_only_for_an_enabled_one(client, parked):
+    import shlex
+    import sys
+
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    marker = home / "check-ran"
+    check = shlex.join([sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
+    (home / "plugins" / "ownprov" / "plugin.yaml").write_text(
+        f"name: ownprov\nexternal_dependencies:\n  - name: sidecar\n    check: {json.dumps(check)}\n",
+        encoding="utf-8")
+    _park(home, "ownprov" if parked else "another", provider="ownprov")
+
+    resp = client.get("/api/memory/providers/ownprov/config")
+
+    assert resp.status_code == 200, resp.text
+    opened = resp.json()["setup"]
+    assert marker.exists() is opened["dependencies_installed"] is not parked
+    # "Not checked" must not read as "not installed": both responses a client reads say the provider is off.
+    row = next(p for p in client.get("/api/memory").json()["providers"] if p["name"] == "ownprov")
+    for notice in (row["setup"]["parked_notice"], opened.get("parked_notice")):
+        assert ("plugins.disabled lists it" in (notice or "")) is parked
+    assert (row["status"] == "unavailable") is parked
+
+
+def test_a_parked_provider_with_an_unreadable_dependency_declaration_still_says_it_is_off(client):
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    (home / "plugins" / "ownprov" / "pyproject.toml").write_text("not toml [", encoding="utf-8")
+    _park(home, "ownprov")
+
+    row = next(p for p in client.get("/api/memory").json()["providers"] if p["name"] == "ownprov")
+
+    assert row["setup"]["dependencies_installed"] is False
+    assert "plugins.disabled lists it" in row["setup"]["parked_notice"]
+
+
 def test_a_secondary_profile_panel_names_that_profile_and_its_refused_save_changes_nothing(client, monkeypatch):
     from hermes_cli import profiles
     from hermes_constants import get_hermes_home

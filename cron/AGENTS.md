@@ -14,7 +14,7 @@ injected into the prompt; `no_agent=True` makes the script the whole job; always
 `HERMES_HOME/scripts/`, never a command line — `script='echo hi'` is refused at creation), `context_from` (chain job
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
 loaded), `timezone` (pin the cron expression's wall clock to an IANA zone; absent = the profile's
-zone), `grace_minutes` (override the catch-up window; `0` = never catch up unless `catch_up` is true, cron only),
+zone), `grace_minutes` (override the catch-up / late-delivery window; `0` = never catch up beyond the 120s tick tolerance unless `catch_up` is true, cron and one-shot),
 `catch_up` (missed-run policy), multi-platform delivery.
 
 A new per-job option is wired through every surface meant to set it: `hermes_cli/subcommands/cron.py`,
@@ -32,7 +32,7 @@ Hardening invariants — each guards a real failure; don't weaken without answer
 - Grace window = half the period, clamped to 120s–2h, or the job's `grace_minutes` (floor 120s). Past it a recurring
   job runs ONE catch-up by default; `catch_up` on the job decides first, then an explicit
   `grace_minutes` skips, then `cron.catch_up_missed` (`missed_runs.py::job_catches_up`). `0` = never
-  catch up, a real value, never "unset" (`0 == False`). One-shots: 120s, then skipped
+  catch up, a real value, never "unset" (`0 == False`). One-shots: 120s (or `grace_minutes`, floor 120s), then skipped
   unless `catch_up`; a gateway drain extends that grace, and one due during a store outage fires once on
   recovery (`missed_runs.py::retire_expired_oneshot`).
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves

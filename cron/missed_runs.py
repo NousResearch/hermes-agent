@@ -118,25 +118,31 @@ def fast_forward_missed_recurring(d: Any, grace: int) -> bool:
 def retire_expired_oneshot(d: Any) -> bool:
     """One-shot grace gate; True when the job must not fire this tick.
 
-    A one-shot beyond the grace window fires once late only when the job opted in
-    (``catch_up: true``); otherwise it never fires (create/update/resume reject such schedules and
-    recovery never revives them). With no claim stamped, retire it with a diagnostic and a
-    ``missed ×1`` ledger row (never silently delete). A claim may mean a run is still in flight
-    elsewhere — skip but keep the record so its mark_job_run can land."""
-    from cron import store_health
+    A one-shot fires within its effective grace window (``grace_minutes`` floored at
+    ``ONESHOT_GRACE_SECONDS``, or ``ONESHOT_GRACE_SECONDS`` when omitted), even when
+    ``catch_up`` is false. Beyond that window it fires once late only when the job opted in
+    (``catch_up: true``); otherwise it never fires. With no claim stamped, retire it with a
+    diagnostic and a ``missed ×1`` ledger row (never silently delete). A claim may mean a run is
+    still in flight elsewhere — skip but keep the record so its mark_job_run can land."""
+    from cron import jobs_time, store_health
     from cron.jobs import (
         ONESHOT_GRACE_SECONDS, _current_cron_store, _elapsed_seconds, record_cron_missed)
     from cron.dispatch_hold import grace_starts_at
     from cron.jobs_oneshot_diagnostics import write_missed
 
-    if _elapsed_seconds(d.scan.now, d.next_run_dt) <= ONESHOT_GRACE_SECONDS:
+    # Never re-dispatch a one-shot that already carries a fire_claim, even while a wider
+    # grace_minutes window is still open (keep the record so mark_job_run can land).
+    if d.job.get("fire_claim"):
+        return True
+    grace = jobs_time.oneshot_grace_seconds(d.job.get("grace_minutes"), ONESHOT_GRACE_SECONDS)
+    if _elapsed_seconds(d.scan.now, d.next_run_dt) <= grace:
         return False
     # Due while a gateway drain held dispatch: its grace counts from the end of the hold. A claimed
     # one-shot already fired once, so it never gets the extension (that would re-dispatch it).
-    claimed = d.job.get("run_claim") or d.job.get("fire_claim")
-    grace_start = d.next_run_dt.timestamp() if claimed else grace_starts_at(
-        _current_cron_store().cron_dir, d.next_run_dt.timestamp(), ONESHOT_GRACE_SECONDS)
-    if d.scan.now.timestamp() - grace_start <= ONESHOT_GRACE_SECONDS:
+    claim = d.job.get("run_claim")
+    grace_start = d.next_run_dt.timestamp() if claim else grace_starts_at(
+        _current_cron_store().cron_dir, d.next_run_dt.timestamp(), grace)
+    if d.scan.now.timestamp() - grace_start <= grace:
         return False
     if job_catches_up(d.job):
         logger.info("Job '%s' missed its one-shot time %s; firing it once now (catch_up on).",
@@ -144,13 +150,12 @@ def retire_expired_oneshot(d: Any) -> bool:
         return False
     # Due during an outage of its store: it was skipped, not missed; fire it once on recovery.
     if store_health.outage_covers(
-            _current_cron_store().cron_dir, d.next_run_dt.timestamp(), ONESHOT_GRACE_SECONDS):
+            _current_cron_store().cron_dir, d.next_run_dt.timestamp(), grace):
         return False
-    claim = d.job.get("run_claim")
     # An outage-covered claim that never reached its fire claim never started: it stays covered.
-    if isinstance(claim, dict) and claim.get("outage") and not d.job.get("fire_claim"):
+    if isinstance(claim, dict) and claim.get("outage"):
         return False
-    if not (claim or d.job.get("fire_claim")):
+    if not claim:
         write_missed(d.job, d.next_run)
         d.scan.retire(d.job["id"])
         d.scan.on_saved.append(lambda job=d.job: record_cron_missed(job))

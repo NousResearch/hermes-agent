@@ -123,6 +123,18 @@ class TestGraceSecondsOverride:
         assert len(warnings) == 1
 
 
+class TestOneshotGraceSeconds:
+    def test_omitted_or_corrupt_keeps_default(self):
+        assert jobs_time.oneshot_grace_seconds(None, 120) == 120
+        assert jobs_time.oneshot_grace_seconds("bad", 120) == 120
+
+    def test_zero_floors_at_default_tick_tolerance(self):
+        assert jobs_time.oneshot_grace_seconds(0, 120) == 120
+
+    def test_explicit_minutes_override_default(self):
+        assert jobs_time.oneshot_grace_seconds(120, 120) == 7200
+
+
 class TestPruneInheritedKnobs:
     def test_cleared_zone_drops_the_key(self):
         record = {"id": "a", "timezone": "", "grace_minutes": 0}

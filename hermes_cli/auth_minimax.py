@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import logging
 import base64
+import contextvars
 import hashlib
 import json
+import threading
 import time
 import uuid
+from concurrent.futures import Future
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 from urllib.parse import urlparse
 from hermes_cli.auth_constants import (
-    AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
+    AUTH_LOCK_TIMEOUT_SECONDS, AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
     _FORM_JSON_HEADERS, _minimax_err, httpx,
 )
 from hermes_cli.auth_codex import probe_atomic_write
@@ -27,6 +30,11 @@ if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
 logger = logging.getLogger("hermes_cli.auth")
 
 _MINIMAX_OAUTH_ERROR_BODY_LIMIT = 16 * 1024
+
+_REFRESH_WAIT_SECONDS = 15.0  # how long a caller waits for a refresh, its own or another process's
+# How long the refresh itself waits for the answer. MiniMax may have replaced the single-use refresh token when
+# the request arrived, so an answer that comes after the caller left holds the only usable one.
+_LATE_ANSWER_SECONDS = 120.0
 
 
 def _minimax_response_error_text(response: httpx.Response, *, limit: int = _MINIMAX_OAUTH_ERROR_BODY_LIMIT) -> str:
@@ -176,7 +184,8 @@ def _minimax_poll_token(
 
 
 def _minimax_save_auth_state(
-        auth_state: dict[str, Any], *, set_active: bool = True, source_path: Optional[Path] = None) -> None:
+        auth_state: dict[str, Any], *, set_active: bool = True, source_path: Optional[Path] = None,
+        replaces: Optional[str] = None) -> dict[str, Any]:
     """Persist MiniMax OAuth state to Hermes auth store (~/.hermes/auth.json).
 
     ``set_active=False`` rewrites credentials without making minimax-oauth the
@@ -187,16 +196,24 @@ def _minimax_save_auth_state(
     ``source_path`` is the store a rewritten grant was read from (default: the active profile's). A
     named profile may be using the root's grant: saving the rotated single-use pair in the profile
     would leave the root, and every other profile reading it, with a spent refresh token.
+
+    ``replaces`` is the refresh token the new state came from: when the store no longer holds it, a sign-in or
+    sign-out happened meanwhile and nothing is written. That save waits long for the lock: the state holds the
+    only usable token. Returns the state the store holds afterwards.
     """
     from hermes_cli.auth import (
-        _auth_store_lock, _load_auth_store, _save_auth_store, _save_provider_state_to_source, _store_provider_state)
-    with _auth_store_lock():
-        auth_store = _load_auth_store()
-        if source_path is not None:
-            _save_provider_state_to_source(auth_store, "minimax-oauth", auth_state, source_path)
-            return
+        _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store, _store_provider_state)
+    wait = AUTH_LOCK_TIMEOUT_SECONDS if replaces is None else _LATE_ANSWER_SECONDS
+    # Only the store that is written: waiting for the root must not hold up this profile's other providers.
+    with _auth_store_lock(wait, target_path=source_path):
+        auth_store = _load_auth_store(source_path)
+        if replaces is not None:
+            stored = _provider_state_in(auth_store, "minimax-oauth") or {}
+            if stored.get("refresh_token") != replaces:
+                return stored
         _store_provider_state(auth_store, "minimax-oauth", auth_state, set_active=set_active)
-        _save_auth_store(auth_store)
+        _save_auth_store(auth_store, source_path)
+        return auth_state
 
 
 def _minimax_oauth_login(*, region: str = "global", open_browser: bool = True, timeout_seconds: float = 15.0) -> dict[str, Any]:
@@ -269,7 +286,7 @@ def _minimax_token_is_fresh(state: dict[str, Any]) -> bool:
 
 
 def _refresh_minimax_oauth_state(
-        state: dict[str, Any], *, timeout_seconds: float = 15.0, force: bool = False,
+        state: dict[str, Any], *, timeout_seconds: float | httpx.Timeout = 15.0, force: bool = False,
         source_path: Optional[Path] = None) -> dict[str, Any]:
     """Refresh MiniMax OAuth access token if close to expiry (or forced); saved to *source_path*, where it was read."""
     from hermes_cli.auth import _auth_file_path, _minimax_save_auth_state
@@ -306,8 +323,8 @@ def _refresh_minimax_oauth_state(
     }
     # set_active=False: an aux-triggered refresh rewrites credentials, not the user's
     # choice of provider (same rule as _save_provider_state_to_source).
-    _minimax_save_auth_state(new_state, set_active=False, source_path=source_path)
-    return new_state
+    return _minimax_save_auth_state(
+        new_state, set_active=False, source_path=source_path, replaces=state["refresh_token"])
 
 
 def _minimax_oauth_quarantine_on_terminal_refresh(
@@ -316,49 +333,78 @@ def _minimax_oauth_quarantine_on_terminal_refresh(
     from hermes_cli.auth import _minimax_save_auth_state, _quarantine_flat_oauth_state
     if not (exc.relogin_required and state.get("refresh_token")):
         return
+    rejected = state["refresh_token"]
     _quarantine_flat_oauth_state(state, "minimax-oauth", exc)
     try:
         # set_active=False: wiping dead tokens is hygiene, not a provider choice.
-        _minimax_save_auth_state(state, set_active=False, source_path=source_path)
+        _minimax_save_auth_state(state, set_active=False, source_path=source_path, replaces=rejected)
     except Exception as _save_exc:
         logger.debug("MiniMax OAuth: failed to persist quarantined state: %s", _save_exc)
 
 
-def _minimax_fresh_state() -> dict[str, Any]:
-    """Load the MiniMax OAuth state and refresh it if near expiry; quarantine on terminal failure.
+def _require_minimax_login(state: Optional[dict[str, Any]]) -> dict[str, Any]:
+    if not state or not state.get("access_token"):
+        raise _minimax_err(
+            "Not logged into MiniMax OAuth. Run `hermes model` and select MiniMax (OAuth).",
+            "not_logged_in", relogin=True,
+        )
+    return state
 
-    The whole read → refresh → save runs inside ``_provider_state_transaction`` (reentrant, so
-    the inner ``_minimax_save_auth_state`` re-locks harmlessly), which also locks the root store
-    when this profile reads the root's grant: MiniMax refresh tokens are
-    single-use and rotate, so two concurrent consumers (main agent + an aux task) that
-    both see a near-expiry token would otherwise race — the loser replays the consumed
-    token, gets ``refresh_token_reused``, and the quarantine wipes the winner's fresh
-    tokens. Re-reading inside the lock makes the second caller see the first caller's
-    new expiry and skip its own refresh. The lock timeout outlives the refresh POST so
-    a waiter adopts the rotated pair instead of timing out (codex pattern).
 
-    A login that needs no refresh is returned under this profile's lock alone: a profile may be able
-    to read the root's store but not create its lock file.
+def _renew_minimax_login(source_path: Path) -> dict[str, Any]:
+    """Refresh the login stored in *source_path* under a lock of its own; quarantine on terminal failure.
+
+    MiniMax refresh tokens are single-use and rotate, so two consumers (main agent + an aux task, two processes,
+    two profiles reading the root's login) must not both send the same one: the loser gets
+    ``refresh_token_reused`` and the quarantine wipes the winner's tokens. The lock file sits beside the owning
+    store, and the state is re-read under it, so a waiter adopts the pair its peer saved.
+
+    It is not the auth-store lock: every provider needs that one, and gives up on it after 15 seconds.
     """
-    from hermes_cli.auth import (
-        AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, _provider_state_transaction, _refresh_minimax_oauth_state,
-        get_provider_auth_state)
-    lock_timeout = max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)
-    with _auth_store_lock(lock_timeout):
-        state = get_provider_auth_state("minimax-oauth")
-        if state and state.get("access_token") and state.get("refresh_token") and _minimax_token_is_fresh(state):
-            return state
-    with _provider_state_transaction("minimax-oauth", lock_timeout) as (_store, state, source_path):
-        if not state or not state.get("access_token"):
-            raise _minimax_err(
-                "Not logged into MiniMax OAuth. Run `hermes model` and select MiniMax (OAuth).",
-                "not_logged_in", relogin=True,
-            )
+    from hermes_cli.auth import _auth_store_lock, _provider_state_transaction, _refresh_minimax_oauth_state
+    from hermes_cli.auth_store_paths import store_lock_path
+    lock_target = store_lock_path(source_path).with_name("auth.minimax-oauth.json")
+    with _auth_store_lock(_REFRESH_WAIT_SECONDS, target_path=lock_target):
+        with _provider_state_transaction("minimax-oauth") as (_store, state, owner):
+            # A profile's own login removed meanwhile uncovers the root's, which has a lock of its own.
+            state = _require_minimax_login(state if owner in (None, source_path) else None)
         try:
-            return _refresh_minimax_oauth_state(state, source_path=source_path)
+            return _require_minimax_login(_refresh_minimax_oauth_state(
+                state, source_path=owner,
+                timeout_seconds=httpx.Timeout(_REFRESH_WAIT_SECONDS, read=_LATE_ANSWER_SECONDS)))
         except AuthError as exc:
-            _minimax_oauth_quarantine_on_terminal_refresh(state, exc, source_path)
+            _minimax_oauth_quarantine_on_terminal_refresh(state, exc, owner)
             raise
+
+
+def _minimax_fresh_state() -> dict[str, Any]:
+    """Load the MiniMax OAuth state and refresh it if near expiry.
+
+    The refresh runs on its own thread: a caller leaves after ``_REFRESH_WAIT_SECONDS``, the refresh stays and
+    saves a late answer for the next caller. A login that needs no refresh is returned under this profile's lock
+    alone: a profile may be able to read the root's store but not create its lock file.
+    """
+    from hermes_cli.auth import _auth_file_path, _auth_store_lock, _load_auth_store, _load_provider_state_with_source
+    with _auth_store_lock():
+        state, source_path = _load_provider_state_with_source(_load_auth_store(), "minimax-oauth")
+    state = _require_minimax_login(state)
+    if state.get("refresh_token") and _minimax_token_is_fresh(state):
+        return state
+    answer: Future[dict[str, Any]] = Future()
+
+    def renew() -> None:
+        try:
+            answer.set_result(_renew_minimax_login(source_path or _auth_file_path()))
+        except BaseException as exc:  # health: allow BLE001 -- handed to the caller
+            logger.debug("MiniMax OAuth refresh failed: %s", type(exc).__name__)
+            answer.set_exception(exc)
+
+    # A copied context keeps the calling profile's home.
+    threading.Thread(target=contextvars.copy_context().run, args=(renew,), name="minimax-refresh", daemon=True).start()
+    try:
+        return answer.result(_REFRESH_WAIT_SECONDS)
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout("MiniMax has not answered the sign-in refresh yet; try again in a moment.") from exc
 
 
 def build_minimax_oauth_token_provider() -> Callable[[], str]:

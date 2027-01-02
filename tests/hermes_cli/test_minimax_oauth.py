@@ -37,6 +37,7 @@ from hermes_cli.auth import (
     get_minimax_oauth_auth_status,
     get_auth_status,
 )
+from tests.waiting import wait_until
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -516,6 +517,8 @@ class _RotatingPortal:
 
         self.refresh_calls: list[str] = []
         self.reuse_rejections = 0
+        self.answers = threading.Event()  # cleared: the token is rotated but the answer is held back
+        self.answers.set()
         self._current_refresh = "r1"
         self._lock = threading.Lock()
         portal = self
@@ -538,6 +541,7 @@ class _RotatingPortal:
                             "refresh_token": portal._current_refresh,
                             "expired_in": 900,
                         }
+                portal.answers.wait(30)
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -836,3 +840,38 @@ def test_a_profile_drops_its_copy_of_a_removed_root_login(shared_minimax_grant):
         assert [e.access_token for e in load_pool("minimax-oauth").entries()] == ["tok1"]
         (root / "auth.json").write_text(json.dumps({"version": 1, "providers": {}}), encoding="utf-8")
         assert load_pool("minimax-oauth").entries() == []
+
+
+def test_an_answer_that_comes_after_the_caller_left_is_saved(shared_minimax_grant, monkeypatch):
+    """MiniMax rotates on receipt, so the late answer holds the only usable refresh token. While it is
+    awaited, the auth-store lock every other provider needs stays free."""
+    from hermes_cli import auth, auth_minimax
+
+    root, profiles, portal = shared_minimax_grant
+    monkeypatch.setattr(auth_minimax, "_REFRESH_WAIT_SECONDS", 1.0, raising=False)
+    portal.answers.clear()
+    with pytest.raises(auth_minimax.httpx.ReadTimeout):
+        _token_in(profiles[0])
+    with auth._auth_store_lock(0, target_path=root / "auth.json"):
+        pass
+    portal.answers.set()
+    wait_until(lambda: _saved_minimax(root)["refresh_token"] == "r2", timeout=20, what="the late answer to be saved")
+
+    assert [_token_in(home) for home in profiles] == ["tok-r2", "tok-r2"]
+    assert portal.refresh_calls == ["r1"]
+
+
+def test_a_late_answer_does_not_replace_a_newer_sign_in(shared_minimax_grant, monkeypatch):
+    from hermes_cli import auth_minimax
+
+    root, profiles, portal = shared_minimax_grant
+    monkeypatch.setattr(auth_minimax, "_REFRESH_WAIT_SECONDS", 1.0)
+    portal.answers.clear()
+    with pytest.raises(auth_minimax.httpx.ReadTimeout):
+        _token_in(profiles[0])
+    _minimax_state(root, expires_in=900, refresh_token="n1", access_token="new")  # the user signs in again
+    portal.answers.set()
+    wait_until(lambda: not any(t.name == "minimax-refresh" for t in threading.enumerate()), timeout=20, what="the refresh to end")
+
+    assert _saved_minimax(root)["refresh_token"] == "n1"
+    assert _token_in(profiles[0]) == "new"

@@ -36,6 +36,29 @@ def test_dead_grant_is_classified_and_not_replayed_at_other_endpoints(monkeypatc
     assert calls == ["https://a.example/oauth/token"]  # a dead grant is not replayed at the fallback endpoint
     assert not ac.is_terminal_anthropic_refresh_error(TimeoutError("timed out"))
 
+def test_a_sent_refresh_that_is_not_answered_is_not_repeated_at_other_endpoints(monkeypatch):
+    """The endpoint may have rotated the single-use token already; only a request that never went out moves on."""
+    calls: list = []
+    outcomes = {"a": TimeoutError("timed out"), "b": ConnectionError("unused")}
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.host[0], round(timeout)))
+        raise outcomes[req.host[0]]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ac, "_OAUTH_TOKEN_URLS", ["https://a.example/oauth/token", "https://b.example/oauth/token"])
+    monkeypatch.setenv("HERMES_ANTHROPIC_REFRESH_TIMEOUT_SECONDS", "33")
+    with pytest.raises(TimeoutError):
+        ac.refresh_anthropic_oauth_pure("sk-ant-ort-live")
+    assert calls == [("a", 33)]  # waits as long as the lock around it allows for
+
+    calls.clear()
+    outcomes["a"] = urllib.error.URLError(TimeoutError("connect timed out"))
+    with pytest.raises(ConnectionError):
+        ac.refresh_anthropic_oauth_pure("sk-ant-ort-live")
+    assert [host for host, _ in calls] == ["a", "b"]
+
+
 def test_claude_code_refresher_reports_dead_grant_once_per_process(monkeypatch, caplog):
     """Later attempts with the same dead refresh token neither replay it at the endpoint nor re-warn; a rotated
     (re-login) token is tried again."""

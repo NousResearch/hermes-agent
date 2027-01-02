@@ -254,7 +254,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.resumeById(trimmed)
       }
 
-      patchOverlayState({ sessions: true })
+      patchOverlayState({ sessions: 'resume' })
     }
   },
 

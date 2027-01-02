@@ -465,6 +465,9 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
     inventory, from_cache = await build
     if from_cache:
         inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
+    if cwd:
+        from tui_gateway.git_probe import common_repo_root
+        info["git_repo_root"] = await asyncio.to_thread(common_repo_root, cwd) or None
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())

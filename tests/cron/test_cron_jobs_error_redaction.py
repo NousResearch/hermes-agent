@@ -4,6 +4,8 @@ Provider / stderr error strings can carry credentials; jobs.json and executions.
 and get backed up or synced, so every write of raw failure text goes through the redactor.
 """
 
+import json
+
 import pytest
 
 from cron.jobs import create_job, get_job, mark_job_run, note_fire_forward_failure
@@ -26,6 +28,16 @@ def _jobs_json(tmp_path) -> str:
     return (tmp_path / "cron" / "jobs.json").read_text(encoding="utf-8")
 
 
+def _write_preupgrade_jobs(home, rows):
+    # Legacy writers put scheduler state directly in jobs.json. The current writer splits it.
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": rows}), encoding="utf-8")
+
+
+def _persisted_jobs(home):
+    from cron.runtime_state import load_runtime_states
+    return _jobs_json(home) + json.dumps(load_runtime_states(home / "cron"))
+
+
 def test_failed_run_error_is_redacted_in_jobs_json(tmp_cron_dir):
     job = create_job(prompt="watch prices", schedule="every 1h")
     assert mark_job_run(job["id"], success=False, error=_PROVIDER_ERROR) is True
@@ -34,16 +46,14 @@ def test_failed_run_error_is_redacted_in_jobs_json(tmp_cron_dir):
     assert _KEY not in stored["last_error"]
     assert "Key limit exceeded" in stored["last_error"]
     assert _KEY not in stored["last_failure"]["detail"]
-    assert _KEY not in _jobs_json(tmp_cron_dir)
+    assert _KEY not in _persisted_jobs(tmp_cron_dir)
 
 
 def test_success_scrubs_preupgrade_sticky_failure(tmp_cron_dir):
-    """A successful run rewrites jobs.json but retains the previous failure (#118354)."""
-    from cron.jobs import save_jobs
-
+    """A successful run migrates the store and retains the previous failure (#118354)."""
     job = create_job(prompt="watch prices", schedule="every 1h")
     job["last_failure"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
-    save_jobs([job])  # Simulate a jobs.json record written before #155355.
+    _write_preupgrade_jobs(tmp_cron_dir, [job])  # Simulate a jobs.json record written before #155355.
     assert _KEY in _jobs_json(tmp_cron_dir)
 
     assert mark_job_run(job["id"], success=True) is True
@@ -51,7 +61,7 @@ def test_success_scrubs_preupgrade_sticky_failure(tmp_cron_dir):
     assert stored["last_status"] == "ok"
     assert "Key limit exceeded" in stored["last_failure"]["detail"]
     assert _KEY not in stored["last_failure"]["detail"]
-    assert _KEY not in _jobs_json(tmp_cron_dir)
+    assert _KEY not in _persisted_jobs(tmp_cron_dir)
 
 
 @pytest.mark.parametrize("outcome", [
@@ -59,16 +69,14 @@ def test_success_scrubs_preupgrade_sticky_failure(tmp_cron_dir):
     {"success": False, "error": "boom"},
 ], ids=["cancelled", "failed"])
 def test_any_outcome_scrubs_preupgrade_sticky_stamps(tmp_cron_dir, outcome):
-    """Cancelled and failed runs also rewrite jobs.json and keep a stamp they don't replace."""
-    from cron.jobs import save_jobs
-
+    """Cancelled and failed runs also migrate the store and keep a stamp they don't replace."""
     job = create_job(prompt="watch prices", schedule="every 1h")
     job["last_failure"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
     job["last_fire_error"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
-    save_jobs([job])  # Simulate a jobs.json record written before #155355.
+    _write_preupgrade_jobs(tmp_cron_dir, [job])  # Simulate a jobs.json record written before #155355.
 
     assert mark_job_run(job["id"], **outcome) is True
-    assert _KEY not in _jobs_json(tmp_cron_dir)
+    assert _KEY not in _persisted_jobs(tmp_cron_dir)
     stored = get_job(job["id"])
     if outcome.get("status") == "cancelled":
         assert "Key limit exceeded" in stored["last_failure"]["detail"]
@@ -77,15 +85,13 @@ def test_any_outcome_scrubs_preupgrade_sticky_stamps(tmp_cron_dir, outcome):
 
 def test_run_scrubs_preupgrade_stamps_on_other_job(tmp_cron_dir):
     """A run of job A also rewrites job B, even when B is paused and never runs."""
-    from cron.jobs import save_jobs
-
     active = create_job(prompt="active", schedule="every 1h")
     paused = create_job(prompt="paused", schedule="every 1h")
     paused["state"] = "paused"
     paused["enabled"] = False
     paused["last_failure"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
     paused["last_fire_error"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
-    save_jobs([active, paused])  # Pre-upgrade persisted data, not a fresh provider failure.
+    _write_preupgrade_jobs(tmp_cron_dir, [active, paused])  # Pre-upgrade persisted data, not a fresh provider failure.
     assert _KEY in _jobs_json(tmp_cron_dir)
 
     assert mark_job_run(active["id"], success=True) is True
@@ -94,7 +100,7 @@ def test_run_scrubs_preupgrade_stamps_on_other_job(tmp_cron_dir):
     assert stored["enabled"] is False
     assert "Key limit exceeded" in stored["last_failure"]["detail"]
     assert "Key limit exceeded" in stored["last_fire_error"]["detail"]
-    assert _KEY not in _jobs_json(tmp_cron_dir)
+    assert _KEY not in _persisted_jobs(tmp_cron_dir)
 
 
 def test_delivery_error_is_redacted_in_jobs_json(tmp_cron_dir):
@@ -102,7 +108,7 @@ def test_delivery_error_is_redacted_in_jobs_json(tmp_cron_dir):
     mark_job_run(job["id"], success=True, delivery_error=_PROVIDER_ERROR)
 
     assert _KEY not in get_job(job["id"])["last_delivery_error"]
-    assert _KEY not in _jobs_json(tmp_cron_dir)
+    assert _KEY not in _persisted_jobs(tmp_cron_dir)
 
 
 def test_fire_forward_failure_detail_is_redacted(tmp_cron_dir):

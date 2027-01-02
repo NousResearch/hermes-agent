@@ -121,6 +121,19 @@ def test_a_store_opens_with_its_own_profiles_database_settings_whichever_profile
         backend.close()
 
 
+def test_a_store_with_no_synchronous_setting_runs_wal_at_normal_off_macos(backend, scope_a, monkeypatch):
+    """Unset ``database.synchronous``: a WAL connection runs NORMAL off macOS; FULL stays the macOS floor."""
+    import sys
+
+    import sqlite_support
+
+    monkeypatch.setattr(sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda *a, **k: False)
+    backend.open(scope_a).state_meta.set("k", "v")
+    conn = backend.open(scope_a).holder()._conn
+    assert str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
+    assert conn.execute("PRAGMA synchronous").fetchone()[0] == (2 if sys.platform == "darwin" else 1)
+
+
 def test_a_store_in_a_folder_without_its_own_settings_opens_without_setting_the_folder_up_as_a_home(backend, scope_a):
     folder = store_for(scope_a).parent
     before = set(os.listdir(folder))

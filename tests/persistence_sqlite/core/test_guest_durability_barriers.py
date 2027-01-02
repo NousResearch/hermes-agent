@@ -39,6 +39,21 @@ def test_guest_barriers_apply_configured_synchronous(monkeypatch, tmp_path):
         conn.close()
 
 
+def test_guest_barriers_default_a_wal_connection_to_normal_off_macos(monkeypatch, tmp_path):
+    import sqlite_support
+
+    monkeypatch.setattr(sqlite_support.sys, "platform", "linux")
+    _config(monkeypatch, {})
+    conn = sqlite3.connect(tmp_path / "state.db")
+    try:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        conn.execute("PRAGMA synchronous=2")
+        apply_durability_barriers(conn)
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
 def test_guest_barriers_leave_synchronous_alone_when_unset(monkeypatch, tmp_path):
     _config(monkeypatch, {})
     conn = sqlite3.connect(tmp_path / "state.db")

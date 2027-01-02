@@ -130,10 +130,20 @@ def _enforce_macos_synchronous_full(conn: sqlite3.Connection) -> None:
 
 
 def _apply_wal_companions(conn: sqlite3.Connection) -> None:
-    """The settings every WAL activation carries: size limit + macOS barriers."""
+    """The settings every WAL activation carries: size limit, the macOS write barriers, and — off macOS — the
+    default ``synchronous=NORMAL`` when ``database.synchronous`` is unset.
+
+    In WAL mode SQLite's guarantee for ``synchronous=NORMAL`` is no corruption: an OS crash or power loss can
+    drop the transactions not yet checkpointed, never leave a torn b-tree. FULL (the compile-time default)
+    instead fsyncs the WAL on every commit: a 90 KB insert+commit measured p50 4.0 ms on FULL vs 0.35 ms on
+    NORMAL on Windows/NTFS. An explicit ``database.synchronous`` is applied later by
+    :func:`apply_database_pragmas` and overrides this."""
     _apply_wal_size_limit(conn)
     _apply_macos_checkpoint_barrier(conn)
     _enforce_macos_synchronous_full(conn)
+    if sys.platform != "darwin":
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute("PRAGMA synchronous=NORMAL")
 
 
 def is_sqlite_wal_reset_vulnerable(version_info: Optional[tuple] = None) -> bool:
@@ -763,14 +773,32 @@ def _apply_synchronous_pragma(conn: sqlite3.Connection, raw_value: Any, *, db_la
         conn.execute(f"PRAGMA synchronous={level}")
 
 
+def _apply_wal_synchronous_default(conn: sqlite3.Connection) -> None:
+    """For a connection that did not go through :func:`apply_wal_with_fallback` (a guest): when it is in WAL
+    mode and ``database.synchronous`` is unset, apply the same NORMAL default the WAL companions carry.
+
+    Probes the live connection, so it only sets NORMAL when ``PRAGMA journal_mode`` answers ``wal``. SQLite's
+    guarantee for WAL + ``synchronous=NORMAL`` is no corruption (an OS crash or power loss can drop the
+    transactions not yet checkpointed, never a torn b-tree); rollback-journal modes have no such guarantee and
+    keep the compile-time level, and macOS keeps FULL via :func:`_enforce_macos_synchronous_full`. Best-effort
+    like every pragma path: a malformed schema surfaces here as ``UnicodeDecodeError``, not ``sqlite3.Error``."""
+    try:
+        row = conn.execute("PRAGMA journal_mode").fetchone()
+        if row and str(row[0]).lower() == "wal":
+            conn.execute("PRAGMA synchronous=NORMAL")
+    except Exception:  # health: allow BLE001 -- best-effort pragma path (see apply_database_pragmas)
+        pass
+
+
 def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.db") -> None:
     """Apply optional performance and WAL-sizing PRAGMAs from ``config.yaml``.
 
     Journal mode is NOT handled here (owned by :func:`apply_wal_with_fallback`). ``database:`` keys: ``cache_size``
     (negative = KiB, positive = pages), ``mmap_size`` (bytes, 0 = off), ``temp_store`` (0-3), ``wal_autocheckpoint``
-    (pages), ``journal_size_limit`` (bytes), ``synchronous`` (unset leaves the compile-time default, which differs
-    between bundled/distro/Homebrew builds). Best-effort: failures are ignored so DB init never breaks on a
-    malformed section. Applied to ALL connection types: writer, read_only, WAL readers."""
+    (pages), ``journal_size_limit`` (bytes), ``synchronous`` (unset leaves the level the WAL activation gave the
+    connection: NORMAL off macOS, FULL on macOS; the compile-time default differs between bundled/distro/Homebrew
+    builds). Best-effort: failures are ignored so DB init never breaks on a malformed section. Applied to ALL
+    connection types: writer, read_only, WAL readers."""
     try:
         from hermes_cli.config import cfg_get, load_config_readonly  # local: avoids a circular import
         cfg = load_config_readonly()
@@ -1035,13 +1063,16 @@ def _reapply_durability_barriers(conn: sqlite3.Connection) -> bool:
 
 def apply_durability_barriers(conn: sqlite3.Connection) -> bool:
     """Durability barriers for guest users of ``state.db`` that must inherit its owner's journal mode. Also
-    applies the configured ``database.synchronous`` level, a per-connection pragma that otherwise only
-    rides on the journal-mode setup path guests must not run."""
+    applies the configured ``database.synchronous`` level (or, unset, the WAL NORMAL default), a per-connection
+    pragma that otherwise only rides on the journal-mode setup path guests must not run."""
     ok = _reapply_durability_barriers(conn)
     with contextlib.suppress(Exception):
         from hermes_cli.config import cfg_get, load_config_readonly  # local: avoids an import cycle
-        if (raw_synchronous := cfg_get(load_config_readonly(), "database", "synchronous", default=None)) is not None:
+        raw_synchronous = cfg_get(load_config_readonly(), "database", "synchronous", default=None)
+        if raw_synchronous is not None:
             _apply_synchronous_pragma(conn, raw_synchronous, db_label="state.db (guest)")
+        elif sys.platform != "darwin":
+            _apply_wal_synchronous_default(conn)
     return ok
 
 

@@ -8,6 +8,10 @@ Darwin. So on Linux and Windows nothing in the process ever executed
 compiled with -- invisible from config, unpinnable, and different between
 builds. See #90837, where three weeks of corruption forensics were carried out
 under the stated assumption of `synchronous=FULL` on Ubuntu.
+
+Unset now pins the WAL activation to NORMAL off macOS (synchronous=NORMAL is
+corruption-safe in WAL). An explicit `database.synchronous` still overrides it
+through `apply_database_pragmas()`, and macOS keeps FULL as a floor either way.
 """
 
 import sqlite3
@@ -115,7 +119,7 @@ class TestAppliedFromConfig:
             conn.close()
 
     def test_unset_leaves_the_level_alone(self, tmp_path, monkeypatch):
-        """No config key must mean no write -- this is the default path."""
+        """No config key must mean no write here -- the WAL default is set at activation (apply_wal_with_fallback)."""
         _config(monkeypatch, {"wal_autocheckpoint": 1000})
         conn = _wal_conn(tmp_path)
         try:
@@ -123,6 +127,21 @@ class TestAppliedFromConfig:
             apply_database_pragmas(conn, db_label="state.db")
             assert _level(conn) == 0
             assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 1000
+        finally:
+            conn.close()
+
+    def test_wal_activation_defaults_to_normal_off_macos(self, tmp_path, monkeypatch):
+        """Unset off macOS: the WAL activation itself pins NORMAL instead of the build's compile-time level."""
+        import sqlite_support
+
+        monkeypatch.setattr(sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda *a, **k: False)
+        monkeypatch.setattr(sqlite_support.sys, "platform", "linux")
+        _config(monkeypatch, {})
+        conn = sqlite3.connect(str(tmp_path / "state.db"), isolation_level=None)
+        try:
+            conn.execute("PRAGMA synchronous=3")
+            assert sqlite_support.apply_wal_with_fallback(conn, db_label="state.db") == "wal"
+            assert _level(conn) == 1
         finally:
             conn.close()
 

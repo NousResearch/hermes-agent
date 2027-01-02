@@ -16,6 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.completion_notices.awaiting import awaits_notification, release, take_ready
+from agent.completion_notices.rendering import format_process_notification
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 from tui_gateway import server
 
 DELEGATION = {"type": "async_delegation", "delegation_id": "deleg-1", "session_key": "stored"}
@@ -32,6 +35,39 @@ def _no_turn(monkeypatch) -> list:
     monkeypatch.setattr(server, "_run_prompt_submit", lambda *a, **k: started.append(a))
     monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
     return started
+
+
+@pytest.mark.parametrize("action", ["wait", "poll", "unread"])
+def test_held_exit_rechecks_the_read_after_pruning(monkeypatch, action):
+    """The poller already holds the exit when the active turn reads it and another spawn prunes it."""
+    registry = ProcessRegistry()
+    proc = ProcessSession(id="proc_held", command="build", started_at=1.0, notify_on_complete=True,
+                          session_key="owner", owner_task_id="owner", output_buffer="done")
+    registry._running[proc.id] = proc
+    proc.mark_exited(0)
+    registry._move_to_finished(proc)
+    ready = take_ready(registry.completion_queue, 0)
+    try:
+        (event,) = ready
+        assert registry.completion_queue.empty()
+        if action == "wait":
+            assert registry.wait(proc.id, timeout=1)["output"] == "done"
+        elif action == "poll":
+            assert registry.poll(proc.id)["status"] == "exited"
+        with registry._lock:
+            registry._prune_if_needed()
+        assert proc.id not in registry._finished
+        assert awaits_notification(registry, ["owner"])
+        submitted = []
+        monkeypatch.setattr(server, "_run_prompt_submit", lambda *a, **k: submitted.append(a[3]) or True)
+        session = {"history_lock": threading.RLock(), "running": False, "session_key": "owner"}
+        text = format_process_notification(event)
+        server._notif_dispatch_completions("sid", session, [(event, text)], registry, None)
+        assert submitted == ([] if action == "wait" else [text])
+        assert session["running"] is (action != "wait")
+    finally:
+        release(ready)
+    assert not awaits_notification(registry, ["owner"])
 
 
 @pytest.mark.parametrize("claim", [None, sqlite3.OperationalError("database is locked")],

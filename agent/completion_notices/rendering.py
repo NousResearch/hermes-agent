@@ -16,9 +16,21 @@ from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import receipt_lines
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
+from session_rules.automation import encode_completion_identity, process_completion_identity
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
+
+
+def completion_was_read(registry, event: dict) -> bool:
+    """A queued or already claimed exit can outlive its process. Only an exact read cancels it."""
+    if event.get("type", "completion") != "completion":
+        return False
+    sid, started = event.get("session_id"), event.get("started_at")
+    if not isinstance(sid, str) or type(started) not in (int, float):
+        return False
+    identity = process_completion_identity(sid, started)
+    return identity is not None and registry.completion_reads.covers([encode_completion_identity(identity)])
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,8 +41,7 @@ class ProcessNotificationBatch:
 
     def _live(self, registry) -> list:
         return [(event, text) for event, text in self.notifications
-                if event.get("type", "completion") != "completion"
-                or not registry.is_completion_consumed(event.get("session_id", ""))]
+                if not completion_was_read(registry, event)]
 
     def render(self, registry) -> str | None:
         live = self._live(registry)

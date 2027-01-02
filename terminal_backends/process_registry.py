@@ -35,7 +35,8 @@ from gateway.systemd_scope import (
     _systemd_run_user_scope_available, systemd_user_bus_env)
 
 from agent.completion_notices.rendering import (
-    HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
+    HEARTBEAT_OUTPUT_CHARS, completion_was_read, format_process_notification, is_child_process_notification,
+    should_surface_notification)
 from terminal_backends.leftover_pipe import drain_leftover_pipe
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
@@ -44,8 +45,8 @@ from terminal_backends.process_owner import conversation_home, started_in_profil
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
-    COMPLETION_OUTPUT_CHARS, _completion_output, completion_handoff, continued_result, load_completed_results, output_tail, raw_output_tail,
-    save_completed_result, secret_hider)
+    COMPLETION_OUTPUT_CHARS, CompletionReads, _completion_output, completion_handoff, continued_result, load_completed_results,
+    output_tail, raw_output_tail, save_completed_result, secret_hider)
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
@@ -292,15 +293,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # first consumer through restore_completions() (#123265). Importing the module is
         # side-effect free and keeps its import-order contract for later completion writers.
         import agent.subagents.background
-        # Completions the agent already consumed via wait()/read_log() (output in
-        # hand): drain loops AND gateway/tui watchers skip them.
+        # Watchers use live IDs. Durable admissions can outlive a pruned session.
         self._completion_consumed: set = set()
-        # Sessions merely *observed* exited via poll(). poll() is read-only and must NOT
-        # mark consumed (a status check would suppress the watcher's autonomous delivery
-        # turn), but the CLI has the poll result inline in the same turn, so
-        # drain_notifications() skips these to avoid a duplicate [SYSTEM: ...];
-        # gateway/tui watchers deliberately ignore this set.
-        # See #8228.
+        self.completion_reads = CompletionReads()
+        # A plain poll suppresses only the CLI's inline copy (#8228).
         self._poll_observed: set = set()
         # Global watch-match circuit breaker across all sessions.
         self._global_watch_lock = threading.Lock()
@@ -1241,6 +1237,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return (session._reader_finish_requested.is_set() and not session._completion_event.is_set()
                 and reader is not None and reader.is_alive())
 
+    def mark_completion_consumed(self, session_id: str, started_at: object) -> None:
+        self._completion_consumed.add(session_id)
+        self.completion_reads.record(session_id, started_at)
+
     def is_completion_consumed(self, session_id: str) -> bool:
         """True once wait/log/kill/acked poll consumed it; keyed by the full id, never a short prefix."""
         return session_id in self._completion_consumed
@@ -1267,16 +1267,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Linger (s) for one-shot exits with pending notify_on_complete processes; 0 disables."""
         return ProcessRegistry._config_seconds("oneshot_completion_wait_seconds", 600.0)
 
-    def _drain_should_skip(self, session_id: str, *, skip_poll_observed: bool = True) -> bool:
-        """Skip a completion the CLI agent already has this turn — consumed via wait/log
-        or observed inline via poll(). Gateway/tui watchers check only
-        ``is_completion_consumed`` so a read-only poll never suppresses their turn.
-
-        Skips when the agent has either truly consumed the output (wait/log → ``_completion_consumed``) or
-        observed the exit inline via poll() (``_poll_observed``). In both cases the CLI agent already has
-        the result this turn, so injecting a [SYSTEM: ...] completion would be a duplicate (#8228).
-        """
-        return session_id in self._completion_consumed or (skip_poll_observed and session_id in self._poll_observed)
+    def _drain_should_skip(self, event: dict, *, skip_poll_observed: bool = True) -> bool:
+        """A plain poll deduplicates only the CLI's inline result for that same live exit (#8228)."""
+        if completion_was_read(self, event):
+            return True
+        sid = event.get("session_id", "")
+        if not skip_poll_observed or sid not in self._poll_observed:
+            return False
+        session = self._finished.get(sid) or self._running.get(sid)
+        return session is not None and session.started_at == event.get("started_at")
 
     @staticmethod
     def _surface_child_process_notifications() -> bool:
@@ -1357,8 +1356,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Routing happened first so a foreign session cannot drop the owner's
             # event via its own consumed/observed state.
             _evt_sid = evt.get("session_id", "")
-            if evt.get("type") == "completion" and self._drain_should_skip(
-                _evt_sid, skip_poll_observed=skip_poll_observed):
+            if evt.get("type") == "completion" and self._drain_should_skip(evt, skip_poll_observed=skip_poll_observed):
                 continue
             # Subagent-owned process notifications are suppressed by default — the
             # child's delegation result is the deliverable. Judge ownership on
@@ -1517,9 +1515,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # not suppress the watcher's autonomous turn (#10156), an acknowledged handled result must (#94455).
             # A preview taken before the reader's final drain is partial and must not suppress the completion.
             if not finalizing:
-                self._poll_observed.add(session.id)
                 if acknowledge:
-                    self._completion_consumed.add(session.id)
+                    self.mark_completion_consumed(session.id, session.started_at)
+                else:
+                    self._poll_observed.add(session.id)
         if session.detached and not session.output_log:
             result.update(detached=True, note="Process recovered after restart -- output history unavailable")
         return result
@@ -1553,7 +1552,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             **self._status_head(session), "output": page,
             "total_lines": total_lines, "showing": f"{len(selected)} lines"}
         if exited and observed_completion_output and not finalizing:
-            self._completion_consumed.add(session.id)
+            self.mark_completion_consumed(session.id, session.started_at)
         return result
 
     def wait(self, session_id: str, timeout: int | None = None) -> dict:
@@ -1584,7 +1583,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             self._reconcile_local_exit(session)  # orphaned-pipe reader guard
             result = None
             if session.exited and not self._reader_finalizing(session):
-                self._completion_consumed.add(session.id)
+                self.mark_completion_consumed(session.id, session.started_at)
                 result = self._exit_snapshot(session, "exited")
             elif _is_interrupted():
                 result = {
@@ -1658,7 +1657,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Only suppress the autonomous turn after its output is present in
             # the explicit kill result, matching wait/log consumption.
             if consume_output and not finalizing:
-                self._completion_consumed.add(session.id)
+                self.mark_completion_consumed(session.id, session.started_at)
             return result
         try:
             early = self._signal_kill(session, consume_output)
@@ -1708,7 +1707,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 session._append_locked("", final=True)
                 output = _completion_output(session)
                 if consume_output:
-                    self._completion_consumed.add(session.id)
+                    self.mark_completion_consumed(session.id, session.started_at)
                 session.exited = True
                 session.exit_code = -15  # SIGTERM
                 session.completion_reason = "killed"
@@ -1764,7 +1763,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 with session._lock:
                     output = _completion_output(session)
                 if consume_output:
-                    self._completion_consumed.add(session.id)
+                    self.mark_completion_consumed(session.id, session.started_at)
                 # No waitable handle, so this is not a collected exit. Close the
                 # entry without queueing a completion, and do not signal a PID
                 # whose start time does not match.

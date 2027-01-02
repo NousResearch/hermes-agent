@@ -15,9 +15,11 @@ from pathlib import Path
 from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
-from agent.session_client_env import listed_tool_names, tool_env, toolchain_environ
+from agent.session_client_env import TOOL_ENV, listed_tool_names, tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
+from hermes_cli import vault_env_names
 from hermes_cli.profile_env import is_global_env
+from hermes_constants import get_hermes_home
 from pm.environments import site_import_paths, site_packages
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
@@ -76,9 +78,40 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
     "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME",
 })
 
+# What the OS, the login session and a toolchain set for every process. A secret source may name them too (a
+# helper that ends in ``env`` prints Hermes's own environment back), and a script or the project interpreter
+# fails without them, so like ``PATH`` they pass whoever supplies them. Exact names: ``LC_VAULT_VALUE`` is not one.
+_RUNTIME_NAMES = frozenset({
+    *TOOL_ENV, "TERM", "TERMINFO", "TERMINFO_DIRS", "TERM_PROGRAM", "LOGNAME", "TMP", "TEMP", "LANGUAGE",
+    "LC_ADDRESS", "LC_COLLATE", "LC_CTYPE", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_MESSAGES",
+    "LC_MONETARY", "LC_NAME", "LC_NUMERIC", "LC_PAPER", "LC_TELEPHONE", "LC_TIME",
+    "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "XDG_CONFIG_HOME", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS",
+    "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_SESSION_ID", "XDG_SESSION_TYPE", "XDG_STATE_HOME",
+    "HOMEBREW_CELLAR", "HOMEBREW_PREFIX", "HOMEBREW_REPOSITORY",
+    "CONDA_DEFAULT_ENV", "CONDA_EXE", "CONDA_PREFIX", "CONDA_PREFIX_1", "CONDA_PYTHON_EXE", "CONDA_SHLVL",
+    "NODE_ENV", "NODE_EXTRA_CA_CERTS", "NODE_OPTIONS", "NODE_PATH", "NVM_BIN", "NVM_DIR", "PYENV_ROOT", "PYENV_VERSION",
+})
+
 
 def _holds_password(name: str, value: str) -> bool:
     return name.upper().endswith("_PASS") or _DB_URL_PASSWORD_RE.match(value) is not None
+
+
+def _process_wide(name: str) -> bool:
+    """A process or OS setting (``PATH``, ``HOME``, ``LANG``), never one profile's own value."""
+    return is_global_env(name) and not name.startswith("TERMINAL_")  # those are the launch profile's settings
+
+
+def _vault_names() -> set[str]:
+    """Upper-folded names the bound profile's external secret sources supply, also those whose value the
+    shell or ``.env`` had already set: naming a variable in a vault marks it secret, whichever copy won."""
+    return {name.upper() for name in vault_env_names.supplied(get_hermes_home())}
+
+
+def _runtime_setting(name: str, is_windows: bool) -> bool:
+    """A name that keeps reaching the child although a secret source supplies it too."""
+    return (_process_wide(name) or name in _RUNTIME_NAMES or name in _HERMES_CHILD_ALLOWED
+            or (is_windows and name.upper() in _WINDOWS_ESSENTIAL_ENV_VARS))
 
 
 def _client_toolchain() -> frozenset[str]:
@@ -98,7 +131,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     unless the variable holds a password (``_holds_password``), as do a local
     session's client ``toolchain`` names (``_client_toolchain``: NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
-    OS-essential allowlist passes by exact name.
+    OS-essential allowlist passes by exact name. A name (3) to (5) would pass is still
+    withheld when an external secret source supplies that name, ``_runtime_setting`` names excepted.
     """
     try:
         from terminal_backends.env_passthrough import is_env_passthrough, resolve_passthrough_value, scoped_passthrough_additions
@@ -119,6 +153,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     bootstrap = _bootstrap_token_env_now()
     # A plugin's own secrets, whatever their names look like; passthrough still admits one, as in the terminal.
     plugin_secrets = plugin_secret_env()
+    vault, _withheld_vault = _vault_names(), []
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
@@ -137,13 +172,20 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
         if ((k.startswith(_SAFE_ENV_PREFIXES) and not _holds_password(k, v)) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED
                 or (is_windows and k.upper() in _WINDOWS_ESSENTIAL_ENV_VARS)):
-            scrubbed[k] = v
+            if k.upper() in vault and not _runtime_setting(k, is_windows):
+                _withheld_vault.append(k)
+            else:
+                scrubbed[k] = v
         elif k.startswith("HERMES_"):
             _dropped_hermes.append(k)
     # Declared names only the bound profile scope holds (a routed profile's own .env / sources
     # never enter the process env) — the loop above sees only names ``source_env`` carries.
     scrubbed.update((k, v) for k, v in scoped_passthrough_additions(scrubbed).items()
                     if is_passthrough(k) and k.upper() not in strip)
+    if _withheld_vault:
+        # By name: the value may be the shell's or .env's own, so this does not claim where it came from.
+        logger.info("execute_code: withheld variable(s) whose name a secret source also supplies: %s. If a script "
+                    "needs one, list it in terminal.env_passthrough.", ", ".join(sorted(_withheld_vault)))
     if _dropped_hermes:
         logger.debug(
             "execute_code: dropped %d non-allowlisted HERMES_* var(s) from the "
@@ -176,12 +218,9 @@ def _session_environ() -> dict[str, str]:
     the probe's scrub still filters every value. Process-wide names (``PATH``, ``PYTHONPATH``...) stay
     the process's: the terminal completes a profile's partial ``PATH`` afterwards, a script does not,
     and the launcher's ``PYTHONPATH`` carries the packages Hermes's own interpreter runs with."""
-    def process_wide(name: str) -> bool:
-        return is_global_env(name) and not name.startswith("TERMINAL_")  # those are the launch profile's settings
-
-    return toolchain_environ({name: os.environ[name] if process_wide(name) else value
+    return toolchain_environ({name: os.environ[name] if _process_wide(name) else value
                               for name, value in routed_terminal_base().items()
-                              if name in os.environ or not process_wide(name)})
+                              if name in os.environ or not _process_wide(name)})
 
 
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,

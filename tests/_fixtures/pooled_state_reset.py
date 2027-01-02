@@ -283,6 +283,7 @@ def _reset_env_loader() -> None:
         obj = getattr(el, name, None)
         if isinstance(obj, (dict, set)):
             obj.clear()
+    el.vault_env_names.clear()
     if hasattr(el, "_LAUNCH_ENVIRON"):
         el._LAUNCH_ENVIRON = None
 

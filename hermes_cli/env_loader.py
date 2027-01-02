@@ -28,6 +28,7 @@ from hermes_cli.dotenv_parser import (
 )
 from home_retirement import on_retire
 from hermes_constants import hermes_home_key, is_launch_only_env_key
+from hermes_cli import vault_env_names
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
@@ -171,13 +172,15 @@ def get_secret_source(env_var: str) -> str | None:
     return _SECRET_SOURCES.get(env_var)
 
 
-def _record_supplied_names(report) -> set[str]:
+def _record_supplied_names(report, home_key: str) -> set[str]:
     """Every name *report*'s sources supplied — applied, or skipped because a value already existed —
-    recorded into ``_SOURCE_SUPPLIED_NAMES`` so the routed-child scrub knows the source owns it."""
+    recorded into ``_SOURCE_SUPPLIED_NAMES`` so the routed-child scrub knows the source owns it, and per
+    home for ``execute_code`` (``vault_env_names``)."""
     supplied = set(report.provenance)
     for src in report.sources:
         supplied.update(src.skipped_existing)
     _SOURCE_SUPPLIED_NAMES.update(supplied)
+    vault_env_names.add(home_key, supplied)
     return supplied
 
 
@@ -429,7 +432,7 @@ def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict,
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
-    _record_supplied_names(report)
+    _record_supplied_names(report, home_key)
     values: dict[str, str] = {}
     for name, applied in report.provenance.items():
         value = local_env.get(name)
@@ -472,6 +475,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
             _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
         _SKIPPED_SOURCE_VALUES_BY_HOME.clear()
+        vault_env_names.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
         return
     home_key = hermes_home_key(hermes_home)
@@ -1534,6 +1538,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
         _publish_live_source_values(home_key, home_path, {})
         return
     _refuse_protected_env_from_sources(report, backend_before, environ_before, env=staged)
+    supplied = _record_supplied_names(report, home_key)  # before the values go live: a script may start any time
     _publish_staged_env(staged, environ_before)
 
     # A real fetch attempt happened (success OR error): mark the home so the 3-5 import-time calls per
@@ -1554,7 +1559,6 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # ``EnvironmentFile=``. Under multiplex the scope is the only credential source, so an empty
     # snapshot failed every default-profile turn for the process lifetime (#102041).
     values: dict[str, str] = {}
-    supplied = _record_supplied_names(report)
     _record_released_bridge_claims(home_key, report, supplied, environ_before)
     for name in supplied:
         if name in os.environ:

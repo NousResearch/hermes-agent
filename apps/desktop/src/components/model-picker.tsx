@@ -50,11 +50,20 @@ import type { HermesGateway } from '../hermes'
 import { startManualOnboarding, startManualProviderOAuth } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
+import { ProviderAccounts } from './provider-accounts'
 import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator
+} from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
@@ -100,6 +109,35 @@ function useCurrentRowHighlight(
   const row = findCatalogProvider(providers, current.provider)
 
   return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
+}
+
+function PickerAccounts({
+  open,
+  providers,
+  highlight,
+  current,
+  owner,
+  close
+}: {
+  open: boolean
+  providers: readonly ModelOptionProvider[]
+  highlight: string
+  current: string
+  owner: Parameters<typeof setupScope>[0]
+  close: () => void
+}) {
+  const provider = providers.find(p => highlight.startsWith(`${p.slug}:`))?.slug || current
+  const scope = setupScope(owner)
+  if (!open || !provider) {
+    return null
+  }
+  const add = () => {
+    startManualProviderOAuth(provider, scope, 'new')
+    close()
+  }
+  return (
+    <ProviderAccounts addLogin={provider === 'openai-codex' ? add : undefined} profile={scope} provider={provider} />
+  )
 }
 
 export function ModelPickerDialog({
@@ -198,11 +236,12 @@ export function ModelPickerDialog({
     modelOptions.data
   )
 
+  const displayedProvider = optionsProvider || currentProvider
   const loading = modelOptions.isPending && !modelOptions.data
 
   const [highlight, setHighlight] = useCurrentRowHighlight(open, providers, {
     model: optionsModel || currentModel,
-    provider: optionsProvider || currentProvider
+    provider: displayedProvider
   })
 
   const error = modelOptions.error
@@ -221,12 +260,14 @@ export function ModelPickerDialog({
     selectModel(provider, model)
   }
 
+  const accountOwner = setupOwner ?? { connectionId: ownerConnectionId, profile }
+
   // Open the full onboarding provider selector to add/switch a provider.
   // Reuses the entire onboarding flow (OAuth rows, API-key form, device-code,
   // model-confirm) instead of duplicating provider UI here. Closes the picker
   // so the onboarding overlay isn't rendered underneath it.
   const openProviderSetup = (slug?: string) => {
-    const scope = setupScope(setupOwner ?? { connectionId: ownerConnectionId, profile })
+    const scope = setupScope(accountOwner)
 
     if (slug === undefined) {
       startManualOnboarding(undefined, scope)
@@ -253,16 +294,19 @@ export function ModelPickerDialog({
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription className="font-mono text-xs leading-relaxed">
             {copy.current} {optionsModel || currentModel || copy.unknown}
-            {optionsProvider || currentProvider ? ` · ${optionsProvider || currentProvider}` : ''}
+            {displayedProvider ? ` · ${displayedProvider}` : ''}
           </DialogDescription>
         </DialogHeader>
+        <PickerAccounts
+          close={() => onOpenChange(false)}
+          current={displayedProvider}
+          highlight={highlight}
+          open={open}
+          owner={accountOwner}
+          providers={providers}
+        />
 
-        <Command
-          className="rounded-none bg-card"
-          onValueChange={setHighlight}
-          shouldFilter={false}
-          value={highlight}
-        >
+        <Command className="rounded-none bg-card" onValueChange={setHighlight} shouldFilter={false} value={highlight}>
           <CommandInput
             autoFocus
             onValueChange={setSearch}
@@ -274,7 +318,7 @@ export function ModelPickerDialog({
             {!loading && !error && <CommandEmpty>{copy.noModels}</CommandEmpty>}
             <ModelResults
               currentModel={optionsModel || currentModel}
-              currentProvider={optionsProvider || currentProvider}
+              currentProvider={displayedProvider}
               downloads={downloads}
               error={error}
               highlight={highlight}
@@ -449,7 +493,9 @@ function ModelResults({
           <ExpiredProviderLabel provider={provider} />
         </CommandItem>
       ))}
-      {expired.length > 0 && (hasGroups || customProviders.length > 0) && <CommandSeparator alwaysRender className="mx-0 my-1" />}
+      {expired.length > 0 && (hasGroups || customProviders.length > 0) && (
+        <CommandSeparator alwaysRender className="mx-0 my-1" />
+      )}
       {groups.map(({ provider, models, downloads: groupDownloads }) => {
         if (models.length === 0 && groupDownloads.length === 0) {
           return null

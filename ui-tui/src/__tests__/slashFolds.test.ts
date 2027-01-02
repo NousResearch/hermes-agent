@@ -93,3 +93,13 @@ it('/model --runtime runs on the backend instead of switching the model', async 
   ])
   expect(notices()).toEqual(['ran model --runtime codex_app_server'])
 })
+it('/model accounts runs on the backend instead of switching the model', async () => {
+  const { notices, request, slash } = harness()
+  slash('/model accounts openrouter list')
+  await flush()
+
+  expect(request.mock.calls.filter(([m]) => m === 'slash.exec' || m === 'config.set')).toEqual([
+    ['slash.exec', { command: 'model accounts openrouter list', session_id: 'owner' }]
+  ])
+  expect(notices()).toEqual(['ran model accounts openrouter list'])
+})

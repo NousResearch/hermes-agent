@@ -8,6 +8,7 @@ projection, approvals and transcript handling live in sibling modules.
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import queue
@@ -145,6 +146,10 @@ class CodexAppServerClient:
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
         )
+        # Raw readline() reads large JSON replies one byte at a time. Buffer only stdout:
+        # close() must not wait on a buffered stdin lock held by a blocked writer.
+        if isinstance(self._proc.stdout, io.RawIOBase):
+            self._proc.stdout = io.BufferedReader(self._proc.stdout)
         self._next_id = 1
         self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
         self._pending_lock = threading.Lock()

@@ -1,12 +1,14 @@
-"""Invariants for CodexAppServerClient's transport-loss contract (#87433, #83127).
+"""CodexAppServerClient pipe buffering (#178355) and transport loss (#87433, #83127).
 
-Bare clients are built via ``object.__new__`` with a mocked, inert subprocess:
-pure in-memory queue/pipe logic, no real process.
+The buffering test uses a real child process. Transport-loss tests use bare
+clients with an inert subprocess to control when the pipes fail.
 """
 
 from __future__ import annotations
 
+import io
 import os
+import sys
 import threading
 import time
 from unittest.mock import Mock
@@ -16,6 +18,26 @@ import pytest
 from agent.transports.codex_app_server import (
     CodexAppServerClient, CodexAppServerError, CodexAppServerTransportError,
 )
+
+
+def test_large_reply_uses_buffered_reads(tmp_path, monkeypatch):
+    """A small request must reach the child and its multi-buffer reply must arrive intact."""
+    # With Python as the executable, the client's "app-server" argument names this script.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app-server").write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    request = json.loads(line)\n"
+        "    result = {'text': 'x' * request['params']['size']}\n"
+        "    print(json.dumps({'id': request['id'], 'result': result}), flush=True)\n",
+        encoding="utf-8",
+    )
+    with CodexAppServerClient(codex_bin=sys.executable) as client:
+        # Raw readline() does one pipe read per byte. Check the stream without timing CI.
+        assert isinstance(client._proc.stdout, io.BufferedIOBase)
+        assert isinstance(client._proc.stdin, io.RawIOBase)
+        size = 256 * 1024
+        assert client.request("echo", {"size": size}, timeout=5) == {"text": "x" * size}
 
 
 def _bare_client() -> CodexAppServerClient:

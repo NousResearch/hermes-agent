@@ -59,7 +59,12 @@ def test_cap_2_balances_two_profiles(isolated_kanban_home_with_profiles):
 
 
 
-def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_profiles):
+@pytest.mark.parametrize("caps", [
+    {"max_in_progress_per_profile": 1},
+    {"max_in_progress_per_profile": 1, "max_in_progress_per_profile_overrides": {}},
+    {"max_in_progress_per_profile": 2, "max_in_progress_per_profile_overrides": {"alpha": 1}},
+])
+def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_profiles, caps):
     """A task deferred this tick because its profile was at cap should be
     eligible for dispatch on the next tick (after running tasks complete).
     This verifies the cap is per-tick state, not a permanent block."""
@@ -72,10 +77,7 @@ def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_pr
 
     # First tick: cap=1, only 1 alpha dispatched
     with kbc.connect_closing() as conn:
-        res1 = kbd.dispatch_once(
-            conn, spawn_fn=_fake_spawn, dry_run=False,
-            max_in_progress_per_profile=1,
-        )
+        res1 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False, **caps)
     assert len(res1.spawned) == 1
     assert len(res1.skipped_per_profile_capped) == 2
 
@@ -91,12 +93,50 @@ def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_pr
 
     # Second tick: 1 more alpha should now dispatch
     with kbc.connect_closing() as conn:
-        res2 = kbd.dispatch_once(
-            conn, spawn_fn=_fake_spawn, dry_run=False,
-            max_in_progress_per_profile=1,
-        )
+        res2 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False, **caps)
     assert len(res2.spawned) == 1
     assert len(res2.skipped_per_profile_capped) == 1
     assert res2.spawned[0][0] != spawned_id  # different task this time
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_profile_overrides_share_capacity_across_ready_and_review(
+    isolated_kanban_home_with_profiles,
+    dry_run,
+):
+    """An assignee override is one ceiling shared by both dispatch lanes."""
+    from hermes_cli import kanban_db_connect as kbc, kanban_db_dispatch as kbd
+
+    kb = isolated_kanban_home_with_profiles
+    with kbc.connect_closing() as conn:
+        kb.create_board(slug="default", name="Test")
+        running_alpha = kb.create_task(conn, title="running", assignee="alpha")
+        ready_alpha = kb.create_task(conn, title="ready", assignee="alpha")
+        review_alpha = kb.create_task(conn, title="review", assignee="alpha")
+        beta_ids = [
+            kb.create_task(conn, title=f"beta-{i}", assignee="beta")
+            for i in range(4)
+        ]
+        assert kb.claim_task(conn, running_alpha) is not None
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status = 'review' WHERE id = ?",
+                (review_alpha,),
+            )
+
+    with kbc.connect_closing() as conn:
+        res = kbd.dispatch_once(
+            conn,
+            spawn_fn=_fake_spawn,
+            dry_run=dry_run,
+            max_in_progress_per_profile=3,
+            max_in_progress_per_profile_overrides={"alpha": 1},
+        )
+
+    spawned_ids = {task_id for task_id, _, _ in res.spawned}
+    capped_ids = {task_id for task_id, _, _ in res.skipped_per_profile_capped}
+    assert ready_alpha in capped_ids
+    assert review_alpha in capped_ids
+    assert not {ready_alpha, review_alpha}.intersection(spawned_ids)
+    assert not [task_id for task_id, assignee, _ in res.spawned if assignee == "alpha"]
+    assert len(spawned_ids.intersection(beta_ids)) == 3

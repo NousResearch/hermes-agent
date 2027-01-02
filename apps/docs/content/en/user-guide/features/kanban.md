@@ -942,7 +942,7 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 | `PUT` | `/orchestration` | Update one or more of the three orchestration keys in `config.yaml`. Validates that non-empty agent names actually exist. |
 | `POST` | `/links` | Add a dependency (`parent_id` → `child_id`) |
 | `DELETE` | `/links?parent_id=…&child_id=…` | Remove a dependency |
-| `POST` | `/dispatch?max=…&dry_run=…` | Nudge the dispatcher — skip the 60 s wait. Honours `kanban.max_in_progress` and `kanban.max_in_progress_per_profile`; `max` replaces `kanban.max_spawn` only |
+| `POST` | `/dispatch?max=…&dry_run=…` | Nudge the dispatcher — skip the 60 s wait. Honours the host and per-profile limits, including overrides. `max` replaces `kanban.max_spawn` only |
 | `GET` | `/config` | Read `dashboard.kanban` preferences from `config.yaml` — `default_tenant`, `lane_by_profile`, `include_archived_by_default`, `render_markdown` |
 | `WS` | `/events?since=<event_id>` | Live stream of `task_events` rows. Without `since` the stream starts at the board's current tail (the `/board` snapshot already holds the past); pass `since=<latest_event_id>` to catch up from there, or `since=0` to replay history |
 
@@ -1063,21 +1063,36 @@ All commands are also available as a slash command in the interactive CLI and in
 
 | Config key | Default | What it does |
 |------------|---------|--------------|
-| `kanban.max_in_progress` | unset (memory-derived) | Caps the number of simultaneously running tasks. When the board already has N running, the dispatcher skips spawning more — useful for slow workers (local LLMs, resource-constrained hosts) so they finish what they have before more pile up and time out. Unset derives a default from system memory (`MemTotal / 512 MiB`, clamped 2–8; no cap where memory is unreadable). Invalid or below-1 values log a warning and behave as unset. Live: an edit applies on the next dispatcher tick, no gateway restart. |
-| `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-agent variant of `max_in_progress` — caps how many tasks any single assignee agent may run concurrently. Useful when one agent is slow or rate-limited but others should keep flowing. Applies alongside the board-wide `max_in_progress`; both must allow a spawn for it to proceed. Live like `max_in_progress`. |
+| `kanban.max_in_progress` | unset (memory-derived) | Caps the number of simultaneously running tasks. When the host already has N running across active boards, the dispatcher skips spawning more — useful for slow workers (local LLMs, resource-constrained hosts) so they finish what they have before more pile up and time out. Unset derives a default from system memory (`MemTotal / 512 MiB`, clamped 2–8; no cap where memory is unreadable). Invalid or below-1 values log a warning and behave as unset. Live: an edit applies on the next dispatcher tick, no gateway restart. |
+| `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-agent variant of `max_in_progress` — caps how many tasks any single assignee agent may run concurrently. Useful when one agent is slow or rate-limited but others should keep flowing. Applies alongside the host-wide `max_in_progress`; both must allow a spawn for it to proceed. Live like `max_in_progress`. |
+| `kanban.max_in_progress_per_profile_overrides` | `{}` | Optional map of profile names to positive integers. A listed profile uses its override. Unlisted profiles fall back to `max_in_progress_per_profile`, or have no individual cap when it is unset. |
 | `kanban.dispatch_profiles` | unset (any existing agent) | Per-home claim allowlist for boards shared across Hermes homes. When the key is present, this home's dispatcher only claims cards whose assignee is listed — fail-closed: an empty list, `null` or a bare `dispatch_profiles:` claims nothing, and a config read that fails logs a warning and claims nothing; other assignees land in `skipped_nonspawnable`. Only omitting the key means "any existing agent". `hermes kanban diagnostics` prints the resolved value for this home (`any`, the listed names, or `none (fail-closed: …)`). See [Shared boards across homes](#shared-boards-across-homes). |
 | `kanban.auto_promote_children` | `true` | After `decompose_triage_task()` produces children with no parent-blocker dependencies, they're automatically promoted to `ready` so the dispatcher can pick them up. Set to `false` to require manual review — children stay in `todo` until you promote them. |
 | `kanban.default_workdir` | unset | Board-level default working directory applied to new tasks when neither `--workspace` nor the task itself overrides it. Per-task `workspace:` still wins. |
 
 ```yaml
 kanban:
-  max_in_progress: 2
+  max_in_progress: 4
+  max_in_progress_per_profile: 2
+  max_in_progress_per_profile_overrides:
+    designer: 1
+    researcher: 3
   auto_promote_children: false
   default_workdir: ~/work/active-project
 ```
 
-The concurrency caps — `kanban.max_in_progress`, `kanban.max_in_progress_per_profile` and
-`kanban.max_spawn` — are re-read on every dispatcher tick, so an edit takes effect within one
+Here the dispatcher can run one designer task and three researcher tasks at once.
+Other agents can run up to two each, subject to the same four-worker host limit.
+Ready and review work share each agent's limit on a board. A busy agent's next card
+stays in its lane and is eligible again on the next tick with free capacity.
+
+Use profile IDs as keys. Names are case-insensitive, and `default` means the actual
+default profile. Invalid entries are skipped individually with a warning.
+Set the limits in each profile that runs dispatch. Selecting a board does not change
+the calling profile's configuration. A manual `hermes kanban claim` bypasses dispatch
+limits, but the running card counts toward the next dispatch.
+
+The concurrency caps, including profile overrides and `kanban.max_spawn`, are re-read on every dispatcher tick, so an edit takes effect within one
 `kanban.dispatch_interval_seconds` **without restarting the gateway** (a restart interrupts every
 in-flight worker). A changed cap logs one line naming the old and new value. Lowering a cap never
 stops a running worker: the dispatcher stops spawning until the running count is back under it.

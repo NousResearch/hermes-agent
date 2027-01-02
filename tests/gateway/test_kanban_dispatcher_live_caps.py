@@ -55,6 +55,41 @@ def test_cap_edits_apply_without_a_restart_and_a_bad_read_keeps_them(tmp_path, m
     assert settings.max_in_progress == 1
 
 
+def test_profile_overrides_at_boot_and_on_live_edits(tmp_path, monkeypatch, caplog):
+    key = "max_in_progress_per_profile_overrides"
+    path = _home(tmp_path, monkeypatch, f"kanban:\n  {key}: {{Alpha: 1, beta: 0}}\n")
+    settings = kwd._resolve_dispatcher_settings(load_config()["kanban"], kb)
+    dispatcher = kwd._KanbanDispatcher(kb, settings)
+    assert settings.max_in_progress_per_profile_overrides == {"alpha": 1}
+
+    def warnings_for(name):
+        return sum(key in rec.message and name in rec.message for rec in caplog.records
+                   if rec.levelno == logging.WARNING)
+
+    assert warnings_for("beta") == 1
+    dispatcher.refresh_caps(load_config)
+    _write(path, f"kanban:\n  {key}: {{alpha: 3, beta: 0, gamma: true}}\n")
+    dispatcher.refresh_caps(load_config)
+    assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
+    assert warnings_for("beta") == warnings_for("gamma") == 1
+    with monkeypatch.context() as same_tick:
+        # A concurrent empty load can look just like the normal empty default.
+        same_tick.setattr("hermes_cli.config_backend.config_cache_version_or_none", lambda _path: ("same",))
+        dispatcher.refresh_caps(lambda: {"kanban": {key: {}}})
+        assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
+    for invalid in ("", f"kanban:\n  {key}: oops\n"):
+        _write(path, invalid)
+        dispatcher.refresh_caps(load_config)
+        assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
+    _write(path, "kanban:\n  max_in_progress_per_profile: 2\n")
+    dispatcher.refresh_caps(load_config)
+    assert settings.max_in_progress_per_profile_overrides == {}
+    _write(path, f"kanban:\n  {key}: {{beta: 0, gamma: 1}}\n")
+    dispatcher.refresh_caps(load_config)
+    assert warnings_for("beta") == 2
+    assert settings.max_in_progress_per_profile_overrides == {"gamma": 1}
+
+
 def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_path, monkeypatch):
     """An editor mid-save leaves an empty or cut-off file; the loader's defaults must not lift a pause."""
     paused = "kanban:\n  max_spawn: 0\n  max_in_progress: 1\n  max_in_progress_per_profile: 1\n"

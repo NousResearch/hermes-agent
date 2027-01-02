@@ -344,6 +344,7 @@ def test_ts_session_gate_400_reconnects_http_only_on_its_exact_error() -> None:
 
 @pytest.mark.parametrize(("code", "message", "expired"), [
     (-32603, "upload failed: remote storage reported broken pipe", False),  # the tool's own failure text
+    (-32000, "upload failed: remote storage reported broken pipe", False),  # servers use the SDK's closure code too
     (-32602, "Invalid params: Invalid or expired session", True),  # #13383: the server dropped our session
     (-32600, "Session terminated", True),  # the SDK's spelling of a 404 on a known session id
     (-32000, "Connection closed", True)])  # the SDK's own closure

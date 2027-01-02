@@ -696,8 +696,6 @@ _SESSION_EXPIRED_MARKERS: tuple = (
 _TRANSPORT_CLOSED_MARKERS: tuple = (
     "closedresourceerror", "closed resource", "transport is closed", "connection closed", "broken pipe",
     "end of file")
-# The SDK's own code for a pending request whose transport closed.
-_CONNECTION_CLOSED_CODE = -32000
 
 # The TS SDK's Streamable-HTTP session gate answers a session id a restarted server no longer knows
 # (README session example) or never initialized (its transport) with HTTP 400 and exactly these JSON-RPC
@@ -713,6 +711,7 @@ def _is_session_expired_error(exc: BaseException) -> bool:
     refresh. Every node ``_iter_exception_nodes`` reaches is inspected so an InterruptedError anywhere overrides
     transport markers; the chain walk matters because SDK wrappers raise a generic RuntimeError *from* a
     message-less ClosedResourceError."""
+    from tools.mcp.lost_reply import written_by_server  # health: allow PLC0415 -- lost_reply imports this module
     # AnyIO stream exceptions are often message-less, so type checks complement marker matching.
     transport_error_types = tuple(_optional_types("anyio", "BrokenResourceError", "ClosedResourceError", "EndOfStream"))
     found = False
@@ -722,8 +721,7 @@ def _is_session_expired_error(exc: BaseException) -> bool:
         # Messages vary across SDK versions/servers: a narrow allow-list of stable substrings avoids false positives.
         msg = str(current).lower()
         err_code = getattr(getattr(current, "error", None), "code", None)
-        answered = err_code is not None and err_code != _CONNECTION_CLOSED_CODE
-        markers = _SESSION_EXPIRED_MARKERS if answered else _SESSION_EXPIRED_MARKERS + _TRANSPORT_CLOSED_MARKERS
+        markers = _SESSION_EXPIRED_MARKERS + (() if written_by_server(current) else _TRANSPORT_CLOSED_MARKERS)
         found = (
             found
             or err_code == 404

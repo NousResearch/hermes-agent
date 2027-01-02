@@ -15,6 +15,7 @@ import anyio
 import pytest
 
 from tests.tools.mcp.fixtures import call_mcp_tool, reset_mcp_state
+from tests.waiting import wait_until
 from tools.mcp.lost_reply import reply_lost
 from tools.mcp.manager import register_mcp_servers
 
@@ -253,4 +254,6 @@ def test_a_stdio_error_answer_is_the_tools_own_not_a_child_death(tmp_path, tool,
     out = call_mcp_tool(f"mcp__local__{tool}")
     assert out.get("outcome_uncertain", False) is not bool(answer), out
     assert answer in out["error"]
+    if not answer:  # the restart runs in the background
+        wait_until(lambda: boots.read_text(encoding="utf-8").count("boot") == 2, timeout=20, what="the respawned child")
     assert boots.read_text(encoding="utf-8").count("boot") == (1 if answer else 2)

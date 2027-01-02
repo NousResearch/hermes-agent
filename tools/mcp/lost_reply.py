@@ -19,11 +19,18 @@ LOST_REPLY_MSG = (
 _CONNECTION_CLOSED, _REQUEST_TIMEOUT, _INTERNAL_ERROR, _PARSE_ERROR = -32000, -32001, -32603, -32700
 
 
+def written_by_server(node: BaseException) -> bool:
+    """True when *node* is a JSON-RPC error the server wrote. The SDK writes one itself when a request's transport
+    closed; servers use that code for their own errors too, so only the closure's own words count as one."""
+    error = getattr(node, "error", None)
+    code, words = getattr(error, "code", None), str(getattr(error, "message", "")).strip().lower()
+    return code is not None and not (
+        code == _CONNECTION_CLOSED and ("connection closed" in words or words.startswith("sse stream ")))
+
+
 def answered_by_server(exc: BaseException) -> bool:
-    """True when *exc* carries a JSON-RPC error other than the one the SDK writes itself for a request
-    whose transport closed: the transport is alive, whatever the error's text says."""
-    codes = (getattr(getattr(node, "error", None), "code", None) for node in _iter_exception_nodes(exc))
-    return any(code is not None and code != _CONNECTION_CLOSED for code in codes)
+    """True when *exc* carries an error the server wrote: the transport is alive, whatever the text says."""
+    return any(map(written_by_server, _iter_exception_nodes(exc)))
 
 
 def reply_lost(exc: BaseException, status: Optional[int]) -> bool:

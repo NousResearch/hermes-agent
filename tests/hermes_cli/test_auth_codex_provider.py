@@ -478,6 +478,7 @@ def _deny_singleton_refresh(monkeypatch, *, relogin: bool = True) -> list:
     sent; this process starts with no remembered rejections."""
     from hermes_cli.auth import CODEX_RATE_LIMITED_CODE
     monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_ERRORS", {}, raising=False)
     sent: list = []
 
     def _fail(access_token, refresh_token, *, timeout_seconds=20.0, **_kwargs):
@@ -582,6 +583,7 @@ def test_terminal_singleton_refresh_failure_skips_a_rejected_survivor(tmp_path, 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
     monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_ERRORS", {}, raising=False)
     sent = []
     fresh = _expired_codex_jwt(4102444800)  # year 2100: not expiring
 
@@ -637,3 +639,126 @@ def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
 
     assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"
+
+
+def test_rejected_singleton_without_fallback_stops_resending(tmp_path, monkeypatch):
+    """Regression for #177037: once a singleton refresh token is terminally rejected and neither
+    a Codex CLI login nor a healthy pool row can take over, repeated calls re-surface the
+    remembered AuthError instead of re-sending the rejected grant."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    sent = _deny_singleton_refresh(monkeypatch, relogin=True)
+
+    seen_errors = []
+    for _ in range(5):
+        with pytest.raises(AuthError) as exc_info:
+            resolve_codex_runtime_credentials()
+        seen_errors.append(exc_info.value)
+
+    assert sent == ["rejected" + "-rt"]
+    assert all(
+        err.provider == "openai-codex"
+        and err.code == "codex_invalid_grant"
+        and err.relogin_required is True
+        for err in seen_errors
+    )
+    # Re-raised errors are fresh instances so tracebacks do not accumulate across checks.
+    assert len({id(err) for err in seen_errors}) == 5
+
+
+def test_rejected_singleton_allows_new_refresh_token_after_relogin(tmp_path, monkeypatch):
+    """A new login writes a different refresh token, which must miss the rejection memo."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    fresh = _expired_codex_jwt(4102444800)  # year 2100: not expiring
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "old" + "-rt"),
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_ERRORS", {}, raising=False)
+    sent = []
+
+    def _endpoint(access_token, refresh_token, *, timeout_seconds=20.0, **_kwargs):
+        sent.append(refresh_token)
+        if refresh_token == "old" + "-rt":
+            raise AuthError("Codex token refresh failed: Invalid refresh token.", provider="openai-codex",
+                            code="invalid_grant", relogin_required=True)
+        return {"access_token": fresh, "refresh_token": "new" + "-rt-next",
+                "last_refresh": "2026-12-27T00:00:00Z"}
+
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", _endpoint)
+
+    with pytest.raises(AuthError):
+        resolve_codex_runtime_credentials()
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "new" + "-rt"),
+    }), encoding="utf-8")
+
+    resolved = resolve_codex_runtime_credentials()
+    assert resolved["api_key"] == fresh
+    assert sent == ["old" + "-rt", "new" + "-rt"]
+
+
+def test_rejected_singleton_still_adopts_later_healthy_pool_row(tmp_path, monkeypatch):
+    """After a terminal rejection with no fallback, adding a healthy pool row later must still
+    resolve to that row without re-sending the rejected refresh token."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    survivor = "healthy" + "-pool" + "-token"
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    sent = _deny_singleton_refresh(monkeypatch, relogin=True)
+
+    with pytest.raises(AuthError):
+        resolve_codex_runtime_credentials()
+
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
+        "credential_pool": {"openai-codex": [
+            _codex_pool_row("healthy", "manual:device_code", survivor, "healthy" + "-rt"),
+        ]},
+    }), encoding="utf-8")
+
+    resolved = resolve_codex_runtime_credentials()
+    assert resolved["api_key"] == survivor
+    assert resolved["source"] == "credential_pool"
+    assert sent == ["rejected" + "-rt"]
+
+
+def test_transient_singleton_refresh_failure_is_still_retried(tmp_path, monkeypatch):
+    """A 429 throttle has relogin_required=False and must never be cached as terminally rejected."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "throttled" + "-rt"),
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    sent = _deny_singleton_refresh(monkeypatch, relogin=False)
+
+    for _ in range(2):
+        with pytest.raises(AuthError) as exc_info:
+            resolve_codex_runtime_credentials()
+        assert exc_info.value.relogin_required is False
+
+    assert sent == ["throttled" + "-rt", "throttled" + "-rt"]

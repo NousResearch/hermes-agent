@@ -259,6 +259,55 @@ def test_local_cmd_fallback_booting_a_deleted_interpreter_is_replaced(
         )
 
 
+def test_custom_cmd_wrapper_is_left_alone(tmp_path, monkeypatch):
+    """A hand-written ``hermes.cmd`` (``@echo off`` + ``setlocal``) is the
+    user's own script, not a launcher this heal can judge: first token is no
+    interpreter path, so it stays byte-identical."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    _store, _entry = _make_store(tmp_path, monkeypatch)
+    (home / "bin").mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    wrapper = "@echo off\nsetlocal\ncall :main %*\n:main\npython -m hermes_cli.main %*\n"
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (home / "bin" / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        (local / f"{name}.cmd").write_text(wrapper, encoding="utf-8")
+
+    assert ensure_windows_bin_launchers(
+        root, windows=True, user_path_entries=[]
+    ) == []
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        assert (local / f"{name}.cmd").read_text(encoding="utf-8") == wrapper
+
+
+def test_local_cmd_pointing_at_the_venv_interpreter_is_replaced(
+    tmp_path, monkeypatch
+):
+    """A ``.cmd`` bound to the venv is stale too — including one spelled
+    differently in case from the venv path the needle scan encodes."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    store, _entry = _make_store(tmp_path, monkeypatch)
+    (home / "bin").mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    venv_python = root / "venv" / "Scripts" / "python.exe"
+    spellings = [str(venv_python), str(venv_python).upper()]
+    for name, spelling in zip(_WINDOWS_BIN_LAUNCHERS, spellings):
+        (home / "bin" / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        (local / f"{name}.cmd").write_text(
+            _launchers._cmd_launcher_body(spelling, ""), encoding="utf-8"
+        )
+
+    restored = ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
+
+    assert set(Path(p).stem for p in map(Path, restored)) == set(_WINDOWS_BIN_LAUNCHERS)
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        exe = local / f"{name}.exe"
+        _assert_boot_is_store_not_venv(
+            exe if exe.exists() else local / f"{name}.cmd", root, store
+        )
+
+
 def test_legacy_bin_restaged_only_while_on_user_path(managed_install):
     home, root = managed_install
     legacy = root / "bin"
@@ -411,6 +460,89 @@ def test_migration_repairs_stale_local_launcher_and_strips_its_path_entry(
     assert _normalize_windows_path(home / "bin") in keys
     assert _normalize_windows_path(local) not in keys
     assert _normalize_windows_path(r"C:\Windows\system32") in keys
+
+
+def _path_case(tmp_path, monkeypatch, write_canonical):
+    """A managed install whose PATH still resolves the checkout's own bin dir,
+    with *write_canonical* deciding what ``HERMES_HOME\\bin`` holds."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    canonical = home / "bin"
+    canonical.mkdir()
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (local / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        write_canonical(canonical, name)
+    state, read, write = _fake_registry([str(local), r"C:\Windows\system32"])
+    return root, local, state, read, write
+
+
+def _no_store(tmp_path, monkeypatch):
+    """Nothing to mint a replacement launcher from, so the heal cannot mask a
+    broken canonical dir — the PATH guard is what has to hold."""
+    (tmp_path / "empty-store").mkdir()
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "empty-store"))
+
+
+def test_migration_keeps_path_when_canonical_exe_is_dead(tmp_path, monkeypatch):
+    _no_store(tmp_path, monkeypatch)
+    gone = tmp_path / "rescue" / "python.exe"
+
+    def dead_exe(canonical, name):
+        _write_exe_launcher(canonical / f"{name}.exe", gone)
+
+    root, local, state, read, write = _path_case(tmp_path, monkeypatch, dead_exe)
+
+    assert not migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+    assert state["writes"] == 0
+    assert _normalize_windows_path(local) in [
+        _normalize_windows_path(e) for e in state["entries"]
+    ]
+
+
+def test_migration_keeps_path_when_canonical_cmd_is_dead(tmp_path, monkeypatch):
+    _no_store(tmp_path, monkeypatch)
+
+    def dead_cmd(canonical, name):
+        (canonical / f"{name}.cmd").write_text(
+            _launchers._cmd_launcher_body(tmp_path / "rescue" / "python.exe", ""),
+            encoding="utf-8",
+        )
+
+    root, local, state, read, write = _path_case(tmp_path, monkeypatch, dead_cmd)
+
+    assert not migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+    assert state["writes"] == 0
+    assert _normalize_windows_path(local) in [
+        _normalize_windows_path(e) for e in state["entries"]
+    ]
+
+
+def test_migration_keeps_path_when_another_checkout_owns_the_bin(tmp_path, monkeypatch):
+    """Another checkout's working launchers in ``HERMES_HOME\\bin`` are not
+    this run's to advertise: its PATH entry stays put."""
+    _make_store(tmp_path, monkeypatch)
+    other = tmp_path / "other-checkout"
+
+    def other_launcher(canonical, name):
+        other.mkdir(exist_ok=True)
+        assert _launchers.stage_launcher(name, other, canonical) is not None
+
+    root, local, state, read, write = _path_case(
+        tmp_path, monkeypatch, other_launcher
+    )
+
+    assert not migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+    assert state["writes"] == 0
+    assert _normalize_windows_path(local) in [
+        _normalize_windows_path(e) for e in state["entries"]
+    ]
 
 
 def test_migration_is_idempotent(managed_install):

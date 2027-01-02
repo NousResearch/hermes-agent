@@ -36,6 +36,77 @@ def _normalize_windows_path(value) -> str:
     return str(value).replace("/", "\\").rstrip("\\").lower()
 
 
+def _interpreter_of(launcher: Path) -> Path | None:
+    """Absolute interpreter an existing launcher names, else None.
+
+    A first token that is not an absolute interpreter path — a hand-written
+    ``hermes.cmd`` starting with ``setlocal`` or ``call``, or a layout this
+    module cannot read — means nothing to judge, so the launcher reads healthy.
+    """
+    from hermes_cli._launchers import _launcher_python
+
+    python = _launcher_python(launcher)
+    return python if python is not None and python.is_absolute() else None
+
+
+def _launcher_is_stale(launcher: Path, venv_dir: Path | None) -> bool:
+    """True when this launcher starts nothing usable.
+
+    Stale when it boots the venv (a pre-pm copied-venv trampoline, or any
+    interpreter inside the checkout's *venv* — compared case-insensitively
+    because Windows paths are) or an interpreter that no longer exists (a venv
+    a later install deleted, which the venv-needle scan cannot name). A
+    launcher bound to a live interpreter outside the venv is healthy on
+    purpose: a checkout's shared launcher is never repointed (#123238).
+    """
+    if not launcher.is_file():
+        return False
+    from hermes_cli._launchers import exe_is_venv_bound
+
+    if exe_is_venv_bound(launcher, venv_dir):
+        return True
+    python = _interpreter_of(launcher)
+    if python is None:
+        return False
+    if not python.is_file():
+        return True
+    if venv_dir is None:
+        return False
+    venv_key = _normalize_windows_path(venv_dir)
+    python_key = _normalize_windows_path(python)
+    return python_key == venv_key or python_key.startswith(f"{venv_key}\\")
+
+
+def _launcher_pair_is_stale(directory: Path, name: str, venv_dir: Path | None) -> bool:
+    """Either file Windows might run for *name* is stale; absent ones are not."""
+    return any(
+        _launcher_is_stale(directory / f"{name}{suffix}", venv_dir)
+        for suffix in (".exe", ".cmd")
+    )
+
+
+def _install_venv_dir(root: Path) -> Path | None:
+    """The checkout's venv — the interpreter its launchers must not boot through."""
+    from hermes_constants import project_venv_dir
+
+    return project_venv_dir(root)
+
+
+def _serves_another_checkout(bin_dir: Path, root: Path) -> bool:
+    """Do these launchers run another checkout's tree?
+
+    Only asked when *root* is NOT the checkout this data home was installed
+    with: then a working launcher in the managed directory belongs to whoever
+    else put it there, and its PATH entry is not this run's to move.
+    """
+    from hermes_cli._launchers import _is_home_checkout, _launcher_of_another_checkout
+    from pm.environments import store_root
+
+    if _is_home_checkout(root, store_root(root)):
+        return False
+    return _launcher_of_another_checkout(bin_dir, root) is not None
+
+
 def _windows_user_path_entries() -> list[str]:
     """User PATH entries from the registry — the value install.ps1 writes.
 
@@ -133,41 +204,23 @@ def ensure_windows_bin_launchers(
     # Only the launch producer knows the executable/boot contract. Old venv
     # paths below identify obsolete artifacts; they never select dependencies.
     from hermes_cli._launchers import (
-        _launcher_python,
         ensure_install_launchers,
-        exe_is_venv_bound,
         stage_launcher,
     )
 
-    from hermes_constants import project_venv_dir
-
-    venv_dir = project_venv_dir(root)
-
-    def _boots_a_gone_interpreter(launcher: Path) -> bool:
-        """The launcher names an interpreter that does not exist — one minted
-        against a venv a later install deleted, which the venv-needle scan
-        cannot identify. ``None`` (an unreadable layout) fails open: keep it."""
-        python = _launcher_python(launcher)
-        return python is not None and not python.is_file()
+    venv_dir = _install_venv_dir(root)
 
     def _needs_attention(target: Path, name: str) -> bool:
-        """Missing, a placeholder .cmd, or a launcher that boots an interpreter
-        this install no longer uses — anything the store-python launcher should
-        replace.
-
-        Venv-bound covers the pre-pm trampoline; a gone interpreter covers one
-        minted against a venv a later install deleted, for either form Windows
-        runs. A launcher bound to a live interpreter outside this root's store
-        is deliberately NOT flagged: shared checkouts keep that one
-        (``_kept_shared_launcher``, #123238)."""
+        """Missing, a placeholder .cmd, or a launcher that starts nothing this
+        install can use (``_launcher_is_stale``) — anything the store-python
+        launcher should replace."""
         exe = target / f"{name}.exe"
-        if not exe.exists():
-            cmd = target / f"{name}.cmd"
-            if not (cmd.is_file()
-                    and _launcher_present(root / ".hermes" / "bin", name)):
-                return True
-            return _boots_a_gone_interpreter(cmd)
-        return exe_is_venv_bound(exe, venv_dir) or _boots_a_gone_interpreter(exe)
+        if exe.exists():
+            return _launcher_is_stale(exe, venv_dir)
+        if not ((target / f"{name}.cmd").is_file()
+                and _launcher_present(root / ".hermes" / "bin", name)):
+            return True
+        return _launcher_is_stale(target / f"{name}.cmd", venv_dir)
 
     targets: list[Path] = []
     restored: list[str] = []
@@ -286,9 +339,11 @@ def migrate_windows_bin_path(
 
     1. stage the launcher copies into the managed binary dir (via
        :func:`ensure_windows_bin_launchers`);
-    2. verify both launchers are present there — otherwise STOP, leaving
-       the user PATH untouched (never strip a working entry before its
-       replacement is proven);
+    2. verify both launchers are present there and usable — a stale one
+       (venv-bound, or naming a deleted interpreter) or one that runs another
+       checkout STOPS the migration, leaving the user PATH untouched (never
+       strip a working entry before its replacement is proven, never take the
+       entry from the checkout that owns it);
     3. ensure the managed binary dir is on the user PATH (prepend), only
        when new consoles resolve this home (``_launchers.owns_user_path``);
     4. strip the legacy entries: ``<root>\\bin`` (in-checkout launcher dir
@@ -334,6 +389,17 @@ def migrate_windows_bin_path(
         for name in _WINDOWS_BIN_LAUNCHERS
     ):
         return False  # staging incomplete — leave the PATH alone
+
+    # Never re-point PATH at a launcher that cannot start, and never take the
+    # entry from a home whose launchers belong to another checkout. Either
+    # launcher being stale (both names, both file forms) blocks the move, so a
+    # partly healed install keeps resolving the way it does today.
+    venv_dir = _install_venv_dir(root)
+    if any(
+        _launcher_pair_is_stale(home_bin, name, venv_dir)
+        for name in _WINDOWS_BIN_LAUNCHERS
+    ) or _serves_another_checkout(home_bin, root):
+        return False
 
     try:
         from hermes_cli._launchers import owns_user_path

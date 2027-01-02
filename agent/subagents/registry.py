@@ -409,10 +409,9 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     """Synchronous control plane for delegate_task: list/steer/stop. Runs in-turn (never backgrounded) over the same
     registry the TUI overlay drives, scoped so a conversation can only control its own spawn tree. ``subagent_id``
     also takes a group name or a delegation id: the action then covers every child of it (``group_control``)."""
-    # health: allow PLC0415 -- group_control builds on this module
-    from agent.subagents.group_control import control_group, list_status
     sid = (subagent_id or "").strip()
     if action == "list":
+        from agent.subagents.group_control import list_status  # health: allow PLC0415 -- it builds on this module
         return list_status(parent_agent, sid)
 
     # steer / stop need a resolvable, owned target.
@@ -422,8 +421,14 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
     if action == "steer" and not (message or "").strip():
         return tool_error("action='steer' requires a non-empty 'message' describing the course correction.")
-    grouped = control_group(action, sid, message, parent_agent, by=by)
-    return grouped if grouped is not None else control_child(action, sid, message, parent_agent, by=by)[1]
+    with _active_subagents_lock:
+        live_child = sid in _active_subagents
+    if not live_child:  # an exact live id goes straight to its child, which may be about to finish
+        from agent.subagents.group_control import control_group  # health: allow PLC0415 -- it builds on this module
+        grouped = control_group(action, sid, message, parent_agent, by=by)
+        if grouped is not None:
+            return grouped
+    return control_child(action, sid, message, parent_agent, by=by)[1]
 
 
 def control_child(action: str, sid: str, message: Optional[str], parent_agent: Any, *, by: str) -> tuple[str, str]:

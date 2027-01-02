@@ -13,6 +13,7 @@
 - ``hermes_store``: shell-path patterns for the Hermes home and its protected stores.
 - ``grep_spans``: quoted grep operand spans (inert data, not commands).
 - ``config_set``: the ``hermes config set|unset`` approval-policy pattern.
+- ``funsub``: the bodies of bash 5.3's ``${ cmd; }``, for every scanner that follows payloads.
 - ``fetch_exec``: download-then-run detection.
 - ``pipe_launchers``: the launcher option table for the pipe-to-shell rule.
 - ``git_options``: git global-option grammar for the destructive-git rules.

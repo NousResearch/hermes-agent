@@ -10,6 +10,7 @@ import os
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import heredoc_scan_sources
+from approval.detection.funsub import funsub_bodies
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
@@ -39,7 +40,8 @@ def _deny_projection_variants(command: str, capped: list[str]):
     """
     # Heredoc bodies are masked first, then ANSI-C expanded: `$'...'` inside a body is literal data.
     roots = list(dict.fromkeys(
-        expand_ansi_c_quotes(source) for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True)))
+        expand_ansi_c_quotes(source) for script in (command, *funsub_bodies(command))
+        for source in heredoc_scan_sources(script, _SHELL_NAMES_RE, floors=True)))
     pending = [(source, 0) for source in roots]
     seen, work = set(), _DENY_PROJECTION_WORK_PER_CHAR * len(command) + 1024
     while pending:
@@ -85,6 +87,8 @@ def _deny_projection_variants(command: str, capped: list[str]):
                     payload = _env_split_payload(tokens, unresolved=True, capped=capped)
                     if payload:
                         pending.append((payload, eval_depth))
+        if source not in roots:
+            pending.extend((body, eval_depth) for body in funsub_bodies(source))
         # -c payloads and eval code; eval nesting is bounded as on the floors, and *capped* records a source
         # whose deeper eval code was not projected so the caller can refuse it.
         pending.extend(_nested_payloads(source, eval_depth, capped))

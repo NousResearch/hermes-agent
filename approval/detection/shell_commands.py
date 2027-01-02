@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.funsub import funsub_bodies
 from approval.detection.parser_budget import _scan_backtick_end, _scan_shell, charge
 from approval.detection.quoted_newlines import _HEREDOC_OPENER_RE, _heredoc_bodies
 
@@ -43,18 +44,22 @@ def read_shell(command: str, *, remote: bool = False) -> Iterator[tuple[str, lis
     also for what ssh sends to its host."""
     from approval.detection.patterns import _LINE_CONTINUATION_RE
 
-    text = _LINE_CONTINUATION_RE.sub(r"\1", expand_ansi_c_quotes(_drop_heredoc_input(command, remote)))
-    frontier, seen = [text], {text}
+    frontier = list(dict.fromkeys(
+        _LINE_CONTINUATION_RE.sub(r"\1", expand_ansi_c_quotes(_drop_heredoc_input(script, remote)))
+        for script in (command, *funsub_bodies(command))))
+    seen = set(frontier)
     for depth in range(_MAX_CARRIED + 1):
         carried: list[str] = []
         for source in frontier:
             commands = list(_commands(source))
             yield source, commands
             for launched in commands if depth < _MAX_CARRIED else ():
-                payload = _drop_heredoc_input(_carried_text(launched, remote) or "", remote, carried=True)
-                if payload and payload not in seen:
-                    seen.add(payload)
-                    carried.append(payload)
+                sent = _carried_text(launched, remote) or ""
+                for script in (sent, *funsub_bodies(sent)):
+                    payload = _drop_heredoc_input(script, remote, carried=True)
+                    if payload and payload not in seen:
+                        seen.add(payload)
+                        carried.append(payload)
         frontier = carried
 
 

@@ -160,8 +160,10 @@ declare global {
       onBrowserPopoutClosed?: (callback: (tabId: string) => void) => () => void
       // Claim a one-shot cross-window ambient cue (turn-end sound / spoken
       // reply). Resolves true for the first window to claim a key, false for
-      // peers — so N open windows don't all fire the same cue.
-      claimAmbientCue: (key: string) => Promise<boolean>
+      // peers — so N open windows don't all fire the same cue. With
+      // `onlyInBackground`, Desktop also answers false, without using up the
+      // claim, while any Hermes window is focused (a browser tab cannot tell).
+      claimAmbientCue: (key: string, onlyInBackground?: boolean) => Promise<boolean>
       // Renderer-drawn min/max/close (Windows, Linux and WSLg; `custom` is true there and
       // false on macOS, which keeps its native traffic lights), sent over
       // hermes:window-control.

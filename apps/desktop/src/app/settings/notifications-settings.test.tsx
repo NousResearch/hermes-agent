@@ -148,6 +148,25 @@ it('adopts a completion sound volume saved by a peer window', () => {
   expect(localStorage.getItem('hermes.desktop.completionSoundVolume')).toBe('20')
 })
 
+it('shows and follows the background-only choice a peer window saves', () => {
+  render(
+    <MemoryRouter>
+      <NotificationsSettings subpage="sounds" />
+    </MemoryRouter>
+  )
+  const when = screen.getByRole('combobox', { name: 'Play completion sound' })
+  expect(when.textContent).toBe('Always')
+
+  const key = 'hermes.desktop.completionSoundWhen'
+  localStorage.setItem(key, 'background')
+  act(() => void window.dispatchEvent(new StorageEvent('storage', { key })))
+  expect(when.textContent).toBe('Only when Hermes is in the background')
+
+  localStorage.removeItem(key)
+  act(() => void window.dispatchEvent(new StorageEvent('storage', { key })))
+  expect(when.textContent).toBe('Always')
+})
+
 it('previews the volume only for keys that actually moved the slider', () => {
   render(
     <MemoryRouter>

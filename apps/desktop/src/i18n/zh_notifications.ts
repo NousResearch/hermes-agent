@@ -70,5 +70,9 @@ export const zhNotifications = {
   completionSoundDesc: '智能体回合结束时播放。可在此选择预设并预览。',
   completionSoundPreview: '预览',
   completionSoundVolumeTitle: '完成提示音音量',
-  completionSoundVolumeDesc: '调整智能体回合结束时提示音的播放音量。'
+  completionSoundVolumeDesc: '调整智能体回合结束时提示音的播放音量。',
+  completionSoundWhenTitle: '何时播放完成提示音',
+  completionSoundWhenDesc: '选择在你使用 Hermes 时，回合结束是否也播放提示音。预览始终会播放。',
+  completionSoundWhenAlways: '始终',
+  completionSoundWhenBackground: '仅当 Hermes 在后台时'
 }

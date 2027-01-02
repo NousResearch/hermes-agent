@@ -75,5 +75,9 @@ export const esNotifications = {
     'Reproduce un sonido cuando termina el turno de un agente. Elige un ajuste predefinido y pruébalo aquí.',
   completionSoundPreview: 'Vista previa',
   completionSoundVolumeTitle: 'Volumen del sonido de finalización',
-  completionSoundVolumeDesc: 'Ajusta el volumen con el que se reproduce el sonido al terminar un turno.'
+  completionSoundVolumeDesc: 'Ajusta el volumen con el que se reproduce el sonido al terminar un turno.',
+  completionSoundWhenTitle: 'Reproducir el sonido de finalización',
+  completionSoundWhenDesc: 'Elige si un turno terminado también suena mientras usas Hermes. La vista previa siempre suena.',
+  completionSoundWhenAlways: 'Siempre',
+  completionSoundWhenBackground: 'Solo cuando Hermes está en segundo plano'
 }

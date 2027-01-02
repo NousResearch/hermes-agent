@@ -3,7 +3,8 @@
 // process is the race-free owner (see electron/event-dedupe.ts). Off Electron —
 // or when the bridge/claim fails — every window emits, preserving the
 // single-window behavior rather than going silent.
-export async function ownsAmbientCue(key: string): Promise<boolean> {
+// `onlyInBackground` also refuses while any Hermes window is focused, which only the main process can see.
+export async function ownsAmbientCue(key: string, onlyInBackground = false): Promise<boolean> {
   const claim = window.hermesDesktop?.claimAmbientCue
 
   if (!claim) {
@@ -11,7 +12,7 @@ export async function ownsAmbientCue(key: string): Promise<boolean> {
   }
 
   try {
-    return await claim(key)
+    return await claim(key, onlyInBackground)
   } catch {
     return true
   }

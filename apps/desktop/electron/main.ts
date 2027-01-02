@@ -14593,8 +14593,8 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (event, request) => {
 
 // Speech claims outlive instant cues so throttled peer windows cannot replay a reply.
 const ownsAmbientCue: ReturnType<typeof createAmbientClaimArbiter> = createAmbientClaimArbiter()
-ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown): boolean =>
-  ownsAmbientCue(String(key ?? ''))
+ipcMain.handle('hermes:ambient:claim', (_: IpcMainInvokeEvent, key: unknown, onlyInBackground: unknown): boolean =>
+  !(onlyInBackground === true && BrowserWindow.getFocusedWindow()) && ownsAmbientCue(String(key ?? ''))
 )
 
 const nativeNotifications = registerNativeNotifications({

@@ -181,7 +181,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:browser-popout:closed', listener)
   },
-  claimAmbientCue: key => ipcRenderer.invoke('hermes:ambient:claim', key),
+  claimAmbientCue: (key, onlyInBackground) => ipcRenderer.invoke('hermes:ambient:claim', key, onlyInBackground),
   windowControls: {
     custom: customWindowControlsEnabled(),
     minimize: () => ipcRenderer.send('hermes:window-control', 'minimize'),

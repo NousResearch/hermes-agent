@@ -351,7 +351,11 @@ export const arSettings = {
       completionSoundDesc: 'يُشغّل عند انتهاء دور الوكيل. اختر إعدادا مسبقا وعاينه هنا.',
       completionSoundPreview: 'معاينة',
       completionSoundVolumeTitle: 'مستوى صوت الاكتمال',
-      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.'
+      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.',
+      completionSoundWhenTitle: 'متى يُشغَّل صوت الاكتمال',
+      completionSoundWhenDesc: 'اختر ما إذا كان انتهاء الدور يُصدر صوتا أيضا أثناء استخدامك Hermes. تعمل المعاينة دائما.',
+      completionSoundWhenAlways: 'دائما',
+      completionSoundWhenBackground: 'فقط عندما يكون Hermes في الخلفية'
     },
     sections: {
       model: 'النموذج',

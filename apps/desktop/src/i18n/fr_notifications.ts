@@ -74,5 +74,9 @@ export const frNotifications = {
   completionSoundDesc: "Se joue à la fin d'un tour d'agent. Choisissez un préréglage et prévisualisez-le ici.",
   completionSoundPreview: 'Aperçu',
   completionSoundVolumeTitle: 'Volume du son de fin',
-  completionSoundVolumeDesc: "Règle le volume du son joué à la fin d'un tour d'agent."
+  completionSoundVolumeDesc: "Règle le volume du son joué à la fin d'un tour d'agent.",
+  completionSoundWhenTitle: 'Jouer le son de fin',
+  completionSoundWhenDesc: "Choisissez si la fin d'un tour émet aussi un son pendant que vous utilisez Hermes. L'aperçu est toujours audible.",
+  completionSoundWhenAlways: 'Toujours',
+  completionSoundWhenBackground: 'Seulement quand Hermes est en arrière-plan'
 }

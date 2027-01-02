@@ -72,5 +72,9 @@ export const jaNotifications = {
   completionSoundDesc: 'エージェントのターン終了時に再生されます。プリセットを選んでここで試聴できます。',
   completionSoundPreview: '試聴',
   completionSoundVolumeTitle: '完了サウンドの音量',
-  completionSoundVolumeDesc: 'ターン終了時に再生される完了サウンドの音量を調整します。'
+  completionSoundVolumeDesc: 'ターン終了時に再生される完了サウンドの音量を調整します。',
+  completionSoundWhenTitle: '完了サウンドを鳴らすタイミング',
+  completionSoundWhenDesc: 'Hermes の使用中にもターン終了時のサウンドを鳴らすかどうかを選びます。試聴は常に再生されます。',
+  completionSoundWhenAlways: '常に',
+  completionSoundWhenBackground: 'Hermes がバックグラウンドのときのみ'
 }

@@ -100,6 +100,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.autoSpeakReplies',
   'hermes.desktop.completionSoundVariantId',
   'hermes.desktop.completionSoundVolume',
+  'hermes.desktop.completionSoundWhen',
   'hermes.desktop.hapticsMuted',
   'hermes.desktop.videoPlaybackSpeed',
   // Model picker.

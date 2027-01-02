@@ -96,7 +96,10 @@ it('closeLiveView detaches the canonical row this view holds with the tui_close 
 
   try {
     await f.attach('x')
+    expect(f.lifecycle().canCloseLiveView('x')).toBe(true)
+    expect(f.lifecycle().canCloseLiveView('other')).toBe(false)
     await expect(f.lifecycle().closeLiveView('x')).resolves.toEqual({ closed: true })
+    expect(f.lifecycle().canCloseLiveView('x')).toBe(false)
     expect(detaches(f.request)).toEqual([{ session_id: 'x', subscription_id: 'sub-1', end_reason: 'tui_close' }])
   } finally {
     f.cleanup()
@@ -129,7 +132,10 @@ it('a close shares the detach flight tracking: a second close in flight sends no
   }
 })
 
-function mountSwitcher(onClose: (id: string) => Promise<null | { closed?: boolean; ok?: boolean }>) {
+function mountSwitcher(
+  onClose: (id: string) => Promise<null | { closed?: boolean; ok?: boolean }>,
+  canClose: (id: string) => boolean = () => true
+) {
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === 'session.list') {
       return { scope: params.scope ?? 'live', sessions: params.scope === 'stored' ? [] : [liveRow] }
@@ -148,6 +154,7 @@ function mountSwitcher(onClose: (id: string) => Promise<null | { closed?: boolea
 
   const element = (
     <ActiveSessionSwitcher
+      canClose={canClose}
       currentSessionId="live"
       gw={{ isCanonical: true, request } as any}
       onCancel={vi.fn()}
@@ -184,6 +191,18 @@ function mountSwitcher(onClose: (id: string) => Promise<null | { closed?: boolea
   return { closeLive, instance, out }
 }
 
+it('offers switching without advertising close for a live row held by another view', async () => {
+  const m = mountSwitcher(vi.fn(), id => id !== liveRow.id)
+
+  try {
+    await vi.waitFor(() => expect(m.out.text).toContain('Enter switch'), WAIT)
+    expect(m.out.text).not.toContain('Enter switch ·')
+    expect(m.out.text).not.toContain('Ctrl+D')
+  } finally {
+    m.instance.unmount()
+  }
+}, MOUNTED_TEST_TIMEOUT)
+
 it('reports no close instead of blaming main when the canonical row is not held', async () => {
   const onClose = vi.fn(async () => null)
   const m = mountSwitcher(onClose)
@@ -203,6 +222,7 @@ it('keeps main\'s "already closed" for a receipt that refuses the close', async 
 
   try {
     await m.closeLive()
+    expect(m.out.text).toContain('Enter switch · Ctrl+D close')
     expect(m.out.text).toContain('error: session was already closed')
   } finally {
     m.instance.unmount()

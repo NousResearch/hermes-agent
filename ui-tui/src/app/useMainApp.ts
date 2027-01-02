@@ -1479,6 +1479,7 @@ export function useMainApp(gw: GatewayClient) {
   const appActions = useMemo(
     () => ({
       activateLiveSession: session.activateLiveSession,
+      canCloseLiveSession: session.canCloseLiveView,
       closeLiveSession,
       ...approvalAnswers,
       answerClarifyQuestion,

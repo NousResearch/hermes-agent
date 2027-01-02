@@ -42,6 +42,7 @@ it('renders and resumes stored history alongside live canonical sessions', async
   const onResume = vi.fn()
   const element = (
     <ActiveSessionSwitcher
+      canClose={() => true}
       currentSessionId="live"
       gw={{ isCanonical: true, request } as any}
       onCancel={vi.fn()}

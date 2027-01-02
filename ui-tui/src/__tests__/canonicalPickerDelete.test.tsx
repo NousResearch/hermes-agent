@@ -55,6 +55,7 @@ function mount(
   })
   const element = (
     <ActiveSessionSwitcher
+      canClose={() => true}
       currentSessionId={current}
       gw={{ isCanonical: true, request } as any}
       onCancel={vi.fn()}

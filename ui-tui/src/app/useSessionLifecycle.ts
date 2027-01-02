@@ -925,6 +925,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   return useMemo(
     () => ({
       activateLiveSession,
+      // The live feed also lists sessions held by other views. A background session can still be ours.
+      canCloseLiveView: (id: string) => !gw.isCanonical || canonicalSubscriptions.current.has(id),
       closeForExit,
       closeLiveView,
       closeSession,
@@ -938,6 +940,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     }),
     [
       activateLiveSession,
+      gw,
       closeForExit,
       closeLiveView,
       closeSession,

@@ -527,6 +527,20 @@ def test_packaged_only_flags_never_reach_an_explicit_binary(monkeypatch):
         assert "--lang=de" in argv and argv[-1] == "about:blank"
 
 
+@pytest.mark.parametrize("headed, configured, extra, expected", [
+    (False, [], (), ["--window-size=1440,900"]),
+    (False, ["--window-size=1280,800"], (), ["--window-size=1280,800"]),
+    (False, [], ("--window-size=1024,768",), ["--window-size=1024,768"]),
+    (True, [], (), []),
+])
+def test_only_a_headless_launch_gets_a_desktop_window_size_and_a_configured_one_wins(
+        monkeypatch, headed, configured, extra, expected):
+    """#179230: without one, headless Chromium lays pages out in a 780x380 viewport."""
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: configured)
+    argv = launcher.build_chromium_argv("/c", "/p", packaged=True, headed=headed, sandbox_bypass=False, extra_args=extra)
+    assert [a for a in argv if a.startswith("--window-size")] == expected
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass  # the fake browser's reparented helper is ours to stop
 @pytest.mark.parametrize("interruption", [KeyboardInterrupt, RuntimeError])

@@ -193,6 +193,9 @@ its Browser icon picks it up. It does not cover a browser that is already
 running, a cloud browser, a browser you attached with `/browser connect`,
 Lightpanda, or the Chromium inside a [terminal sandbox's screen](bot-screen.md).
 
+A headless local browser opens at 1440x900. Your own `--window-size` in
+`browser.chromium_args` replaces that, and a headed browser keeps its own window.
+
 ### Headed mode (visible browser window)
 
 ```yaml

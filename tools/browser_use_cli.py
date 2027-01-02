@@ -39,11 +39,12 @@ from tools.browser_harness_dirs import (
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
+from browser.launcher import runs_headless
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
-from tools.browser_use_shot import ACTIVATE_BOT_DESKTOP, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_BOT_DESKTOP, ACTIVATE_HEADLESS, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
@@ -412,6 +413,8 @@ def _mark_local_browser(env: dict, session: dict, key: str) -> None:
         env[_PRIVATE_BROWSER_SENTINEL] = "1"
     if session.get("bot_desktop"):  # recorded at launch: a screen that came up later moves no open browser onto it
         env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_BOT_DESKTOP
+    elif runs_headless(session.get("launcher_key")):  # nobody watches it, and a background tab never finishes a smooth scroll (#179230)
+        env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_HEADLESS
     _export_real_profile_note(env, key)
 
 
@@ -1196,7 +1199,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session and not private_browser:
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
-    # renders; only on a cloud or Bot Desktop browser are tabs brought to the front (tools/browser_use_shot.py).
+    # renders; only on a cloud, headless or Bot Desktop browser are tabs brought to the front (tools/browser_use_shot.py).
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
                           pins=pins)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)

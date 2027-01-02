@@ -87,7 +87,7 @@ def _cloud_provider_fails(monkeypatch, error: str) -> Mock:
     provider.create_session.side_effect = RuntimeError(error)
     monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: provider)
     monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
-    monkeypatch.setattr(browser_launcher, "get_browser", lambda key: SimpleNamespace(cdp_url=_LOCAL_CDP))
+    monkeypatch.setattr(browser_launcher, "get_browser", lambda key: SimpleNamespace(cdp_url=_LOCAL_CDP, headless=False))
     monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY", Mock(get=lambda task_id: None))
     return provider
 

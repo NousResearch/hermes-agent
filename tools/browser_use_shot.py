@@ -144,8 +144,11 @@ def _is_harness_helper(fn: Any) -> bool:
 
 
 # Which browser the tabs may be activated on, decided by browser_exec from the route it resolved.
-ACTIVATE_NEVER = "never"        # local, connected or real-profile Chrome: a human may be looking at it
+ACTIVATE_NEVER = "never"        # headed local, connected or real-profile Chrome: a human may be looking at it
 ACTIVATE_ALWAYS = "always"      # a cloud provider's session whose CDP endpoint Hermes itself resolved
+# A headless Chromium Hermes launched. Its first tab starts hidden, where a smooth scroll never ends (#179230),
+# so a tab opened by ``goto_url`` comes to the front too.
+ACTIVATE_HEADLESS = "headless"
 ACTIVATE_IF_CLOUD = "if-cloud"  # BU_AUTOSPAWN: the harness picks the browser (a listening local Chrome wins)
 # The bot's own screen, which people watch and can take over. ``browser.session.run_fenced`` refuses new calls
 # during a takeover but does not stop a running one, so the lease is read again right before each automatic
@@ -164,7 +167,7 @@ def _harness_daemon_is_cloud() -> bool:
 def _activation_check(mode: str) -> Callable[[], bool]:
     if mode == ACTIVATE_IF_CLOUD:
         return _harness_daemon_is_cloud
-    return (lambda: True) if mode in (ACTIVATE_ALWAYS, ACTIVATE_BOT_DESKTOP) else (lambda: False)
+    return (lambda: True) if mode in (ACTIVATE_ALWAYS, ACTIVATE_HEADLESS, ACTIVATE_BOT_DESKTOP) else (lambda: False)
 
 
 CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
@@ -296,9 +299,9 @@ def _yielding_cdp(cdp: Callable[..., Any], lease_path: Optional[str]) -> Callabl
 def install(helpers: Any, activate: str = ACTIVATE_NEVER, lease_path: Optional[str] = None) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
-    browsers no human is watching (cloud), where a background tab only costs throttling and blank
+    browsers no human is watching (cloud, headless), where a background tab only costs throttling and blank
     screenshots, and for the Bot Desktop, where it hides the agent's work behind a blank tab: new tabs and
-    hidden tabs being captured are brought to the front, on the Bot Desktop navigated tabs too. On a user's own
+    hidden tabs being captured are brought to the front, on the Bot Desktop and in a headless browser navigated tabs too. On a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode;
     ``lease_path`` is the lease ``ACTIVATE_BOT_DESKTOP`` obeys."""
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
@@ -313,7 +316,7 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER, lease_path: Optional[s
         helpers.capture_screenshot = make_capture_screenshot(cdp, helpers.current_tab, activate_hidden=check)
     new_tab = helpers.new_tab
     wrap_new_tab = activate != ACTIVATE_NEVER and _is_harness_helper(new_tab)
-    if activate == ACTIVATE_BOT_DESKTOP and _is_harness_helper(helpers.goto_url):
+    if activate in (ACTIVATE_HEADLESS, ACTIVATE_BOT_DESKTOP) and _is_harness_helper(helpers.goto_url):
         helpers.goto_url, new_tab = make_goto_url(helpers.goto_url, new_tab, cdp, helpers.current_tab)
     if wrap_new_tab:
         helpers.new_tab = make_new_tab(new_tab, cdp, activate=check)

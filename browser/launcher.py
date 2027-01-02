@@ -55,6 +55,8 @@ _BASE_FLAGS: tuple[str, ...] = (
 # encrypted with the OS store (``--password-store=basic`` would sign the copy out).
 _PACKAGED_ONLY_FLAGS: tuple[str, ...] = ("--password-store=basic",)
 _MACOS_PACKAGED_ONLY_FLAGS: tuple[str, ...] = ("--use-mock-keychain",)
+# Without a size, headless Chromium lays pages out in a 780x380 viewport, below the desktop breakpoints (#179230).
+_HEADLESS_DEFAULT_WINDOW_SIZE = "--window-size=1440,900"
 
 _DEVTOOLS_FILE = "DevToolsActivePort"
 _LAUNCH_LOG = "hermes-chromium.log"
@@ -85,6 +87,8 @@ class LaunchedBrowser:
     # from the host, or the reverse): ``pid`` is that namespace's number, names nobody here and is never
     # signalled; liveness is its DevTools endpoint.
     foreign: bool = False
+    # Launched by this process without a window: no person is looking at any of its tabs.
+    headless: bool = False
 
 
 _browsers: dict[str, LaunchedBrowser] = {}
@@ -333,14 +337,17 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         argv += _PACKAGED_ONLY_FLAGS
         if sys.platform == "darwin":
             argv += _MACOS_PACKAGED_ONLY_FLAGS
+    configured = _configured_chromium_args()
+    extra = [str(a) for a in extra_args]  # read once: a caller may pass an iterator
     if not headed:
         # Headless Chromium still plays to the speakers, from a page nobody can see, pause or close.
         # A visible window keeps its sound: the person can, and may have asked for it.
         argv += ["--headless=new", "--mute-audio"]
-    configured = _configured_chromium_args()
+        if not any(a.startswith("--window-size") for a in (*extra, *configured)):
+            argv.append(_HEADLESS_DEFAULT_WINDOW_SIZE)
     if sandbox_bypass and needs_chromium_sandbox_bypass():
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
-    argv += [str(a) for a in extra_args]
+    argv += extra
     argv += configured
     argv = _merge_disable_features(argv)
     argv.append("about:blank")
@@ -775,7 +782,8 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         _prepare_dir(udd, ephemeral)
     except OSError as exc:
         return None, f"Could not create the browser profile directory {udd}: {exc}"
-    argv = build_chromium_argv(executable, udd, packaged=packaged, headed=_resolve_headed(headed, env),
+    headed = _resolve_headed(headed, env)
+    argv = build_chromium_argv(executable, udd, packaged=packaged, headed=headed,
                                sandbox_bypass=sandbox_bypass, extra_args=extra_args)
     try:
         proc = _spawn(argv, env, udd)
@@ -800,6 +808,7 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         return None, err
     browser = _make_browser(key, found[0], found[1], pid=proc.pid, start_time=start_time, user_data_dir=udd,
                             owned=True, ephemeral=ephemeral, home_key=home_key)
+    browser.headless = not headed
     _write_record(browser)  # now with its DevTools browser id: how another environment tells this launch apart
     with _lock:
         _launching.pop(proc.pid, None)
@@ -840,6 +849,12 @@ def _alive(browser: LaunchedBrowser) -> bool:
     if not _pid_alive(browser.pid):
         return False
     return browser.start_time is None or _start_time(browser.pid) == browser.start_time
+
+
+def runs_headless(key: Optional[str]) -> bool:
+    """Whether the browser under ``key`` was launched by this process without a window."""
+    browser = get_browser(key) if key else None
+    return browser is not None and browser.headless
 
 
 def get_browser(key: str) -> Optional[LaunchedBrowser]:

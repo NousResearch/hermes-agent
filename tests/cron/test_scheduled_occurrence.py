@@ -95,6 +95,36 @@ def test_completed_occurrence_survives_restart_and_prestamp_rollback(tmp_path, m
     assert len(effect.read_text().splitlines()) == 4
 
 
+@pytest.mark.parametrize('schedule', ['every 1h', '30m'], ids=['recurring', 'one_shot'])
+def test_worker_refused_during_an_update_gives_the_slot_back(tmp_path, monkeypatch, schedule):
+    """A managed gateway hands an agent fire to a process of its own, which connects back as a client.
+    Refused by the update pause, that process settles the fire: slot and claim are back, no failed run."""
+    import time
+    from datetime import timedelta
+    from cron import executions, jobs
+    from hermes_cli import update_lock
+
+    home = tmp_path / 'home'
+    (home / 'cron').mkdir(parents=True)
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    with jobs.use_cron_store(home):
+        job = jobs.create_job(prompt='summarise inbox', schedule=schedule, name='agent', deliver='local')
+        stored = jobs.load_jobs()
+        stored[0]['next_run_at'] = (jobs._hermes_now() - timedelta(minutes=1)).replace(microsecond=0).isoformat()
+        jobs.save_jobs(stored)
+        before = jobs.get_job(job['id'])
+        (home / update_lock.MARKER_NAME).write_text(
+            f'{os.getpid()}\n{int(time.time())}\nct:{update_lock.process_create_time():.3f}\n', encoding='utf-8')
+
+        _fire(home, 'worker')
+
+        held = jobs.get_job(job['id'])
+        assert [row['status'] for row in executions.list_executions(job_id=job['id'])] == ['cancelled']
+    assert held['last_status'] is None and not held.get('failure_streak'), held['last_error']
+    assert (held['next_run_at'], held['repeat'], held['fire_claim']) == (before['next_run_at'], before['repeat'], None)
+    assert 'update_paused' in held['last_fire_error']['detail']
+
+
 def test_ledger_migration_and_completion_identity(tmp_path, monkeypatch):
     import sqlite3
     from cron import executions, jobs

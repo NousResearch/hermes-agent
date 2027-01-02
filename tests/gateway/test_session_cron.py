@@ -139,7 +139,7 @@ def test_draining_owner_still_answers_status_and_cancel_of_admitted_cron_work(tm
     CronExecutionUnknown and pause the job although the run completed. New fires stay fenced."""
     import threading
     from cron import jobs
-    from cron.scheduler_authority import run_canonical_job
+    from cron.scheduler_authority import CronFireRefused, run_canonical_job
     from gateway import run, session_cron
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -187,6 +187,13 @@ def test_draining_owner_still_answers_status_and_cancel_of_admitted_cron_work(tm
             with pytest.raises(AuthorityRefusal, match='runtime_draining'):
                 await session_cron.operation(authority, 'submit',
                                              {'job_id': 'job', 'request_id': 'next', 'extra_prompt': None})
+            # A scheduled fire refused here is held for a later tick: the owner stored no admission for it.
+            scheduled = {'id': 'job', '_scheduled_instant': '2026-01-01T00:00:00+00:00'}
+            with pytest.raises(CronFireRefused, match='runtime_draining'):
+                await asyncio.to_thread(run_canonical_job, scheduled, execution_id='held')
+            held = await session_cron.operation(
+                authority, 'recover', {'job_id': 'job', 'request_id': 'held', 'extra_prompt': None})
+            assert held['status'] == 'missing'
         finally:
             session_cron.unbind_owner(authority)
 

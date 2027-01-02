@@ -602,8 +602,9 @@ class TestOwnTabPreamble:
         monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
         switched = []
 
-        def cdp(method, *, url):
-            assert (method, url) == ("Target.createTarget", "about:blank")
+        def cdp(method, *, url, background):
+            # A foreground target raises a headed browser window over the user's work (#156748).
+            assert (method, url, background) == ("Target.createTarget", "about:blank", True)
             return {"targetId": f"tab-{len(switched)}"}
 
         for started in (100, 200):

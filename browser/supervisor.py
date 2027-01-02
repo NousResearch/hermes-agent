@@ -608,7 +608,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         targets = (await self._cdp("Target.getTargets")).get("result", {}).get("targetInfos", [])
         page_target = next((t for t in targets if t.get("type") == "page"), None)
         if page_target is None:
-            page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
+            # Background: a foreground target raises a headed browser window over the user's work.
+            page_target = (await self._cdp("Target.createTarget", {"url": "about:blank", "background": True}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
         self._page_sessions[sid] = page_target["targetId"]

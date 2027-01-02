@@ -397,6 +397,10 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     blocked = _browser_cdp_private_guard(method=method, params=call_params, endpoint=endpoint, target_id=target_id)
     if blocked:
         return blocked
+    if method == "Target.createTarget":
+        # Chrome focuses a new target and raises its window unless told otherwise; the agent rarely
+        # means to take over the user's screen. An explicit ``background: false`` is still honored.
+        call_params = {"background": True, **call_params}
 
     try:
         safe_timeout = float(timeout) if timeout else 30.0
@@ -453,6 +457,8 @@ BROWSER_CDP_SCHEMA: dict[str, Any] = {
         "- Browser-level methods (Target.*, Browser.*, Storage.*): omit target_id and frame_id.\n"
         "- Page-level methods (Page.*, Runtime.*, DOM.*, Emulation.*, Network.* scoped to a tab): pass "
         "target_id from Target.getTargets.\n"
+        "- Target.createTarget opens the tab in the background unless you pass 'background': false (Hermes sets "
+        "this default, not CDP), so a visible browser window does not cover the user's work.\n"
         "- **Cross-origin iframe scope** (Runtime.evaluate inside an OOPIF, Page.* targeting a frame target, "
         "etc.): pass a frame_id from Page.getFrameTree. This routes through the CDP "
         "supervisor's live connection — the only reliable way on Browserbase where stateless CDP calls hit "

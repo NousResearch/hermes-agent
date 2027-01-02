@@ -10,6 +10,7 @@ from persistence.sqlite._state.errors import classify_persistence_error
 from persistence import (
     CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
 )
+from persistence.conversation.checkpoint_reads import CheckpointReads
 from persistence.conversation.messages import (
     AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
@@ -309,6 +310,7 @@ class SQLiteMessageRepository:
 
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
+        self._checkpoint_reads = CheckpointReads()
 
     # ── writes ──
 
@@ -465,6 +467,40 @@ class SQLiteMessageRepository:
                 held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas],
                 system_prompt=system_prompt)
         return CompactionResult(active_count=active, rows=tuple(_stamp(m, {}) for m in dicts))
+
+    def checkpoint_read_matches(self, session_id: SessionId, message_uid: str, generation: int, items: object) -> bool:
+        return self._checkpoint_reads.matches(session_id, message_uid, generation, items)
+
+    def retire_checkpoint(self, session_id: SessionId, message_uid: str, expected_items: list[JsonValue],
+                          revision: ConversationRevision, *, turn_lease_holder: str) -> bool:
+        from session_rules.checkpoints import is_usable_checkpoint, without_checkpoints
+
+        remaining = without_checkpoints(expected_items)
+        if (not turn_lease_holder or not message_uid or remaining is None
+                or len(remaining) != len(expected_items) - 1 or not any(map(is_usable_checkpoint, expected_items))):
+            return False
+        holder = self._store.holder()
+
+        def retire(conn):
+            # The normal row digest deliberately excludes this sidecar. Its update trigger
+            # bumps transcript_revision even for A -> B -> A, unlike a value-only CAS.
+            count, high, generation = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0), (SELECT transcript_revision FROM sessions WHERE id = ?) "
+                "FROM messages WHERE session_id = ? AND active = 1", (session_id, session_id)).fetchone()
+            if revision != ConversationRevision((session_id,), count, high, generation):
+                return False
+            rows = conn.execute(
+                "SELECT id, role, codex_reasoning_items FROM messages WHERE session_id = ? AND active = 1 "
+                "AND message_uid = ?", (session_id, message_uid)).fetchall()
+            if len(rows) != 1 or rows[0][1] != "assistant" or rows[0][2] != json.dumps(expected_items):
+                return False
+            _check_transcript_write_guards(holder, conn, session_id, None, turn_lease_holder=turn_lease_holder)
+            conn.execute("UPDATE messages SET codex_reasoning_items = ? WHERE id = ?",
+                         (json.dumps(remaining) if remaining else None, rows[0][0]))
+            return True
+
+        with _refusals(holder, session_id):
+            return holder._execute_write(retire)
 
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *,
                             model_config_patch: Optional[Mapping[str, JsonValue]] = None,
@@ -651,7 +687,8 @@ class SQLiteMessageRepository:
             messages = get_messages_as_conversation(holder,
                 session_id, include_ancestors=request.include_lineage,
                 include_inactive=request.view is TranscriptView.ALL, repair_alternation=request.repair_alternation,
-                include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY)
+                include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY,
+                checkpoint_reads=None if self._store.read_only else self._checkpoint_reads)
         return _conversation(messages)
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
@@ -663,7 +700,9 @@ class SQLiteMessageRepository:
     def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            model, display, prefix = resume_projections(holder, session_id, with_ancestor_prefix=with_ancestor_prefix)
+            model, display, prefix = resume_projections(
+                holder, session_id, with_ancestor_prefix=with_ancestor_prefix,
+                checkpoint_reads=None if self._store.read_only else self._checkpoint_reads)
         return ResumeConversations(model=_conversation(model), display=_conversation(display),
                                    ancestor_prefix=_conversation(prefix) if prefix is not None else None)
 

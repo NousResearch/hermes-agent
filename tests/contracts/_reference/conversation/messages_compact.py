@@ -11,6 +11,7 @@ from persistence import HeldRowRewritten, PruneRowStale, PruneRowUnresolved, Row
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
     CompactionResult,
+    ConversationRevision,
     HeldCoverage,
     HeldMessage,
     NewMessage,
@@ -458,6 +459,29 @@ class MessageCompactMixin(MessageBase):
     def rewritten_held_row_ids(self, session_id: SessionId, held: Sequence[HeldMessage]) -> tuple[MessageId, ...]:
         scope = self._backend.scope
         return tuple(MessageId(i) for i in held_mismatches(self._transcript(scope, session_id), held))
+
+    def retire_checkpoint(self, session_id: SessionId, message_uid: str, expected_items: list[JsonValue],
+                          revision: ConversationRevision, *, turn_lease_holder: str) -> bool:
+        from session_rules.checkpoints import is_usable_checkpoint, without_checkpoints
+
+        remaining = without_checkpoints(expected_items)
+        if (not turn_lease_holder or not message_uid or remaining is None
+                or len(remaining) != len(expected_items) - 1 or not any(map(is_usable_checkpoint, expected_items))):
+            return False
+        scope = self._backend.scope
+        with self._write_transaction(scope):
+            active = self._created(scope, session_id).active()
+            generation = self._sessions(scope).get(str(session_id), {}).get("transcript_revision", 0)
+            if revision != ConversationRevision((session_id,), len(active), max((r.id for r in active), default=0), generation):
+                return False
+            matches = [r for r in active if r.message.message_uid == message_uid]
+            if (len(matches) != 1 or matches[0].message.role != "assistant"
+                    or json.dumps(matches[0].message.codex_reasoning_items) != json.dumps(expected_items)):
+                return False
+            self._write_guards(scope, session_id, turn_lease_holder=turn_lease_holder, ttl=300.0)
+            matches[0].message = replace(matches[0].message, codex_reasoning_items=remaining or None)
+            self._bump_transcript_revision(scope, session_id)
+            return True
 
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *,
                             model_config_patch: Optional[Mapping[str, JsonValue]] = None, turn_lease_holder: Optional[str] = None,

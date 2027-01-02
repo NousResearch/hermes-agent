@@ -361,6 +361,86 @@ def _tool_turn(backend, scope) -> tuple[MessageId, MessageId]:
     return call, result
 
 
+def test_resume_checkpoint_origin_only_on_tip_model_at_tip_generation(backend, scope_a):
+    store = backend.open(scope_a)
+    repo = store.messages
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    items = [{"type": "compaction", "encrypted_content": "A"}]
+    repo.append(S, msg("parent", role="assistant", codex_reasoning_items=items))
+    store.sessions.end(S, END_REASON_COMPRESSION)
+    store.sessions.create(NewSession(session_id=CHILD, source="cli", parent_session_id=S))
+    repo.append(CHILD, msg("question"))
+    repo.append(CHILD, msg("tip", role="assistant", codex_reasoning_items=items))
+    original = repo.read_resume_conversations(CHILD).model[-1]
+    before = NewMessage.from_live(original.as_openai_message())
+    after = NewMessage.from_live(dict(original.as_openai_message(), reasoning="new reasoning"))
+    held = HeldMessage(role="assistant", content="tip", row_id=original.row_id, message_uid=original.message_uid)
+    assert repo.rewrite_pruned_rows(CHILD, [PrunedRowChange(held, after, before)]).rewritten == 1
+    generation = repo.conversation_revision(CHILD).transcript_revision
+    parent_generation = repo.conversation_revision(S).transcript_revision
+    assert generation != parent_generation
+    uid = original.message_uid
+    assert not repo.checkpoint_read_matches(CHILD, uid, generation, original.codex_reasoning_items)
+    for resume in (repo.read_resume_conversations(CHILD), repo.read_resume_with_prefix(CHILD)):
+        live = resume.model[-1].codex_reasoning_items
+        shown = resume.display[-1].codex_reasoning_items
+        assert live == shown == items and live is not shown and live[0] is not shown[0]
+        assert resume.model[-1].message_uid == uid
+        assert repo.checkpoint_read_matches(CHILD, uid, generation, live)
+        assert not repo.checkpoint_read_matches(CHILD, uid, parent_generation, live)
+        assert not repo.checkpoint_read_matches(CHILD, uid, generation, shown)
+    parent = resume.ancestor_prefix[-1]
+    assert parent.codex_reasoning_items == items
+    assert not repo.checkpoint_read_matches(S, parent.message_uid, parent_generation, parent.codex_reasoning_items)
+    assert not repo.checkpoint_read_matches(CHILD, uid, generation, parent.codex_reasoning_items)
+
+
+def test_checkpoint_origin_is_local_to_one_read_not_its_serialized_value(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    items = [{"type": "compaction", "encrypted_content": "A"}]
+    repo.append(S, msg("answer", role="assistant", codex_reasoning_items=items))
+    row = repo.read_conversation(S)[0].as_openai_message()
+    uid, loaded = row["message_uid"], row["codex_reasoning_items"]
+    generation = repo.conversation_revision(S).transcript_revision
+    assert json.dumps(loaded) == json.dumps(items)
+    assert set(row) == {"role", "content", "message_uid", "timestamp", "_db_persisted", "codex_reasoning_items"}
+    assert repo.checkpoint_read_matches(S, uid, generation, loaded)
+    assert not repo.checkpoint_read_matches(S, uid, generation + 1, loaded)
+    assert not repo.checkpoint_read_matches(OTHER, uid, generation, loaded)
+    assert not repo.checkpoint_read_matches(S, "other", generation, loaded)
+    assert not repo.checkpoint_read_matches(S, uid, generation, json.loads(json.dumps(loaded)))
+
+
+def test_retire_checkpoint_fences_owner_uid_sidecar_and_generation(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    checkpoint = {"type": "compaction", "encrypted_content": "A"}
+    sibling = {"type": "reasoning", "summary": []}
+    items = [sibling, checkpoint]
+    repo.append(S, msg("answer", role="assistant", codex_reasoning_items=items, reasoning="keep"))
+    row = repo.read_conversation(S)[0]
+    revision = repo.conversation_revision(S)
+    assert store.coordination.try_acquire_turn_lease(session_id=S, holder="turn", ttl_seconds=300.0)
+
+    def retire(uid=row.message_uid, expected=items, owner="turn"):
+        return repo.retire_checkpoint(S, uid, expected, revision, turn_lease_holder=owner)
+
+    with pytest.raises(TurnLeaseLost):
+        retire(owner="other")
+    assert not retire(owner="")
+    assert not retire(uid="other")
+    assert not retire(expected=[checkpoint])
+    assert repo.conversation_revision(S) == revision
+    assert retire()
+    saved = repo.read_conversation(S)[0]
+    assert (saved.content, saved.reasoning, saved.codex_reasoning_items) == ("answer", "keep", [sibling])
+    assert repo.conversation_revision(S) != revision
+    assert not retire()
+
+
 def test_rewrite_pruned_rows_rewrites_in_place_and_keeps_the_old_body_archived(backend, scope_a):
     store_a = backend.open(scope_a)
     call, result = _tool_turn(backend, scope_a)

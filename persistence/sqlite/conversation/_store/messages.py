@@ -1484,14 +1484,19 @@ def resolve_resume_session_id(holder: ReadHolder, session_id: str) -> str:
 
 
 def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active_clause: str, *, with_session_id: bool,
-                             with_compacted: bool = False):
+                             with_compacted: bool = False, generation_session: Optional[str] = None):
     """``_CONVERSATION_ROW_COLUMNS`` rows for *session_ids* ORDER BY id (timestamps are not monotonic
     and would break tool-call adjacency). ``with_compacted``: the display set (``active_clause`` is
     ignored) with the ``compacted`` column, plus the removed rows' identities for ``drop_removed``."""
     columns = (f"{'session_id, ' if with_session_id or with_compacted else ''}{'compacted, display_order, ' if with_compacted else ''}"
                f"{_CONVERSATION_ROW_COLUMNS}")
+    params = tuple(session_ids)
+    if generation_session is not None:
+        # Same statement as the sidecar. Resume reads root first, but the model owns only the tip.
+        columns += ", (SELECT transcript_revision FROM sessions WHERE id = ?) AS checkpoint_generation"
+        params = (generation_session, *session_ids)
     sql = _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause)
-    return _display_set(holder, sql, session_ids) if with_compacted else holder._read_all(sql, tuple(session_ids))
+    return _display_set(holder, sql, session_ids, params) if with_compacted else holder._read_all(sql, params)
 
 
 _REMOVED_IDENTITY_COLUMNS = (
@@ -1513,18 +1518,18 @@ def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], c
     return sorted([*rows, *removed], key=lambda row: row["id"]) if removed else list(rows)
 
 
-def _display_set(holder: StoreHolder, sql: str, session_ids: list[str]) -> list[Any]:
-    """*sql*'s rows (bound to *session_ids*) with the removed rows' identities, in ONE read transaction:
+def _display_set(holder: StoreHolder, sql: str, session_ids: list[str], params: Optional[tuple[str, ...]] = None) -> list[Any]:
+    """*sql*'s rows (bound to *params*) with the removed rows' identities, in ONE read transaction:
     a compaction committing between the two reads marks a row removed after it was read live, so the
     removed read would hide the message while the live read never saw its new copy."""
     return _in_one_read(holder, lambda conn: _with_removed_identities(
-        holder, fetch_rows(conn, sql, tuple(session_ids)), session_ids, conn))
+        holder, fetch_rows(conn, sql, params if params is not None else tuple(session_ids)), session_ids, conn))
 
 
 def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_ancestors: bool = False,
                                  include_inactive: bool = False, repair_alternation: bool = False,
                                  include_row_ids: bool = False,
-                                 include_compacted: bool = False) -> list[dict[str, Any]]:
+                                 include_compacted: bool = False, checkpoint_reads=None) -> list[dict[str, Any]]:
     """Load messages in OpenAI format. ``include_compacted`` (deduped display history) is for DISPLAY reads
     only: the model-fed restore must not regrow what compaction summarized away. ``repair_alternation``
     repairs the loaded list for LIVE REPLAY callers (a durable ``user;user`` pair would re-trigger the
@@ -1532,13 +1537,18 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
     cannot merge with an original user turn; the stored transcript is never mutated."""
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed
     segments = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
+    pin = checkpoint_reads is not None and not (include_ancestors or include_inactive or include_compacted)
     rows = _fetch_conversation_rows(holder, segments,
-        _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display)
+        _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display,
+        generation_session=session_id if pin else None)
     if include_compacted:
         rows = _dedupe_display_generations(holder, rows, drop_removed=display)
-    return _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors and (not display or len(segments) > 1),
+    messages = _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors and (not display or len(segments) > 1),
         repair_alternation=repair_alternation, include_row_ids=include_row_ids,
         include_summary_markers=repair_alternation)
+    if pin and rows:
+        checkpoint_reads.remember(session_id, rows[0]["checkpoint_generation"], messages)
+    return messages
 
 
 def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False, *,
@@ -1691,16 +1701,19 @@ def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list
     return resume_projections(holder, session_id, with_ancestor_prefix=False)[:2]
 
 
-def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool
+def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool, checkpoint_reads=None
                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
     """Active model context (summary markers kept for pre-compress checkpointing), deduped display
     history (incl. in-place compacted rows, #92080) and optional ancestor prefix in one message-row SELECT."""
     segments = _resume_lineage_ids(holder, session_id, display=True)
-    rows = _fetch_conversation_rows(holder, segments, "", with_session_id=True, with_compacted=True)
+    rows = _fetch_conversation_rows(holder, segments, "", with_session_id=True, with_compacted=True,
+                                    generation_session=session_id if checkpoint_reads is not None else None)
     # Active-only model context; drop gateway's first-turn session_meta bookkeeping row.
-    model_history = _rows_to_conversation(holder,
-        [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
+    model_rows = [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"]
+    model_history = _rows_to_conversation(holder, model_rows,
         session_id=session_id, include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
+    if checkpoint_reads is not None and model_rows:
+        checkpoint_reads.remember(session_id, model_rows[0]["checkpoint_generation"], model_history)
     display_rows = _dedupe_display_generations(holder, rows, drop_removed=True)
     # The replay index reconciles rotation handoffs; within one segment uid projection
     # already chose each occurrence. Equal adjacent prompts need no further folding.

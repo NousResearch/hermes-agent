@@ -1232,6 +1232,21 @@ class MessageRepository(Protocol):
         """
         ...
 
+    def checkpoint_read_matches(self, session_id: SessionId, message_uid: str, generation: int, items: object) -> bool:
+        """Whether this exact replay list came from this handle's active single-session read_conversation
+        or resume model at this transcript_revision. Copies, display and ancestor projections never qualify."""
+        ...
+
+    def retire_checkpoint(self, session_id: SessionId, message_uid: str, expected_items: list[JsonValue],
+                          revision: ConversationRevision, *, turn_lease_holder: str) -> bool:
+        """Remove only the sole usable compaction item from one active assistant's exact replay sidecar.
+
+        Require a nonempty turn holder (the append fence), message uid and unchanged session-local
+        conversation revision in the same transaction. Return False on ambiguous or stale data;
+        a lost lease raises TurnLeaseLost. Never replace the row or change its other columns.
+        """
+        ...
+
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *, model_config_patch: Optional[Mapping[str, JsonValue]] = None, turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0) -> PruneRewriteResult:
         """Rewrite each pruned row in place (an archived twin keeps its old body) and merge ``model_config_patch``, in one transaction. With ``turn_lease_holder`` the turn lease on the session's conversation must still name that holder (an expired lease that still names it is renewed for ``max(0.1, turn_lease_ttl_seconds)``), else ``TurnLeaseLost`` before any other check; ``None`` or an empty holder rewrites unfenced. Only the columns where ``replacement`` differs from ``before`` are written (a column ``replacement`` drops is written empty), and a change with none rewrites nothing. A row that cannot be named exactly raises ``PruneRowUnresolved`` and one another writer changed ``PruneRowStale``, before any write; a refused rewrite renews no lease."""
         ...

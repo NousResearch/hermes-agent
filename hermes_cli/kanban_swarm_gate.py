@@ -25,6 +25,7 @@ from typing import Any, Optional
 
 from hermes_cli import kanban_db as _kb
 from hermes_cli.kanban_comment_origin import agent_origin
+from hermes_cli.kanban_triage.hold import route_block
 
 CONTRACT_EVENT = "swarm_gate_contract"
 REPAIR_EVENT = "swarm_repair_requested"
@@ -198,7 +199,7 @@ def stop_unpassed(conn: sqlite3.Connection, task_id: str) -> None:
         said = _kb._row_get(_last_completion(conn, task_id), "summary")
         reason = ("The swarm's check was closed without a recorded pass. An older Hermes that uses this board "
                   "does that." + (f" The check said: {said[:400]}" if said else ""))
-        status, event, set_sql, params, payload = _kb._route_block(
+        status, event, set_sql, params, payload = route_block(
             "needs_input", reason, "ready", prev_kind=None, prev_recurrences=0)
         if conn.execute(f"UPDATE tasks SET status = ?, completed_at = NULL, {set_sql} WHERE id = ? AND status = 'done'",
                         (status, *params, task_id)).rowcount != 1:

@@ -13,7 +13,10 @@ from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 
 VALID_INITIAL_STATUSES = {"running", "blocked"}
 
-# Typed block reasons (routing in ``_route_block``); ``None`` = legacy un-typed.
+# Same-reason block -> unblock -> re-block cycles before routing to ``triage``.
+# Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
+BLOCK_RECURRENCE_LIMIT = 2
+# Typed block reasons (routing in ``kanban_triage.hold.route_block``); ``None`` = legacy un-typed.
 VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
 
 # Claim window before the next tick reclaims a running task; long workers
@@ -54,6 +57,7 @@ def task_path_segment(task_id: str) -> str:
 
 
 __all__ = [
+    "BLOCK_RECURRENCE_LIMIT",
     "DEFAULT_CLAIM_TTL_SECONDS",
     "DEFAULT_FAILURE_LIMIT",
     "NOTIFY_DELIVERY_MODES",

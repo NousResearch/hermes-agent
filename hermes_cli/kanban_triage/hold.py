@@ -9,6 +9,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
+from hermes_cli.kanban_constants import BLOCK_RECURRENCE_LIMIT
+
 HELD_REASON = "held for a person after repeated blocks; a person can specify, decompose or unblock it on its own"
 
 # Automatic specified/decomposed/promoted events are NOT release decisions.
@@ -56,6 +58,39 @@ def parked_status(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
     """The status a held card waits in for a person, or None: ``triage``, ``blocked`` for a swarm's check."""
     row = conn.execute(f"SELECT {_PARKED_KIND_SQL} AS kind FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return _PARKED_STATUS.get(row["kind"]) if row else None
+
+
+def route_block(
+    kind: Optional[str], reason: Optional[str], source_status: str, *,
+    prev_kind: Optional[str], prev_recurrences: int, swarm_check: bool = False,
+) -> tuple[str, str, str, tuple, dict]:
+    """``(new_status, event_kind, set_sql, params, payload)`` for :func:`hermes_cli.kanban_db.block_task`.
+
+    ``dependency`` never enters the human ``blocked`` bucket: it waits in
+    ``todo`` for ``recompute_ready``, so a cron never sees a dependency-wait
+    as something to "unblock". Callers that pass ``dependency`` with no
+    incomplete parent are re-kinded to ``needs_input`` before this runs
+    (see :func:`hermes_cli.kanban_db.block_task`). Every other kind counts unblock-loop
+    recurrences: block_task only fires from running/ready (AFTER an unblock
+    returned the task to the pool), so a stored ``block_kind`` equal to the
+    incoming one means blocked -> unblocked -> re-block for the same cause
+    (un-typed None compares equal to a prior un-typed block). At
+    ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human. A swarm's
+    check stays ``blocked`` (``held`` the same way): nothing can be specified or
+    decomposed there, and the swarm's ways out act on a blocked card.
+    """
+    payload = {"reason": reason, "kind": kind, "source_status": source_status}
+    if kind == "dependency":
+        return "todo", "dependency_wait", "block_kind    = ?", (kind,), payload
+    recurrences = prev_recurrences + 1 if prev_kind == kind else 1
+    set_sql = "block_kind    = ?,\n                       block_recurrences = ?"
+    payload = {"reason": reason, "kind": kind, "recurrences": recurrences, "source_status": source_status}
+    if recurrences >= BLOCK_RECURRENCE_LIMIT:
+        payload["limit"] = BLOCK_RECURRENCE_LIMIT
+        if swarm_check:
+            return "blocked", "blocked", set_sql, (kind, recurrences), {**payload, "held": True}
+        return "triage", "block_loop_detected", set_sql, (kind, recurrences), payload
+    return "blocked", "blocked", set_sql, (kind, recurrences), payload
 
 
 def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:

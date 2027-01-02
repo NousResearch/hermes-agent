@@ -32,7 +32,7 @@ from hermes_cli.goals.liveness import _pid_alive
 from hermes_cli.goals.no_reply import NO_REPLY_PAUSE, failed_turn_pause
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
-from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
+from session_rules.automation import DEFAULT_MAX_TURNS, _load_state_dict, goal_round_key
 
 logger = logging.getLogger(__name__)
 
@@ -581,8 +581,17 @@ class GoalState:
         return json.dumps(asdict(self), ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, raw: str) -> GoalState:
-        data = json.loads(raw)
+    def from_json(cls, raw: str) -> GoalState | None:
+        try:
+            return cls._from_json(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @classmethod
+    def _from_json(cls, raw: str) -> GoalState | None:
+        data = _load_state_dict(raw)
+        if data is None:
+            return None
         raw_subgoals = data.get("subgoals") or []
         ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}

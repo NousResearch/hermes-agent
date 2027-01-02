@@ -211,6 +211,21 @@ class TestLoopStateSerde:
 
 
 class TestPersistence:
+    @pytest.mark.parametrize("raw", ["{bad", "[]", '{"interval_seconds":"bad"}'])
+    def test_corrupt_loop_row_is_not_mutable_or_overwritten(self, hermes_home, raw):
+        from hermes_cli.goals.manager import _get_session_db
+        from hermes_cli.loops import LoopManager
+
+        db = _get_session_db()
+        db.state_meta.set("loop:corrupt", raw)
+
+        manager = LoopManager(session_id="corrupt")
+
+        assert manager.state is None
+        assert manager.pause() is None
+        assert manager.resume() is None
+        assert db.state_meta.get("loop:corrupt") == raw
+
     def test_save_load_clear(self, hermes_home):
         from hermes_cli.loops import LoopManager, load_loop
 

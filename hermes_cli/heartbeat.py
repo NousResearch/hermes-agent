@@ -15,6 +15,8 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
+from session_rules.automation import _load_state_dict
+
 logger = logging.getLogger(__name__)
 
 MIN_INTERVAL_SECONDS = 60  # floor: re-entering more often than once a minute is a busy-loop, not a heartbeat
@@ -82,8 +84,17 @@ class HeartbeatState:
         return json.dumps(asdict(self), ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, raw: str) -> HeartbeatState:
-        data = json.loads(raw)
+    def from_json(cls, raw: str) -> HeartbeatState | None:
+        try:
+            return cls._from_json(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @classmethod
+    def _from_json(cls, raw: str) -> HeartbeatState | None:
+        data = _load_state_dict(raw)
+        if data is None:
+            return None
         return cls(**{name: coerce(data.get(name) or default) for name, (coerce, default) in _STATE_FIELDS.items()})
 
     def is_due(self, now: Optional[float] = None) -> bool:
@@ -133,7 +144,8 @@ def store_active_heartbeat_ids(db: Any) -> Optional[set[str]]:
     active: set[str] = set()
     for entry in db.state_meta.list_prefix(_META_PREFIX):
         try:
-            if HeartbeatState.from_json(entry.value).status == "active":
+            state = HeartbeatState.from_json(entry.value)
+            if state is not None and state.status == "active":
                 active.add(entry.key[len(_META_PREFIX):])
         except (AttributeError, TypeError, ValueError, OverflowError):
             return None

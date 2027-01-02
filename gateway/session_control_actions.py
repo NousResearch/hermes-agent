@@ -143,7 +143,8 @@ def has_running_goal(authority, ref):
     try:
         # get_many: a pooled read. get() waits for the store's writer, and Stop and corrections must not.
         raw, = store.state_meta.get_many(('goal:' + store.lineage.tip(physical_target(authority, ref)),))
-        return bool(raw and GoalState.from_json(raw).status == 'active')
+        state = GoalState.from_json(raw) if raw else None
+        return bool(state and state.status == 'active')
     except (PersistenceError, KeyError, ValueError):
         # An unavailable binding must not stop a live agent receiving ordinary user input.
         return False
@@ -163,7 +164,7 @@ def _pause_current_goal(authority, ref, interrupted_at):
         if not raw:
             return None
         state = GoalState.from_json(raw)
-        if state.status != 'active' or max(state.created_at, state.resumed_at) > interrupted_at:
+        if state is None or state.status != 'active' or max(state.created_at, state.resumed_at) > interrupted_at:
             return None
         state.status = 'paused'
         state.paused_reason = 'Interrupted by user. Use /goal resume to continue.'

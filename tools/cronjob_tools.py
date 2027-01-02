@@ -63,6 +63,7 @@ from cron.job_args import (
     _origin_from_env,
     _repeat_display,
     _resolve_cron_context_deliver,
+    _script_default_deliver,
     _split_monitor_arg,
     _validate_bot_chat_deliver,
     _validate_context_from_refs,
@@ -782,13 +783,13 @@ def _action_create(a: dict[str, Any]) -> str:
         context_from = _apply_continuity(context_from, a["continuity"])
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
     try:
+        origin = _origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"]))
+        target = _resolve_cron_context_deliver(deliver)
         job = create_job_with_scheduler_registration(
             prompt=prompt or "", schedule=a["schedule"], name=a["name"], repeat=a["repeat"],
-            # A Desktop/Web chat that is not the Bot Chat files agent results into the Inbox
-            # (cron/inbox.py); a script-only job writes no run session to file, so it keeps its default.
-            deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
-                     else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
-            origin=_origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"])),
+            # Script-only jobs have no run session to file in the Inbox.
+            deliver=_script_default_deliver(target, origin) if _no_agent else _inbox_default_deliver(target),
+            origin=origin,
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),

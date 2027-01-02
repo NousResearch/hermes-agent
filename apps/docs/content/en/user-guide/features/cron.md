@@ -1007,6 +1007,26 @@ hermes cron edit <job_id> --inherit-wrap-response                       # follow
 
 Through the `cronjob_manage` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
 
+### Chat and mobile push for script-only jobs
+
+A script-only job (`no_agent: true`) skips the agent turn that normally
+triggers a mobile completion alert. To send its output to both the creating
+chat and the profile's paired devices, add this setting to the mobile
+connector's existing configuration in `~/.hermes/config.yaml`:
+
+```yaml
+platforms:
+  push:
+    script_cron_default: true  # off by default
+```
+
+This applies only to new script-only jobs created from a mobile chat with
+no delivery target specified. When push is configured and connected with
+a home channel, Hermes resolves `origin,push` before approval and stores it
+on the job. Otherwise the usual default applies. An explicit target such
+as `origin` keeps its meaning. Empty output stays silent. Changing this
+setting leaves existing jobs unchanged.
+
 ### Push notifications (`cron.delivery.notify`)
 
 Cron output is a *final* delivery, not a progress message, so by default it is

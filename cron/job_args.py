@@ -285,6 +285,35 @@ def _validate_bot_chat_deliver(deliver: Optional[str]) -> Optional[str]:
     return None
 
 
+def _script_default_deliver(deliver: Optional[str], origin: Optional[dict[str, Any]]) -> Optional[str]:
+    """Script-only jobs have no agent completion to notify the phone.
+
+    Resolve the opt-in before consent, preserving even an explicit "origin".
+    """
+    if deliver is not None or not origin or origin.get("platform") != "local":
+        return deliver
+    from hermes_cli.plugin_session import turn_client
+    if (turn_client() or {}).get("kind") != "mobile":
+        return deliver
+    from gateway.config_env import own_platform_config
+    from gateway.platform_registry import platform_registry
+    from hermes_constants import get_hermes_home
+
+    try:
+        entry = platform_registry.get("push")
+        if entry is None or entry.is_connected is None:
+            return deliver
+        # Read only this profile's push adapter, including a home supplied by pairing.
+        push = own_platform_config(get_hermes_home(), entry)
+        if not push.enabled or push.extra.get("script_cron_default") is not True:
+            return deliver
+        if push.home_channel and push.home_channel.chat_id and entry.is_connected(push):
+            return "origin,push"
+    except Exception:
+        logger.debug("Could not verify mobile push for script delivery", exc_info=True)
+    return deliver
+
+
 def _resolve_cron_context_deliver(deliver: Optional[str]) -> Optional[str]:
     """Resolve ``origin`` to a concrete target for creates made FROM a cron run (the creating
     session is ephemeral, so by fire time there is no origin). Non-cron sessions: unchanged.

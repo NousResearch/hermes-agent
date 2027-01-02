@@ -168,8 +168,11 @@ def _resolve_skill_commands_project() -> Optional[str]:
     return str(root) if root is not None else None
 
 
-def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tuple[dict[str, Any], Path | None, str] | None:
-    """Load a skill by name/path and return (loaded_payload, skill_dir, display_name)."""
+def _load_skill_payload(skill_identifier: str, task_id: str | None = None,
+                        failures: list[str] | None = None) -> tuple[dict[str, Any], Path | None, str] | None:
+    """Load a skill by name/path and return (loaded_payload, skill_dir, display_name).
+
+    When the load fails, the reason is added to *failures*, if given."""
     if not can_read_skills():
         return None
     raw_identifier = (skill_identifier or "").strip()
@@ -180,9 +183,13 @@ def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tu
         from agent.skill_utils import normalize_skill_lookup_name
         normalized = normalize_skill_lookup_name(raw_identifier)
         loaded_skill = json.loads(skill_view(normalized, task_id=task_id, preprocess=False))
-    except Exception:
+    except Exception as exc:
+        if failures is not None:
+            failures.append(str(exc) or type(exc).__name__)
         return None
     if not loaded_skill.get("success"):
+        if failures is not None and loaded_skill.get("error"):
+            failures.append(str(loaded_skill["error"]).rstrip(". "))
         return None
     skill_path = str(loaded_skill.get("path") or "")
     skill_dir = None
@@ -967,10 +974,14 @@ def resolve_slash_key(command: str, table: Mapping[str, Any]) -> Optional[str]:
 
 def build_skill_invocation_message(
     cmd_key: str, user_instruction: str = "", task_id: str | None = None, runtime_note: str = "",
+    failures: list[str] | None = None,
 ) -> Optional[str]:
-    """Build the user message for a skill slash command, or None if not found."""
+    """Build the user message for a skill slash command, or None if not found.
+
+    Why a listed skill failed to load is added to *failures*, if given."""
     skill_info = get_interactive_skill_commands().get(cmd_key)
-    loaded = _load_skill_payload(skill_info.get("skill_identifier") or skill_info["skill_dir"], task_id=task_id) if skill_info else None
+    loaded = _load_skill_payload(skill_info.get("skill_identifier") or skill_info["skill_dir"], task_id=task_id,
+                                 failures=failures) if skill_info else None
     if not loaded:
         return None
     note = (f'[IMPORTANT: The user has invoked the "{loaded[2]}" skill, indicating they want '

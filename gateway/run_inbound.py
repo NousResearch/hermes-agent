@@ -1176,16 +1176,26 @@ class GatewayInboundMixin(
                 if _disabled_extra:
                     return t("gateway.skills.stacked_disabled", names=", ".join(_disabled_extra), platform=_plat)
             if extra_keys and _build_stacked is not None:
-                stacked_result = _build_stacked(
-                    [cmd_key, *extra_keys], stacked_instruction, task_id=_quick_key,
-                )
+                try:
+                    stacked_result = _build_stacked([cmd_key, *extra_keys], stacked_instruction, task_id=_quick_key)
+                except Exception:
+                    logger.warning("Stacked skill command %s failed", cmd_key, exc_info=True)
+                    stacked_result = None
                 if not stacked_result:
                     return t("gateway.skills.stacked_load_failed", command=command)
                 event.text, _loaded, _missing = stacked_result
             else:
-                msg = build_skill_invocation_message(cmd_key, user_instruction, task_id=_quick_key)
-                if msg:
-                    event.text = msg
+                failures: list[str] = []
+                try:
+                    msg = build_skill_invocation_message(cmd_key, user_instruction, task_id=_quick_key, failures=failures)
+                except Exception:
+                    logger.warning("Skill command %s failed", cmd_key, exc_info=True)
+                    msg = None
+                if not msg:
+                    # The reason can name host paths, so it goes to the log and not to the chat.
+                    logger.warning("Skill command %s not loaded: %s", cmd_key, "; ".join(failures))
+                    return t("cli.skills.skill_load_failed", command=f"/{command}")
+                event.text = msg
             # Fall through to normal message processing with skill content
         except Exception as e:
             logger.debug("Skill command check failed (non-fatal): %s", e)

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.bot_loop_guard import BotLoopGuard
-from gateway.config import Platform
+from gateway.config import Platform, PlatformConfig
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import (
@@ -39,6 +39,7 @@ _GROUP_USER_ENV = {Platform.TELEGRAM: "TELEGRAM_GROUP_ALLOWED_USERS"}
 # Gate reads use the shared per-profile isolated reader (allowlist leak under multiplex, #72348).
 from gateway.platforms._shared import decode_json_list_literal as _decode_json_list_literal
 from gateway.platforms._shared import extra_or_secret as _extra_or_secret
+from gateway.platforms._shared import mark_live_gate_baseline, refresh_live_gate_extra
 from gateway.platforms._shared import platform_gate_env as _auth_env
 from gateway.platforms.access_policy_mixin import GroupAccessGrants, group_sender_entries
 
@@ -202,6 +203,26 @@ def _principal_matches_allowlist(source, user_id: str, allowed_ids: set) -> bool
         if hex_user:
             check_ids.add(hex_user)
     return bool(check_ids & allowed_ids)
+
+
+class _RelayedDiscordGate:
+    """Keep the Discord list live when only the relay connects, even if added after startup."""
+    platform = Platform.DISCORD
+
+    def __init__(self, platforms):
+        discord = platforms.get(self.platform)
+        if discord is not None:
+            self.config = PlatformConfig(extra=dict(discord.extra), loaded_version=discord.loaded_version)
+        else:
+            # Hot reload can replace just the relay. Its version identifies the owning home,
+            # but cannot certify an absent Discord list. Force a first read from that home.
+            version = getattr(platforms.get(Platform.RELAY), "loaded_version", None)
+            self.config = PlatformConfig(loaded_version=version[:1] if version else None)
+        mark_live_gate_baseline(self)
+
+    def sender_ids(self) -> set[str]:
+        refresh_live_gate_extra(self, ("bot_allow_from",))
+        return _coerce_allow_set(self.config.extra.get("bot_allow_from"))
 
 
 class GatewayAuthorizationMixin:
@@ -815,6 +836,31 @@ class GatewayAuthorizationMixin:
             return set()
         return {a for e in entries if isinstance(a := alias(e), str) and a and a != "*"}
 
+    def _bot_sender_denied(self, source: SessionSource) -> bool:
+        """A sender restriction is a veto, including for chat-wide and delegated grants."""
+        if source.platform != Platform.DISCORD or not getattr(source, "is_bot", False):
+            return False
+        # The process-level relay receives on the primary. On the wire source.profile
+        # is the routed runtime, even before ingress has pinned the transport identity.
+        config = getattr(self, "config", None)
+        relayed = source.delivered_via_upstream_relay is True
+        profile = None if relayed else self._adapter_profile_for_source(source)
+        adapter = self._authorization_adapter(source.platform, profile)
+        reader = getattr(adapter, "bot_sender_ids", None)
+        if callable(reader):
+            allowed = reader()
+        elif adapter is not None:
+            allowed = _coerce_allow_set(_adapter_config_extra(adapter).get("bot_allow_from"))
+        elif relayed and config is not None and getattr(config, "loaded_from_home", False) is True:
+            gate = getattr(self, "_relayed_discord_gate", None)
+            if gate is None:
+                gate = self._relayed_discord_gate = _RelayedDiscordGate(config.platforms)
+            allowed = gate.sender_ids()
+        else:
+            extra = self._config_extra(source.platform) if profile in (None, "default") else {}
+            allowed = _coerce_allow_set(extra.get("bot_allow_from"))
+        return bool(allowed) and (not source.user_id or str(source.user_id) not in allowed)
+
     def _chat_scoped_grant(self, source, adapter_profile, is_group: bool, allow_adapter_delegation: bool) -> bool:
         """Grants that need no ``user_id`` (checked before the no-user-id guard)."""
         # Trusted-upstream delegation (relay): the connector authenticates this gateway's WS and
@@ -944,11 +990,13 @@ class GatewayAuthorizationMixin:
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.
 
-        Order: trusted-upstream delegation, chat-scoped group allowlists, ``{PLATFORM}_ALLOW_BOTS``,
+        Order: bot sender restrictions, trusted-upstream delegation, chat-scoped group allowlists, ``{PLATFORM}_ALLOW_BOTS``,
         per-platform allow-all, adapter role auth, pairing store, env/config allowlists,
         ``GATEWAY_ALLOW_ALL_USERS``, default deny. A bot-authored message that any of these admits
         is still refused while its chat's loop guard is cooling down.
         """
+        if self._bot_sender_denied(source):
+            return False
         if not self._principal_authorized(source, allow_adapter_delegation=allow_adapter_delegation):
             return False
         if not getattr(source, "is_bot", False):

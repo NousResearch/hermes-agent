@@ -1,4 +1,4 @@
-"""Discord user/role allowlists that follow config.yaml without a reconnect.
+"""Discord user, role and bot allowlists that follow config.yaml without a reconnect.
 
 ``connect()`` copies the gate into ``_allowed_user_ids`` / ``_allowed_role_ids`` inside the owning
 profile's scope (#72348). Every intake path (messages, DMs, slash commands, voice, component clicks)
@@ -19,7 +19,7 @@ _PASTED_USER_ENTRY = re.compile(r"<@!?([0-9]+)>|[Uu][Ss][Ee][Rr]:([0-9]+)")
 # extra never disagree about which config they came from.
 _LIVE_GATE_EXTRA_KEYS = (
     "allow_from", "allowed_users", "allowed_roles", "allowed_channels", "ignored_channels",
-    "no_thread_channels", "free_response_channels", "allow_all_users", "allow_bots",
+    "no_thread_channels", "free_response_channels", "allow_all_users", "allow_bots", "bot_allow_from",
 )
 
 
@@ -68,6 +68,11 @@ class DiscordLiveGatesMixin:
         resolved = getattr(self, "_username_to_id", None) or {}
         entries = {_clean_discord_id(str(entry)) for entry in self._gate_csv_set(raw)}
         return {resolved.get(entry.lower(), entry) for entry in entries if entry}
+
+    def bot_sender_ids(self) -> set[str]:
+        """Current exact sender IDs. Gateway replay can run before the next Discord event."""
+        self._refresh_live_gates()
+        return self._gate_csv_set(self._gate_raw("bot_allow_from"))
 
     def _get_allowed_roles(self) -> set:
         """This adapter's DISCORD_ALLOWED_ROLES role IDs (per-profile)."""

@@ -162,3 +162,110 @@ def test_discord_role_config_does_not_leak_to_other_platforms(monkeypatch):
         user_id="999888777",
     )
     assert runner._is_user_authorized(telegram_user) is False
+
+
+@pytest.mark.parametrize("grant", [
+    "allow_bots", "human", "role", "pairing", "chat", "allow_all", "global", "upstream", "relay",
+])
+def test_discord_bot_restriction_precedes_every_grant(monkeypatch, grant):
+    runner = _make_bare_runner()
+    source = _make_discord_bot_source()
+    extra = {"allow_bots": "all" if grant == "allow_bots" else "none"}
+    adapter = SimpleNamespace(config=SimpleNamespace(extra=extra), authorization_is_upstream=grant == "upstream")
+    runner.adapters = {Platform.DISCORD: adapter}
+    source.role_authorized = grant == "role"
+    runner.pairing_store.is_approved = lambda *_: grant == "pairing"
+    if grant == "chat":
+        extra["group_allowed_chats"] = [source.chat_id]
+    if grant == "relay":
+        source.delivered_via_upstream_relay = True
+        runner.adapters[Platform.RELAY] = SimpleNamespace()
+    env = {
+        "human": ("DISCORD_ALLOWED_USERS", source.user_id),
+        "allow_all": ("DISCORD_ALLOW_ALL_USERS", "true"),
+        "global": ("GATEWAY_ALLOW_ALL_USERS", "true"),
+    }
+    if grant in env:
+        monkeypatch.setenv(*env[grant])
+
+    # Exercise each grant in isolation, including the legacy empty-list case.
+    assert runner._is_user_authorized(source)
+    extra["bot_allow_from"] = []
+    assert runner._is_user_authorized(source)
+    extra["bot_allow_from"] = ["111", "*"]
+    assert not runner._is_user_authorized(source)
+    if grant == "human":
+        assert runner._is_user_authorized(_make_discord_human_source(source.user_id))
+
+
+def test_discord_bot_list_never_grants_access_by_itself():
+    runner = _make_bare_runner()
+    extra = {"bot_allow_from": [42], "allow_bots": "none"}
+    runner.adapters = {Platform.DISCORD: SimpleNamespace(config=SimpleNamespace(extra=extra))}
+    assert not runner._is_user_authorized(_make_discord_bot_source("42"))
+    extra["allow_bots"] = "mentions"
+    assert runner._is_user_authorized(_make_discord_bot_source("42"))
+    assert not runner._is_user_authorized(_make_discord_bot_source(None))
+
+
+def test_relay_only_gateway_checks_the_underlying_discord_bot_list():
+    from gateway.config import GatewayConfig, PlatformConfig
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.inbound_admission import mark_configured_bot
+    from gateway.relay.ws_transport import _event_from_wire
+
+    runner = _make_bare_runner()
+    runner.config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(extra={"bot_allow_from": ["42"]})})
+    relay = object.__new__(RelayAdapter)
+    relay.config = PlatformConfig(extra={"discord": {"bot_users": ["42", "43"]}})
+    runner.adapters = {Platform.RELAY: relay}
+    for sender, expected in (("42", True), ("43", False), ("44", True)):
+        event = _event_from_wire({"text": "hello", "source": {
+            "platform": "discord", "chat_id": "123", "user_id": sender,
+        }})
+        mark_configured_bot(relay, event.source)
+        assert runner._is_user_authorized(event.source) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconcile_first", [False, True])
+async def test_relay_only_bot_revocation_precedes_prompt_handling(tmp_path, monkeypatch, reconcile_first):
+    from unittest.mock import AsyncMock
+
+    from gateway.config import load_gateway_config
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.descriptor import CapabilityDescriptor
+    from gateway.relay.ws_transport import _event_from_wire
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    relay_yaml = "platforms:\n  relay:\n    enabled: true\n    extra:\n      discord:\n        bot_users: ['42', '43']\n"
+    path.write_text("platforms: {relay: {enabled: true}}" if reconcile_first else relay_yaml)
+    runner = _make_bare_runner()
+    runner.config = load_gateway_config()
+    descriptor = CapabilityDescriptor(1, "discord", "Discord", 2000, False, True, True, "plain", "chars")
+    relay = RelayAdapter(runner.config.platforms[Platform.RELAY], descriptor)
+    runner.adapters = {Platform.RELAY: relay}
+    relay.gateway_runner = runner
+    relay._consume_prompt_response = AsyncMock(return_value=True)
+
+    async def deliver(sender, expected):
+        event = _event_from_wire({"text": "hello", "source": {
+            "platform": "discord", "chat_id": "123", "user_id": sender, "profile": "routed",
+        }})
+        relay._consume_prompt_response.reset_mock()
+        await relay._on_inbound(event)
+        assert runner._is_user_authorized(event.source) is expected
+        assert relay._consume_prompt_response.await_count == int(expected)
+
+    if not reconcile_first:
+        await deliver("42", True)
+    path.write_text(relay_yaml + "discord:\n  bot_allow_from: ['43']\n")
+    if reconcile_first:
+        # Hot start publishes the new relay config only. Discord is still inactive.
+        relay.config = runner.config.platforms[Platform.RELAY] = load_gateway_config().platforms[Platform.RELAY]
+    await deliver("42", False)
+    await deliver("43", True)
+    path.write_text(relay_yaml + "discord:\n  bot_allow_from: ['42', '44']\n")
+    await deliver("43", False)
+    await deliver("42", True)

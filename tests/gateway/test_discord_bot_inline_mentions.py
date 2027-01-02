@@ -40,7 +40,7 @@ def _reply_ping_from_bot(adapter: DiscordAdapter, content: str):
 @pytest.mark.parametrize("allow_bots", ["mentions", "all"])
 def test_reply_ping_alone_does_not_trigger_bot_by_default(monkeypatch, allow_bots):
     monkeypatch.delenv("DISCORD_BOTS_REQUIRE_INLINE_MENTION", raising=False)
-    adapter = _adapter(allow_bots=allow_bots)
+    adapter = _adapter(allow_bots=allow_bots, extra={"bot_allow_from": ["42"]})
 
     admitted, _ = adapter._discord_message_admission(
         _reply_ping_from_bot(adapter, "reply without a typed mention"), claim=False)

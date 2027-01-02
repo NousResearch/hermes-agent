@@ -1615,6 +1615,8 @@ platform_toolsets:
 #
 # discord:
 #   require_mention: true            # Require @mention in server channels (default: true)
+#   allow_bots: none               # none, mentions, or all
+#   bot_allow_from: []             # Optional bot user IDs and webhook IDs for input and history
 #   bots_require_inline_mention: true  # Bot authors must type a literal @mention (default: true)
 #   auto_thread: true                # Auto-create thread on @mention (default: true)
 #   free_response_auto_thread: false # Free-response channels also auto-thread (default: reply inline)

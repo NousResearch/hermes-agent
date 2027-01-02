@@ -979,6 +979,18 @@ Cronjob Response: Morning feeds
 To stop or manage this job, send me a new message (e.g. "stop reminder Morning feeds").
 ```
 
+A one-shot job, or the last allowed run of a finite recurring job, gets a completion footer instead:
+
+```
+Cronjob Response: Morning feeds
+(job_id: <id>)
+-------------
+
+<agent output here>
+
+This job has completed its final run. To create or manage cron jobs, send me a message like "cron list".
+```
+
 When you reply to a wrapped delivery, the agent receives the quoted report marked as a past
 scheduled delivery for reference, so its action items are not treated as a new request unless
 your reply asks for them. A long delivery split into several messages is marked on every part,

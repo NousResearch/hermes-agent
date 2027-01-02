@@ -1808,6 +1808,40 @@ def _should_wrap_cron_response(job: dict, user_cfg: Any) -> bool:
     return bool(cron_cfg.get("wrap_response", True))
 
 
+def _is_final_fire(job: dict) -> bool:
+    """Whether this dispatch consumes the job's last scheduled occurrence.
+
+    Delivery receives the pre-claim job snapshot. A normal fire consumes one
+    repeat slot; an extra manual fire or an automatic ladder retry does not.
+    """
+    from cron import extra_fire
+    from cron.unreachable_retry import is_retry_run
+
+    if extra_fire.is_extra(job):
+        return False
+    repeat = job.get("repeat")
+    if not isinstance(repeat, dict):
+        return False
+    times = repeat.get("times")
+    completed = repeat.get("completed", 0)
+    if type(times) is not int or times <= 0 or type(completed) is not int or completed < 0:
+        return False
+    counted = 0 if is_retry_run(job) else 1
+    return completed + counted >= times
+
+
+def _cron_footer(job: dict, task_name: str) -> str:
+    if _is_final_fire(job):
+        return (
+            "This job has completed its final run. "
+            "To create or manage cron jobs, send me a message like \"cron list\"."
+        )
+    return (
+        "To stop or manage this job, send me a new message "
+        f"(e.g. \"stop reminder {task_name}\")."
+    )
+
+
 def _deliver_result(
     job: dict, content: str, adapters=None, loop=None, *, for_failure: bool = False
 ) -> Optional[str]:
@@ -1865,8 +1899,7 @@ def _deliver_result(
             f"(job_id: {job.get('id', '')})\n"
             f"-------------\n\n"
             f"{content}\n\n"
-            "To stop or manage this job, send me a new message "
-            f"(e.g. \"stop reminder {task_name}\")."
+            f"{_cron_footer(job, task_name)}"
         )
     else:
         delivery_content = content

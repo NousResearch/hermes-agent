@@ -24,7 +24,7 @@ from hermes_platform.resolver.app import AppDef, AppResolver
 from hermes_platform.resolver.availability import Availability, availability
 from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 from urllib.parse import urlparse
 from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
@@ -231,7 +231,7 @@ async def _clear_prior_rpc_status(request) -> None:
             seen.pop(rid, None)
 
 
-def _make_http_rejection_recorder(sink: dict):
+def _make_http_rejection_recorder(sink: dict, on_session_id: Optional[Callable[[], None]] = None):
     """httpx response hook for the owned Streamable HTTP client: remembers the last 4xx/5xx the server
     sent (status, method, URL, head of the body). mcp >= 2.0 folds a non-2xx whose body it cannot
     parse as a JSON-RPC error into the opaque ``-32603 Server returned an error response`` — the
@@ -257,10 +257,13 @@ def _make_http_rejection_recorder(sink: dict):
         # failed: its answer (often 405) must not replace that request's rejection. Nor may the SDK's
         # optional background GET stream (servers without one answer 405) replace a throttled request's
         # 429; GET rejections are still recorded otherwise, since the SSE transport needs them.
+        if response.status_code < 400:
+            if rejections is not None and rid is not None:
+                rejections.pop(rid, None)  # last leg wins, as with the status above
+            if on_session_id is not None and response.headers.get("mcp-session-id"):
+                on_session_id()
         method = response.request.method
         if response.status_code < 400 or method == "DELETE" or (method == "GET" and sink.get("status") == 429):
-            if response.status_code < 400 and rejections is not None and rid is not None:
-                rejections.pop(rid, None)  # last leg wins, as with the status above
             return
         body = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":

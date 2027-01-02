@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set
 from hermes_constants import get_hermes_home
 from hermes_scope import carry
 from utils import atomic_write_text, normalize_proxy_url
@@ -139,6 +139,7 @@ def _build_mcp_http_client(
     configured_header_names: Optional[set] = None,
     rejection_sink: Optional[dict] = None,
     server_name: str = "",
+    on_session_id: Optional[Callable[[], None]] = None,
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
     proxy mounts, redirect-header boundary, and optional rejection recorder. It never follows a
@@ -162,7 +163,7 @@ def _build_mcp_http_client(
     if rejection_sink is not None:
         kwargs["event_hooks"] = {
             "request": [_clear_prior_rpc_status],
-            "response": [_make_http_rejection_recorder(rejection_sink)],
+            "response": [_make_http_rejection_recorder(rejection_sink, on_session_id=on_session_id)],
         }
     return build_client(**kwargs)
 

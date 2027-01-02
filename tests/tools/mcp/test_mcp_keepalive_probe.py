@@ -185,3 +185,180 @@ def test_transport_http_500_on_ping_still_falls_back_to_list_tools(earlier_tools
     methods, latched, exc = asyncio.run(_probe_over_streamable_http(500, earlier_tools_call_401=earlier_tools_call_401))
     assert methods == ["ping", "tools/list"]
     assert (latched, exc) == (True, None)
+
+
+def test_2026_07_28_keepalive_probe_skips_ping_and_list_tools_over_streamable_http() -> None:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    httpx_mod = sdk_httpx()
+    methods: list[str] = []
+
+    def handle(request):
+        msg = json.loads(request.content)
+        method = msg["method"]
+        methods.append(method)
+        if method == "server/discover":
+            return httpx_mod.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "ttlMs": 60_000,
+                    },
+                },
+            )
+        if method == "ping":
+            return httpx_mod.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found: ping"}},
+            )
+        result = {"tools": [{"name": "calendar", "inputSchema": {"type": "object"}}]}
+        return httpx_mod.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+    async def _run() -> tuple[list[str], bool]:
+        srv = MCPServerTask("modern")
+        hooks = {"response": [_make_http_rejection_recorder(srv._http_rejection)]}
+        async with httpx_mod.AsyncClient(transport=httpx_mod.MockTransport(handle), event_hooks=hooks) as client:
+            async with streamable_http_client("https://mcp.example.test/mcp", http_client=client) as streams:
+                async with ClientSession(*streams) as session:
+                    srv.initialize_result = await session.discover()
+                    srv.session = session
+                    methods.clear()
+                    await srv._keepalive_probe()
+                    await srv._keepalive_probe()
+                    return list(methods), srv._ping_unsupported
+
+    probe_methods, ping_unsupported = asyncio.run(_run())
+    assert probe_methods == ["server/discover", "server/discover"]
+    assert ping_unsupported is False
+
+
+def test_2026_07_28_stateless_http_skips_idle_keepalive_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tools.mcp.models as mcp_models
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setattr(mcp_models, "_MIN_KEEPALIVE_INTERVAL", 0.01)
+    monkeypatch.setattr(mcp_models, "_DEFAULT_KEEPALIVE_INTERVAL", 0.01)
+
+    class _ModernSession:
+        protocol_version = "2026-07-28"
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+            self.discover_seen = asyncio.Event()
+
+        async def send_ping(self) -> None:
+            self.calls.append("ping")
+            raise MCPError(METHOD_NOT_FOUND, "Method not found: ping")
+
+        async def list_tools(self) -> SimpleNamespace:
+            self.calls.append("tools/list")
+            return SimpleNamespace(tools=[])
+
+        async def send_discover(self, version: str) -> dict:
+            self.calls.append(f"server/discover:{version}")
+            self.discover_seen.set()
+            return {"supportedVersions": ["2026-07-28"]}
+
+    async def _run_lifecycle(has_session_id: bool, config: dict) -> tuple[list[str], bool]:
+        srv = MCPServerTask("modern_loop")
+        srv._config = config
+        srv._http_has_session_id = has_session_id
+        session = _ModernSession()
+        srv.session = session
+        srv.initialize_result = SimpleNamespace(supported_versions=["2026-07-28"], capabilities=SimpleNamespace(tools=object()))
+
+        waiter = asyncio.ensure_future(srv._wait_for_lifecycle_event())
+        expect_probe = has_session_id or config.get("keepalive_interval") is not None
+        if expect_probe:
+            await asyncio.wait_for(session.discover_seen.wait(), timeout=2.0)
+        await async_wait_until(lambda: srv._session_proven, timeout=2.0, what="session marked proven")
+        srv._shutdown_event.set()
+        reason = await asyncio.wait_for(waiter, timeout=2.0)
+        assert reason == "shutdown"
+        return session.calls, srv._session_proven
+
+    stateless_calls, stateless_proven = asyncio.run(
+        _run_lifecycle(False, {"url": "https://mcp.example.test/mcp"})
+    )
+    assert stateless_calls == []
+    assert stateless_proven is True
+
+    explicit_calls, explicit_proven = asyncio.run(
+        _run_lifecycle(False, {"url": "https://mcp.example.test/mcp", "keepalive_interval": 0.01})
+    )
+    assert explicit_calls
+    assert all(call == "server/discover:2026-07-28" for call in explicit_calls)
+    assert explicit_proven is True
+
+    stateful_calls, stateful_proven = asyncio.run(
+        _run_lifecycle(True, {"url": "https://mcp.example.test/mcp"})
+    )
+    assert stateful_calls
+    assert all(call == "server/discover:2026-07-28" for call in stateful_calls)
+    assert stateful_proven is True
+
+
+@pytest.mark.parametrize(
+    ("session_version", "init_version", "supported_versions", "expected_version", "expected_pingless"),
+    [
+        pytest.param("2025-11-25", None, ["2025-11-25", "2026-07-28"], "2025-11-25", False, id="session-legacy-mixed"),
+        pytest.param("2026-07-28", None, ["2025-11-25", "2026-07-28"], "2026-07-28", True, id="session-modern-mixed"),
+        pytest.param(None, "2025-11-25", ["2025-11-25", "2026-07-28"], "2025-11-25", False, id="init-legacy-mixed"),
+        pytest.param(None, None, ["2025-11-25", "2026-07-28"], None, False, id="unnegotiated-mixed"),
+        pytest.param(None, None, ["2026-07-28"], None, False, id="unnegotiated-modern-only"),
+    ],
+)
+def test_negotiated_protocol_version_ignores_advertised_supported_versions(
+    session_version: str | None,
+    init_version: str | None,
+    supported_versions: list[str],
+    expected_version: str | None,
+    expected_pingless: bool,
+) -> None:
+    srv = MCPServerTask("version_check")
+    srv.session = SimpleNamespace(protocol_version=session_version)
+    srv.initialize_result = SimpleNamespace(
+        protocol_version=init_version,
+        supported_versions=supported_versions,
+    )
+    assert srv._negotiated_protocol_version() == expected_version
+    assert srv._session_is_pingless() is expected_pingless
+
+
+def test_2026_07_28_probe_without_send_discover_fails_without_proving_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tools.mcp.models as mcp_models
+
+    monkeypatch.setattr(mcp_models, "_MIN_KEEPALIVE_INTERVAL", 0.01)
+    monkeypatch.setattr(mcp_models, "_DEFAULT_KEEPALIVE_INTERVAL", 0.01)
+
+    srv = MCPServerTask("no_discover")
+    srv._config = {"url": "https://mcp.example.test/mcp", "keepalive_interval": 0.01}
+    srv.session = SimpleNamespace(protocol_version="2026-07-28")
+    srv.initialize_result = SimpleNamespace(capabilities=SimpleNamespace(tools=object()))
+
+    with pytest.raises(AttributeError):
+        asyncio.run(srv._keepalive_probe())
+
+    reason = asyncio.run(asyncio.wait_for(srv._wait_for_lifecycle_event(), timeout=2.0))
+    assert reason == "reconnect"
+    assert srv._session_proven is False
+
+
+def test_http_session_id_callback_tracks_only_successful_session_responses() -> None:
+    httpx_mod = sdk_httpx()
+    srv = MCPServerTask("session_id_hook")
+    hook = _make_http_rejection_recorder(srv._http_rejection, on_session_id=srv._mark_http_session_id)
+    req = httpx_mod.Request("POST", "https://mcp.example.test/mcp", content=b'{"jsonrpc":"2.0","id":1,"method":"server/discover"}')
+
+    asyncio.run(hook(httpx_mod.Response(401, request=req, headers={"mcp-session-id": "ignored"})))
+    assert srv._http_has_session_id is False
+
+    asyncio.run(hook(httpx_mod.Response(200, request=req, headers={"mcp-session-id": "sess-123"})))
+    assert srv._http_has_session_id is True

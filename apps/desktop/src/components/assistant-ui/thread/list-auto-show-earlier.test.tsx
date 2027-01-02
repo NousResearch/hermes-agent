@@ -144,6 +144,14 @@ async function settledGroupCount(container: HTMLElement): Promise<number> {
   return count
 }
 
+/** Wait for a stepped backfill to reach its target; the group count can sit
+ *  still between steps while a pinned newer page holds its hidden rows. */
+async function settleUntil(ready: () => boolean): Promise<void> {
+  for (let round = 0; round < 200 && !ready(); round += 1) {
+    await settle(10)
+  }
+}
+
 describe('top-edge auto Show earlier', () => {
   it('pages older turns in when the reader wheels up at the clamped top, not mid-transcript', async () => {
     const turns = 60
@@ -178,6 +186,23 @@ describe('top-edge auto Show earlier', () => {
     await settle()
 
     expect(mountedGroups(container)).toBeGreaterThan(windowed)
+  })
+
+  it('steps Show earlier across commits instead of mounting the whole next page at once', async () => {
+    const turns = 60
+    const { container, getByText } = render(<Harness messages={heavyTranscript(turns)} />)
+    const before = await settledGroupCount(container)
+
+    expect(before).toBeGreaterThan(0)
+    expect(before).toBeLessThan(turns)
+
+    // The click commit only raises the page target: the next page mounts in
+    // BACKFILL_STEP slices on later frames, not one whole-page long task.
+    act(() => getByText('Show earlier messages').click())
+    expect(mountedGroups(container)).toBe(before)
+
+    const after = await settledGroupCount(container)
+    expect(after).toBeGreaterThan(before)
   })
 
   it('suppresses auto Show earlier while a timeline jump lands at the top edge', async () => {
@@ -318,7 +343,7 @@ describe('top-edge auto Show earlier', () => {
     const [first] = prompts(container)
 
     act(() => getByText('Show earlier messages').click())
-    await settledGroupCount(container)
+    await settleUntil(() => turnOf(prompts(container)[0]) < turnOf(first))
 
     expect(turnOf(prompts(container)[0])).toBeLessThan(turnOf(first))
   })

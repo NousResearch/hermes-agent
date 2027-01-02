@@ -110,30 +110,31 @@ interface ThreadBackfillOptions {
   anchorBeforePrepend: () => void
   hasGroups: boolean
   hiddenCount: number
-  nextBudget: (renderBudget: number, paneBudget: number) => number
-  paneBudget: number
+  nextBudget: (renderBudget: number, target: number) => number
   renderBudget: number
   scrollRef: RefObject<HTMLElement | null>
   setRenderBudget: Dispatch<SetStateAction<number>>
   settleActiveRef: RefObject<boolean>
+  target: number
 }
 
-/** Backfill from the remount commit to the full budget after that commit painted
- *  in bounded transition steps, pausing while the scrollbar thumb is held so
- *  `scrollHeight` and `scrollTop` stay steady under the pointer. */
+/** Backfill from the remount commit to `target` (the pane budget, or a page
+ *  "Show earlier" raised it to) after that commit painted in bounded
+ *  transition steps, pausing while the scrollbar thumb is held so `scrollHeight`
+ *  and `scrollTop` stay steady under the pointer. */
 export function useThreadBackfill({
   anchorBeforePrepend,
   hasGroups,
   hiddenCount,
   nextBudget,
-  paneBudget,
   renderBudget,
   scrollRef,
   setRenderBudget,
-  settleActiveRef
+  settleActiveRef,
+  target
 }: ThreadBackfillOptions): void {
   useEffect(() => {
-    if (!hasGroups || renderBudget >= paneBudget) {
+    if (!hasGroups || renderBudget >= target) {
       return
     }
 
@@ -168,7 +169,7 @@ export function useThreadBackfill({
         anchorBeforePrepend()
       }
 
-      startTransition(() => setRenderBudget(budget => nextBudget(budget, paneBudget)))
+      startTransition(() => setRenderBudget(budget => nextBudget(budget, target)))
     }
 
     rafId = requestAnimationFrame(step)
@@ -182,10 +183,10 @@ export function useThreadBackfill({
     hasGroups,
     hiddenCount,
     nextBudget,
-    paneBudget,
     renderBudget,
     scrollRef,
     setRenderBudget,
-    settleActiveRef
+    settleActiveRef,
+    target
   ])
 }

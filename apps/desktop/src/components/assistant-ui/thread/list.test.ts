@@ -285,6 +285,15 @@ describe('nextTranscriptBackfillBudget', () => {
     expect(nextTranscriptBackfillBudget(8, 200)).toBe(200)
     expect(nextTranscriptBackfillBudget(800, 200)).toBe(800)
   })
+
+  it('steps a Show earlier page past the pane budget instead of committing it whole', () => {
+    // "Show earlier" raises the target to the next full page (600 → 1200);
+    // the ladder must take BACKFILL_STEP slices to get there.
+    expect(nextTranscriptBackfillBudget(600, 1200)).toBe(890)
+    expect(nextTranscriptBackfillBudget(890, 1200)).toBe(1180)
+    expect(nextTranscriptBackfillBudget(1180, 1200)).toBe(1200)
+    expect(nextTranscriptBackfillBudget(1200, 1200)).toBe(1200)
+  })
 })
 
 describe('liveTailStart', () => {

@@ -168,15 +168,17 @@ const BACKFILL_STEP = 290
 // Next render budget for one backfill commit. Anything still under the
 // synchronous paint climbs only up to it — a +BACKFILL_STEP jump off a smaller
 // commit is the long task the 4-unit trial hit. From the paint upward, steps
-// are BACKFILL_STEP and never shrink a budget "Show earlier" already raised.
-export const nextTranscriptBackfillBudget = (renderBudget: number, paneBudget: number): number => {
-  if (renderBudget >= paneBudget) {
+// are BACKFILL_STEP up to `target`: "Show earlier" raises that target past the
+// pane budget so the page mounts in slices instead of one commit, and a budget
+// already raised past the target never shrinks.
+export const nextTranscriptBackfillBudget = (renderBudget: number, target: number): number => {
+  if (renderBudget >= target) {
     return renderBudget
   }
 
   const step = renderBudget < FIRST_PAINT_BUDGET ? FIRST_PAINT_BUDGET - renderBudget : BACKFILL_STEP
 
-  return Math.min(paneBudget, renderBudget + step)
+  return Math.min(target, renderBudget + step)
 }
 
 // Auto-spent budget pages while a parked reading offset waits for the tree
@@ -740,6 +742,10 @@ function useTranscriptRenderBudget({
   sessionKey: string | null | undefined
 }) {
   const [renderBudget, setRenderBudget] = useState(FIRST_PAINT_BUDGET)
+  // The budget the stepped backfill climbs toward. "Show earlier" raises this
+  // to a whole page; the backfill ladder then commits that page in
+  // BACKFILL_STEP slices instead of mounting it in one commit.
+  const [pageTarget, setPageTarget] = useState(0)
   const [budgetSessionKey, setBudgetSessionKey] = useState(sessionKey)
   const [hadGroups, setHadGroups] = useState(hasGroups)
 
@@ -747,11 +753,13 @@ function useTranscriptRenderBudget({
     setBudgetSessionKey(sessionKey)
     setHadGroups(hasGroups)
     setRenderBudget(FIRST_PAINT_BUDGET)
+    setPageTarget(0)
   } else if (hadGroups !== hasGroups) {
     setHadGroups(hasGroups)
 
     if (hasGroups) {
       setRenderBudget(FIRST_PAINT_BUDGET)
+      setPageTarget(0)
     }
   }
 
@@ -761,13 +769,24 @@ function useTranscriptRenderBudget({
       return
     }
 
-    const trim = () => startTransition(() => setRenderBudget(budget => Math.min(budget, paneBudget)))
+    const trim = () =>
+      startTransition(() => {
+        setRenderBudget(budget => Math.min(budget, paneBudget))
+        setPageTarget(0)
+      })
     const timer = window.setTimeout(trim, HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS)
 
     return () => window.clearTimeout(timer)
   }, [paneBudget, paneHidden])
 
-  return [renderBudget, setRenderBudget] as const
+  const raisePageTarget = useCallback((target: number) => setPageTarget(current => Math.max(current, target)), [])
+
+  return {
+    backfillTarget: paneHidden ? paneBudget : Math.max(paneBudget, pageTarget),
+    raisePageTarget,
+    renderBudget,
+    setRenderBudget
+  } as const
 }
 
 // Bind persistence to this transcript, not whichever Bot most recently
@@ -970,7 +989,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const hasGroups = groups.length > 0
 
-  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
+  const { backfillTarget, raisePageTarget, renderBudget, setRenderBudget } = useTranscriptRenderBudget({
+    hasGroups,
+    paneBudget,
+    paneHidden,
+    sessionKey
+  })
 
   const {
     baselineKeys: prependBaselineKeys,
@@ -1112,7 +1136,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     hasGroups,
     hiddenCount,
     nextBudget: nextTranscriptBackfillBudget,
-    paneBudget,
+    target: backfillTarget,
     renderBudget,
     scrollRef,
     setRenderBudget,
@@ -1743,10 +1767,21 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     if (action === 'window') {
       void growWindow()
     } else {
+      // Only raise the target here: the backfill ladder commits the page in
+      // BACKFILL_STEP slices, so the click never mounts a whole page at once.
       anchorBeforePrepend()
-      setRenderBudget(budget => growBudget(budget, paneBudget))
+      raisePageTarget(growBudget(backfillTarget, paneBudget))
     }
-  }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
+  }, [
+    anchorBeforePrepend,
+    backfillTarget,
+    growBudget,
+    growWindow,
+    hiddenCount,
+    olderAvailable,
+    paneBudget,
+    raisePageTarget
+  ])
 
   const { showNewer } = useTranscriptEdgePaging({
     scrollRef,

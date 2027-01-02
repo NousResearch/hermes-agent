@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 import uuid
 from dataclasses import dataclass, field, fields
@@ -17,6 +18,8 @@ from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from hermes_cli.auth import _decode_jwt_claims
 from hermes_cli.nous_auth.stored_url import usable_inference_url
 from utils.text import sanitize_display_text
+
+logger = logging.getLogger("agent.credential_pool")
 
 # --- Status and type constants ---
 
@@ -226,7 +229,9 @@ class PooledCredential:
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
+        field_names = set()
         for field_def in fields(self):
+            field_names.add(field_def.name)
             if field_def.name in {"provider", "extra", "claude_owner", "saved_base_url"}:
                 continue
             value = getattr(self, field_def.name)
@@ -237,7 +242,12 @@ class PooledCredential:
             if self.saved_base_url:
                 result["base_url"] = self.saved_base_url
         for k, v in self.extra.items():
-            if v is not None:
+            # Extra flattens to top level; a metadata key colliding with a row field
+            # must not overwrite it on persist (it would reload as the field).
+            if v is not None and k in field_names:
+                logger.debug("credential %s: dropping extra key %r that collides with a row field",
+                             self.id, k)
+            elif v is not None:
                 result[k] = v
         return sanitize_borrowed_credential_payload(result, self.provider)
 

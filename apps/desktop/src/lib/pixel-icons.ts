@@ -101,6 +101,7 @@ export const TABLER_PIXEL = {
   LogIn: 'login',
   Mail: 'mail',
   Maximize: 'scale',
+  Memory: 'memory-stick-sharp',
   Message: 'message', // sidebar "New Session" (906:19710)
   MessageCircle: 'comment',
   MessageCode: 'message-text',

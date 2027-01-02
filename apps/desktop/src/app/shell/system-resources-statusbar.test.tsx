@@ -11,11 +11,11 @@ const { getLocalHardware } = vi.hoisted(() => ({
   getLocalHardware: vi.fn().mockResolvedValue({
     gpu_name: 'NVIDIA Test GPU',
     gpu_util_percent: 10,
-    vram_total_bytes: 8 << 30,
+    vram_total_bytes: 8 * (1 << 30),
     vram_used_bytes: 1 << 30,
-    vram_usable_bytes: 6 << 30,
-    ram_total_bytes: 32 << 30,
-    ram_available_bytes: 16 << 30,
+    vram_usable_bytes: 6 * (1 << 30),
+    ram_total_bytes: 32 * (1 << 30),
+    ram_available_bytes: 16 * (1 << 30),
     uma: false
   })
 }))
@@ -132,7 +132,8 @@ describe('system-resources statusbar polling', () => {
     const { result, unmount } = renderHook(() => useSystemResourcesStatusbarItem())
 
     // Aggregate-only chip: mean(1, 40) = 21%, physical 9/192 GiB.
-    await waitFor(() => expect(result.current.label).toBe('Σ GPU 21% · VRAM 9.0/192.0 GiB'))
+    // 9/192 GiB → 5% fill; the chip shows the percentage, not the bytes.
+    await waitFor(() => expect(result.current.label).toBe('Σ GPU 21% · VRAM 5%'))
     // The rail tooltip is gone: the facts live in the popover's info bubble.
     expect(result.current.title).toBeUndefined()
 

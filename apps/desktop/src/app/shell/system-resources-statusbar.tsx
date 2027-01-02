@@ -1,10 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import { getLocalHardware } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Activity } from '@/lib/icons'
+import { Activity, Memory } from '@/lib/icons'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 import type { LocalHardware } from '@/types/hermes'
@@ -27,6 +27,28 @@ function gbLong(bytes: number | null | undefined): string {
 
 function vramPercent(used: number | null | undefined, total: number | null | undefined): number | null {
   return used != null && total ? Math.round((used / total) * 100) : null
+}
+
+function pctText(p: number | null): string {
+  return p == null ? '—' : `${p}%`
+}
+
+// The detail column renders the physical capacity and the percentage it
+// fills as TWO SEPARATE flex items, so the VRAM percentage sits in its own
+// column to the right of the bytes — the same column index as the RAM
+// percentage (#146401). The bytes cell is AUTO width (not fixed) so the
+// gap to the percentage is a uniform gap-2 on every row, matching the grid's
+// inter-column spacing; a missing reading stays '—/— GiB' with no percentage.
+function vramDetail(used: number | null | undefined, total: number | null | undefined): ReactNode {
+  const pct = vramPercent(used, total)
+  return (
+    <span className="flex items-center gap-2">
+      <span>{`${gib(used)}/${gib(total)} GiB`}</span>
+      {pct != null && (
+        <span className="w-8 shrink-0 text-(--ui-text-primary)">{pct}%</span>
+      )}
+    </span>
+  )
 }
 
 // Multi-card formatters live apart from gb()/gbLong(): the single-card path
@@ -83,9 +105,10 @@ function sumOrNull(gpus: LocalHardwareGpu[], pick: (gpu: LocalHardwareGpu) => nu
 
 // Compact bar label: the numbers a local-inference user glances at.
 // One card keeps "GPU 34% · 18G/32G" byte-identically. Several cards show
-// the aggregate only — mean utilization plus the summed physical VRAM;
-// the per-card detail belongs in the popover, and the info bubble says the
-// VRAM total is physical memory, not pooled inference capacity.
+// the aggregate only — mean utilization plus the summed VRAM fill
+// percentage (#146401); the per-card bytes belong in the popover, and the
+// info bubble says the VRAM total is physical memory, not pooled
+// inference capacity.
 function compactBarLabel(input: {
   loading: string
   hardware: LocalHardware | null
@@ -103,7 +126,7 @@ function compactBarLabel(input: {
   }
 
   if (input.multi) {
-    return `Σ GPU ${input.meanUtil == null ? '—' : `${input.meanUtil}%`} · VRAM ${gib(input.usedVram)}/${gib(input.totalVram)} GiB`
+    return `Σ GPU ${pctText(input.meanUtil)} · VRAM ${pctText(vramPercent(input.usedVram, input.totalVram))}`
   }
 
   if (input.hasGpu) {
@@ -153,7 +176,12 @@ function MiniBar({ percent }: { percent: number | null }) {
 function MiniBadge({ active = false, children }: { active?: boolean; children: string }) {
   return (
     <span
-      className={`min-w-9 rounded border px-1 text-center text-[0.6rem] font-bold leading-[1.5] ${
+      // Fixed width, not min-width: the badges ('GPU 0'…'GPU 100', 'GPU ∑',
+      // 'RAM') must occupy ONE column so every row's bars start at the same
+      // x — content-sized badges misalign the columns ('∑' renders wider
+      // than a digit, and two-digit indices grow), which gets worse with
+      // 10+ cards (#146401). w-12 keeps the widest expected text inside.
+      className={`w-12 shrink-0 rounded border px-1 text-center text-[0.6rem] font-bold leading-[1.5] ${
         active ? 'border-(--ui-stroke-secondary) text-(--ui-text-primary)' : 'border-(--ui-stroke-tertiary) text-(--ui-text-tertiary)'
       }`}
       style={{ transition: active ? 'color .1s ease, border-color .1s ease' : 'color .2s ease .05s, border-color .2s ease .05s' }}
@@ -164,23 +192,30 @@ function MiniBadge({ active = false, children }: { active?: boolean; children: s
 }
 
 // Shared row skeleton: badge, stacked bars, percentage column, memory
-// column. The summary rows use the identical structure so every figure in
-// the popover lines up in one percentage column.
+// column. CSS Grid with fixed column tracks — all rows share the same
+// template so columns align by construction, not by margin hacks. The RAM
+// row sets percentTrailing: its percentage leaves the column-3 slot and
+// trails the memory figures inside the detail ('28.8/93.9 GiB 31%'), exactly
+// like the GPU rows pair VRAM bytes with their %; the column-3 slot stays
+// RESERVED by an empty cell so the RAM values align under the ∑ row's
+// values (#146401).
 function MiniRow({
   badge,
   badgeActive = false,
   barPercents,
   percent,
-  detail
+  detail,
+  percentTrailing = false
 }: {
   badge: string
   badgeActive?: boolean
   barPercents: (number | null)[]
-  percent: number | null
-  detail: string
+  percent?: number | null
+  detail: ReactNode
+  percentTrailing?: boolean
 }) {
   return (
-    <div className="flex items-center gap-2 py-[5px]">
+    <div className="grid grid-cols-[3rem_52px_auto_1fr] items-center gap-x-2 py-[5px]">
       <MiniBadge active={badgeActive}>{badge}</MiniBadge>
 
       <span className="flex flex-col gap-[3px]">
@@ -189,9 +224,13 @@ function MiniRow({
         ))}
       </span>
 
-      <span className="whitespace-nowrap text-[0.68rem] tabular-nums text-(--ui-text-primary)">
-        {percent == null ? '—' : `${percent}%`}
-      </span>
+      {percentTrailing ? (
+        <span aria-hidden="true" className="min-w-6" />
+      ) : (
+        <span className="min-w-6 whitespace-nowrap text-[0.68rem] tabular-nums text-(--ui-text-primary)">
+          {percent == null ? '—' : `${percent}%`}
+        </span>
+      )}
 
       <span className="whitespace-nowrap text-[0.66rem] tabular-nums text-(--ui-text-secondary)">{detail}</span>
     </div>
@@ -239,7 +278,7 @@ function GpuMiniRow({
         badge={`GPU ${gpu.index}`}
         badgeActive={hovered}
         barPercents={[gpu.util_percent, vramPercent(gpu.vram_used_bytes, gpu.vram_total_bytes)]}
-        detail={`${gib(gpu.vram_used_bytes)}/${gib(gpu.vram_total_bytes)} GiB`}
+        detail={vramDetail(gpu.vram_used_bytes, gpu.vram_total_bytes)}
         percent={gpu.util_percent}
       />
     </section>
@@ -250,7 +289,9 @@ function GpuMiniRow({
 // per-card rows, and the hover-triggered info bubble at the section's
 // top-right. The bubble opens ABOVE the icon (one fact per line, '='
 // column aligned, values wrap in-cell) and is pointer-events-none so it
-// never steals the hover.
+// never steals the hover. The icon sits in the section's top-right corner
+// at top-[5px]; the multi popover is widened to 320px (w-80) so the ∑ row's
+// detail text ends well before the icon and the two never overlap (#146401).
 function SummarySection({
   meanUtil,
   usedVram,
@@ -267,6 +308,10 @@ function SummarySection({
   ramTotal: number | null | undefined
 }) {
   const [infoOpen, setInfoOpen] = useState(false)
+  // The bubble's facts are user-facing copy: they go through the locale
+  // catalog like every other string, never hardcoded English (#146401).
+  const { t } = useI18n()
+  const copy = t.shell.statusbar.systemResources
 
   return (
     <section
@@ -301,28 +346,44 @@ function SummarySection({
             pointerEvents: 'none'
           }}
         >
-          <span className="text-right font-semibold text-(--ui-text-primary)">GPU util</span>
+          <span className="text-right font-semibold text-(--ui-text-primary)">{copy.infoGpuUtil}</span>
           <span className="text-(--ui-text-tertiary)">=</span>
-          <span className="min-w-0">arithmetic mean across GPUs</span>
+          <span className="min-w-0">{copy.infoGpuUtilMean}</span>
 
-          <span className="text-right font-semibold text-(--ui-text-primary)">VRAM</span>
+          <span className="text-right font-semibold text-(--ui-text-primary)">{copy.infoVram}</span>
           <span className="text-(--ui-text-tertiary)">=</span>
-          <span className="min-w-0">sum of physical used/total memory (not pooled inference capacity)</span>
+          <span className="min-w-0">{copy.infoVramSum}</span>
 
           <span className="text-right font-semibold text-(--ui-text-primary)">—</span>
           <span className="text-(--ui-text-tertiary)">=</span>
-          <span className="min-w-0">missing reading</span>
+          <span className="min-w-0">{copy.infoMissing}</span>
         </span>
       </span>
 
       <MiniRow
         badge="GPU ∑"
         barPercents={[meanUtil, vramPercent(usedVram, totalVram)]}
-        detail={`${gib(usedVram)}/${gib(totalVram)} GiB`}
+        detail={vramDetail(usedVram, totalVram)}
         percent={meanUtil}
       />
 
-      <MiniRow badge="RAM" barPercents={[ramPercent]} detail={`${gib(ramUsed)}/${gib(ramTotal)} GB`} percent={ramPercent} />
+      {/* RAM keeps the conventional 'GB' label (matching the single-card
+          path). The trailing non-breaking space pads it to the same rendered
+          width as the VRAM rows' 'GiB', so the RAM percentage lands in the
+          same column as every other percentage (#146401). */}
+      <MiniRow
+        badge="RAM"
+        barPercents={[ramPercent]}
+        detail={
+          <span className="flex items-center gap-2">
+            <span>{`${gib(ramUsed)}/${gib(ramTotal)} GB\u00A0`}</span>
+            {ramPercent != null && (
+              <span className="w-8 shrink-0 text-(--ui-text-primary)">{ramPercent}%</span>
+            )}
+          </span>
+        }
+        percentTrailing
+      />
     </section>
   )
 }
@@ -402,11 +463,34 @@ function SystemResourcesPanel({
           props the track open past the menu box and overflow-x:hidden
           shears off every right-aligned value. With the track clamped,
           `truncate` can finally act. */}
-      <div className="flex min-w-0 items-baseline justify-between gap-2">
+      <div className="relative flex min-w-0 items-center justify-between gap-2">
         <p className="shrink-0 font-medium text-foreground">{copy.title}</p>
 
         {!multi && hardware?.gpu_name && (
           <span className="min-w-0 truncate text-[0.6875rem] text-muted-foreground">{hardware.gpu_name}</span>
+        )}
+
+        {/* Multi-GPU legend: two STATIC icons, never live values (#146401).
+            Both are absolutely positioned over their columns so the labels
+            never shift with digit count: Activity over the utilization %
+            column (left-[126px] = section inset 10 + badge 48 + gap 8 + bar
+            52 + gap 8), Memory over the (V)RAM values column (left-[158px] =
+            126 + 24px % column + gap 8). The rows are a CSS Grid with tracks
+            (3rem 52px auto 1fr), so these offsets land on the same columns
+            by construction. Single-card path untouched. */}
+        {multi && (
+          <span
+            aria-hidden="true"
+            className="absolute left-[126px] top-1/2 -translate-y-1/2"
+            data-slot="system-resources-heading-legend"
+          >
+            <Activity className="size-3.5 text-muted-foreground" />
+          </span>
+        )}
+        {multi && (
+          <span aria-hidden="true" className="absolute left-[158px] top-1/2 -translate-y-1/2">
+            <Memory className="size-3.5 text-muted-foreground" />
+          </span>
         )}
       </div>
 
@@ -582,7 +666,10 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
     id: 'system-resources',
     label,
     menuAlign: 'end',
-    menuClassName: multi ? 'w-72 p-0' : 'w-64 p-0',
+    // 320px (w-80) for multi-GPU: the info icon sits in the summary
+    // section's top-right corner, and the extra width keeps the ∑ row's
+    // detail text clear of it without a taller box (#146401).
+    menuClassName: multi ? 'w-80 p-0' : 'w-64 p-0',
     menuContent: (
       <SystemResourcesPanel
         copy={copy}

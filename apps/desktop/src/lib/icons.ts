@@ -79,6 +79,7 @@ import {
   IconLogin,
   IconMail,
   IconMaximize,
+  IconMemory,
   IconMessage,
   IconMessage2,
   IconMessage2Plus,
@@ -222,6 +223,7 @@ export const LockOpen = shellIcon(IconLockOpen, 'LockOpen')
 export const LogIn = shellIcon(IconLogin, 'LogIn')
 export const Mail = shellIcon(IconMail, 'Mail')
 export const Maximize = shellIcon(IconMaximize, 'Maximize')
+export const Memory = shellIcon(IconMemory, 'Memory')
 export const Message = shellIcon(IconMessage, 'Message')
 export const MessageCircle = shellIcon(IconMessageCircle, 'MessageCircle')
 export const MessageCode = shellIcon(IconMessageCode, 'MessageCode')

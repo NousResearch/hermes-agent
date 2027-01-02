@@ -41,10 +41,10 @@ function mount(hardware: LocalHardware) {
   return renderHook(() => useSystemResourcesStatusbarItem())
 }
 
-// Multi-card labels end in 'GiB'; settle on that substring.
+// Multi-card labels carry 'VRAM N%'; settle on that substring.
 async function shownMulti(hardware: LocalHardware) {
   const hook = mount(hardware)
-  await waitFor(() => expect(String(hook.result.current.label)).toContain('GiB'))
+  await waitFor(() => expect(String(hook.result.current.label)).toContain('VRAM'))
   return hook
 }
 
@@ -71,13 +71,14 @@ it('shows both duplicate-name GPUs, physical total, and RAM in the actual menu',
     ]
   })
 
-  // Aggregate-only chip: mean 50%, physical 32/64 GiB — not a per-index list.
-  expect(hook.result.current.label).toBe('Σ GPU 50% · VRAM 32.0/64.0 GiB')
+  // Aggregate-only chip: mean 50%, VRAM fill 50% — not a per-index list.
+  expect(hook.result.current.label).toBe('Σ GPU 50% · VRAM 50%')
   // The rail tooltip is gone: the aggregation facts live in the popover's
   // hover-triggered info bubble instead.
   expect(hook.result.current.title).toBeUndefined()
-  // Compact popover: 288px for multi-GPU (w-72), not the old 320px.
-  expect(hook.result.current.menuClassName).toBe('w-72 p-0')
+  // 320px for multi-GPU (w-80): the info icon sits in the summary
+  // section's corner and the wider menu keeps the ∑ detail clear of it.
+  expect(hook.result.current.menuClassName).toBe('w-80 p-0')
 
   const menu = render(<>{hook.result.current.menuContent}</>)
 
@@ -87,8 +88,23 @@ it('shows both duplicate-name GPUs, physical total, and RAM in the actual menu',
   expect(menu.getByRole('region', { name: 'GPU 1 · Same GPU' })).toBeTruthy()
   expect(menu.getByText('GPU ∑')).toBeTruthy()
 
-  // RAM row keeps the compact 'X.X/X.X GB' spelling in the summary section.
-  expect(menu.getByText('64.0/128.0 GB')).toBeTruthy()
+  // RAM row keeps the compact 'X.X/X.X GB' spelling in the summary section
+  // (matching the single-card path), with its percentage in its OWN column to
+  // the RIGHT of the memory figures — exactly like the GPU rows pair VRAM
+  // bytes with their % (#146401). 'GB' is one char narrower than the VRAM
+  // rows' 'GiB', so a trailing non-breaking space pads it to the same rendered
+  // width and every percentage lands in the same column. Three '50%' cells
+  // render (∑ utilization, ∑ VRAM detail span, RAM %); the RAM detail carries
+  // only the values.
+  const ramDetail = menu.getByText('64.0/128.0 GB')
+  expect(ramDetail.textContent).toBe('64.0/128.0 GB\u00A0')
+  expect(menu.getAllByText('50%')).toHaveLength(3)
+
+  // The heading's legend is two STATIC icons, never live values: the
+  // Activity icon over the utilization column, the Memory icon at the
+  // right (#146401).
+  expect(menu.container.querySelector('[data-slot="system-resources-heading-legend"]')).toBeTruthy()
+  expect(menu.queryByText(/VRAM \d+% · RAM/)).toBeNull()
 
   for (const [index, util] of [
     [0, 10],
@@ -97,6 +113,19 @@ it('shows both duplicate-name GPUs, physical total, and RAM in the actual menu',
     const region = menu.getByRole('region', { name: `GPU ${index} · Same GPU` })
     expect(within(region).getByText(`${util}%`)).toBeTruthy()
   }
+
+  // The VRAM detail renders each capacity and its fill percentage as TWO
+  // separate flex items: the bytes cell carries only '8.0/32.0 GiB', and
+  // the percentage sits in its OWN column cell to the right — the same
+  // column index as the RAM % (#146401). 8/32 → 25%, 24/32 → 75%, summed
+  // 32/64 → 50% on the ∑ row.
+  expect(menu.getByText('8.0/32.0 GiB').textContent).toBe('8.0/32.0 GiB')
+  expect(menu.getByText('24.0/32.0 GiB').textContent).toBe('24.0/32.0 GiB')
+  expect(menu.getByText('32.0/64.0 GiB').textContent).toBe('32.0/64.0 GiB')
+  // Each VRAM percentage renders as its own column cell, not appended to
+  // the bytes.
+  expect(menu.getByText('25%')).toBeTruthy()
+  expect(menu.getByText('75%')).toBeTruthy()
 
   // Threshold colors come from theme tokens: 10% → green, 90% → red.
   expect(rowFills(menu, 'GPU 0 · Same GPU')[0].className).toContain('bg-(--ui-green)')
@@ -140,13 +169,18 @@ it('preserves zero, marks unavailable readings and incomplete sums unknown', asy
 
   // GPU 1's missing readings keep every aggregate unknown — zero stays 0,
   // never a partial sum or a silent zero.
-  expect(hook.result.current.label).toBe('Σ GPU — · VRAM —/— GiB')
+  expect(hook.result.current.label).toBe('Σ GPU — · VRAM —')
 
   const menu = render(<>{hook.result.current.menuContent}</>)
 
   const zero = within(menu.getByRole('region', { name: 'GPU 0 · A' }))
-  expect(zero.getByText('0%')).toBeTruthy()
-  expect(zero.getByText('0.0/32.0 GiB')).toBeTruthy()
+  // Both percentage cells read 0%: utilization AND VRAM fill — a zero
+  // reading is a real number in both columns.
+  expect(zero.getAllByText('0%')).toHaveLength(2)
+  // A zero VRAM reading is a real number: the bytes cell renders
+  // '0.0/32.0 GiB' and the percentage renders as its own column cell '0%'
+  // (asserted above via getAllByText('0%')).
+  expect(zero.getByText('0.0/32.0 GiB').textContent).toBe('0.0/32.0 GiB')
   // A zero reading is a real number: both of GPU 0's bars (utilization and
   // VRAM) render at 0 width; nothing else in this fixture hits exactly 0%.
   const zeroRegion = menu.getByRole('region', { name: 'GPU 0 · A' })
@@ -293,7 +327,7 @@ it.each([0, 100])('averages %s%% across devices rather than summing utilization'
   })
 
   // Mean, not sum: 0+0 stays 0%, 100+100 stays 100%.
-  expect(hook.result.current.label).toBe(`Σ GPU ${util}% · VRAM 0.0/64.0 GiB`)
+  expect(hook.result.current.label).toBe(`Σ GPU ${util}% · VRAM 0%`)
   hook.unmount()
 })
 

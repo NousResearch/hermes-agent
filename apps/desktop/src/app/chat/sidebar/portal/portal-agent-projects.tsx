@@ -517,7 +517,7 @@ function ProjectRowHeader({
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
         // Above the row: beside the name it would cover the row's own New chat and menu buttons.
-        <Tip label={project.name} placement="control">
+        <Tip label={project.name} placement="row" side="top">
           {labelSpan}
         </Tip>
       ) : (

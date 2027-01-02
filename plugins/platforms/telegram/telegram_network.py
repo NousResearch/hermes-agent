@@ -331,17 +331,21 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         paths_left = len(order) - index
         return remaining - remaining / paths_left if index == 0 and paths_left > 1 else remaining / paths_left
 
+    async def _request_primary(self, request: httpx.Request) -> httpx.Response:
+        primary = await self._get_primary()
+        try:
+            response = await primary.handle_async_request(request)
+        except _POST_SEND_FAILURES:
+            await self._reset_primary(primary)
+            raise
+        response.stream = _RetireOnReadFailure(response.stream, partial(self._reset_primary, primary))
+        return response
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.host != _TELEGRAM_API_HOST or not self._fallback_ips:
-            primary = await self._get_primary()
-            try:
-                response = await primary.handle_async_request(request)
-            except _POST_SEND_FAILURES:
-                await self._reset_primary(primary)
-                raise
-            response.stream = _RetireOnReadFailure(response.stream, partial(self._reset_primary, primary))
-            return response
+            return await self._request_primary(request)
         last_error: Exception | None = None
+        gateway_response: httpx.Response | None = None
         failures: list[tuple[str, str]] = []
         order = self._attempt_order()
         walk_started = time.monotonic()
@@ -357,6 +361,24 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
             transport = await self._get_primary() if ip is None else await self._get_fallback(ip)
             try:
                 response = await transport.handle_async_request(candidate)
+                # A bad gateway can strand initialization or polling on a pinned edge.
+                # Only replay buffered reads: a send may already have reached Telegram,
+                # and getUpdates must reuse exactly the same offset.
+                if (response.status_code == 502
+                        and request.url.path.rsplit("/", 1)[-1] in {"getMe", "getUpdates"}
+                        and isinstance(request.stream, httpx.ByteStream)):
+                    await self._retire_path(ip, transport)
+                    failures.append((ip or _TELEGRAM_API_HOST, "HTTP 502"))
+                    if index + 1 == len(order):
+                        return response
+                    # Buffer and release the pool lease before trying another path.
+                    # Keep this response if every remaining path fails to connect.
+                    await response.aread()
+                    gateway_response = response
+                    # A long poll can take longer than the connection budget to
+                    # return a 502. Give the remaining connection attempts time.
+                    walk_started = time.monotonic()
+                    continue
                 if self._last_failure is not None:
                     failed_path, failure = self._last_failure
                     self._last_failure = None
@@ -403,6 +425,10 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
                 logger.info("[Telegram] IPv4 Telegram API IP %s failed: %s", ip, failure)
                 await self._reset_fallback(ip, transport)
                 continue
+        return self._finish_walk(last_error, gateway_response, failures, order)
+
+    @staticmethod
+    def _finish_walk(last_error, gateway_response, failures, order):
         if last_error is None:
             raise RuntimeError("All Telegram fallback IPs exhausted but no error was recorded")
         # The connect budget can expire during a reset before later paths are tried.
@@ -410,6 +436,8 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         _warn_walk_failed(
             "unreachable via all paths" if len(failures) == len(order)
             else "connect budget exhausted before all paths were tried", failures)
+        if gateway_response is not None:
+            return gateway_response
         raise last_error
 
     async def _retire_path(self, ip: Optional[str], transport: PoolGeneration) -> None:

@@ -876,6 +876,8 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `link <parent> <child>` | Add a dependency. Cycle-detected. Both tasks must be on the same board. |
 | `unlink <parent> <child>` | Remove a dependency. |
 | `claim <id>` | Atomically claim a ready task. Prints resolved workspace path. |
+| `pool` / `pool add <profile>` / `pool rm <profile>` | Show or edit the agents that take this board's unassigned cards. `add` flags: `--slots N` (cards at once, default 1), `--model` and `--skill` (repeatable; pinned cards this agent may take). See [Agent pool](../user-guide/features/kanban.md#agent-pool-free-agents-take-the-next-card-opt-in). |
+| `claim-next --as <profile>` | Take the next open card as a pool agent running outside the dispatcher. Flag: `--ttl`. |
 | `comment <id> "<text>"` | Append a comment. The next worker that claims the task reads it as part of its `kanban_show()` response. |
 | `complete <id>` | Mark task done. Flags: `--result`, `--summary`, `--metadata`. |
 | `block <id> "<reason>"` | Mark task blocked for human input. Also appends the reason as a comment. |

@@ -21,6 +21,7 @@ _VAULT_REDACTION_MAX_PER_PROFILE = 64
 REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: None}
 _VAULT_REDACTION_LOCK = threading.Lock()
+changed: bool = False  # set by every write; redact_for_egress drops its cache on seeing it
 
 
 def vault_scope() -> str:
@@ -46,12 +47,16 @@ def register_vault_redaction_value(value) -> None:
                 bucket[v] = None
         while len(bucket) > _VAULT_REDACTION_MAX_PER_PROFILE:
             del bucket[next(iter(bucket))]
+        global changed
+        changed = True  # atomic: a single bool store, guaranteed by the GIL
 
 
 def clear_vault_redaction_values() -> None:
     """Drop the current profile's registered values (profile teardown / explicit lock)."""
     with _VAULT_REDACTION_LOCK:
         _VAULT_REDACTION_VALUES.pop(vault_scope(), None)
+        global changed
+        changed = True  # atomic: a single bool store, guaranteed by the GIL
 
 
 def vault_values(scope: str) -> tuple[str, ...]:

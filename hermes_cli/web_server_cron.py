@@ -224,12 +224,69 @@ def _uses_external_scheduler(heartbeat_age: Optional[float]) -> bool:
             and cron_registry_profile_count() <= 1)
 
 
+# What a job field holds for a client. jobs.json is also written by hand, by agents and by older releases, and the
+# mobile apps refuse the whole list when one job holds ``false`` where a list belongs or a schedule with no ``kind``.
+_JOB_TEXT_FIELDS = (
+    "base_url", "created_at", "interpreter", "last_delivery_error", "last_error", "last_run_at", "last_status",
+    "manual_run_at", "manual_run_prompt", "model", "monitor_script", "monitor_url", "next_run_at", "paused_at",
+    "paused_reason", "provider", "reasoning_effort", "script", "workdir")
+_JOB_TARGET_FIELDS = ("deliver", "failure_deliver")
+_JOB_LIST_FIELDS = ("canonical_completions", "context_from", "enabled_toolsets", "last_delivery_unverified")
+_JOB_FLAG_FIELDS = ("attach_to_session", "enabled", "no_agent")
+_JOB_OBJECT_FIELDS = ("last_failure", "last_fire_error", "monitor_state", "origin", "repeat")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _typed_cron_job(job: dict[str, Any]) -> dict[str, Any]:
+    """*job* with every field a client reads in its documented type; the stored record is untouched.
+    A value of another type is what the scheduler reads it as when that is known, else null."""
+    from cron.job_args import _normalize_deliver_param
+
+    typed = dict(job)
+    stored = {key: value for key, value in job.items() if value is not None}
+    for key in stored.keys() & {*_JOB_TEXT_FIELDS, *_JOB_TARGET_FIELDS}:
+        if not isinstance(stored[key], str):
+            many = key in _JOB_TARGET_FIELDS and isinstance(stored[key], (list, tuple))
+            typed[key] = _normalize_deliver_param(stored[key]) if many else None
+    for key in stored.keys() & set(_JOB_LIST_FIELDS):
+        value = stored[key]
+        typed[key] = [v for v in value if isinstance(v, str)] if isinstance(value, list) else _cron_string_list(value)
+    if not isinstance(stored.get("enabled_toolsets", []), list):
+        # No toolset comes of it at run time (``false``, or the letters of a text). An app that saves the whole form
+        # sends back what it read: null would give the job every tool, and a name would give it that toolset.
+        typed["enabled_toolsets"] = []
+    for key in stored.keys() & set(_JOB_FLAG_FIELDS):
+        typed[key] = bool(stored[key])
+    for key in stored.keys() & set(_JOB_OBJECT_FIELDS):
+        if not isinstance(stored[key], dict):
+            typed[key] = None
+    if typed.get("repeat") is not None:
+        times = typed["repeat"].get("times")
+        typed["repeat"] = {"completed": 0, **typed["repeat"], "times": times if _is_int(times) else None}
+    if not _is_int(stored.get("failure_streak", 0)):
+        typed["failure_streak"] = 0
+    schedule = stored.get("schedule")
+    schedule = dict(schedule) if isinstance(schedule, dict) else {}
+    for key in ("display", "expr", "run_at"):
+        if not isinstance(schedule.get(key, ""), str):
+            schedule[key] = None
+    if not _is_int(schedule.get("minutes", 0)):
+        schedule["minutes"] = None
+    if not isinstance(schedule.get("kind"), str):
+        schedule["kind"] = "unknown"  # the scheduler cannot run it either: no kind, no next run
+    typed["schedule"] = schedule
+    return typed
+
+
 def _annotate_cron_job(
     job: dict[str, Any], profile: str, home: Path, heartbeat_age: Optional[float] = None,
     external_scheduler: bool = False,
 ) -> dict[str, Any]:
     return {
-        **job,
+        **_typed_cron_job(job),
         "profile": profile,
         "profile_name": profile,
         "hermes_home": str(home),

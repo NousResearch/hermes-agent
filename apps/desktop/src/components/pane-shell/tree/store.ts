@@ -51,7 +51,7 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
-import { sideOfColumn } from './own-column'
+import { sideOfColumn, sideStays } from './own-column'
 import {
   $panesWithCloser,
   paneCloser,
@@ -990,7 +990,7 @@ export function bindTreeSideVisibility(
     setTreeSideCollapsed(side, !$open.get())
   }
 
-  $open.listen(open => setTreeSideCollapsed(side, !open))
+  $open.listen(open => (open || !sideStays(side)) && setTreeSideCollapsed(side, !open))
 }
 
 /** The physical column's chrome toggle; main columns never side-collapse. */

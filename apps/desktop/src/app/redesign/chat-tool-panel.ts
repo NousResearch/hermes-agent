@@ -1,10 +1,11 @@
 import { atom, computed, type WritableAtom } from 'nanostores'
 
 import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
-import { $collapsedTreeSides, $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { provideSideStays } from '@/components/pane-shell/tree/own-column'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
-import { $fileBrowserOpen } from '@/store/layout'
+import { $fileBrowserOpen, fileBrowserSide } from '@/store/layout'
 import { $overviewOpen, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
@@ -15,11 +16,13 @@ import { registerToolOpenState } from '@/store/tool-panel-panes'
 import { $terminalTakeover } from '../right-sidebar/store'
 
 import {
+  $developerToolShown,
   evacuateToolsFromSessions,
-  hideDeveloperToolPanel,
+  frontOverviewForTerminal,
   isTool,
   moveHiddenPanel,
-  pinnedSidebarPage
+  showSideOfChat,
+  sideOutlivesFiles
 } from './developer-tool-panel'
 /**
  * The redesign's right-hand panel belongs to the chat on screen (design review 2026-11-17): no page
@@ -51,6 +54,9 @@ const CHAT_TOOLS = Object.keys(TOOL_STORES) as ChatTool[]
 for (const tool of CHAT_TOOLS) {
   registerToolOpenState(tool, () => TOOL_STORES[tool].get())
 }
+
+// Files closing folds its side, unless another tab of the chat or a plugin's own column stands there.
+provideSideStays(side => $portalShell.get() && side === fileBrowserSide() && sideOutlivesFiles(openTools().map(paneOf)))
 
 /** Most chats are visited a few times and forgotten; the oldest entries make room. */
 const MAX_REMEMBERED_CHATS = 256
@@ -103,6 +109,7 @@ function remember(chat: string, tools: readonly ChatTool[] | null): void {
 }
 
 const openTools = (): ChatTool[] => CHAT_TOOLS.filter(tool => TOOL_STORES[tool].get())
+const paneOf = (tool: ChatTool) => (tool === 'overview' ? OVERVIEW_PANE_ID : tool)
 
 // A new chat has no stored id until its first send; what it opens before then is this window's alone.
 // Null until it changes something: until then it shows the last layout.
@@ -169,10 +176,10 @@ function visibleChatPaneCount(): number {
 export function bindChatToolPanels(): () => void {
   // The chat the tool stores currently describe: undefined until the redesign is bound, null a draft.
   let shown: null | string | undefined
-  let applying = false
 
-  const record = () => {
-    if (applying || shown === undefined) {
+  // Only news for this chat: a change of chat reports here too, while the other stores may still be the last chat's.
+  const record = (tool: ChatTool, open: boolean) => {
+    if (shown === undefined || lastTools.includes(tool) === open) {
       return
     }
 
@@ -187,39 +194,19 @@ export function bindChatToolPanels(): () => void {
 
   const apply = (tools: readonly ChatTool[]) => {
     lastTools = [...tools]
-    applying = true
-    // The user pinned it to see it beside every chat, whatever tools the next one has open.
-    const pinnedPage = pinnedSidebarPage()
+    evacuateToolsFromSessions()
 
-    try {
-      evacuateToolsFromSessions()
-
-      for (const tool of CHAT_TOOLS) {
-        if (TOOL_STORES[tool].get() !== tools.includes(tool)) {
-          TOOL_STORES[tool].set(tools.includes(tool))
-        }
-      }
-
-      // Nothing open: a plugin's tab holds the panel on screen no more than its tools do.
-      if (tools.length === 0 && !pinnedPage?.inPanel) {
-        hideDeveloperToolPanel(OVERVIEW_PANE_ID)
-      }
-
-      if (pinnedPage) {
-        // Closing Files folds the whole side, and the page stands in it. That listener is still queued behind
-        // the chat change this runs in, so unfold right after it, before anything paints.
-        queueMicrotask(() => {
-          const folded = $collapsedTreeSides.get()
-
-          // Not `setTreeSideCollapsed`: that also brings back panes the user closed on that side.
-          if (pinnedPage.side && folded.has(pinnedPage.side)) {
-            $collapsedTreeSides.set(new Set([...folded].filter(side => side !== pinnedPage.side)))
-          }
-        })
-      }
-    } finally {
-      applying = false
+    if (!tools.includes('terminal')) {
+      frontOverviewForTerminal()
     }
+
+    for (const tool of CHAT_TOOLS) {
+      if (TOOL_STORES[tool].get() !== tools.includes(tool)) {
+        TOOL_STORES[tool].set(tools.includes(tool))
+      }
+    }
+
+    showSideOfChat(tools.map(paneOf))
   }
 
   const follow = () => {
@@ -238,11 +225,10 @@ export function bindChatToolPanels(): () => void {
       evacuateToolsFromSessions()
       shown = chat
       draftTools = null
+      lastTools = openTools()
 
-      if (chat === null) {
-        lastTools = openTools()
-      } else {
-        record()
+      if (chat !== null) {
+        remember(chat, lastTools)
       }
 
       return
@@ -281,6 +267,11 @@ export function bindChatToolPanels(): () => void {
   const onViewportChange = (narrow: boolean) => {
     if (!narrow && $portalShell.get()) {
       evacuateToolsFromSessions()
+
+      // A page opened meanwhile, in the narrow window's sheet, has its tab here.
+      if (!$developerToolShown.get()) {
+        showSideOfChat(openTools().map(paneOf))
+      }
     }
   }
 
@@ -288,7 +279,7 @@ export function bindChatToolPanels(): () => void {
     $focusedStoredSessionId.subscribe(follow),
     $portalShell.listen(follow),
     $narrowViewport.listen(onViewportChange),
-    ...CHAT_TOOLS.map(tool => TOOL_STORES[tool].listen(record))
+    ...CHAT_TOOLS.map(tool => TOOL_STORES[tool].listen(open => record(tool, open)))
   ]
 
   return () => stops.forEach(stop => stop())

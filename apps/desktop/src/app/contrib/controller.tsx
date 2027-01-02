@@ -10,7 +10,11 @@ import { PortalChatTabMark, PortalChatTabStatus } from '@/app/chat/sidebar/porta
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
-import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
+import {
+  developerToolSizing,
+  hideDeveloperToolPanel,
+  installDeveloperToolPanelWidth
+} from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
@@ -264,12 +268,17 @@ registry.registerMany([
 //
 // The right panel folds on a deep sash drag exactly like the chat sidebar (mirror of the left, which
 // the redesign folds via --sessions-pane-collapse-width): dragging its seam well under the minimum
-// hides the tool through its OWN store, so a later Show reopens the panel at the width it had — the
+// hides the panel, each tool through its OWN store, so a later Show reopens it at the width it had — the
 // fold writes no size. The fold width var is defined only under the portal shell; in classic it
 // resolves to nothing and the sash stops at the minimum instead.
-const toolFoldChrome = (hide: () => void) => ({
+const toolFoldChrome = (paneId: string, hide: () => void) => ({
   dragCollapseBelow: 'var(--developer-tool-panel-collapse-width, 0px)',
-  onDragCollapse: hide
+  // One tool closing leaves the panel's other tabs. In a zone of its own, the tool hides itself.
+  onDragCollapse: () => {
+    if (!hideDeveloperToolPanel(paneId)) {
+      hide()
+    }
+  }
 })
 
 const renderOverviewPane = () => idle(<OverviewPane />)
@@ -292,7 +301,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing('17.5rem')
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
-      ...toolFoldChrome(closeOverviewPane),
+      ...toolFoldChrome(OVERVIEW_PANE_ID, closeOverviewPane),
       tabLead: portal ? () => <Codicon name="dashboard" size="0.8125rem" /> : undefined,
       tabTitle: () => 'Overview',
       tabTitleText: () => 'Overview'
@@ -309,7 +318,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing('var(--terminal-panel-min-width, 0px)')
         : { minWidth: 'var(--terminal-panel-min-width, 0px)' }),
-      ...toolFoldChrome(() => setTerminalTakeover(false)),
+      ...toolFoldChrome('terminal', () => setTerminalTakeover(false)),
       height: '20vh',
       maxHeight: '80vh',
       lifecycleKeepAlive: true,
@@ -332,7 +341,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
-      ...toolFoldChrome(() => setFileBrowserOpen(false)),
+      ...toolFoldChrome('files', () => setFileBrowserOpen(false)),
       tabLead: portal ? () => <Codicon name="files" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.files} />,
       tabTitleText: () => translateNow('sidebar.files')
@@ -352,7 +361,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
-      ...toolFoldChrome(() => $reviewOpen.set(false)),
+      ...toolFoldChrome('review', () => $reviewOpen.set(false)),
       tabLead: portal ? () => <Codicon name="git-compare" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.review} />,
       tabTitleText: () => translateNow('sidebar.review')

@@ -13,12 +13,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
-import { $layoutTree, isPaneVisible, restoreTreePane } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, isPaneVisible, restoreTreePane } from '@/components/pane-shell/tree/store'
+import { setFileBrowserOpen } from '@/store/layout'
 import { $overviewOpen, closeOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $selectedStoredSessionId } from '@/store/session'
+import { $currentCwd, $selectedStoredSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubResizeObserver } from '@/test/jsdom'
 
+import { setTerminalTakeover } from '../right-sidebar/store'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
 
 import { ContribWiringContext, WiredPane } from './context'
@@ -78,6 +80,35 @@ it('keeps Overview folded when returning from another chat with a closed panel',
     closeOverviewPane()
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
+    $shellChoice.set(null)
+  }
+})
+
+it.each([[['terminal']], [['files', 'terminal']]])('folds the side panel when its edge is dragged shut on %s', tabs => {
+  $shellChoice.set(true)
+  $currentCwd.set('/work')
+  $selectedStoredSessionId.set('drag')
+  closeOverviewPane()
+  $layoutTree.set(split('row', [group(['workspace']), group([OVERVIEW_PANE_ID, 'files', 'terminal'])]))
+
+  try {
+    setFileBrowserOpen(tabs.includes('files'))
+    setTerminalTakeover(true)
+    expect(tabs.filter(id => $hiddenTreePanes.get().has(id))).toEqual([])
+
+    // The sash folds every tab of the zone in turn (dragFoldOf).
+    for (const id of tabs) {
+      paneChrome(registry.getArea('panes').find(c => c.id === id)).onDragCollapse!()
+    }
+
+    expect([OVERVIEW_PANE_ID, ...tabs].filter(isPaneVisible)).toEqual([])
+  } finally {
+    setFileBrowserOpen(false)
+    setTerminalTakeover(false)
+    closeOverviewPane()
+    $layoutTree.set(null)
+    $selectedStoredSessionId.set(null)
+    $currentCwd.set('')
     $shellChoice.set(null)
   }
 })

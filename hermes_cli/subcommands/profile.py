@@ -40,6 +40,18 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_create.add_argument(
         "--no-alias", action="store_true", help="Skip wrapper script creation")
     profile_create.add_argument(
+        "--isolated-auth", action="store_true",
+        help="Copy the logins (auth.json) once instead of sharing the default profile's, like unticking "
+             "\"Share keys & accounts\" on the Desktop bot page. Single-use OAuth logins are left out of the "
+             "copy and read from the default profile, unless the copy's saved logins kept another "
+             "credential for that provider (an API key, or for Nous an agent key). From a named profile "
+             "its logins are always copied this way.")
+    profile_create.add_argument(
+        "--no-credentials", action="store_true",
+        help="Copy no API keys, logins or model from the launch profile (run `<name> setup` afterwards; "
+             "not with --clone*, which copies the source's keys). "
+             "The default profile's logins stay readable for any provider the new profile has not signed in to.")
+    profile_create.add_argument(
         "--no-skills", action="store_true",
         help="Create an empty profile with no bundled skills (opts out of `hermes update` skill sync)",
     )
@@ -144,6 +156,12 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_install.add_argument(
         "-y", "--yes", action="store_true", help="Skip manifest preview confirmation")
 
+    profile_setup = profile_subparsers.add_parser(
+        "setup", help="Review or retry plugins for an installed Marketplace agent",
+        description="Check this agent's plugins. In a terminal, review each change separately. "
+                    "Without a terminal, only report status.")
+    profile_setup.add_argument("profile_name", metavar="PROFILE", help="Installed local agent profile name")
+
     profile_update = profile_subparsers.add_parser(
         "update", help="Re-pull a distribution and apply updates (user data preserved)",
         description="Fetch the distribution from its recorded source and overwrite "
@@ -156,6 +174,18 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
         "--force-config", action="store_true",
         help="Also overwrite config.yaml (normally preserved to keep user overrides)")
     profile_update.add_argument("-y", "--yes", action="store_true", help="Skip confirmation")
+
+    profile_validate = profile_subparsers.add_parser(
+        "validate", help="Check an agent package before submitting it to the agent catalog",
+        description="Run the agent catalog's admission checks on a package directory: its files, "
+            "distribution.yaml, listing, plugins and security scan. Reads files only; nothing in the "
+            "package is run or installed. Exits 1 when a check fails.")
+    profile_validate.add_argument("path", help="Package directory (the one holding distribution.yaml)")
+    profile_validate.add_argument(
+        "--catalog-entry", metavar="FILE",
+        help="The agent-catalog/<name>.yaml you will submit: also checks that it matches the package "
+             "and pins the commit checked out here")
+    profile_validate.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     profile_info = profile_subparsers.add_parser(
         "info", help="Show a profile's distribution manifest (version, requirements, source)")

@@ -5,11 +5,20 @@ import path from 'node:path'
 import { app } from 'electron'
 
 import { resolveDesktopHermesHome } from './data-paths'
+import { desktopLaunchProfile } from './launch-profile'
+import { localProfileIsLive } from './local-profile-liveness'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
+import { desktopUserDataPath, PRODUCT_IDENTITY } from './product-identity'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { restoreUserProxyEnv } from './updater/system-proxy-env'
-import { wslgLaunchArgs } from './wslg-launch'
-import { spawnWslgLaunch } from './wslg-launch-process'
+import { hasNvidiaProprietaryDriver, ozoneLaunchArgs } from './wslg-launch'
+import { dropConfigHint, spawnWslgLaunch, takeWslgLaunched } from './wslg-launch-process'
+
+// Resolve minified dev stack traces back to TypeScript source locations.
+// Packaged builds rely on keepNames without shipping 2+ MB of .map files.
+if (!app.isPackaged && !process.env.HERMES_DESKTOP_IS_PACKAGED) {
+  process.setSourceMapsEnabled?.(true)
+}
 
 // A Desktop relaunched by an update (any rung: hand-off script, staged updater,
 // Start-Process) must not keep the system proxy the update's children were given.
@@ -26,7 +35,32 @@ if (process.argv.includes('--hermes-sandbox-probe')) {
 // Closing Hermes cannot release a CWD inherited by an out-of-tree process.
 releasePackagedWorkingDirectory(app.isPackaged || Boolean(process.env.HERMES_DESKTOP_IS_PACKAGED))
 
-function configuredElectronFlags(env: NodeJS.ProcessEnv): string[] {
+const readText = (...file: string[]) => {
+  try {
+    return readFileSync(path.join(...file), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+const readConfig = (dir: string) => readDesktopLaunchConfig(readText(dir, 'config.yaml'))
+
+/** The administrator's hint, else that of the profile Desktop is about to open. */
+function configuredOzoneHint(root: string, env: NodeJS.ProcessEnv) {
+  const configPath = path.join(desktopUserDataPath(app, PRODUCT_IDENTITY, env), 'active-profile.json')
+  const profile = desktopLaunchProfile(process.argv, configPath, root, env)
+  // main starts as default when the remembered profile is gone.
+  const home = profile !== 'default' && localProfileIsLive(root, profile) ? path.join(root, 'profiles', profile) : root
+
+  // `hermes desktop` read its own profile's setting, which need not be the one Desktop opens.
+  if (path.resolve(env.HERMES_HOME || root) !== path.resolve(home)) {
+    dropConfigHint(env)
+  }
+
+  return readConfig(env.HERMES_MANAGED_DIR?.trim() || '/etc/hermes').ozonePlatformHint ?? readConfig(home).ozonePlatformHint
+}
+
+function configuredLaunch(env: NodeJS.ProcessEnv) {
   // Resolve the home exactly like main.ts does, through the shared resolver:
   // HERMES_DATA_DIR_SUFFIX channel installs and profiles/-rooted HERMES_HOME
   // values must pick the same config.yaml before the relaunch and inside the
@@ -40,44 +74,27 @@ function configuredElectronFlags(env: NodeJS.ProcessEnv): string[] {
     readWindowsHome: () => null
   })
 
-  try {
-    return readDesktopLaunchConfig(readFileSync(path.join(home, 'config.yaml'), 'utf8')).electronFlags
-  } catch {
-    return []
-  }
+  return { electronFlags: readConfig(home).electronFlags, ozonePlatformHint: configuredOzoneHint(home, env) }
 }
 
-const linux = process.platform === 'linux'
-const electronFlags = linux ? configuredElectronFlags(process.env) : []
+const launchConfig =
+  process.platform === 'linux' && !takeWslgLaunched(process.env) ? configuredLaunch(process.env) : undefined
 
-// True only when the NVIDIA proprietary kernel module is loaded
-// (not nouveau, not the open kernel module, not WSL's dxg passthrough).
-function hasNvidiaProprietaryDriver() {
-  if (process.platform !== 'linux') {
-    return false
-  }
-
-  try {
-    const version = readFileSync('/proc/driver/nvidia/version', 'utf8') || ''
-
-    return !/Open Kernel Module/.test(version)
-  } catch {
-    return false // no nvidia driver on this box
-  }
-}
-
-const args = wslgLaunchArgs(
-  process.argv.slice(1),
-  process.env,
-  process.platform,
-  electronFlags,
-  hasNvidiaProprietaryDriver()
-)
+const args =
+  launchConfig &&
+  ozoneLaunchArgs(
+    process.argv.slice(1),
+    process.env,
+    process.platform,
+    launchConfig.electronFlags,
+    hasNvidiaProprietaryDriver(),
+    launchConfig.ozonePlatformHint
+  )
 
 if (args) {
-  // Keep the launcher alive until the child exits: npm's concurrently must not
+  // Keep the launcher alive until the child exits: the dev script's concurrently must not
   // tear down Vite during this handoff. No backend, windows or single-instance
-  // lock are created in this parent. The child has an explicit platform flag,
+  // lock are created in this parent. The child knows it was launched here,
   // so it goes straight into main on its first pass.
   const child = spawnWslgLaunch(args)
 
@@ -87,9 +104,12 @@ if (args) {
   })
   child.once('exit', code => app.exit(code ?? 1))
 
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => child.kill(signal))
-  }
+  // Only once ready: until then Electron still installs its own handlers, which quit this process and leave the app open.
+  void app.whenReady().then(() => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+      process.on(signal, () => child.kill(signal))
+    }
+  })
 } else {
   await import('./main')
 }

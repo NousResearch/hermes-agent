@@ -135,19 +135,6 @@ def test_worker_that_unwinds_after_a_kill_still_retries(monkeypatch, caplog):
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_abandon_limit_of_one_abandons_on_the_first_kill(wedged, monkeypatch, caplog):
-    monkeypatch.setattr(monitor, "_STALE_ABANDON_KILLS", 1, raising=False)
-    with caplog.at_level("WARNING"):
-        caller, outcome = _call_in_thread(wedged)
-        caller.join(timeout=10.0)
-
-    assert not caller.is_alive()
-    assert isinstance(outcome.get("error"), TimeoutError), outcome
-    assert _log_count(caplog, "Stream stale for") == 1, "a limit of one must not wait a second window"
-    assert _log_count(caplog, "abandoning the request") == 1
-
-
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_abandon_after_invisible_deltas_retries_instead_of_an_empty_stub(monkeypatch):
     """Whitespace-only text reached no consumer before the worker wedged: nothing was
     delivered, so the abandon must surface as a retryable error, not an empty partial stub."""
@@ -274,3 +261,29 @@ def test_abandon_joins_the_worker_for_relay_teardown_like_stop(wedged, monkeypat
 
     assert isinstance(outcome.get("error"), TimeoutError), outcome
     assert len(joined) == 1 and joined[0][0] is not None and joined[0][1] == "Abandoned streaming"
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("stale,cap", [("inf", "1"), ("0.3", "0.3")], ids=["stale_off", "cap_at_stale"])
+def test_wedged_worker_under_the_lifetime_cap_is_abandoned_once(wedged, monkeypatch, tmp_path, caplog, stale, cap):
+    """agent.stream_max_lifetime kills that cannot unwind the worker get the same give-up as
+    stale kills: with the stale detector off, the cap alone must still end the turn. With the
+    cap at the stale timeout both checks fire on the same tick; one silent window is one kill,
+    and the call is abandoned once, with the stale error (no chunk ever arrived)."""
+    from agent.stream_max_lifetime import StreamLifetimeExceeded
+
+    monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", stale)
+    (tmp_path / "config.yaml").write_text(f"agent:\n  stream_max_lifetime: {cap}\n")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with caplog.at_level("WARNING"):
+        caller, outcome = _call_in_thread(wedged)
+        caller.join(timeout=10.0)
+
+    capped = stale == "inf"
+    assert not caller.is_alive(), "the cap re-killed the same wedged attempt forever"
+    assert isinstance(outcome.get("error"), StreamLifetimeExceeded) is capped, outcome
+    assert isinstance(outcome.get("error"), TimeoutError), outcome
+    assert _log_count(caplog, "Stream still running after") == (3 if capped else 0)  # _STALE_ABANDON_KILLS
+    assert _log_count(caplog, "Stream stale for") == (0 if capped else 3)
+    assert _log_count(caplog, "abandoning the request") == 1
+    assert wedged._consecutive_stale_streams == (0 if capped else 1), "cap kills must not feed the stale breaker"

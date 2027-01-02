@@ -52,15 +52,17 @@ def flavored_assets(icons: Path, assets: Path):
 
 
 def release_version(_repo: Path, tag: str) -> str:
-    from scripts.termux.deb_version import channel_for_tag
+    from hermes_cli.update_channel import release_version as version_for
 
-    channel_for_tag(tag)  # shared release tag grammar, not a second version parser
-    return tag[1:]
+    version = version_for(tag)
+    if version is None:
+        raise ValueError(f"Not a release tag: {tag!r}")
+    return version
 
 
-def npm_command(node: str) -> list[str]:
-    # Dependency preparation and packaging must resolve the same npm identity.
-    return [node, str(ROOT / "scripts/build/node-deps.mjs"), "--npm"]
+def pnpm_command(node: str) -> list[str]:
+    # Dependency preparation and packaging must resolve the same pnpm identity.
+    return [node, str(ROOT / "scripts/build/node-deps.mjs"), "--pnpm"]
 
 
 def build(repo: Path, tag: str | None, variant: str, builder_args: list[str],
@@ -73,15 +75,60 @@ def build(repo: Path, tag: str | None, variant: str, builder_args: list[str],
     build_prepared(prepare(request), builder_args)
 
 
-def build_prepared(path: Path, builder_args: list[str], variant: str | None = None) -> None:
+def build_prepared(path: Path, builder_args: list[str], variant: str | None = None,
+                   *, reuse_built_assets: bool = False) -> None:
     from scripts.bundles.desktop_prepare import PreparedDesktop
     from scripts.bundles.desktop_inputs import build_lock
     prepared = PreparedDesktop.load(path)
     with build_lock(prepared.request.source):
-        _build_prepared(prepared, builder_args, variant)
+        _build_prepared(prepared, builder_args, variant, reuse_built_assets=reuse_built_assets)
 
 
-def _build_prepared(prepared, builder_args: list[str], variant: str | None) -> None:
+def _shared_assets_receipt(prepared) -> Path:
+    return Path(prepared.request.work) / "shared-assets.json"
+
+
+def _shared_assets_identity(prepared, variant: str) -> dict:
+    request = prepared.request
+    return {
+        "schema": 1,
+        "request_digest": request.identity_digest(),
+        "commit": request.commit,
+        "version": request.version,
+        "target": request.target,
+        "native_toolchain": prepared.native_toolchain,
+        "payload": str(prepared.payload) if prepared.payload is not None else None,
+        "has_payload": variant != "light",
+    }
+
+
+def _verify_reusable_assets(prepared, variant: str, products: Path) -> None:
+    receipt = _shared_assets_receipt(prepared)
+    if not receipt.is_file():
+        raise ValueError("shared built assets receipt is missing; build without --reuse-built-assets")
+    try:
+        recorded = json.loads(receipt.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("shared built assets receipt is unreadable") from exc
+    expected = _shared_assets_identity(prepared, variant)
+    if recorded != expected:
+        raise ValueError("shared built assets do not match this preparation; build without --reuse-built-assets")
+    required_dirs = [products / "icons"]
+    if variant != "light":
+        required_dirs.extend(products / name for name in ("tui", "web", "webapp"))
+    missing = [str(directory) for directory in required_dirs if not directory.is_dir()]
+    if missing:
+        raise ValueError(f"shared built assets are incomplete ({', '.join(missing)})")
+
+
+def _record_shared_assets(prepared, variant: str) -> None:
+    receipt = _shared_assets_receipt(prepared)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(json.dumps(_shared_assets_identity(prepared, variant), sort_keys=True), encoding="utf-8")
+
+
+def _build_prepared(prepared, builder_args: list[str], variant: str | None,
+                    *, reuse_built_assets: bool = False) -> None:
     prepared.validate()
     from scripts.bundles.desktop_inputs import build_environment, packaging_environment, select_variant, validate_builder_identity
     from scripts.bundles.native import finish_native
@@ -101,21 +148,28 @@ def _build_prepared(prepared, builder_args: list[str], variant: str | None) -> N
                     *targets, f"-c.extraMetadata.version={request.version}"]
     run([node, "scripts/run-electron-builder.mjs", "--validate-only", *package_args, *builder_args],
         cwd=desktop, env=env)
-    run([node, "scripts/build/node-deps.mjs", "--source", str(repo), "--reuse", "--no-install",
-         "--native-toolchain", prepared.native_toolchain,
-         *[arg for name in request.workspaces() for arg in ("--workspace", name)]], cwd=repo, env=env)
     products = repo / "apps/desktop/build/products"
     icons = products / "icons"
-    run([str(prepared.icon_python), "-I", str(repo / "scripts/generate_icons.py"),
-         "--source", str(repo), "--out", str(icons)], cwd=repo, env=env)
-    if variant != "light":
-        run([node, "scripts/build/tui.mjs", "--source", str(repo), "--out", str(products / "tui")], cwd=repo, env=env)
-        run([node, "scripts/build/web.mjs", "--source", str(repo), "--icons", str(products / "icons"),
-             "--out", str(products / "web")], cwd=repo, env=env)
-        if prepared.payload is None:
-            raise ValueError("payload dependencies were not prepared")
-        if finish_native(prepared.payload, {"tui": products / "tui", "web": products / "web"}):
-            raise RuntimeError("prepared payload assembly failed")
+    if reuse_built_assets:
+        _verify_reusable_assets(prepared, variant, products)
+    else:
+        run([node, "scripts/build/node-deps.mjs", "--source", str(repo), "--reuse", "--no-install",
+             "--native-toolchain", prepared.native_toolchain,
+             *[arg for name in request.workspaces() for arg in ("--workspace", name)]], cwd=repo, env=env)
+        run([str(prepared.icon_python), "-I", str(repo / "scripts/generate_icons.py"),
+             "--source", str(repo), "--out", str(icons)], cwd=repo, env=env)
+        if variant != "light":
+            run([node, "scripts/build/tui.mjs", "--source", str(repo), "--out", str(products / "tui")], cwd=repo, env=env)
+            run([node, "scripts/build/web.mjs", "--source", str(repo), "--icons", str(products / "icons"),
+                 "--out", str(products / "web")], cwd=repo, env=env)
+            run([node, "scripts/build/webapp.mjs", "--source", str(repo), "--out", str(products / "webapp")],
+                cwd=repo, env=env)
+            if prepared.payload is None:
+                raise ValueError("payload dependencies were not prepared")
+            frontends = {name: products / name for name in ("tui", "web", "webapp")}
+            if finish_native(prepared.payload, frontends):
+                raise RuntimeError("prepared payload assembly failed")
+        _record_shared_assets(prepared, variant)
     from scripts.bundles.desktop_prepare import require_source
     require_source(repo, request.commit)
     # The admitted checkout stays clean across the whole build: packaging reads
@@ -130,8 +184,10 @@ def _build_prepared(prepared, builder_args: list[str], variant: str | None) -> N
              "--out", str(desktop / "dist")], cwd=repo, env=env)
         version_args = []
         if sys.platform == "win32" and request.channel_request is None and request.tag is not None:
-            script = "const m=require('./scripts/msix-shared.mjs');console.log(m.nativeQuad(process.argv[1], Number(process.env.HERMES_RELEASE_EPOCH)))"
-            quad = capture([node, "-e", script, request.tag], repo, env)
+            # A Store package carries the Store scheme (revision zero) even on a canary.
+            script = ("const m=require('./scripts/msix-shared.mjs');const e=Number(process.env.HERMES_RELEASE_EPOCH);"
+                      "console.log(process.argv[2]==='store'?m.storePackageVersionAt(e):m.nativeQuad(process.argv[1],e))")
+            quad = capture([node, "-e", script, request.tag, variant], repo, env)
             version_args = [f'-c.extraMetadata.shortVersion={quad}', f'-c.extraMetadata.shortVersionWindows={quad}']
         run([node, "scripts/run-electron-builder.mjs", *package_args, *version_args, *builder_args], cwd=desktop,
             env=packaging_environment(env, os.environ, request.target))
@@ -155,6 +211,8 @@ def main() -> None:
     parser.add_argument("--clean", action="store_true",
                         help="Remove this checkout's previous build outputs, under the checkout lock, before preparing")
     parser.add_argument("--prepared", type=Path)
+    parser.add_argument("--reuse-built-assets", action="store_true",
+                        help="Reuse verified icons, frontends, and finished payload from an earlier variant build of the same preparation")
     parser.add_argument("builder_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     builder_args = [v for v in args.builder_args if v != "--"]
@@ -163,7 +221,7 @@ def main() -> None:
             if (args.tag or args.commit_build or args.release_commit or args.channel_request
                     or args.prepare_only or args.work or args.cache or args.clean):
                 parser.error("--prepared supplies the complete build request")
-            build_prepared(args.prepared, builder_args, args.variant)
+            build_prepared(args.prepared, builder_args, args.variant, reuse_built_assets=args.reuse_built_assets)
         else:
             from scripts.bundles.desktop_prepare import BuildRequest, prepare
             from scripts.releases.bundle_env import decode

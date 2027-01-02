@@ -105,6 +105,7 @@ test.each([
   ['resources\\agent-payload\\tools\\git-2.53.0-win32-x64\\mingw64\\libexec\\git-core\\GitHub.dll', true],
   ['resources\\agent-payload\\tools\\git-2.53.0-win32-x64\\usr\\libexec\\getprocaddr32.exe', true],
   ['resources/agent-payload/tools/git-2.54.0-win32-arm64/clangarm64/libexec/git-core/msalruntime.dll', true],
+  ['resources/agent-payload/tools/git-2.56.1+1-win32-x64/ucrt64/libexec/git-core/Avalonia.dll', true],
   ['resources/agent-payload/tools/git-2.53.0-linux-x64/bin/git', false],
   ['resources/agent-payload/tools/git-2.53.0-darwin-arm64/libexec/git-core/git-remote-https', false],
   ['resources/agent-payload/tools/python-3.11.16+20260814-linux-x64/lib/python3.11/site-packages/pip/_vendor/distlib/t32.exe', true],
@@ -113,6 +114,9 @@ test.each([
   ['resources/agent-payload/venv/Lib/site-packages/setuptools/cli.exe', true],
   ['resources/agent-payload/venv/lib/python3.11/site-packages/discord/bin/libopus-0.x86.dll', true],
   ['resources/agent-payload/venv/lib/python3.11/site-packages/discord/bin/libopus-0.x64.dll', true],
+  ['resources\\agent-payload\\venv\\Lib\\site-packages\\_sounddevice_data\\portaudio-binaries\\libportaudioarm64-asio.dll', true],
+  ['resources\\agent-payload\\venv\\Lib\\site-packages\\_sounddevice_data\\portaudio-binaries\\libportaudio32bit.dll', true],
+  ['resources\\agent-payload\\venv\\Lib\\site-packages\\_sounddevice_data\\other.dll', false],
   ['resources/agent-payload/venv/lib/python3.11/site-packages/pvporcupine/lib/mac/arm64/libpv_porcupine.dylib', true],
   ['resources/agent-payload/venv/lib/python3.11/site-packages/pvporcupine/lib/raspberry-pi/arm11/libpv_porcupine.so', true],
   ['resources/agent-payload/venv/lib/python3.11/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/attach_linux_amd64.so', true],
@@ -201,4 +205,11 @@ test('an IL-only AnyCPU .NET assembly passes every Windows arch; 32-bit-bound IL
       assert.deepEqual(mismatches.map(m => m.file).sort(), ['native-ia32.exe', 'x86-preferred.exe', 'x86-required.exe'])
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test("Light's packed Git is exempt only as the one file Light ships", () => {
+  for (const rel of ['resources/portable-git.sfx', 'resources\\portable-git.sfx']) assert.equal(isExemptPath(rel), true, rel)
+  for (const rel of ['portable-git.sfx', 'resources/other.sfx', 'resources/portable-git.sfx.exe', 'resources/app/portable-git.sfx', 'myresources/portable-git.sfx']) {
+    assert.equal(isExemptPath(rel), false, rel)
+  }
 })

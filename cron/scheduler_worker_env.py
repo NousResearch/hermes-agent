@@ -73,7 +73,8 @@ def pin_hermes_tree_on_pythonpath(worker_env: dict, repo_root: Path) -> dict:
     Order (checkout, generation, sanitizer-kept) mirrors ``activate_dependencies``' own
     ``sys.path``. For the cron worker, its boot (``cron/worker_bootstrap.py``) then re-selects
     and leases the committed generation before any third-party import, and exits the worker
-    if it cannot.
+    if it cannot (a generation built for another Python is
+    dropped from the path: a venv worker keeps its own packages, PM's store Python refuses).
     """
     root = str(repo_root)
     if _installed_purelib() == Path(root).resolve():
@@ -82,4 +83,16 @@ def pin_hermes_tree_on_pythonpath(worker_env: dict, repo_root: Path) -> dict:
     dependency = _committed_dependency_site_packages(Path(root))
     pinned = [root, *([str(dependency)] if dependency is not None else [])]
     worker_env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys([*pinned, *existing]))
+    return worker_env
+
+
+def anchor_pythonpath(worker_env: dict) -> dict:
+    """Drop empty PYTHONPATH entries and make relative ones absolute against this process's cwd.
+
+    For a child started in another directory (a Kanban worker runs in its task workspace): an
+    empty or relative entry would otherwise resolve against the child's cwd instead of ours.
+    """
+    entries = [os.path.abspath(e) for e in worker_env.pop("PYTHONPATH", "").split(os.pathsep) if e]
+    if entries:
+        worker_env["PYTHONPATH"] = os.pathsep.join(entries)
     return worker_env

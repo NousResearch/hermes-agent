@@ -149,6 +149,7 @@ export const af: Translations = {
     noMatch: "Geen sessies stem ooreen met jou soektog nie",
     startConversation: "Begin 'n gesprek om dit hier te sien",
     noMessages: "Geen boodskappe",
+    showEarlier: "Wys vroeër boodskappe",
     untitledSession: "Sessie sonder titel",
     deleteSession: "Skrap sessie",
     confirmDeleteTitle: "Skrap sessie?",
@@ -217,7 +218,6 @@ export const af: Translations = {
 
   models: {
     modelsUsed: "Modelle Gebruik",
-    estimatedCost: "Geskatte Koste",
     tokens: "tokens",
     sessions: "sessies",
     avgPerSession: "gem./sessie",
@@ -370,6 +370,13 @@ export const af: Translations = {
     authRequired: "Verifikasie vereis",
     authRequiredHint: "Voer hierdie opdrag uit om te verifieer:",
     updateGit: "Git pull",
+    updateAll: "Werk alles by",
+    updatingAll: "Inproppe word bygewerk…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Bygewerk ${updated}, moet hersien word ${needsReview}, misluk ${failed}`,
+    autoUpdate: "Outo-bywerk",
+    autoUpdateDesc: (hours: number) =>
+      `Pas inpropbywerkings outomaties toe wanneer die gateway kyk (elke ${hours} h). Bygewerkte kode laai in nuwe sessies.`,
     versionBadge: "Weergawe",
     showInSidebar: "Wys in sybalk",
     hideFromSidebar: "Versteek van sybalk",
@@ -791,5 +798,26 @@ export const af: Translations = {
       "werkruimtepad (opsioneel, afgelei van toegewysde indien leeg)",
     logTruncated: "(toon laaste 100 KB — volledige log by ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Jou vorige aanmelding by ${name} is steeds in gebruik.`,
+    keep: "Hou",
+    signOut: "Meld af",
+    signedOut: (name: string) => `Afgemeld van ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Beskikbaar om te installeer",
+    hint: "Boodskapplatforms uit die Hermes-inpropkatalogus. Installering voeg die inprop by en aktiveer dit, en maak dan die opstelling oop.",
+    badgeOfficial: "Amptelik",
+    badgeVerified: "Geverifieer",
+    disclosure: "Openbaarmaking:",
+    lazyInstallsOff: "Outomatiese inprop-installasies is af (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Hierdie inprop benodig die Python-pakket ${module}, wat nie geïnstalleer is nie. Dateer die inprop op of herinstalleer dit, en herbegin dan die gateway.`,
+    pluginNotLoaded: "Hierdie inprop kon nie gelaai word nie. Sien die gateway-log vir die oorsaak.",
+    run: "Voer uit:",
+    install: "Installeer",
+    installing: "Installeer tans…",
+    installed: (title: string) => `${title} geïnstalleer. Voer sy geloofsbriewe in om dit te koppel.`,
+    installFailed: (title: string) => `Kon nie ${title} installeer nie`,
   },
 };

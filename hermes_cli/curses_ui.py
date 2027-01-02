@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
 
+from hermes_cli.cli_typeahead import keep_as_draft
 from hermes_cli.colors import Colors, color
 
 # Rich radiolist rows: (text, style). style is None | "yellow" | "dim" | "green" | "red". Plain ``str`` works too.
@@ -215,17 +216,10 @@ def _is_boundary(target: str, index: int) -> bool:
         prev == prev.lower() and cur != cur.lower() and cur == cur.upper())
 
 
-def _token_score(orig: str, lower: str, token: str) -> float | None:
-    """Score one token against a target; None if not a subsequence. Faithful port of ``fuzzyScore``
-    in ui-tui / web ``fuzzy.ts`` so all surfaces rank identically; matches run against ``lower``,
-    boundary detection uses ``orig`` for camelCase."""
+def _score_positions(orig: str, lower: str, token: str, positions: list[int]) -> float:
+    """Score one alignment of ``token`` in ``lower`` (mirrors ``scorePositions`` in ``fuzzy.ts``)."""
     score, prev = 0.0, -1
-    positions: list[int] = []
-    for ch in token:
-        idx = lower.find(ch, prev + 1)
-        if idx < 0:
-            return None
-        positions.append(idx)
+    for idx in positions:
         score += 1
         if prev >= 0 and idx == prev + 1:
             score += 5
@@ -241,6 +235,37 @@ def _token_score(orig: str, lower: str, token: str) -> float | None:
     if lower == token:
         score += 20  # exact match dominates
     return score - len(lower) * 0.01  # slightly prefer shorter targets
+
+
+def _align_from(lower: str, token: str, start: int) -> list[int] | None:
+    """Each token character at its first occurrence from ``start`` on; None when one is missing."""
+    positions: list[int] = []
+    for ch in token:
+        start = lower.find(ch, start) + 1
+        if not start:
+            return None
+        positions.append(start - 1)
+    return positions
+
+
+def _token_score(orig: str, lower: str, token: str) -> float | None:
+    """Score one token against a target; None if not a subsequence. Faithful port of ``fuzzyScore``
+    in ui-tui / web ``fuzzy.ts`` so all surfaces rank identically; matches run against ``lower``,
+    boundary detection uses ``orig`` for camelCase."""
+    positions = _align_from(lower, token, 0)
+    if positions is None:
+        return None
+    best = _score_positions(orig, lower, token, positions)
+    # The greedy alignment can scatter the token over an earlier, unrelated part of the label (``opus55``
+    # via ``anthropic``/``claude`` in ``anthropic/claude-opus-5.5``). Also align from every occurrence of
+    # its leading run of letters or digits (``opus``), else of the whole token, and keep the best.
+    lead = re.match(r"[a-z]{2,}|[0-9]{2,}", token)
+    anchor = lead.group() if lead else token
+    start = lower.find(anchor)
+    while start >= 0 and (positions := _align_from(lower, token, start)):
+        best = max(best, _score_positions(orig, lower, token, positions))
+        start = lower.find(anchor, start + 1)
+    return best
 
 
 def _fuzzy_score(label: str, query: str) -> float | None:
@@ -317,7 +342,9 @@ def _handle_active_search_key(
 
 def flush_stdin() -> None:
     """Drain stray stdin bytes after ``curses.wrapper()`` and before the next ``input()``:
-    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer."""
+    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer. A menu shown before the
+    chat prompt is a startup question, so what a startup probe already read only becomes a draft."""
+    keep_as_draft()
     try:
         if sys.stdin.isatty():
             import termios
@@ -395,9 +422,13 @@ _CSI_FINAL_NAV = {
 
 def _decode_escape_sequence(stdscr) -> str:
     """Decode the bytes after an ESC: lone ESC cancels, CSI/SS3 sequences map to actions."""
+    import curses
     nxt = stdscr.getch()
     if nxt == -1:
         return NAV_CANCEL  # genuine lone ESC
+    if nxt == 27:  # two quick Esc presses: this one cancels, the second is its own keypress
+        curses.ungetch(27)
+        return NAV_CANCEL
     if nxt not in (ord("["), ord("O")):  # not a CSI / SS3 introducer — swallow
         return NAV_NONE
     raw_params, final = _read_csi_tail(stdscr)
@@ -437,6 +468,20 @@ def _decode_menu_key(stdscr, key: int) -> str:
         return _decode_escape_sequence(stdscr)
     finally:
         stdscr.timeout(-1)  # restore blocking mode
+
+
+def read_key(stdscr) -> int:
+    """``getch()`` for pickers that dispatch on raw curses key codes: an ESC-prefixed sequence the
+    terminfo did not translate (``ESC [ B`` with keypad mode on) comes back as the key it encodes,
+    a lone ESC stays 27, and an unrecognized sequence is -1 (ignored) rather than a bare ESC."""
+    import curses
+    key = stdscr.getch()
+    if key != 27:
+        return key
+    return {
+        NAV_UP: curses.KEY_UP, NAV_DOWN: curses.KEY_DOWN, NAV_BACK: curses.KEY_LEFT,
+        NAV_SELECT: 10, NAV_TOGGLE: 32, NAV_CANCEL: 27, NAV_INTERRUPT: 3,
+    }.get(_decode_menu_key(stdscr, key), -1)
 
 
 _KEEP = object()  # on_action reducer result: keep looping (state changed, menu not resolved)
@@ -518,6 +563,9 @@ def _run_curses_menu(
     # (the numbered fallback is only for curses errors on a real TTY).
     if not sys.stdin.isatty():
         return cancel_value
+    # A menu before the chat prompt is a startup question, whether curses draws it, the numbered fallback
+    # asks it or Ctrl+C leaves it: what a startup probe already read only becomes a draft.
+    keep_as_draft()
     use_search = searchable and search_labels is not None and len(search_labels) == item_count
 
     def _run_fallback():
@@ -616,6 +664,8 @@ def curses_checklist(
 
     def _draw_footer(stdscr, max_y, max_x):
         import curses
+        if status_fn is None:
+            return
         status_text = status_fn(chosen)
         if status_text:  # right-aligned on the bottom row
             sx = max(0, max_x - len(status_text) - 1)
@@ -842,7 +892,7 @@ def _radio_numbered_fallback(
     idx = _read_numbered_choice(color(f"  Choice [default {selected + 1}]: ", Colors.DIM))
     if idx is _NAV_ABORT:
         return cancel_returns
-    return idx if idx is not None and 0 <= idx < len(items) else selected
+    return idx if isinstance(idx, int) and 0 <= idx < len(items) else selected
 
 
 def curses_single_select(
@@ -903,6 +953,6 @@ def _numbered_fallback(
             return cancel_returns
         if idx is None:
             return chosen
-        if 0 <= idx < len(items):
+        if isinstance(idx, int) and 0 <= idx < len(items):
             chosen.symmetric_difference_update({idx})
         print()

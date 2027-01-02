@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -169,7 +170,7 @@ def test_bounded_git_probe_spawn_failure_returns_empty(monkeypatch):
 
 @pytest.mark.platforms("windows")
 def test_shell_hooks_hide_hook_command_windows(monkeypatch):
-    """``platforms("windows")``: ``shell_hooks._spawn`` only adds ``creationflags``
+    """``platforms("windows")``: ``shell_hooks.spawn.spawn_hook`` only adds ``creationflags``
     under its module-level ``IS_WINDOWS``, so on Linux the flag patch was
     what created the thing being asserted."""
     from agent import shell_hooks
@@ -177,19 +178,30 @@ def test_shell_hooks_hide_hook_command_windows(monkeypatch):
     captured = []
 
     class FakeProc:
+        """Just enough of ``Popen`` for ``_communicate_until_exit``: real pipe fds (the drain reads
+        them raw), a writable stdin, and an immediate exit."""
         returncode = 0
 
-        def communicate(self, input=None, timeout=None):
-            return "{}", ""
+        def __init__(self):
+            stdout_r, stdout_w = os.pipe()
+            stderr_r, stderr_w = os.pipe()
+            os.write(stdout_w, b"{}")
+            os.close(stdout_w)
+            os.close(stderr_w)
+            self.stdout, self.stderr = os.fdopen(stdout_r, "rb"), os.fdopen(stderr_r, "rb")
+            self.stdin = open(os.devnull, "w", encoding="utf-8")
+
+        def wait(self, timeout=None):
+            return 0
 
     def fake_popen(cmd, **kwargs):
         captured.append((cmd, kwargs))
         return FakeProc()
 
-    monkeypatch.setattr(shell_hooks, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    monkeypatch.setattr(shell_hooks.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(shell_hooks.spawn, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    monkeypatch.setattr(shell_hooks.spawn.subprocess, "Popen", fake_popen)
 
-    result = shell_hooks._spawn(
+    result = shell_hooks.spawn.spawn_hook(
         shell_hooks.ShellHookSpec(event="post_tool_call", command="hook-bin --flag"),
         "{}",
     )
@@ -319,7 +331,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 # ── #67690 env probes, lazy installs, platform.win32_ver() (@m4r13y) ───────
 #
 # Windowless processes (pythonw gateway + kanban workers) flashed consoles
-# from three more spawn families: tools/env_probe._run's interpreter/pip
+# from three more spawn families: agent/environment_probe._run's interpreter/pip
 # probes and CPython
 # 3.11/3.12's platform.win32_ver() which shells out `cmd /c ver` with
 # shell=True and no CREATE_NO_WINDOW. All are hide-only (creationflags);
@@ -328,7 +340,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 
 
 def test_env_probe_run_hides_console_window(monkeypatch):
-    from tools import env_probe
+    from agent import environment_probe as env_probe
 
     captured = []
 

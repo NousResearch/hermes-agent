@@ -1,0 +1,28 @@
+name: air-agent
+title: AIR Agent
+repo: https://github.com/air3network/air-mcp-plugin
+sha: "2f260a3302ee865c63cf73bc997360838c60439c"
+subdir: packages/hermes
+description: "AIR Agent MCP for Hermes (Moca Network): a portable Agent Plugins v1 package (plugin.json + mcp.json + skills, no local code) that connects Hermes to the hosted AIR Agent MCP server (https://agents.mcp.air3.com, Streamable HTTP, OAuth 2.1 with PKCE and dynamic client registration). After the user signs in with their AIR account in the AIR Agent Console, Hermes can list the user's AIR credentials and share an SD-JWT proof with a verifier they approve; find products across merchants and buy them through checkout, paying only after the user confirms the exact checkout, under a spending limit the user approved with their passkey on their own device (the passkey approves the limit, not each payment); manage cards, spending limits, orders and refunds; and, for Intent Network closed-beta users, post purchase requests, compare merchants' private offers and accept one. Ships the server's skills (air, air-spend, air-intent). Disclosure — every request goes to AIR's hosted server, including what you search for and the name, phone, email and address you give for a delivery. Your AIR credentials list, wallet summary, orders and offers come back into the chat and reach your model provider. After you approve a spending limit with your passkey, purchases within it don't need the passkey again; the skills tell the agent to get your yes for each checkout. Hermes asks before every AIR tool unless you have approved that tool for longer or turned approvals off; older Hermes versions may run read-only tools without asking. AIR logs which tools you use, linked to your account. If a tool fails, the agent may offer to send AIR a bug report with a short summary of the conversation, and is told to ask you first. AIR can change the tools on its server without a plugin update. Enable OAuth in mcp_servers and run hermes mcp login air as described in the README. The MIT license covers the package, not the hosted service."
+maintainer: AIR3 Network
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://docs.air3.com/products/agents/integrating-air-agent-mcp
+image: https://raw.githubusercontent.com/air3network/air-mcp-plugin/2f260a3302ee865c63cf73bc997360838c60439c/docs/assets/banner.png
+version: "0.2.0"
+screenshots:
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/2f260a3302ee865c63cf73bc997360838c60439c/docs/screenshots/01-what-you-can-ask.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/2f260a3302ee865c63cf73bc997360838c60439c/docs/screenshots/02-your-approval.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/2f260a3302ee865c63cf73bc997360838c60439c/docs/screenshots/03-connect.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/2f260a3302ee865c63cf73bc997360838c60439c/docs/screenshots/04-validate.png
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: add the mcp_servers entry from the README (auth: oauth, trust: untrusted), then run hermes mcp login air"
+  - "Intent Network tools appear only for AIR accounts on its closed-beta allowlist."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

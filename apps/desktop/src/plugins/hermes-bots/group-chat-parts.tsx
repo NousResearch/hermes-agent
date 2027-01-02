@@ -9,14 +9,14 @@
  */
 
 import { Button, cn, Codicon, host, Input, RowButton, Textarea, useI18n, useValue } from '@hermes/plugin-sdk'
-import type { ClipboardEvent } from 'react'
-import { useRef, useState } from 'react'
+import type { ClipboardEvent, Ref, RefObject } from 'react'
+import { useId, useImperativeHandle, useRef, useState } from 'react'
 
 import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImagen } from './avatar-image'
 import { $botMeta, botHandle, botMentionTag } from './data'
 import { appendGroupChatEntry } from './group-chat'
 import { groupMemberKey } from './group-membership'
-import { answerGroupClarify } from './group-turns'
+import { answerGroupClarify, touchGroupClarify } from './group-turns'
 import { useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
@@ -80,7 +80,7 @@ export function GroupImageControls({ image, onImage, seedName, seedMembers }: Gr
       })
 
       if (!res?.success) {
-        throw new Error(res?.error || 'generation failed')
+        throw new Error(res?.error || b.group.pictureGenerationFailed)
       }
 
       const img = res.image_data || res.image
@@ -162,12 +162,29 @@ interface GroupMentionInputProps {
   disabled?: boolean
   /** The exact token a member's mention inserts, for rooms that resolve only frozen handles. */
   handleFor?: (member: GroupMember) => string | undefined
+  /** The name shown beside that token, for rooms that name their members themselves. */
+  labelFor?: (member: GroupMember) => string | undefined
   members: GroupMember[]
   onChange: (value: string) => void
   onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void
   onSubmitDraft?: () => void
   placeholder?: string
+  ref?: Ref<HTMLTextAreaElement>
   value: string
+}
+
+/** A hover Reply moves the user into the composer, caret after the seeded words, once React has painted them. */
+export function focusComposerEnd(input: RefObject<HTMLTextAreaElement | null>) {
+  requestAnimationFrame(() => {
+    const el = input.current
+
+    if (!el) {
+      return
+    }
+
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  })
 }
 
 /** Mention-aware composer input for group rooms. The core composer's
@@ -177,10 +194,12 @@ interface GroupMentionInputProps {
  *  the strings parseGroupChatMentions resolves. Keyboard: Up/Down navigate,
  *  Enter/Tab insert (Enter falls through to submit when the popover is
  *  closed), Escape dismisses. */
-export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft, value, ...inputProps }: GroupMentionInputProps) {
+export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSubmitDraft, ref, value, ...inputProps }: GroupMentionInputProps) {
   const b = useBots()
+  const { t } = useI18n()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  useImperativeHandle(ref, () => inputRef.current as HTMLTextAreaElement)
   const [token, setToken] = useState<MentionToken | null>(null)
   const [selected, setSelected] = useState(0)
   const options: MentionOption[] = []
@@ -197,7 +216,7 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
 
     for (const member of members) {
       const handle = String(botHandle(member.name, member) || '').trim()
-      const display = displayName(member, botRosterMeta(member, allMeta))
+      const display = labelFor?.(member) || displayName(member, botRosterMeta(member, allMeta))
       // Renamed members complete on their friendly tag; parser resolves both.
       const tag = String(handleFor?.(member) ?? (botMentionTag(member) || handle)).trim()
 
@@ -223,6 +242,8 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
 
   const open = Boolean(token) && options.length > 0
   const active = open ? Math.min(selected, options.length - 1) : 0
+  // The caret stays in the message, so a screen reader learns the highlighted member from these ids.
+  const listId = useId()
 
   // The onClick below passes `event.target`, which React types as a bare
   // EventTarget even though a click on this textarea always targets it.
@@ -261,19 +282,23 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
   return (
     <div className="relative min-w-0 flex-1">
       {open ? (
-        <div className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-64 overflow-y-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-elevated) py-1 shadow-lg">
+        <div aria-label={t.common.suggestions} className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-64 overflow-y-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-elevated) py-1 shadow-lg" data-room-mention-popover="" id={listId} role="listbox">
           {options.map((option, index) => (
             <RowButton
+              aria-selected={index === active}
               className={cn(
                 'flex w-full items-baseline gap-2 px-2 py-1 text-left text-xs',
                 index === active ? 'bg-(--ui-control-hover-background) text-foreground' : 'text-(--ui-text-secondary)'
               )} // preventDefault on mousedown so the input keeps focus.
+              id={`${listId}-${index}`}
               key={option.handle}
               onMouseDown={event => {
                 event.preventDefault()
                 insert(option.handle)
               }}
               onMouseEnter={() => setSelected(index)}
+              role="option"
+              tabIndex={-1}
             >
               <span className="font-medium">{`@${option.handle}`}</span>
               <span className="truncate text-[0.65rem] text-(--ui-text-quaternary)">{option.meta}</span>
@@ -283,6 +308,9 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
       ) : null}
       <Textarea
         {...inputProps}
+        aria-activedescendant={open ? `${listId}-${active}` : undefined}
+        aria-autocomplete="list"
+        aria-controls={open ? listId : undefined}
         // Input whose form submitted on every Enter — newlines were
         // impossible. Enter (no Shift) still submits via onSubmitDraft;
         // Shift+Enter falls through to the textarea's native newline.
@@ -383,6 +411,13 @@ interface GroupClarifyCardProps {
  *    closed choice. Answer sends via the member's own source. */
 export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
   const b = useBots()
+  const { t } = useI18n()
+
+  const approvalLabels: Record<string, string> = {
+    once: b.canonical.allowOnce, deny: b.canonical.deny,
+    session: t.assistant.approval.allowSession, always: t.assistant.approval.alwaysAllow
+  }
+
   const { group } = entry
   const isApproval = entry.kind === 'approval'
   const member = members.find(m => groupMemberKey(m) === entry.memberKey) || members.find(m => m.name === entry.member)
@@ -463,6 +498,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
     } catch (err: any) {
       host.notify({
         kind: 'error',
+        durationMs: 0,
         message: b.group.answerFailed(botHandle(entry.member, member), String(err?.message || err))
       })
     } finally {
@@ -513,6 +549,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
                         return
                       }
 
+                      touchGroupClarify(entry, member)
                       setDrafts(prev => ({
                         ...prev,
                         [q.qid]: ''
@@ -537,7 +574,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
                     size="sm"
                     variant={chosen ? 'default' : 'secondary'}
                   >
-                    {choice}
+                    {isApproval ? approvalLabels[choice] || choice : choice}
                   </Button>
                 )
               })}
@@ -551,6 +588,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
               key={`input:${q.qid}`}
               onChange={event => {
                 const value = event.target.value
+                touchGroupClarify(entry, member)
                 setPicked(prev => ({
                   ...prev,
                   [q.qid]: []
@@ -571,7 +609,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
                   void submit()
                 }
               }}
-              placeholder={q.choices.length ? 'Or type your own answer…' : 'Type your answer…'}
+              placeholder={q.choices.length ? b.group.ownAnswerPlaceholder : b.group.answerPlaceholder}
               value={drafts[q.qid] || ''}
             />
           )}
@@ -581,7 +619,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
       {isApproval ? null : (
         <div className="flex justify-end">
           <Button disabled={sending || !anyAnswered || !member} onClick={() => void submit()} size="sm">
-            {sending ? 'Sending…' : 'Answer'}
+            {sending ? b.group.sending : b.group.answer}
           </Button>
         </div>
       )}

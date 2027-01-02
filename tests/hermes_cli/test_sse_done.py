@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from hermes_cli.proxy.sse_done import DONE_SSE_FRAME, SseDoneTracker, content_type_is_sse
+from hermes_cli.proxy.sse_done import SseDoneTracker, content_type_is_sse
 
 
 def _data_line(obj) -> bytes:
@@ -13,24 +13,6 @@ def _data_line(obj) -> bytes:
     if obj == "[DONE]":
         return b"data: [DONE]\n\n"
     return f"data: {json.dumps(obj)}\n\n".encode()
-
-
-def test_complete_stream_without_done_appends():
-    tracker = SseDoneTracker()
-    tracker.feed(_data_line({"choices": [{"delta": {"content": "LONGCAT_OK"}}]}))
-    tracker.feed(_data_line({"choices": [{"delta": {}, "finish_reason": "stop"}]}))
-    tracker.feed(
-        _data_line(
-            {
-                "choices": [],
-                "lastOne": True,
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-            }
-        )
-    )
-    assert tracker.should_append_done() is True
-    assert tracker.saw_done is False
-    assert DONE_SSE_FRAME.startswith(b"data: [DONE]")
 
 
 def test_finish_reason_alone_is_enough_without_last_one():

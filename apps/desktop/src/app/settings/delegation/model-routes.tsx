@@ -7,20 +7,23 @@ import { useI18n } from '@/i18n'
 import { Box, MoreHorizontal, Plus } from '@/lib/icons'
 import { confirm } from '@/store/confirm'
 
+import { fallbackChain } from '../fallback-models-field'
 import { Pill, SectionHeading } from '../primitives'
 
 import { ModelRouteDialog } from './model-route-dialog'
-import { removeRoute, setDefaultRoute, upsertRoute } from './routes'
+import { removeRoute, routeFallbackList, setDefaultRoute, upsertRoute } from './routes'
 import { saveModelRoutes } from './routing-data'
 
 interface ModelRoutesEditorProps {
   scope: ProfileScope
   routes: DelegationModelMap
   providerNames: ReadonlyMap<string, string>
+  /** Route keys the installed backend declares; an editor control appears only for these. */
+  routeKeys: readonly string[]
 }
 
 /** `delegation.backends.model_map`: the named routes the agent picks between, with create / edit / delete. */
-export function ModelRoutesEditor({ scope, routes, providerNames }: ModelRoutesEditorProps) {
+export function ModelRoutesEditor({ scope, routes, providerNames, routeKeys }: ModelRoutesEditorProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
   // undefined = closed, null = creating, a route = editing it.
@@ -81,6 +84,7 @@ export function ModelRoutesEditor({ scope, routes, providerNames }: ModelRoutesE
           onClose={() => setEditing(undefined)}
           onSave={route => save(upsertRoute(routes, editing?.name ?? null, route))}
           route={editing}
+          routeKeys={routeKeys}
           scope={scope}
           taken={routes.options.map(o => o.name).filter(name => name !== editing?.name)}
         />
@@ -104,9 +108,10 @@ function RouteRow({ route, isDefault, providerName, onEdit, onMakeDefault, onDel
 
   const facts = [
     providerName || (route.base_url ? r.baseUrlRoute(route.base_url) : ''),
-    route.model,
+    [route.model, ...fallbackChain(routeFallbackList(route.fallback_providers)).map(entry => entry.model)].join(' → '),
     route.reasoning_effort ? `${r.effortLabel.toLowerCase()} ${route.reasoning_effort}` : '',
-    route.service_tier ?? ''
+    route.service_tier ?? '',
+    route.daybreak === true ? r.daybreakLabel : ''
   ].filter(Boolean)
 
   return (

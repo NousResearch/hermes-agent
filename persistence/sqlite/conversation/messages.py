@@ -26,6 +26,7 @@ from session_rules.turns import (
 
 from .._backend import SQLiteStore, register_repository
 from .._holder import StoreHolder
+from ._store.agent_messages import has_agent_message
 from ._store.api_content import set_latest_user_api_content, set_message_api_content
 from ._store.compaction_display import mark_live_replies
 from ._store.compression import (
@@ -837,6 +838,11 @@ class SQLiteMessageRepository:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return has_platform_message_id(holder, session_id, platform_message_id)
+
+    def has_agent_message(self, session_ids: Sequence[SessionId], message_id: str) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder):
+            return has_agent_message(holder, list(session_ids), message_id)
 
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         holder = self._store.holder()

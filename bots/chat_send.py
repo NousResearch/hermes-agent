@@ -9,12 +9,15 @@ receives messages.
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from bots import chat_mailbox as box
+
+logger = logging.getLogger(__name__)
 
 _CANDIDATES = 8
 # A running chat reads its messages between steps: this long is worth waiting to say "delivered", not "queued".
@@ -132,15 +135,18 @@ def _wait(agent: Any, home: Path, own: str, ask_id: str, seconds: int) -> dict[s
     deadline, last_touch = time.monotonic() + seconds, time.monotonic()
     try:
         while time.monotonic() < deadline and not getattr(agent, "_interrupt_requested", False):
-            if reply := box.take_answer(home, own, ask_id):
+            if reply := box.answer_to(home, own, ask_id):
                 return reply
             if time.monotonic() - last_touch > 20:
                 agent._touch_activity("waiting for an answer from another chat")
                 last_touch = time.monotonic()
             time.sleep(_POLL_SECONDS)
-        return box.take_answer(home, own, ask_id)
+        return box.answer_to(home, own, ask_id)
     finally:
-        box.end_wait(home, own)
+        try:
+            box.end_wait(home, own)
+        except OSError:  # the wait lapses by itself; the answer must still be returned
+            logger.warning("Could not end the wait of chat %s", own, exc_info=True)
 
 
 def message_chat(agent: Any, chat: str, message: str, wake: bool, wait_seconds: int, notify_when_done: bool) -> str:
@@ -182,6 +188,7 @@ def message_chat(agent: Any, chat: str, message: str, wake: bool, wait_seconds: 
                                                                   "what happens next. Do not resend.")
         admission.release(f"chat:{other}")
         return _err(problem)
+    other = answer["chat"]  # the id the gateway filed it under
     receipt = {"chat": answer["title"], "chat_id": other, "id": message_id}
     if kind == "watch":
         idle = answer["state"] == "idle"

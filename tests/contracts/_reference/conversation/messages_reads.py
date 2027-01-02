@@ -8,6 +8,7 @@ from typing import Any, Iterator, Optional, Sequence
 from dataclasses import replace
 
 from persistence import ProfileScope, RowVisibility
+from session_rules.agent_message_view import carries_agent_message
 from session_rules.media import ARCHIVE_POINTER_MARKERS
 from session_rules.turns import STEER_DISPLAY_KIND, describe_skill_invocation, steer_display_text
 from persistence.conversation.messages import (
@@ -475,6 +476,14 @@ class MessageReadsMixin(MessageBase):
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)
         return transcript is not None and any(row.message.platform_message_id == platform_message_id for row in transcript.rows)
+
+    def has_agent_message(self, session_ids: Sequence[SessionId], message_id: str) -> bool:
+        scope = self._backend.scope
+        transcripts = [self._transcript(scope, session_id) for session_id in session_ids]
+        return any(carries_agent_message(row.message.role, row.message.content, row.message.display_kind,
+                                         row.message.tool_name, message_id)
+                   for transcript in transcripts if transcript is not None
+                   for row in transcript.rows if row.visibility is not RowVisibility.REWOUND)
 
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         scope = self._backend.scope

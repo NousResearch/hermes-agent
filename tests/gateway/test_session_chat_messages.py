@@ -21,6 +21,14 @@ class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def refuse(self, refusal):
+        status, message = refusal
+        payload = json.dumps({"error": {"message": message, "type": "invalid_request_error"}}).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = body.get("messages") or []
@@ -35,6 +43,11 @@ class Model(BaseHTTPRequestHandler):
             self.server.held.set()
             self.server.release.wait(60)
             step = {"chat": "nobody", "message": "a tool call, so the turn has one more step"}
+        if isinstance(step, str) and step in self.server.gates:
+            self.server.held.set()
+            self.server.gates[step].wait(60)
+        if isinstance(step, str) and step in self.server.fail:
+            return self.refuse(self.server.fail.pop(step))
         tool, arguments = ("message_agent", step) if isinstance(step, dict) and "tool" not in step else (
             (step["tool"], step["args"]) if isinstance(step, dict) else ("", {}))
         message = {"role": "assistant", "content": step} if isinstance(step, str) else {
@@ -63,12 +76,14 @@ class Chats:
         user.mkdir()
         self.model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
         self.model.held, self.model.release = threading.Event(), threading.Event()
+        self.model.gates = {}  # step -> the event its request waits for before it answers with the step's name
+        self.model.fail = {}  # step -> the (status, message) its first request is refused with
         threading.Thread(target=self.model.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.model.server_port}/v1"
         (self.home / "config.yaml").write_text(json.dumps({
             "gateway": {"multiplex_profiles": False, "chat_messages": True},
             "model": {"provider": "custom", "default": "m", "base_url": self.url},
-            "delegation": {"gateway_mode": "background"},
+            "delegation": {"gateway_mode": "background"}, "agent": {"api_max_retries": 1},
             "auxiliary": {"title_generation": {"enabled": False}}, "platform_toolsets": {"cli": []}}), encoding="utf-8")
         self.env = child_env()
         self.env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(self.home), PYTHONPATH=str(self.root),
@@ -111,16 +126,56 @@ class Chats:
         await self.say(ws, name, "HOLD", *after, settle=False)
         await asyncio.to_thread(self.model.held.wait, 30)
 
+    def set_model(self, **settings):
+        config = self.home / "config.yaml"
+        saved = json.loads(config.read_text(encoding="utf-8-sig"))
+        saved["model"].update(settings)
+        config.write_text(json.dumps(saved), encoding="utf-8")
+
+    def seed(self, name, *messages):
+        """Add rows to a chat while no gateway runs."""
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_messages
+        store = open_persistence(profile_scope(home=self.home))
+        try:
+            seed_messages(store, self.ids[name], *messages)
+        finally:
+            store.close()
+
+    def waiting(self):
+        return [json.loads(p.read_text(encoding="utf-8-sig")) for p in (self.home / "runtime").glob("chat_messages/*/*.json")]
+
+    def seed_compressed(self, name):
+        """A CLI chat the gateway never had, compressed once, whose tool list holds ``message_agent``."""
+        from persistence.conversation.lineage import CompressionChild
+        from persistence.conversation.messages import NewMessage
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_messages, seed_session
+        from tools.message_agent_tool import chat_message_tool_schema
+        store = open_persistence(profile_scope(home=self.home))
+        try:
+            seed_session(store, "old-root", "cli", model="m")
+            seed_messages(store, "old-root", {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"})
+            store.lineage.publish_compression_child(
+                "old-root", CompressionChild("old-tip", "cli", model="m"),
+                [NewMessage.from_live({"role": "user", "content": "Summary: they said hello.", "_compressed_summary": True})],
+                require_compression_lease=False)
+            store.sessions.set_title("old-tip", name)
+            store.sessions.update_tool_pin("old-tip", {"tools": [chat_message_tool_schema()]})
+        finally:
+            store.close()
+        self.ids[name] = "old-tip"
+
     async def quiet(self):
         """No chat has a turn queued or running, and no message waits to start one."""
         def idle():
             busy = self.sql("SELECT 1 FROM session_admissions WHERE status != 'terminal'")
-            waiting = [json.loads(p.read_text(encoding="utf-8-sig")) for p in (self.home / "runtime").glob("chat_messages/*/*.json")]
-            return not busy and not any(r["status"] != "queued" or r["wake"] for r in waiting)
+            return not busy and not any(r["status"] != "queued" or r["wake"] for r in self.waiting())
         await async_wait_until(idle, timeout=60, interval=.1, what="both chats to be idle")
 
     def close(self):
-        self.model.release.set()
+        for gate in (self.model.release, *self.model.gates.values()):
+            gate.set()
         self.model.shutdown()
         self.model.server_close()
 

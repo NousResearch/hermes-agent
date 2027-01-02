@@ -57,7 +57,7 @@ from tools.context import set_interrupt as _set_interrupt
 from agent.turn_author import parse_turn_author
 from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
-from bots.chat_mailbox import receive_at_turn_start, settle_read
+from bots.chat_mailbox import receive_at_turn_start, unsaved_in
 
 logger = logging.getLogger(__name__)
 
@@ -1492,7 +1492,9 @@ def save_input_before_compaction(
         return True  # no transcript of its own to write
     staged = agent._current_turn_staged
     if staged is None or staged.get(_DB_PERSISTED_MARKER) or not any(m is staged for m in messages):
-        return True  # already durable, or an earlier pass replaced the rows and saved them itself
+        # Already durable, or an earlier pass replaced the rows and saved them itself. Other chats' messages that wait
+        # for a save must have one: the summary would take the only copy the chat holds.
+        return not unsaved_in(agent, messages) or agent._flush_messages_to_session_db(messages, conversation_history) is not False
     with _persist_lock(agent):
         for last_try in (False, True):
             saved = agent._flush_messages_to_session_db_unlocked(messages, conversation_history, _adoption_budget=0)
@@ -1799,7 +1801,6 @@ def build_turn_context(
                          plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
-    settle_read(agent, messages)
 
     turn_trace_mark("prompt_built")
     return TurnContext(

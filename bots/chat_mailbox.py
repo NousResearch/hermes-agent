@@ -1,8 +1,8 @@
 """Messages waiting for one of the user's own chats, and the rule for which chats may take part.
 
-A message is one file under ``<profile>/runtime/chat_messages/<chat>/`` from the moment it is accepted until
-the row it became is in the receiving chat's transcript, so neither a gateway restart nor a turn that ends
-early loses it. The gateway writes them (``gateway/session_chat_messages.py``); the receiving agent reads
+A message is one file under ``<profile>/runtime/chat_messages/<chat>/`` from the moment it is accepted until the
+receiving chat's saved history contains it (:func:`drop_saved`, the only place that removes a read message), so no
+restart, failed save or turn that ends early loses it, and none shows it twice. The gateway writes them (``gateway/session_chat_messages.py``); the receiving agent reads
 them between its work steps and at the start of its turn (:func:`receive`).
 
 Only private chats take part: the ones the user opens in the CLI, TUI, Desktop or Webapp. A chat other
@@ -72,10 +72,9 @@ def is_private_chat(agent: Any) -> bool:
 
 
 def chat_key(store: Any, session_id: str) -> str:
-    """The id a chat keeps across compression and reset: what its messages are filed under."""
-    owner = store.bindings.lineage_owner(session_id)
-    lineage = store.lineage.lineage(owner)
-    return str(lineage[0] if lineage else owner)
+    """The id a chat keeps across compression and reset: what its messages are filed under. The one gateway adoption
+    gives it: a chat compressed before the gateway knew it is named by its newest segment."""
+    return str(store.bindings.lineage_owner(store.lineage.tip(session_id)))
 
 
 def root(home: Path | str) -> Path:
@@ -128,6 +127,23 @@ def is_waiting(home: Path | str, chat: str, message_id: str) -> bool:
         return any(r["id"] == message_id and r["status"] == QUEUED for r in records(base, chat))
 
 
+def in_history(store: Any, session_id: str, message_id: str) -> bool:
+    """Whether the saved history a chat goes on from contains the message, also where a compaction has since put a
+    summary in the row's place. *session_id* is the chat's present session: what it held before a reset is gone for
+    it. Not what a turn holds in memory and could not save."""
+    return store.messages.has_agent_message(store.lineage.lineage(store.lineage.tip(session_id)), message_id)
+
+
+def drop_saved(store: Any, session_id: str, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove those of *found* that the saved history of the chat now at *session_id* contains; returns the others."""
+    saved = [r for r in found if in_history(store, session_id, r["id"])]
+    if saved:
+        with locked(store.scope.profile_dir) as base:
+            for record in saved:
+                remove(base, record)
+    return [r for r in found if r not in saved]
+
+
 # Who waits on whom
 
 
@@ -162,14 +178,11 @@ def would_deadlock(base: Path, asking: str, target: str) -> bool:
     return False
 
 
-def take_answer(home: Path | str, chat: str, ask_id: str) -> Optional[dict[str, Any]]:
-    """The answer to *ask_id*, removed from the waiting *chat*'s mailbox with the wait it ends."""
+def answer_to(home: Path | str, chat: str, ask_id: str) -> Optional[dict[str, Any]]:
+    """The answer to *ask_id*, if it is there. It stays in the mailbox until the tool result it is returned in is
+    saved."""
     with locked(home) as base:
-        answer = next((r for r in records(base, chat) if r.get("answers") == ask_id and r["status"] == QUEUED), None)
-        if answer is not None:
-            remove(base, answer)
-            set_wait(base, chat, None)
-        return answer
+        return next((r for r in records(base, chat) if r.get("answers") == ask_id and r["status"] == QUEUED), None)
 
 
 def end_wait(home: Path | str, chat: str) -> None:
@@ -191,53 +204,55 @@ def peer_message(record: dict[str, Any]):
     return PeerMessage(record["id"], f"chat \"{record['from_title']}\"", body)
 
 
-def _landed(messages: list, message_id: str) -> bool:
-    from session_rules.display_kinds import AGENT_MESSAGE_KEY, is_agent_message
-    return any(is_agent_message(m) and m["display_metadata"][AGENT_MESSAGE_KEY]["id"] == message_id
-               for m in reversed(messages))
+def _held(messages: list, record: dict[str, Any]) -> bool:
+    """Whether the turn already works with the message, saved or not."""
+    from session_rules.agent_message_view import carries_agent_message
+    return any(carries_agent_message(m.get("role"), m.get("content"), m.get("display_kind"),
+                                     m.get("tool_name") or m.get("name"), record["id"]) for m in reversed(messages))
 
 
-def _unread(agent: Any) -> tuple[Optional[Path], list[dict[str, Any]]]:
-    """*agent*'s unread messages. One ``stat`` while nobody on this profile has ever sent one."""
+def _unread(agent: Any) -> list[dict[str, Any]]:
+    """*agent*'s messages that its saved history does not contain. One ``stat`` while nobody on this profile has
+    ever sent one."""
     store = getattr(agent, "persistence", None)
     if store is None or getattr(agent, "_turn_origin", None) or getattr(agent, "_delegate_depth", 0):
-        return None, []
+        return []
     home = Path(store.scope.profile_dir)
     if not root(home).is_dir() or not agent.session_id:
-        return None, []
+        return []
     chat = chat_key(store, agent.session_id)
     if not _box(root(home), chat).is_dir():
-        return None, []
+        return []
     with locked(home) as base:
         unread = [r for r in records(base, chat) if r["status"] == QUEUED and r["kind"] in _READABLE]
-    return (home, unread) if unread and enabled() and is_private_chat(agent) else (None, [])
+    return drop_saved(store, agent.session_id, unread) if unread and enabled() and is_private_chat(agent) else []
 
 
-def settle_read(agent: Any, messages: list) -> None:
-    """The transcript holds these rows now, so their files are finished."""
-    taken, agent._chat_messages_taken = getattr(agent, "_chat_messages_taken", None) or [], []
-    if not taken:
-        return
-    home = Path(agent.persistence.scope.profile_dir)
-    with locked(home) as base:
-        for record in taken:
-            if _landed(messages, record["id"]):
-                remove(base, record)
+def after_save(agent: Any) -> None:
+    """A save of *agent*'s transcript succeeded: what it took from the mailbox and is in the history now leaves it.
+    Called after every save, so one that failed at the start of a turn is made up for by any later one."""
+    try:
+        agent._chat_messages_taken = drop_saved(agent.persistence, agent.session_id, agent._chat_messages_taken)
+    except Exception:  # health: allow BLE001 -- the files stay and are looked at again at the next save or turn
+        logger.warning("Could not settle read chat messages", exc_info=True)
 
 
 def receive_at_turn_start(agent: Any, messages: list) -> None:
-    """Put waiting messages before this turn's own prompt, each as its own row. ``settle_read`` follows once the
-    turn's opening rows are saved."""
+    """Put waiting messages before this turn's own prompt, each as its own row."""
     from agent.peer_messages import message_row
-    agent._chat_messages_at_start = []
+    agent._chat_messages_at_start, agent._chat_messages_taken = [], []
     try:
-        _home, unread = _unread(agent)
-        taken = [r for r in unread if not _landed(messages, r["id"])]
-        rows = [message_row(peer_message(r)) for r in taken]
+        unread = _unread(agent)
+        rows = [message_row(peer_message(r)) for r in unread if not _held(messages, r)]
         messages.extend(rows)
         agent._chat_messages_taken, agent._chat_messages_at_start = unread, [row["content"] for row in rows]
     except Exception:  # health: allow BLE001 -- a broken mailbox must not stop the user's own turn
         logger.warning("Could not read waiting chat messages", exc_info=True)
+
+
+def unsaved_in(agent: Any, messages: list) -> bool:
+    """Whether *messages* hold rows from the mailbox that no save has written yet."""
+    return any(_held(messages, r) for r in getattr(agent, "_chat_messages_taken", None) or [])
 
 
 def before_codex_prompt(agent: Any, prompt: Any) -> Any:
@@ -257,16 +272,15 @@ def receive(agent: Any, messages: list) -> None:
     try:
         if not trailing_tool_run_has_receipt(messages):
             return
-        _home, unread = _unread(agent)
+        unread = _unread(agent)
         if not unread:
             return
         from agent.bot_chain import on_peer_message
         for record in unread:
-            if not _landed(messages, record["id"]) and deliver_to_running(agent, peer_message(record)):
+            if not _held(messages, record) and deliver_to_running(agent, peer_message(record)):
                 on_peer_message(agent, record)
         append_pending(agent, messages)
-        agent._chat_messages_taken = unread
-        if agent._flush_messages_to_session_db(messages) is not False:
-            settle_read(agent, messages)
+        agent._chat_messages_taken = [r for r in unread if _held(messages, r)]
+        agent._flush_messages_to_session_db(messages)
     except Exception:  # health: allow BLE001 -- a broken mailbox must not stop the running turn
         logger.warning("Could not deliver waiting chat messages", exc_info=True)

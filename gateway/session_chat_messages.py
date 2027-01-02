@@ -10,7 +10,6 @@ restart and runs once.
 import asyncio
 import logging
 import time
-from functools import partial
 
 from bots import chat_mailbox as box
 from bots.dm_delivery import MESSAGE_MAX_CHARS
@@ -177,14 +176,10 @@ async def _send(authority, actor, params):
     return {**answer, 'state': 'working' if watch and state == 'idle' else state, 'woke': woke}
 
 
-async def send(connection, _ref, params):
+async def send(connection, params):
     from gateway.session_runtime_workers import track_mutation
     return await asyncio.shield(track_mutation(
         connection.authority, _send(connection.authority, connection.actor, params)))
-
-
-def handlers(connection):
-    return {'chat_message.send': partial(send, connection)}
 
 
 async def _when_idle(authority, chat):
@@ -193,7 +188,7 @@ async def _when_idle(authority, chat):
     if not await _locked(authority, box.records, chat) or not box.enabled():
         return set()
     ref, _title = _private_chat(authority, _actor(authority), chat)
-    await _finish_woken(authority, ref)
+    await _settle(authority, ref)
     pending = [r for r in await _locked(authority, box.records, chat) if r['kind'] == 'watch' or r['wake']]
     if not pending or await _busy(authority, ref):
         return set()
@@ -241,32 +236,43 @@ def _reply_text(saved, outcome):
     return reply[:MESSAGE_MAX_CHARS] or 'That chat finished its turn without a reply.'
 
 
-async def _finish_woken(authority, ref):
-    """Messages whose own turn has ended: a question goes back with that turn's reply, and only that one's."""
+async def _settle(authority, ref):
+    """What the turns of *ref* so far mean for its messages. One its saved history contains is finished. One whose own
+    turn has ended without that (cancelled, refused, too long for the model) waits again, for the chat's next turn
+    and without starting another. A question goes back with the reply of its own turn, and only that one's."""
     from gateway.session_results import admission_result
     store = authority_persistence(authority)
-    answers = []
+
+    def requeue(base, record):
+        if any(r['id'] == record['id'] and r['status'] == box.WOKEN for r in box.records(base, record['to'])):
+            box.write(base, {**record, 'status': box.QUEUED, 'wake': False})
+    answers, read = [], []
     for record in await _locked(authority, box.records, ref.session_id):
-        row = _wake_row(authority, ref, record) if record['status'] == box.WOKEN else None
-        if row is None or row.status != 'terminal':
+        woken = record['status'] == box.WOKEN
+        row = _wake_row(authority, ref, record) if woken else None
+        if record['kind'] == 'watch' or woken and (row is None or row.status != 'terminal'):
             continue
-        if record['kind'] == 'ask':
+        if record['kind'] != 'ask':
+            read.append(record)
+        elif row is not None:
             saved = await asyncio.to_thread(admission_result, store, row.admission_id)
             answers.append((record, _answer(record, _reply_text(saved, row.outcome))))
-        else:
-            await _locked(authority, box.remove, record)
+    present = authority.physical_target(ref)
+    for record in await asyncio.to_thread(box.drop_saved, store, present, read):
+        if record['status'] == box.WOKEN:
+            await _locked(authority, requeue, record)
     await _reply(authority, answers)
 
 
 async def turn_settled(authority, ref):
-    """A turn of *ref* ended. If a question had it to itself, the reply goes back now, not when the queue is dry."""
+    """A turn of *ref* ended: its messages are settled now, not when the queue is dry."""
     base = _mailbox(authority)
     if base is None or not (base / ref.session_id).is_dir():
         return
     from gateway.session_authorities import owner_scope
     try:
         with owner_scope(authority):
-            await _finish_woken(authority, ref)
+            await _settle(authority, ref)
     except Exception:  # health: allow BLE001 -- the turn is settled and delivered; its FIFO must go on
         logger.exception('Chat message replies of %s failed', ref.session_id)
 
@@ -291,7 +297,7 @@ def _mailbox(authority):
 
 
 def chat_idle(authority, ref):
-    """The chat's queue ran dry (``retire_or_offer_at_idle``)."""
+    """The chat's queue ran dry (``retire_or_offer_at_idle``), or a queued turn of it was cancelled."""
     base = _mailbox(authority)
     if base is None or not (base / ref.session_id).is_dir():
         return

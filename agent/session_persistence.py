@@ -798,7 +798,11 @@ class SessionPersistenceMixin:
     def _flush_messages_to_session_db(self, messages: list[dict], conversation_history: Optional[list[dict]] = None):
         """Serialize direct and turn-boundary session flushes per agent."""
         with _persist_lock(self):
-            return self._flush_messages_to_session_db_unlocked(messages, conversation_history)
+            saved = self._flush_messages_to_session_db_unlocked(messages, conversation_history)
+        if saved and vars(self).get("_chat_messages_taken"):
+            from bots.chat_mailbox import after_save  # health: allow PLC0415 -- only a chat that took a message gets here
+            after_save(self)
+        return saved
 
     def _flush_messages_to_session_db_unlocked(
         self, messages: list[dict], conversation_history: Optional[list[dict]] = None, _adoption_budget: int = 1,

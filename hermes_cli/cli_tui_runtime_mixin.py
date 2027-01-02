@@ -118,7 +118,7 @@ class CLITuiRuntimeMixin:
 
     def _tui_process_one_input(self, user_input):
         """Route one submitted input: file drop, /resume pick, ! shell, slash command, or a chat turn."""
-        from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
+        from cli import _DIM, _PASTE_REF_RE, _RST, _apply_inline_image_paths, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
         from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
         from hermes_cli.gateway_queue import join_queued_prompts
@@ -196,6 +196,15 @@ class CLITuiRuntimeMixin:
                     if seed is None:
                         return
                     user_input, automatic = seed, AutomaticPrompt(seed)  # generated command seed
+
+        # Mid-prompt image paths ("look at shot.png") only on the original human
+        # submission. Generated slash seeds and automatic prompts stay literal.
+        user_input = _apply_inline_image_paths(
+            user_input,
+            submit_images,
+            _file_drop,
+            is_seeded_query or automatic is not None,
+        )
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)

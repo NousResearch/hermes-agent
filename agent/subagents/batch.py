@@ -542,6 +542,11 @@ def _restore_parent_cancellation(unit: _Batch) -> None:
     for _, _, child in unit.children:
         _attach_child(unit.parent_agent, child)
 
+def _detach_units(parent_agent: Any, units: list[_Batch]) -> None:
+    for unit in units:
+        for _, _, child in unit.children:
+            _detach_child(parent_agent, child)
+
 def _dispatch_background(batch: _Batch) -> str:
     """Dispatch the call as independent async units (see ``_units_of``) and return the tool result JSON. Every unit
     of one call shares ONE pool slot (``slot_key``), so grouping never changes capacity accounting. Falls back to
@@ -584,12 +589,12 @@ def _dispatch_background(batch: _Batch) -> str:
     start = 0
     while start < len(units):
         # Registration publishes the whole round as running, so a turn stop from then on must miss its children;
-        # a refused unit reattaches them all (``_submit_units``).
-        for unit in units[start:]:
-            for _, _, child in unit.children:
-                _detach_child(parent_agent, child)
+        # a refused unit reattaches them all (``_submit_units``). They leave the parent only once published: a /stop
+        # reaches them through one path or the other (``interrupt_for_session`` cannot see an unpublished record).
+        detach = partial(_detach_units, parent_agent, units[start:])
         with registered_batch([fields[unit.unit_id] for unit in units[start:]], unwithdrawn=unwithdrawn,
-                              **call) as registration:
+                              on_published=detach, **call) as registration:
+            detach()  # a refusal may come before the callback ran: detach so the reattach stays one-to-one
             sent, fallback, refusal = _submit_units(batch, units, start, partial(_hand_off, call, fields, registration))
         # The registration is closed: unsubmitted units are withdrawn and the retirement fence is free again.
         if refusal is not None:

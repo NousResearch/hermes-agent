@@ -461,6 +461,18 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     # A launcher inside an action carries that action's `{}` and its `-execdir` directories.
     "find ~/.hermes -exec busybox sed -i s/a/b/ {} +",
     "find ~/.hermes -execdir busybox sed -i s/a/b/ config.yaml \\;",
+    # A `$(…)` reads in a frame of its own: the `)` a single-quoted pattern holds is text, and the
+    # quote it sat in resumes after it.
+    'echo "$(sed -i \'1i )\' ~/.hermes/config.yaml)"',
+    'cd ~/.hermes && echo "$(sed -i \'1i )\' config.yaml)"',
+    'echo "$(echo `true` && sed -i s/a/b/ ~/.hermes/config.yaml)"',
+    # A launcher in a launcher keeps reading: the nested `find` names its own paths.
+    "busybox find ~/.hermes -execdir sed -i s/a/b/ config.yaml \\;",
+    "xargs find ~/.hermes -execdir sed -i s/a/b/ config.yaml \\;",
+    "find /tmp -execdir find ~/.hermes -execdir sed -i s/a/b/ config.yaml \\; \\;",
+    # A brace list ends at its own `}`, so a nested list and a `${…}` beside a comma both expand.
+    "sed -i 's/a/b/' {${HOME}/.hermes/config.yaml,/tmp/x}",
+    "sed -i 's/a/b/' ~/.hermes/{foo.{a,b},config.yaml}",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -538,6 +550,12 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "cd ~/.hermes && find /tmp -execdir busybox sed -i s/a/b/ config.yaml \\;",
     # The lister is not the editor, and a later command's path is not this one's operand.
     "xargs ls ~/.hermes/config.yaml",
+    # The pattern's own `)` is text, and the `cp` copies a backup.
+    'echo "$(sed -i s/a/b/ README.md).bak" ~/.hermes/config.yaml',
+    # An `-execdir` inside a launcher whose own search reaches nothing runs nowhere.
+    "cd ~/.hermes && busybox find /tmp -execdir sed -i s/a/b/ config.yaml \\;",
+    # A redirection whose target never arrives leaves the next command to itself.
+    "find ~/.hermes -maxdepth 1 >\nfind /tmp -exec sed -i s/a/b/ {} +",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command
@@ -594,14 +612,19 @@ def test_a_mid_word_paren_only_closes_when_no_closer_is_left():
 
 
 @pytest.mark.parametrize("command", [
-    # One pass over the closers keeps a long run of them linear: no parser-limit warning either way.
+    # One pass over the closers keeps a long run of them linear, and each command's own end bounds the
+    # read: no parser-limit warning either way.
+    "; ".join(["sed -n p input.txt"] * 500),
     "; ".join(["(sed -n p input.txt)"] * 500),
+    # A redirection whose target never arrives is skipped without reading past the text.
+    "find ~/.hermes -exec sed -i s/a/b/ {} + > ",
+    "find ~/.hermes -exec sed -i s/a/b/ {} + >;",
     "cd ~/.hermes && find /tmp/project/config.yaml -execdir sed -i s/a/b/ config.yaml \\;",
     r"(echo \) && sed -i s/a/b/ ~/.hermes/config.yaml)",
 ])
 def test_the_closer_table_stays_linear_and_ends_its_commands(command):
     """The run of scopes is read in one pass, and an `-execdir` action runs beside its own file."""
-    if command.startswith("(sed -n p"):
+    if command.startswith(("sed -n p", "(sed -n p")):
         assert _hit(command) is None, command  # no parser-limit finding either, which is a key of its own
     elif command.startswith("cd "):
         assert _hit(command) is None, command

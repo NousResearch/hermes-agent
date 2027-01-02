@@ -267,11 +267,35 @@ def get_credentials():
     _ensure_authenticated()
 
     from google.oauth2.credentials import Credentials
+    from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
 
     creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), _stored_token_scopes())
     if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+        except RefreshError as exc:
+            # setup.py requires an action. --check separates a disabled client from a
+            # revoked token; only a revoked token is fixed by signing in again.
+            setup = Path(__file__).parent / "setup.py"
+            print(f"Google token refresh failed: {exc}", file=sys.stderr)
+            err = str(exc).lower()
+            if "disabled_client" in err or "invalid_client" in err:
+                print(
+                    "The OAuth client is disabled or invalid. "
+                    "Signing in again will not fix it.",
+                    file=sys.stderr,
+                )
+                print(f"  python {setup} --check", file=sys.stderr)
+            else:
+                print(
+                    "Diagnose the failure, then sign in again "
+                    "if the token was revoked:",
+                    file=sys.stderr,
+                )
+                print(f"  python {setup} --check", file=sys.stderr)
+                print(f"  python {setup} --auth-url", file=sys.stderr)
+            sys.exit(1)
         write_private_json(
             TOKEN_PATH,
             _normalize_authorized_user_payload(json.loads(creds.to_json())),

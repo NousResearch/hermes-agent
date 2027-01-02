@@ -163,6 +163,10 @@ def test_api_get_credentials_refresh_persists_authorized_user_type(api_module, m
     oauth2_module = types.ModuleType("google.oauth2")
     credentials_module = types.ModuleType("google.oauth2.credentials")
     credentials_module.Credentials = FakeCredentialsModule
+    auth_module = types.ModuleType("google.auth")
+    exceptions_module = types.ModuleType("google.auth.exceptions")
+    exceptions_module.RefreshError = type("RefreshError", (Exception,), {})
+    auth_module.exceptions = exceptions_module
     transport_module = types.ModuleType("google.auth.transport")
     requests_module = types.ModuleType("google.auth.transport.requests")
     requests_module.Request = lambda: object()
@@ -170,6 +174,8 @@ def test_api_get_credentials_refresh_persists_authorized_user_type(api_module, m
     monkeypatch.setitem(sys.modules, "google", google_module)
     monkeypatch.setitem(sys.modules, "google.oauth2", oauth2_module)
     monkeypatch.setitem(sys.modules, "google.oauth2.credentials", credentials_module)
+    monkeypatch.setitem(sys.modules, "google.auth", auth_module)
+    monkeypatch.setitem(sys.modules, "google.auth.exceptions", exceptions_module)
     monkeypatch.setitem(sys.modules, "google.auth.transport", transport_module)
     monkeypatch.setitem(sys.modules, "google.auth.transport.requests", requests_module)
 
@@ -181,6 +187,68 @@ def test_api_get_credentials_refresh_persists_authorized_user_type(api_module, m
     assert saved["type"] == "authorized_user"
     if os.name == "posix":
         assert token_path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("message", "expect_auth_url"),
+    [
+        ("invalid_grant: Token has been expired or revoked.", True),
+        ("invalid_client: The OAuth client was not found.", False),
+    ],
+)
+def test_api_get_credentials_refresh_failure_names_a_setup_action(
+    api_module, monkeypatch, capsys, message, expect_auth_url,
+):
+    _write_token(api_module.TOKEN_PATH, token="ya29.old")
+
+    class RefreshError(Exception):
+        pass
+
+    class FakeCredentials:
+        expired = True
+        refresh_token = "1//revoked"
+        valid = False
+
+        def refresh(self, request):
+            raise RefreshError(message)
+
+    credentials_module = types.ModuleType("google.oauth2.credentials")
+    credentials_module.Credentials = types.SimpleNamespace(
+        from_authorized_user_file=lambda filename, scopes: FakeCredentials())
+    auth_module = types.ModuleType("google.auth")
+    exceptions_module = types.ModuleType("google.auth.exceptions")
+    exceptions_module.RefreshError = RefreshError
+    auth_module.exceptions = exceptions_module
+    requests_module = types.ModuleType("google.auth.transport.requests")
+    requests_module.Request = lambda: object()
+
+    monkeypatch.setitem(sys.modules, "google", types.ModuleType("google"))
+    monkeypatch.setitem(sys.modules, "google.oauth2", types.ModuleType("google.oauth2"))
+    monkeypatch.setitem(sys.modules, "google.oauth2.credentials", credentials_module)
+    monkeypatch.setitem(sys.modules, "google.auth", auth_module)
+    monkeypatch.setitem(sys.modules, "google.auth.exceptions", exceptions_module)
+    monkeypatch.setitem(sys.modules, "google.auth.transport", types.ModuleType("google.auth.transport"))
+    monkeypatch.setitem(sys.modules, "google.auth.transport.requests", requests_module)
+
+    with pytest.raises(SystemExit) as excinfo:
+        api_module.get_credentials()
+
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    setup = API_PATH.parent / "setup.py"
+    assert f"Google token refresh failed: {message.split(':', 1)[0]}" in err
+    assert f"python {setup} --check" in err
+    auth_line = f"python {setup} --auth-url"
+    if expect_auth_url:
+        assert auth_line in err
+    else:
+        assert auth_line not in err
+        assert "Signing in again will not fix it." in err
+    for line in err.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("python ") and "setup.py" in stripped:
+            assert stripped.split()[-1].startswith("--")
+    assert json.loads(api_module.TOKEN_PATH.read_text(encoding="utf-8"))["token"] == "ya29.old"
 
 
 def test_gmail_search_empty_result_prints_json_array(

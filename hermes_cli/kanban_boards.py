@@ -179,7 +179,8 @@ def _cmd_boards_set_default_workspace(args: argparse.Namespace) -> int:
     if new_val:
         print(f"Board {normed!r} default workspace set to {new_val!r}.")
     else:
-        print(f"Board {normed!r} default workspace cleared (tasks default to scratch).")
+        print(f"Board {normed!r} default workspace cleared (new tasks inherit the "
+              "project / project-directory default again).")
     return 0
 
 

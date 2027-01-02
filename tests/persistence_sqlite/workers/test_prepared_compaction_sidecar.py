@@ -1,7 +1,7 @@
 """A managed worker saves and restores a prepared-compaction summary on its session row (#172204).
 
-``PreparedCompaction`` saves a completed summary on the session row when the agent is released, and the next
-agent of that chat restores it and deletes the row. Inside a managed worker both writes go through the owner's
+``PreparedCompaction`` saves a completed summary on the session row before publication. The next agent
+restores it and deletes it on commit. Inside a managed worker both writes go through the owner's
 ``session.sidecars`` op, which refuses any ``model_config`` key the worker vocabulary does not name. A refused
 write stays pending in the worker journal, so the worker's next flush/finish/close raised ``invalid_params``
 and the turn ended as ``managed_worker_failed`` after its tools had already run.
@@ -24,13 +24,13 @@ def _compressor(store):
     return compressor
 
 
-def test_a_worker_saves_its_prepared_summary_on_release_and_the_next_worker_restores_it(worker):
+def test_a_worker_saves_its_prepared_summary_and_the_next_worker_consumes_it(worker):
     persistence, store = worker
     holder = persistence.holder()
     closing_agent = SimpleNamespace(context_compressor=_compressor(store))
     identities = tuple(("user" if i % 2 == 0 else "assistant", None, f"d{i}") for i in range(4))
     entry = pc.PreparedSummary("owned", 1, 4, identities, "PREPARED summary", "body")
-    closing_agent.context_compressor.prepared_compaction._entry = entry
+    assert pc._write(closing_agent.context_compressor, entry)
 
     pc.release_for_agent(closing_agent)
 
@@ -40,12 +40,13 @@ def test_a_worker_saves_its_prepared_summary_on_release_and_the_next_worker_rest
     assert store.flush_token_counts()
     store.close()
 
-    # The session's next worker agent restores the saved summary, which deletes the row through the same op,
-    # and the worker still closes its turn.
+    # Both the save and the eventual deletion go through the same sidecar op.
     with closing(worker_store(holder, store.scope, store.path.parent)) as resumed:
         compressor = _compressor(resumed)
         compressor.prepared_compaction.restore(compressor)
         assert compressor.prepared_compaction._entry == entry
+        assert get_session_model_config_value(holder, "owned", pc.SAVED_SUMMARY_KEY) == saved
+        compressor.prepared_compaction.consumed()
         assert get_session_model_config_value(holder, "owned", pc.SAVED_SUMMARY_KEY) is None
         assert resumed.failure is None
 

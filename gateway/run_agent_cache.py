@@ -941,7 +941,7 @@ class GatewayAgentCacheMixin:
         return hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
 
     def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
-                            release_after_turn: bool = False) -> None:
+                            release_after_turn: bool = False, end_session: bool = False) -> None:
         """Remove a cached agent (/new, /model, ...) and soft-release its LLM client pool (AIAgent
         holds reference cycles; without it RSS grows across /new). Soft = frees clients and child
         subagents but PRESERVES terminal sandbox / browser / bg processes since the session may
@@ -979,6 +979,9 @@ class GatewayAgentCacheMixin:
         # Never tear down an agent that's mid-turn — its client, sandbox and child subagents are in use.
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
             return
+        if commit_memory or end_session:
+            from agent.compaction.modes.prepared import release_for_agent
+            release_for_agent(agent, end_session=True)
         if id(agent) in self._running_agent_ids():
             if release_after_turn and state is not None:
                 state.turn.retired_agents.append(agent)
@@ -1069,6 +1072,9 @@ class GatewayAgentCacheMixin:
     def _commit_then_release_soft(self, agent: Any, key: str, boundary: bool = False) -> None:
         """Commit end-of-session memory (if warranted), then soft-release — on the daemon eviction
         thread. Order matters: commit needs the live memory manager before ``release_clients``."""
+        if not boundary:  # the provider commit also calls the context engine's session-end hook
+            from agent.compaction.modes.prepared import release_clients_for_agent
+            release_clients_for_agent(agent)
         self._commit_memory_before_soft_evict(agent, key, boundary)
         self._release_evicted_agent_soft(agent)
 

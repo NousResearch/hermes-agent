@@ -1,6 +1,6 @@
 """A completed prepared summary survives its chat closing (``compression.prepare_ahead``).
 
-Closing the agent, or switching it to another chat, saves the summary on the session row; the next agent of
+Closing the agent or switching chats leaves the finished summary on the session row. The next agent of
 that session (or the same agent switched back) splices it at its
 first automatic compaction, with no new summary call and none of the closed agent's per-call summary state
 (its summary model, its aux failure), and the row is consumed. /new deletes it, and a transcript that no

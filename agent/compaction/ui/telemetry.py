@@ -296,6 +296,9 @@ def _finish_shared_metrics(agent: Any, payload: _Record, attempt_id: str) -> Non
     if payload.get("prepared_summary") or (state is not None and state.spliced_attempt_id == attempt_id):
         from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
 
+        if state is not None and not payload.get("history_rewritten") and state.has_saved_result():
+            logger.info("prepared compaction: retained after failed commit session=%s attempt=%s",
+                        payload["session_id"], attempt_id)
         record_prepared_compaction("compaction_failed", failure_class=failure or "")
 
 

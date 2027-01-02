@@ -594,6 +594,8 @@ class CLISessionMixin:
             CLI_CONFIG, _parse_service_tier_config,
             _sync_process_session_id, datetime)
         from hermes_cli.cli_model_switch_mixin import _resolve_cli_reasoning
+        from hermes_cli.cli_session_switch import cancel_prepared_pass
+        cancel_prepared_pass(self)
         old_session_id = self.session_id
         _boundary_snapshot = None
         if self.agent:

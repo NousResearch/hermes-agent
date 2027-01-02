@@ -8,6 +8,13 @@ from __future__ import annotations
 from contextlib import suppress
 
 
+def cancel_prepared_pass(cli) -> None:
+    from agent.compaction.modes import prepared
+    store = getattr(cli._session_db, "persistence", None)
+    if store is not None and cli.session_id and hasattr(prepared, "cancel_running"):
+        prepared.cancel_running(store.scope.hermes_home_key, cli.session_id)
+
+
 def _end_current_session(cli, reason: str) -> None:
     """Flush un-persisted messages, then end the current session row with ``reason``.
     Best-effort on both steps (the switch proceeds even if the DB write fails). A switch fires no
@@ -15,6 +22,7 @@ def _end_current_session(cli, reason: str) -> None:
     left running they would take what they wait on and wake a session nobody looks at."""
     from agent.shell_hooks import cancel_session
     cancel_session((cli.session_id,))
+    cancel_prepared_pass(cli)
     if cli.agent:
         with suppress(Exception):
             cli.agent._flush_messages_to_session_db(

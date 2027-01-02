@@ -369,7 +369,24 @@ class TestSessionStoreSwitchSession:
         db.sessions.end(target_session_id, "user_exit")
         assert session_row(db, target_session_id)["ended_at"] is not None
 
-        switched = store.switch_session(current_entry.session_key, target_session_id)
+        from agent.compaction.modes import prepared as pc
+        from tests.agent.test_prepared_compaction import _messages
+        from tests.agent.test_prepared_compaction_agent_replaced import _Summaries
+        from tests.agent.test_prepared_compaction_would_grow import _agent
+
+        summaries = _Summaries()
+        agent = _agent(db, current_session_id)
+        summaries.bind(agent)
+        thread = pc.maybe_prepare(agent, _messages(30)[1:], origin="tool-batch")
+        assert thread and summaries.started.wait(5)
+        token = agent.context_compressor.prepared_compaction._pending
+        agent.release_clients()
+        try:
+            switched = store.switch_session(current_entry.session_key, target_session_id)
+            assert token.cancelled.is_set()
+        finally:
+            summaries.finish.set()
+            thread.join(5)
 
         assert switched is not None
         assert switched.session_id == target_session_id

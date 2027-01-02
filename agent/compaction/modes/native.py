@@ -963,15 +963,15 @@ def _attach_ready_checkpoint(agent: Any, messages: _Rows) -> Optional[_Rows]:
     state = compressor.prepared_compaction
     if not isinstance(state, PreparedCompaction):
         return None
-    state.restore(compressor)  # one the session's previous agent saved when it closed
-    ready = state.take_checkpoint(messages, compressor._session_id, checkpoint_route(agent))
+    state.restore(compressor)  # one saved on the session row
+    ready = state.take_checkpoint(messages, compressor._session_id, checkpoint_route(agent), compressor.last_prompt_tokens)
     if ready is None:
         return None
     carrier = ready.compress_end - 1
     if newest_checkpoint_carrier(messages, "codex_reasoning_items") > carrier or estimate_request_tokens_rough(
             messages[carrier:], system_prompt=agent._cached_system_prompt or "",
             tools=request_tools(agent, agent.tools) or None) >= compressor.threshold_tokens:
-        logger.info("prepared compaction: checkpoint not attached session=%s (too little covered)", agent.session_id)
+        state.discard("too little covered", "superseded")
         return None
     from agent.compaction.host_views import compaction_attempt_id
 

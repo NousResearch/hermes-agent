@@ -528,6 +528,7 @@ def _pass_rows(origin: str) -> list[tuple]:
 
 def _splice(cc, msgs):
     cc.compress(msgs + _messages(4, "new")[1:], current_tokens=cc.threshold_tokens + 1)
+    cc.prepared_compaction.consumed()  # the commit, which counts the summary as used
     return [_row("used")]
 
 

@@ -479,6 +479,12 @@ async def _run_close_lifecycle(authority, live, target, platform, reason, reset_
     """What main's client ran at exit and ``/new``, in the process that owns the session: the
     memory providers' end-of-session commit (the cached agent is evicted at a boundary, as a
     gateway ``/new`` does) and the finalize hooks under the owning profile's scope."""
+    from agent.compaction.modes.prepared import cancel_running, forget_saved
+    store = authority_persistence(authority)
+    if reason in _RESET_REASONS or reset_to:
+        await asyncio.to_thread(forget_saved, store, target)
+    else:
+        cancel_running(store.scope.hermes_home_key, target)
     runner = authority.runner
     evict = getattr(runner, '_evict_cached_agent_at_boundary', None)
     if evict is not None:

@@ -1369,7 +1369,7 @@ class CompactionWindowMixin:
         return rows, changed - kept, written, kept
 
     def _take_prepared_summary(
-        self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool,
+        self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool, tokens: int = 0,
         canonical_messages: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[PreparedSummary]:
         """The summary prepared in the background for this window, which an automatic compaction or a plain
@@ -1380,32 +1380,29 @@ class CompactionWindowMixin:
         pruned plan *messages*) sizes the would-grow check like the commit guard does; matching stays on *messages*."""
         if self.prepared_compaction is None:
             return None
-        self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
+        self.prepared_compaction.restore(self)
         if provider_context:
             self.prepared_compaction.stop_for_provider_context()
-        prepared = self.prepared_compaction.take(
-            messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
-            canonical=canonical_messages,
-        )
-        if prepared is not None and self._user_leading_tail_cut(messages, compress_start, prepared.compress_end) != prepared.compress_end:
-            # A newer user turn arrived after the background pass planned its cut, leaving
-            # leading assistant(tool_calls)/tool rows ahead of that user turn with no visible
-            # non-system head. Fall back to a fresh summary over the extended window (#121880).
-            return None
-        return prepared
+        eligible = not (fresh or provider_context)
+        window = self.prepared_compaction.compaction_window(self._session_id, tokens) if eligible else None
+        if window is not None and window.route is None:
+            # A newer user turn can strand leading tool rounds (#121880). The cut is known before waiting.
+            end = window.compress_end
+            if self._user_leading_tail_cut(messages, compress_start, end) != end:
+                self.prepared_compaction.discard("tail cut moved", "head_moved")
+                return None
+        return self.prepared_compaction.take(
+            messages, self._session_id, compress_start, eligible=eligible, canonical=canonical_messages)
 
     def _save_prepared_summary(self) -> None:
-        """The chat leaves this compressor (session end, rebind): keep its completed prepared summary on the
-        session row for the session's next agent."""
+        """Leave the row for the next agent and stop any unfinished pass."""
         if self.prepared_compaction is not None:
-            self.prepared_compaction.save(self, "chat closed", "chat_closed")
+            self.prepared_compaction.discard("chat closed", "chat_closed")
 
     def _forget_prepared_summary(self) -> None:
-        """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
-        touched here: a /resume or /branch switch also resets, after saving the chat it leaves
-        (``modes.prepared.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        """Cancel the pass and delete the saved result unless the agent has switched chats."""
         if self.prepared_compaction is not None:
-            self.prepared_compaction.discard("user reset", "user_reset")
+            self.prepared_compaction.reset(self)
 
     def discard_pending_compaction_verdict(self) -> None:
         """The compacted thread/session was replaced: with the wait (``ContextEngine``) goes the armed

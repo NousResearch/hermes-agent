@@ -3,6 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.agent.test_prepared_compaction_agent_replaced import _Summaries, _start
+from tests.gateway.fixtures.storage_handles import close_storage_handles
+
 
 @pytest.mark.asyncio
 async def test_unserve_holds_the_profile_lock_until_its_handles_close(tmp_path, monkeypatch):
@@ -11,6 +14,9 @@ async def test_unserve_holds_the_profile_lock_until_its_handles_close(tmp_path, 
 
     home = tmp_path / 'gone'
     process_ownership.reserve([home])
+    summaries = _Summaries()
+    _, agent, _, thread = _start(home, summaries)
+    agent.release_clients()
     deleter_could_start = []
 
     def close_stores_under(directory):
@@ -31,5 +37,8 @@ async def test_unserve_holds_the_profile_lock_until_its_handles_close(tmp_path, 
         await GatewayProfileReconcileMixin._unserve_profile(runner, 'gone', home)
         assert deleter_could_start == [False], 'gateway.lock released while store handles were open'
         assert not process_ownership.owns(home)
+        thread.join(5)
+        assert not thread.is_alive()
     finally:
+        summaries.finish.set()
         process_ownership.release(home)

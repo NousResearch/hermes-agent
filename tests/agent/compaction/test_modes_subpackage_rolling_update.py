@@ -209,6 +209,86 @@ _SEED = """
 """
 
 
+@pytest.mark.parametrize("revision,old", [
+    ("v1.1.2", "agent.compaction.prepared_compaction"),
+    ("5b2b57121", PREPARED),
+])
+@pytest.mark.parametrize("action", ["compress", "handover", "delete", "reset", "close", "evict"])
+def test_gateway_loaded_after_update_with_cached_prepared(tmp_path, revision, old, action):
+    # A source-only runner can stage the same git-show files before copying the checkout.
+    path = REPO / f".prepared-{revision}.py"
+    if not path.exists():
+        path = tmp_path / "prepared.py"
+        with path.open("wb") as out:
+            try:
+                found = not subprocess.run(["git", "show", f"{revision}:{old.replace('.', '/')}.py"],
+                                           cwd=REPO, stdout=out, timeout=10, check=False).returncode
+            except subprocess.TimeoutExpired:  # a partial clone asks the network for old contents
+                found = False
+        if not found:
+            pytest.skip(f"checkout lacks {revision}")
+    _run(f"""
+        import asyncio, importlib, importlib.util, sys, types
+        from pathlib import Path
+        import agent.compaction.modes
+        spec = importlib.util.spec_from_file_location({old!r}, {str(path)!r})
+        prior = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = prior
+        spec.loader.exec_module(prior)
+        current = importlib.import_module({PREPARED!r})
+        from tests.agent.test_prepared_compaction import _compressor, _messages, _summary_row
+        live, detached = _compressor(), _compressor()
+        state = live.prepared_compaction = prior.PreparedCompaction()
+        source = types.SimpleNamespace(context_compressor=live, session_id="S1")
+        target = types.SimpleNamespace(context_compressor=detached)
+        if {action!r} == "compress":
+            from gateway.session_mutation_compress import _adopt_resident_prepared_summary
+            desktop = _compressor(enabled=False)
+            _adopt_resident_prepared_summary(source, desktop, "S1", None)
+            assert _summary_row(desktop.compress(_messages(30), current_tokens=21000, force=True))
+        elif {action!r} == "handover":
+            current.hand_over(source, target)
+            assert detached.prepared_compaction is state
+            current.hand_over(None, source)
+        elif {action!r} in ("close", "evict"):
+            # Its finished summary is still saved for the chat's next agent, and its running pass cancelled.
+            from unittest.mock import MagicMock, patch
+            from run_agent import AIAgent
+            source = MagicMock(context_compressor=live, session_id="S1")
+            release = current.release_for_agent if {action!r} == "close" else AIAgent.release_clients
+            window = ("S1", 1, 2, (("user", None, "x"), ("assistant", None, "y")))
+            state._entry = prior.PreparedSummary(*window, summary="s", body="b")
+            with patch.object(live, "_durable_write", return_value=True) as write:
+                release(source)
+                (_, _, saved), _ = write.call_args
+                assert saved[current.SAVED_SUMMARY_KEY]["summary"] == "s"
+            running = state._pending = prior._PendingPass(prior._Window(*window))
+            release(source)
+            assert running.cancelled.is_set() and state._pending is None
+            current.stop_checkpoint_for_agent(source)
+        elif {action!r} == "reset":
+            from unittest.mock import patch
+            with patch.object(live, "_durable_write") as write:
+                current.forget_for_agent(source)
+                write.assert_called_once_with("patch_session_model_config", "prepared summary",
+                                              {{current.SAVED_SUMMARY_KEY: None}})
+        else:
+            import pytest
+            from tests.gateway.test_local_closed_retirement import _owner, _create
+            from gateway.session_mutations import retire_live_sessions
+            async def retire():
+                with pytest.MonkeyPatch.context() as patch:
+                    _, authority, store = await _owner(Path({str(tmp_path)!r}), patch)
+                    try:
+                        ref = _create(authority)
+                        retire_live_sessions(authority, [ref.session_id])
+                        assert ref.session_id not in authority.sessions
+                    finally:
+                        store.close()
+            asyncio.run(retire())
+    """)
+
+
 @pytest.mark.parametrize("old", ["agent.prepared_compaction", "agent.compaction.prepared_compaction"])
 def test_prepared_reuses_the_pass_slots_and_classes_of_a_pre_update_copy(old: str) -> None:
     _run(_SEED + f"""
@@ -217,6 +297,7 @@ def test_prepared_reuses_the_pass_slots_and_classes_of_a_pre_update_copy(old: st
     new = importlib.import_module({PREPARED!r})
     assert new is not prior
     assert new._slots is prior._slots
+    assert new._sessions is prior._sessions and new._handoffs is prior._handoffs
     assert new.PreparedCompaction is prior.PreparedCompaction
     assert new._PendingPass is prior._PendingPass
     assert isinstance(prior.PreparedCompaction(), new.PreparedCompaction)

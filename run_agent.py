@@ -1015,6 +1015,11 @@ class AIAgent(
         """Release LLM clients, child agents and memory providers WITHOUT tearing down session tool state (gateway
         cache eviction: the session may resume on the same task_id, so processes, sandbox, browser and computer-use
         are kept). Idempotent; distinct from ``close()``."""
+        try:
+            from agent.compaction.modes.prepared import release_clients_for_agent as release_prepared
+        except ImportError:  # a process that loaded that module before ``hermes update``
+            from agent.compaction.modes.prepared import release_for_agent as release_prepared
+        _quietly(release_prepared, self)
         self._close_active_children(soft=True)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
         _quietly(cancel_prompt_cache_warming, self, "release_clients")
@@ -1027,8 +1032,6 @@ class AIAgent(
         _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
-        from agent.compaction.modes.prepared import release_for_agent
-        _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
         home_retirement.agent_ended(self)
 

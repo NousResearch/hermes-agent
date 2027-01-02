@@ -1937,7 +1937,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         await self._handoff_repoint_with_topic_binding(dest, session_key, cli_session_id)
         # Evict the cached AIAgent (rebuild against the CLI session_id, like /resume) and clear stale
         # running-agent state so the synthetic turn isn't queued behind it.
-        self._evict_cached_agent(session_key)
+        self._evict_cached_agent(session_key, end_session=True)
         self._release_running_agent_state(session_key)
         cli_title = row.get("title") or cli_session_id[:8]
         synthetic_event = MessageEvent(

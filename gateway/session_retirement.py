@@ -141,6 +141,16 @@ def _retire_restored(authority, session_id, live):
         touch_restored(authority, session_id)  # running work pins it: check again later
 
 
+def evict_deleted_agent(authority, route):
+    from agent.compaction.modes import prepared
+    from gateway.run import _cached_agent_for_hygiene
+    if hasattr(prepared.PreparedCompaction, 'acquire_left'):  # older agents cancel on eviction
+        prepared.release_for_agent(_cached_agent_for_hygiene(authority.runner, route), end_session=True)
+    evict = getattr(authority.runner, '_evict_cached_agent', None)
+    if callable(evict):
+        evict(route)
+
+
 def forget_retired(authority, session_id):
     """A deleted conversation retirement let go: its admission source and frozen policy on the local
     adapter, and its cached agent (``forget_live_session`` for one still in memory)."""
@@ -149,9 +159,7 @@ def forget_retired(authority, session_id):
     route = authority.retired_routes.pop(session_id, None)
     if route is None:
         return
-    evict = getattr(authority.runner, '_evict_cached_agent', None)
-    if callable(evict):
-        evict(route)
+    evict_deleted_agent(authority, route)
     if not local_retired:
         return
     from gateway.session_local_recovery import local_adapter_map

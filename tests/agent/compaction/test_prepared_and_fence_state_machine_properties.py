@@ -185,7 +185,7 @@ class PreparedLifecycle(RuleBasedStateMachine):
         self.snapshot = copy.deepcopy(self.live)
         self.held: str | None = None
         self.valid = True
-        self.stopped = False  # a memory provider supplied context: no more passes
+        self.stopped = False  # a memory provider supplied context: no more passes for this agent, also after a reset
         self.threads: list[threading.Thread] = []
         self.fired: set[str] = set()
         self.grown = 0
@@ -273,10 +273,14 @@ class PreparedLifecycle(RuleBasedStateMachine):
             for original, row in zip(kept, compressed[len(compressed) - len(kept):], strict=True):
                 assert original["content"] in str(row.get("content")), "rows after the window stay verbatim"
             self.fired.add(f"splice-{self.held}")
+            assert self.state._entry is not None, "until the transcript commits, a stopped or refused compaction can retry"
         else:
             assert self.model.count("inline") == inline_before + 1, "nothing usable held: summarised inline"
+            assert self.state._entry is None, "a refused summary is dropped at once"
             self.fired.add("inline" if self.held is None else f"stale-{self.held}")
-        assert self.state._entry is None and self.state._pending is None, "a compaction consumes what was held"
+        # What the commit paths tell the engine once the compacted transcript is saved.
+        self.cc.on_session_start(self.cc._session_id, boundary_reason="compression", old_session_id=self.cc._session_id)
+        assert self.state._entry is None and self.state._pending is None, "a committed compaction consumes what was held"
         self.held, self.valid = None, True
         self.live = compressed
         self.snapshot = copy.deepcopy(self.live)
@@ -324,8 +328,6 @@ class PreparedLifecycle(RuleBasedStateMachine):
         for thread in self.threads:
             thread.join(10)
         assert self.state._entry is None and self.state._pending is None, f"{kind} drops what was held"
-        if kind == "reset":
-            self.stopped = False  # a reset starts a new chat on this agent
         self.held, self.valid = None, True
         self.fired.add(f"boundary-{kind}")
 
@@ -383,6 +385,8 @@ _SCHEDULES = {
     "edited first row is refused": ([_DONE, ("edit_inside_window", {"where": 0.0}), _COMPRESS], "stale-done"),
     "edited last row is refused": ([_DONE, ("edit_inside_window", {"where": 1.0}), _COMPRESS], "stale-done"),
     "memory context stops passes": ([_DONE, ("compress_fresh", {"kind": "memory"}), _DONE], "prepare-refused"),
+    "memory context stops passes for the agent, not the chat": (
+        [("compress_fresh", {"kind": "memory"}), ("boundary", {"kind": "reset"}), _DONE], "prepare-refused"),
     "focus never splices": ([_DONE, ("compress_fresh", {"kind": "focus"}), _DONE, _COMPRESS], "splice-done"),
     "here never splices": ([_RUNNING, ("compress_fresh", {"kind": "here"})], "fresh-here"),
     "overflow recovery never splices": ([_DONE, ("compress_fresh", {"kind": "overflow"})], "fresh-overflow"),

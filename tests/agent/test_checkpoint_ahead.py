@@ -209,13 +209,19 @@ def test_overflow_recovery_drops_the_ready_checkpoint_for_a_summary(tmp_path, mo
     assert len(compacted) < len(rows) and not _checkpoints(compacted) and len(server.asked) == 1
 
 
-def test_one_request_per_approach_to_the_trigger(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compact_now", [False, True])
+def test_one_request_per_approach_to_the_trigger(tmp_path, monkeypatch, caplog, compact_now):
     server = _Server(fail=True)
     agent, rows = _agent(tmp_path, monkeypatch, server), _rows()
     _near_trigger(agent, rows).join(5)
     agent.context_compressor.prepared_compaction._retry_after = 0.0
     assert _near_trigger(agent, rows) is None and len(server.asked) == 1
     server.fail = False
+    if compact_now:
+        agent.context_compressor.last_prompt_tokens = 20_500
+        assert _checkpoints(_compact(agent, rows))
+        assert "nothing prepared" in caplog.text and "18000->20500" in caplog.text
+        return
     assert _near_trigger(agent, rows, tokens=5_000) is None  # well below the band: the next climb is a new approach
     _near_trigger(agent, rows).join(5)
     assert len(server.asked) == 2
@@ -277,3 +283,38 @@ def test_no_checkpoint_is_prepared_where_the_settings_say_otherwise(tmp_path, mo
     if thread is not None:
         thread.join(5)
     assert (len(server.asked) == 1) is prepares
+
+
+@pytest.mark.parametrize("change", ["same", "tools", "stop"])
+def test_replacement_checks_the_running_checkpoint_route(tmp_path, monkeypatch, change):
+    server, db = _Server(), storage_handle(tmp_path)
+    seed_session(db, "S-CKPT", "test")
+    rows = _rows()
+    first = _agent(tmp_path, monkeypatch, server, persistence=db, session_id="S-CKPT")
+    server.gate.clear()
+    thread = _near_trigger(first, rows)
+    wait_until(lambda: server.asked, what="request sent")
+    first.release_clients()
+    second = _agent(tmp_path, monkeypatch, server, persistence=db, session_id="S-CKPT")
+    second._cached_system_prompt = "You are Hermes."
+    if change == "stop":
+        second.interrupt(hard_cancel=True)
+    else:
+        if change == "tools":
+            second.tools = []
+        real = pc.PreparedCompaction._await
+        monkeypatch.setattr(pc.PreparedCompaction, "_await", lambda s, p: server.gate.set() or real(s, p))
+        create = server.create
+
+        def inline(**kwargs):
+            server.gate.set()
+            return create(**kwargs)
+
+        server.create = inline
+        compacted = _compact(second, rows)
+        expected = 1 if change == "same" else 2
+        assert _checkpoints(compacted) == {len(rows) - 1: f"sealed-{expected}"}
+        assert len(server.asked) == expected
+    thread.join(5)
+    assert not thread.is_alive()
+    assert db.sessions.get_model_config_value("S-CKPT", pc.SAVED_SUMMARY_KEY) is None

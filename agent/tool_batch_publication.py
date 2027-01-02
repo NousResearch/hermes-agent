@@ -45,7 +45,9 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from agent import plugin_live_notes
+from agent.interrupt_control import cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from agent.message_metadata import current_turn_token, tag_turn_row
+from agent.steer_break import STEER_SKIP_OUTCOME, STEER_SKIPPED_RESULT
 from session_rules.turns import _DB_PERSISTED_MARKER
 from tools.connectors.dispatch_facts import DispatchFacts
 
@@ -71,6 +73,42 @@ class _HeldSlot:
         self.observation = (name, args, result if isinstance(result, str) else copy.deepcopy(result), failed,
                             tool_call_id)
         return result
+
+
+def _interrupted_active_result(agent, name: str) -> str:
+    """Result text for a call an interrupt caught mid-flight: it already ran, so its effects are unknown."""
+    return (f"[Tool execution interrupted — {name} was already running, so its effects are unknown. "
+            f"Check what it changed before repeating it. {interrupt_skip_wording(agent)}]")
+
+
+def _unfinished_tool_result(agent, ref, *, timed_out: bool, timeout_s: float | None,
+                            started: bool, refused: bool = False, steered: bool = False) -> tuple[str, float, Optional[str]]:
+    """Synthesize the result for a slot no worker filled (deadline, interrupt, steer, or a thread that never returned),
+    emit its terminal post_tool_call; ``(function_result, tool_duration, effect_disposition)``. ``started`` = may have acted."""
+    if timed_out:
+        suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
+        function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
+        outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result, cancellation=cancellation_cause(agent, started=started, issuer="timeout"))
+        tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown" if started else "none"
+    elif agent._interrupt_requested:
+        function_result = _interrupted_active_result(agent, ref.name) if started else (
+            f"[Tool execution cancelled — {ref.name} was skipped. {interrupt_skip_wording(agent)}]")
+        outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
+        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
+    elif steered and not started:
+        function_result, outcome = STEER_SKIPPED_RESULT.replace("{name}", ref.name), STEER_SKIP_OUTCOME
+        tool_duration, effect_disposition = 0.0, "none"
+    elif refused and not started:
+        function_result = f"[Tool execution cancelled — {ref.name} was skipped because a tool result could not be saved.]"
+        outcome = dict(status="cancelled", error_type="tool_interrupted", error_message=function_result,
+                       cancellation=cancellation_cause(agent, started=False, issuer="session_persistence_failed"))
+        tool_duration, effect_disposition = 0.0, "none"
+    else:
+        function_result = f"Error executing tool '{ref.name}': thread did not return a result"
+        outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
+        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
+    ref.emit_post(agent, function_result, **outcome)
+    return function_result, tool_duration, effect_disposition
 
 
 class ConcurrentBatchLanding:
@@ -146,9 +184,10 @@ class ConcurrentBatchLanding:
         agent, pc = self.agent, self.batch.parsed_calls[index]
         if outcome is None:
             ref, is_error, blocked = pc.ref(self.effective_task_id), True, False
-            function_result, tool_duration, effect_disposition = te._unfinished_tool_result(
+            function_result, tool_duration, effect_disposition = _unfinished_tool_result(
                 agent, ref, timed_out=index in self.batch.timed_out_indices, timeout_s=self.batch.timeout_s,
                 started=index in self.batch.started_indices, refused=self.failed,
+                steered=self.batch.steer_break.skips_rest(),
             )
         else:
             ref, function_result, tool_duration = outcome.ref, outcome.result, outcome.duration

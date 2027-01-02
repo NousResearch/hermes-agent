@@ -50,7 +50,8 @@ from agent.inline_tool_executors import (
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
 from agent.session_persistence import sync_rewritten_tool_rows
-from agent.tool_batch_publication import ConcurrentBatchLanding
+from agent.steer_break import SteerBreak, SteeredBeforeStart, skip_calls_for_steer
+from agent.tool_batch_publication import ConcurrentBatchLanding, _interrupted_active_result
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
@@ -334,12 +335,13 @@ def _append_skipped_tool_results(
     emit_cancelled_hook: bool = False,
     flush_stage: Optional[str] = None,
     stop_on_flush_failure: bool = True,
+    hook_outcome: Optional[dict[str, Any]] = None,
 ) -> bool:
     """Add one ``tool`` result per unstarted call, so the tool-call turn keeps matching results.
     ``{name}`` in ``content`` is replaced literally, never by ``str.format`` (a recorded reason may hold
     braces); ``emit_cancelled_hook`` also emits each call's terminal ``post_tool_call`` (status=cancelled,
-    phase ``not_started``) under its ``_pairing_tool_call_id`` — the id its row carries; ``flush_stage``
-    flushes per append and returns False on the first failed flush when ``stop_on_flush_failure``."""
+    phase ``not_started``; ``hook_outcome`` overrides these) under its ``_pairing_tool_call_id`` — the id its
+    row carries; ``flush_stage`` flushes per append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = tool_call_name(tc) or "tool"
@@ -347,7 +349,7 @@ def _append_skipped_tool_results(
         messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
         if emit_cancelled_hook and claim_skipped_post(tc):
             _ToolCallRef(name, {}, effective_task_id, _pairing_tool_call_id(tc), []).emit_post(
-                agent, result, status="cancelled", **cancellation_metadata(agent, started=False),
+                agent, result, **(hook_outcome or {"status": "cancelled", **cancellation_metadata(agent, started=False)}),
             )
         if flush_stage is not None:
             flushed = _flush_session_db_after_tool_progress(agent, messages, stage=f"{flush_stage} {name}")
@@ -935,6 +937,7 @@ def _run_sequential_tool_execution_middleware(
     display_index: int | None = None,
     middleware_trace: list[dict[str, Any]] | None = None,
     emit_tool_start: bool = True,
+    begin_execution=None,
 ) -> _ManagedToolResult:
     """Run one sequential call on a worker thread under the concurrent executor's deadline.
     Interactive tools (``clarify``) own their wait via ``agent.clarify_timeout``; the
@@ -950,7 +953,7 @@ def _run_sequential_tool_execution_middleware(
     ref = _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, middleware_trace)
     kwargs = dict(
         ref.middleware_kwargs(), execute=execute, scope_block=scope_block,
-        display_index=display_index, emit_tool_start=emit_tool_start,
+        display_index=display_index, emit_tool_start=emit_tool_start, begin_execution=begin_execution,
     )
     from agent.terminal_approval_batch import take_prepared_call
     prepared = take_prepared_call(tool_call_id)
@@ -1376,8 +1379,10 @@ class _ConcurrentBatch:
     """Shared state of one concurrent tool batch: per-slot results, the start-order and
     authorization gates, and the deadline bookkeeping the wait loop needs."""
 
-    def __init__(self, agent, messages: list, effective_task_id: str, parsed_calls: list[_ParsedCall], timeout_s: float | None) -> None:
+    def __init__(self, agent, messages: list, effective_task_id: str, parsed_calls: list[_ParsedCall], timeout_s: float | None,
+                 steer_break: SteerBreak) -> None:
         self.agent = agent
+        self.steer_break = steer_break
         self.messages = messages
         self.effective_task_id = effective_task_id
         self.parsed_calls = parsed_calls
@@ -1404,6 +1409,9 @@ class _ConcurrentBatch:
         def checked(callback):
             if self.past_deadline():
                 self.timed_out_indices.add(index)
+                raise _BatchAbandoned(start_gate.tool_name)
+            # Here, not in the turn thread's wait loop: a freed worker takes the next queued call before that wakes.
+            if self.steer_break.skips_next():
                 raise _BatchAbandoned(start_gate.tool_name)
             self.started_indices.add(index)
             callback()
@@ -1469,6 +1477,9 @@ class _ConcurrentBatch:
             _set_worker_activity_callback(agent)
             start_gate = _WorkerStartOnce(self.gate, start_order, pc.name)
             try:
+                if self.steer_break.skips_rest():  # before its hooks or approval prompt
+                    self.admissions[index].set()
+                    return
                 outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
                 if outcome is not None:
                     self.results[index] = outcome
@@ -1590,40 +1601,8 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _interrupted_active_result(agent, name: str) -> str:
-    """Result text for a call an interrupt caught mid-flight: it already ran, so its effects are unknown."""
-    return (f"[Tool execution interrupted — {name} was already running, so its effects are unknown. "
-            f"Check what it changed before repeating it. {interrupt_skip_wording(agent)}]")
-
-
-def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None,
-                            started: bool, refused: bool = False) -> tuple[str, float, Optional[str]]:
-    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread that never returned),
-    emit its terminal post_tool_call; ``(function_result, tool_duration, effect_disposition)``. ``started`` = may have acted."""
-    if timed_out:
-        suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
-        function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
-        outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result, cancellation=cancellation_cause(agent, started=started, issuer="timeout"))
-        tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown" if started else "none"
-    elif agent._interrupt_requested:
-        function_result = _interrupted_active_result(agent, ref.name) if started else (
-            f"[Tool execution cancelled — {ref.name} was skipped. {interrupt_skip_wording(agent)}]")
-        outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
-        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
-    elif refused and not started:
-        function_result = f"[Tool execution cancelled — {ref.name} was skipped because a tool result could not be saved.]"
-        outcome = dict(status="cancelled", error_type="tool_interrupted", error_message=function_result,
-                       cancellation=cancellation_cause(agent, started=False, issuer="session_persistence_failed"))
-        tool_duration, effect_disposition = 0.0, "none"
-    else:
-        function_result = f"Error executing tool '{ref.name}': thread did not return a result"
-        outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
-        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
-    ref.emit_post(agent, function_result, **outcome)
-    return function_result, tool_duration, effect_disposition
-
-
-def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True) -> None:
+def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *,
+                                  finalize: bool = True, steer_break: Optional[SteerBreak] = None) -> None:
     """Execute tool calls concurrently; each result is durable as soon as it finishes and the
     transcript lists them in original call order (``agent.tool_batch_publication``).
     ``finalize=False`` skips end-of-batch budget enforcement and /steer injection (the
@@ -1642,6 +1621,10 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
             stop_on_flush_failure=False,
         )
         return
+    steer_break = steer_break or SteerBreak(agent)
+    if steer_break.skips_rest():  # a later segment: the dispatcher finalizes
+        skip_calls_for_steer(agent, messages, tool_calls, effective_task_id)
+        return
 
     parsed_calls = [_parse_tool_call(agent, tc) for tc in tool_calls]
 
@@ -1653,7 +1636,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
     from agent.tool_executor_deadline import batch_deadline
 
     timeout_s = batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls)
-    batch = _ConcurrentBatch(agent, messages, effective_task_id, parsed_calls, timeout_s)
+    batch = _ConcurrentBatch(agent, messages, effective_task_id, parsed_calls, timeout_s, steer_break)
     agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
     landing = ConcurrentBatchLanding(agent, messages, effective_task_id, batch, _tool_budget)
@@ -1781,6 +1764,15 @@ def _skip_remaining_sequential(agent, messages: list, remaining, effective_task_
     return _append_skipped_tool_results(agent, messages, remaining, effective_task_id, **skip_kwargs)
 
 
+def _cancel_remaining_sequential(agent, messages: list, remaining, effective_task_id: str) -> bool:
+    """``_skip_remaining_sequential`` for calls an interrupt reached before they started."""
+    return _skip_remaining_sequential(
+        agent, messages, remaining, effective_task_id, notice="tool call(s)",
+        content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
+        emit_cancelled_hook=True, flush_stage="cancelled tool result",
+    )
+
+
 def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, parse_error: str) -> bool:
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
@@ -1798,6 +1790,7 @@ def _run_sequential_call(
     unstarted_calls,
     display_index: int,
     tool_start_time: float,
+    begin_execution=None,
 ) -> tuple[_ManagedToolResult, float]:
     """Run one sequential call with its spinner/error policy; returns ``(managed, duration)``.
     KeyboardInterrupt (registry tools only) emits THIS and every later call's result, then re-raises."""
@@ -1810,6 +1803,7 @@ def _run_sequential_call(
             scope_block=scope_block,
             display_index=display_index,
             emit_tool_start=dispatch.emit_tool_start,
+            begin_execution=begin_execution,
         )
         ref.args = managed.args
         _spinner_result = managed.result
@@ -1892,13 +1886,17 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     return True
 
 
-def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True, segment: Optional[tuple] = None) -> None:
+def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *,
+                                  finalize: bool = True, segment: Optional[tuple] = None, steer_break: Optional[SteerBreak] = None) -> None:
     from agent.terminal_approval_batch import terminal_approval_batch, terminal_approval_runs
     # ``segment`` = ``(offset, calls)``: where this block's calls start in the assistant message (segmented batch).
     offset, segment_calls = segment if segment is not None else (0, assistant_message.tool_calls)
+    steer_break = steer_break or SteerBreak(agent)
     for calls in terminal_approval_runs(agent, segment_calls):
-        with terminal_approval_batch(agent, calls, messages, effective_task_id):
-            _execute_tool_calls_sequential(agent, assistant_message, messages, effective_task_id, api_call_count, finalize=False, run=(offset, calls))
+        # A run that will be skipped must not ask for approvals.
+        with contextlib.nullcontext() if steer_break.skips_rest() else terminal_approval_batch(agent, calls, messages, effective_task_id):
+            _execute_tool_calls_sequential(agent, assistant_message, messages, effective_task_id, api_call_count,
+                                           finalize=False, run=(offset, calls), steer_break=steer_break)
         offset += len(calls)
         if getattr(agent, "_incremental_persistence_failed", False):
             return
@@ -1906,24 +1904,25 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
         _finalize_tool_batch(agent, messages, effective_task_id, len(assistant_message.tool_calls), _budget_for_agent(agent))
 
 
-def _execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True, run: Optional[tuple] = None) -> None:
+def _execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *,
+                                   finalize: bool = True, run: Optional[tuple] = None, steer_break: Optional[SteerBreak] = None) -> None:
     """Execute tool calls sequentially (single calls or interactive tools). ``finalize=False`` skips end-of-batch
     budget enforcement and /steer injection; ``run`` = ``(offset, calls)``: the calls to run and where they start."""
     _tool_budget = _budget_for_agent(agent)  # once per turn, not per result
     offset, tool_calls = run if run is not None else (0, assistant_message.tool_calls)
+    steer_break = steer_break or SteerBreak(agent)
 
     for i, tool_call in enumerate(tool_calls, 1):
         if getattr(agent, "_incremental_persistence_failed", False):
             return
         # Check interrupt BEFORE each tool so a "stop" during the previous one skips the rest.
         if agent._interrupt_requested:
-            if not _skip_remaining_sequential(
-                agent, messages, tool_calls[i - 1:], effective_task_id,
-                notice="tool call(s)",
-                content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
-                emit_cancelled_hook=True,
-                flush_stage="cancelled tool result",
-            ):
+            if not _cancel_remaining_sequential(agent, messages, tool_calls[i - 1:], effective_task_id):
+                return
+            break
+        begin_execution = steer_break.begin_sequential()
+        if steer_break.skips_next():
+            if not skip_calls_for_steer(agent, messages, tool_calls[i - 1:], effective_task_id):
                 return
             break
 
@@ -1936,14 +1935,17 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 
         tool_start_time = time.time()
         dispatch = _resolve_sequential_dispatch(agent, ref, messages)
-        managed, tool_duration = _run_sequential_call(
-            agent, dispatch, ref,
-            scope_block=pc.scope_block,
-            messages=messages,
-            unstarted_calls=islice(assistant_message.tool_calls, offset + i, None),
-            display_index=i,
-            tool_start_time=tool_start_time,
-        )
+        try:
+            managed, tool_duration = _run_sequential_call(
+                agent, dispatch, ref, scope_block=pc.scope_block, messages=messages,
+                unstarted_calls=islice(assistant_message.tool_calls, offset + i, None),
+                display_index=i, tool_start_time=tool_start_time, begin_execution=begin_execution,
+            )
+        except SteeredBeforeStart:
+            skip = _cancel_remaining_sequential if agent._interrupt_requested else skip_calls_for_steer
+            if not skip(agent, messages, tool_calls[i - 1:], effective_task_id):
+                return
+            break
         if not _publish_sequential_result(agent, messages, ref, managed, tool_duration=tool_duration, index=i,
                                           budget=_tool_budget, transform_applied=dispatch.transform_applied):
             return
@@ -1972,18 +1974,20 @@ def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
     """Execute a mixed batch as ordered parallel/sequential segments (the ``(kind, calls)`` plan from
     ``_plan_tool_batch_segments``), in call order with the barriers full sequential execution has.
-    Segments run with ``finalize=False``; each executor checks the interrupt itself, so no call is left rowless."""
+    Segments run with ``finalize=False``; each executor checks for an interrupt or steer itself, so no call is left rowless."""
     if segments is None:
         segments = plan_tool_execution(agent, assistant_message.tool_calls, effective_task_id)
 
-    offset = 0
+    offset, steer_break = 0, SteerBreak(agent)
     for kind, calls in segments:
         if getattr(agent, "_incremental_persistence_failed", False):
             return
         if kind == "parallel":
-            execute_tool_calls_concurrent(agent, SimpleNamespace(tool_calls=list(calls)), messages, effective_task_id, api_call_count, finalize=False)
+            execute_tool_calls_concurrent(agent, SimpleNamespace(tool_calls=list(calls)), messages, effective_task_id, api_call_count,
+                                          finalize=False, steer_break=steer_break)
         else:  # the whole message plus this block's offset, so an interrupt records every call it never starts
-            execute_tool_calls_sequential(agent, assistant_message, messages, effective_task_id, api_call_count, finalize=False, segment=(offset, calls))
+            execute_tool_calls_sequential(agent, assistant_message, messages, effective_task_id, api_call_count,
+                                          finalize=False, segment=(offset, calls), steer_break=steer_break)
         offset += len(calls)
         if getattr(agent, "_incremental_persistence_failed", False):
             return

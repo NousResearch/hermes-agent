@@ -446,7 +446,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return None if recorded_only and local else first
 
     def next_available_deadline(self, *, model: Optional[str] = None,
-                                endpoint_url: Optional[str] = None) -> tuple[Optional[float], bool]:
+                                endpoint_url: Optional[str] = None,
+                                eligible: Optional[Callable[[PooledCredential], bool]] = None) -> tuple[Optional[float], bool]:
         """``(deadline, is_local)`` for a durable receipt: the earliest epoch a route entry re-enters
         rotation, and whether it is a local retry estimate rather than a recorded provider reset.
 
@@ -454,10 +455,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         time is returned instead of hidden so a receipt can tell it from "no pool information".
         ``(None, False)`` when an entry is available now or no entry carries a deadline.
         """
-        return self._next_available(model=model, endpoint_url=endpoint_url, read_only=True)
+        return self._next_available(model=model, endpoint_url=endpoint_url, read_only=True, eligible=eligible)
 
     def _next_available(self, *, model: Optional[str], endpoint_url: Optional[str],
-                        read_only: bool) -> tuple[Optional[float], bool]:
+                        read_only: bool, eligible: Optional[Callable[[PooledCredential], bool]] = None) -> tuple[Optional[float], bool]:
         with self._lock:
             if not read_only:
                 endpoint_url = _endpoint_scope(self._candidates(), endpoint_url)
@@ -471,6 +472,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             now = time.time()
             candidates = []
             for entry in _serving(rows, endpoint_url):
+                if eligible is not None and not eligible(entry):
+                    continue
                 if entry.last_status == STATUS_DEAD or claude_code_row_off(self.provider, entry):
                     continue
                 if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:

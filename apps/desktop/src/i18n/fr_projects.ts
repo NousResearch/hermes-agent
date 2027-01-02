@@ -30,6 +30,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuAddFolder: 'Ajouter un dossier',
   menuSetActive: 'Définir comme actif',
   menuClearActive: 'Ne plus définir comme actif',
+  menuArchive: 'Archiver',
   menuDelete: 'Supprimer',
   moveToProject: 'Déplacer vers un projet',
   movedTo: name => `Déplacée vers ${name}`,

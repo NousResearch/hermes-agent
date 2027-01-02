@@ -30,6 +30,7 @@ export interface SidebarProjectsTranslations {
   menuSetActive: string
   /** The active project's menu: clears the active pointer again. */
   menuClearActive: string
+  menuArchive: string
   menuDelete: string
   moveToProject: string
   movedTo: (name: string) => string

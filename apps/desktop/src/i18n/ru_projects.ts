@@ -29,6 +29,7 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuAddFolder: 'Добавить папку',
   menuSetActive: 'Сделать активным',
   menuClearActive: 'Сделать неактивным',
+  menuArchive: 'Архивировать',
   menuDelete: 'Удалить',
   moveToProject: 'Переместить в проект',
   movedTo: name => `Перемещено в ${name}`,

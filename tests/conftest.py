@@ -241,14 +241,14 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
     # A fixed name is reused by the next process with that PID, and dead siblings are swept here.
     _LOCK_DIR_PREFIX = "hermes-test-gateway-locks-"
     _LOCK_DIR_ROOT = Path(tempfile.gettempdir())
+    import psutil
+
     for _stale in _LOCK_DIR_ROOT.glob(f"{_LOCK_DIR_PREFIX}*"):
         try:
             _stale_pid = int(_stale.name[len(_LOCK_DIR_PREFIX):])
         except ValueError:
             continue
-        try:
-            os.kill(_stale_pid, 0)
-        except OSError:
+        if not psutil.pid_exists(_stale_pid):
             shutil.rmtree(_stale, ignore_errors=True)
     _SESSION_LOCK_DIR = str(_LOCK_DIR_ROOT / f"{_LOCK_DIR_PREFIX}{os.getpid()}")
     shutil.rmtree(_SESSION_LOCK_DIR, ignore_errors=True)
@@ -1319,7 +1319,7 @@ def _pinned_mcp_sdk_version() -> str:
     """The ``mcp==X`` pin carried by the ``[mcp]`` extra in pyproject.toml."""
     import tomllib
 
-    with open(Path(__file__).resolve().parent.parent / "pyproject.toml", "rb") as fh:
+    with open(Path(__file__).resolve().parent.parent / "pyproject.toml", "rb") as fh:  # windows-footgun: ok — binary
         extras = tomllib.load(fh)["project"]["optional-dependencies"]
     for req in extras["mcp"]:
         if req.startswith("mcp=="):

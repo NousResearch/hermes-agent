@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import type { HermesReadDirResult } from '@/global'
 import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
@@ -10,6 +11,8 @@ import { $showIgnoredRoots } from './prefs'
 import { resetProjectTreeState, useProjectTree } from './use-project-tree'
 
 const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
+// The window's own filesystem: a scope naming no owner and no session.
+const WINDOW_SCOPE = {}
 
 beforeEach(() => {
   $connection.set(null)
@@ -21,6 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setApiRequestConnection(null)
   $connection.set(null)
   resetProjectTreeState()
   $showIgnoredRoots.set([])
@@ -31,9 +35,27 @@ function ok(entries: { name: string; path: string; isDirectory: boolean }[]): He
   return { entries }
 }
 
+/** A gateway's listings answered from the same readDir fixture (and no repo), so a test can move
+ *  the tree between this machine's disk and a gateway's without a second fixture. */
+function serveGatewayListsFromReadDir() {
+  const api = vi.fn(async ({ path }: { path: string }) => {
+    const [endpoint, query = ''] = path.split('?')
+
+    return endpoint.endsWith('/fs/list') ? readDir(new URLSearchParams(query).get('path') ?? '') : { root: null }
+  })
+
+  Object.assign(window.hermesDesktop as object, { api })
+}
+
+/** The window on a registered gateway, as store/gateway activates one: socket and REST scope agree. */
+function onGateway(connectionId: string) {
+  setApiRequestConnection(connectionId)
+  $connection.set({ baseUrl: 'https://gateway.example', connectionId, mode: 'remote', profile: 'default' } as never)
+}
+
 describe('useProjectTree', () => {
   it('starts empty when cwd is blank and skips IPC', async () => {
-    const { result } = renderHook(() => useProjectTree(''))
+    const { result } = renderHook(() => useProjectTree('', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.rootLoading).toBe(false))
 
@@ -50,7 +72,7 @@ describe('useProjectTree', () => {
       ])
     )
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(2))
 
@@ -74,14 +96,15 @@ describe('useProjectTree', () => {
     )
     readDir.mockResolvedValueOnce(ok([{ name: 'from-b', path: '/shared/from-b', isDirectory: false }]))
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir, sanitizeWorkspaceCwd }
+    serveGatewayListsFromReadDir()
     $connection.set({ baseUrl: 'local-a', connectionId: 'connection-a', mode: 'local', profile: 'default' } as never)
 
-    const { result } = renderHook(() => useProjectTree('/shared'))
+    const { result } = renderHook(() => useProjectTree('/shared', WINDOW_SCOPE))
 
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(1))
 
     act(() => {
-      $connection.set({ baseUrl: 'local-b', connectionId: 'connection-b', mode: 'local', profile: 'default' } as never)
+      onGateway('connection-b')
     })
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(2))
 
@@ -97,7 +120,7 @@ describe('useProjectTree', () => {
     readDir.mockRejectedValueOnce(new Error('remote request aborted'))
     readDir.mockResolvedValueOnce(ok([{ name: 'IDEA.md', path: '/remote/IDEA.md', isDirectory: false }]))
 
-    const { result } = renderHook(() => useProjectTree('/remote'))
+    const { result } = renderHook(() => useProjectTree('/remote', WINDOW_SCOPE))
 
     await waitFor(() => {
       expect(result.current.rootError).toBe('remote request aborted')
@@ -121,7 +144,7 @@ describe('useProjectTree', () => {
       ])
     )
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -138,7 +161,7 @@ describe('useProjectTree', () => {
   it('keeps loaded tree state across remounts for the same cwd', async () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'src', path: '/p/src', isDirectory: true }]))
 
-    const { result, unmount } = renderHook(() => useProjectTree('/p'))
+    const { result, unmount } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -148,7 +171,7 @@ describe('useProjectTree', () => {
 
     unmount()
 
-    const remounted = renderHook(() => useProjectTree('/p'))
+    const remounted = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     expect(remounted.result.current.data.map(n => n.name)).toEqual(['src'])
     expect(remounted.result.current.openState).toEqual({ '/p/src': true })
@@ -159,7 +182,7 @@ describe('useProjectTree', () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'priv', path: '/p/priv', isDirectory: true }]))
     readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -183,7 +206,7 @@ describe('useProjectTree', () => {
     readDir.mockRejectedValueOnce(new Error('child request aborted'))
     readDir.mockResolvedValueOnce(ok([{ name: 'index.ts', path: '/p/src/index.ts', isDirectory: false }]))
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -212,7 +235,7 @@ describe('useProjectTree', () => {
         })
     )
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -244,7 +267,7 @@ describe('useProjectTree', () => {
       readDir.mockImplementation(async path =>
         ok(path === '/p/src' ? [{ ...fresh, path: '/p/src/fresh.txt' }] : [src, fresh])
       )
-      const { result } = renderHook(() => useProjectTree('/p'))
+      const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
       await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['src']))
 
       act(() => {
@@ -307,7 +330,7 @@ describe('useProjectTree', () => {
     readDir.mockResolvedValueOnce(ok([src]))
     readDir.mockImplementationOnce(() => newRead)
     readDir.mockResolvedValue(ok([]))
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
     await waitFor(() => expect(result.current.data[0]?.name).toBe('src'))
     act(() => {
       void result.current.loadChildren(src.path)
@@ -343,14 +366,10 @@ describe('useProjectTree', () => {
         })
     )
     readDir.mockResolvedValueOnce(ok([{ name: 'from-b', path: '/shared/from-b', isDirectory: false }]))
-    $connection.set({
-      baseUrl: 'https://gateway.example',
-      connectionId: 'connection-a',
-      mode: 'local',
-      profile: 'default'
-    } as never)
+    serveGatewayListsFromReadDir()
+    onGateway('connection-a')
 
-    const { result } = renderHook(() => useProjectTree('/shared'))
+    const { result } = renderHook(() => useProjectTree('/shared', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['from-a']))
 
@@ -360,12 +379,7 @@ describe('useProjectTree', () => {
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(2))
 
     act(() => {
-      $connection.set({
-        baseUrl: 'https://gateway.example',
-        connectionId: 'connection-b',
-        mode: 'local',
-        profile: 'default'
-      } as never)
+      onGateway('connection-b')
     })
     await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['from-b']))
 
@@ -386,14 +400,10 @@ describe('useProjectTree', () => {
         })
     )
     readDir.mockResolvedValueOnce(ok([{ name: 'src', path: '/shared/src', isDirectory: true }]))
-    $connection.set({
-      baseUrl: 'https://gateway.example',
-      connectionId: 'connection-a',
-      mode: 'local',
-      profile: 'default'
-    } as never)
+    serveGatewayListsFromReadDir()
+    onGateway('connection-a')
 
-    const { result } = renderHook(() => useProjectTree('/shared'))
+    const { result } = renderHook(() => useProjectTree('/shared', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data[0]?.name).toBe('src'))
 
@@ -403,12 +413,7 @@ describe('useProjectTree', () => {
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(2))
 
     act(() => {
-      $connection.set({
-        baseUrl: 'https://gateway.example',
-        connectionId: 'connection-b',
-        mode: 'local',
-        profile: 'default'
-      } as never)
+      onGateway('connection-b')
     })
     await waitFor(() => expect(result.current.data[0]?.name).toBe('src'))
 
@@ -428,24 +433,15 @@ describe('useProjectTree', () => {
         })
     )
     readDir.mockResolvedValueOnce(ok([{ name: 'from-b', path: '/shared/from-b', isDirectory: false }]))
-    $connection.set({
-      baseUrl: 'https://gateway.example',
-      connectionId: 'connection-a',
-      mode: 'local',
-      profile: 'default'
-    } as never)
+    serveGatewayListsFromReadDir()
+    onGateway('connection-a')
 
-    const { result } = renderHook(() => useProjectTree('/shared'))
+    const { result } = renderHook(() => useProjectTree('/shared', WINDOW_SCOPE))
 
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(1))
 
     act(() => {
-      $connection.set({
-        baseUrl: 'https://gateway.example',
-        connectionId: 'connection-b',
-        mode: 'local',
-        profile: 'default'
-      } as never)
+      onGateway('connection-b')
       resolveFirst?.(ok([{ name: 'from-a', path: '/shared/from-a', isDirectory: false }]))
     })
 
@@ -457,7 +453,9 @@ describe('useProjectTree', () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'one', path: '/a/one', isDirectory: false }]))
     readDir.mockResolvedValueOnce(ok([{ name: 'two', path: '/b/two', isDirectory: false }]))
 
-    const { rerender, result } = renderHook(({ cwd }) => useProjectTree(cwd), { initialProps: { cwd: '/a' } })
+    const { rerender, result } = renderHook(({ cwd }) => useProjectTree(cwd, WINDOW_SCOPE), {
+      initialProps: { cwd: '/a' }
+    })
 
     await waitFor(() => expect(result.current.data[0]?.name).toBe('one'))
 
@@ -482,7 +480,7 @@ describe('useProjectTree', () => {
     })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir, sanitizeWorkspaceCwd }
 
-    const { result } = renderHook(() => useProjectTree('/deleted/worktree'))
+    const { result } = renderHook(() => useProjectTree('/deleted/worktree', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -497,7 +495,7 @@ describe('useProjectTree', () => {
     readDir.mockResolvedValue({ entries: [], error: 'ENOENT' })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir, sanitizeWorkspaceCwd }
 
-    const { result } = renderHook(() => useProjectTree('/deleted/worktree'))
+    const { result } = renderHook(() => useProjectTree('/deleted/worktree', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.rootError).toBe('ENOENT'))
     expect(result.current.effectiveCwd).toBe('/deleted/worktree')
@@ -506,7 +504,7 @@ describe('useProjectTree', () => {
   it('returns no-bridge gracefully when window.hermesDesktop is missing', async () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.rootError).toBe('no-bridge'))
     expect(result.current.data).toEqual([])
@@ -518,7 +516,7 @@ describe('useProjectTree', () => {
   it('keeps an unreadable root on screen while it re-probes', async () => {
     readDir.mockResolvedValue({ entries: [], error: 'ENOENT' })
 
-    const { result } = renderHook(() => useProjectTree('/gone'))
+    const { result } = renderHook(() => useProjectTree('/gone', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.rootError).toBe('ENOENT'))
 
@@ -548,7 +546,7 @@ describe('useProjectTree', () => {
   it('keeps loaded rows on screen while the root refreshes', async () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'src', path: '/p/src', isDirectory: true }]))
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.length).toBe(1))
 
@@ -575,9 +573,10 @@ describe('useProjectTree', () => {
 
   it('clears the rows when the same path is re-read from another backend', async () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'from-a', path: '/shared/from-a', isDirectory: false }]))
-    $connection.set({ baseUrl: 'local-a', connectionId: 'connection-a', mode: 'local', profile: 'default' } as never)
+    serveGatewayListsFromReadDir()
+    onGateway('connection-a')
 
-    const { result } = renderHook(() => useProjectTree('/shared'))
+    const { result } = renderHook(() => useProjectTree('/shared', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['from-a']))
 
@@ -591,7 +590,7 @@ describe('useProjectTree', () => {
     )
 
     act(() => {
-      $connection.set({ baseUrl: 'local-b', connectionId: 'connection-b', mode: 'local', profile: 'default' } as never)
+      onGateway('connection-b')
     })
 
     // The path is unchanged but the machine is not, so the old machine's
@@ -633,7 +632,7 @@ describe('useProjectTree', () => {
     })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.rootLoading).toBe(false))
 
@@ -698,7 +697,7 @@ describe('useProjectTree', () => {
     })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
 
-    const { result } = renderHook(() => useProjectTree('/p'))
+    const { result } = renderHook(() => useProjectTree('/p', WINDOW_SCOPE))
 
     await waitFor(() => expect(result.current.rootLoading).toBe(false))
 

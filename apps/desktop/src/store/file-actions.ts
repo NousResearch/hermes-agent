@@ -7,6 +7,8 @@ import {
   desktopFsCacheKey,
   type DesktopFsOperationScope,
   desktopFsRequestRouteKey,
+  desktopFsSessionOwner,
+  type DesktopFsSessionScope,
   isDesktopFsRemoteMode,
   renameDesktopPath,
   revealDesktopPath,
@@ -61,8 +63,9 @@ export function closeFileActionDialog(): void {
 export const $renamingPath = atom<null | string>(null)
 export const $renamingScope = atom<DesktopFsOperationScope | null>(null)
 
-export function beginInlineRename(path: string): void {
-  $renamingScope.set(captureDesktopFsOperationScope())
+/** `scope` names whose filesystem `path` is on; the rename goes to that machine. */
+export function beginInlineRename(path: string, scope?: DesktopFsSessionScope): void {
+  $renamingScope.set(captureDesktopFsOperationScope(scope))
   $renamingPath.set(path)
 }
 
@@ -105,8 +108,8 @@ export function shouldOfferRemoteFileDownload(isDirectory: boolean, remote = isD
   return remote && !isDirectory
 }
 
-export function downloadRemoteFile(path: string): Promise<void> {
-  return downloadGatewayFileWithFeedback(path)
+export function downloadRemoteFile(path: string, scope?: DesktopFsSessionScope): Promise<void> {
+  return downloadGatewayFileWithFeedback(path, scope ? { owner: desktopFsSessionOwner(scope) } : undefined)
 }
 
 /** Strip a `relativeTo` prefix to produce a repo/cwd-relative path. */

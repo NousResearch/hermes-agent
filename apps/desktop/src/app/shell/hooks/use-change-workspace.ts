@@ -5,6 +5,7 @@ import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
 import { notifyError } from '@/store/notifications'
 import type { GroupWorkspace } from '@/store/overview-contributions'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import type { StatusbarMenuItem } from '../statusbar-controls'
 
@@ -20,7 +21,8 @@ interface FocusedTarget {
  * The workspace menu's "Change working directory" item: re-homes the FOCUSED
  * chat, the recovery path for a chat that started in the wrong folder, Bot
  * Chats included (they never reach the sidebar's move-to-project). The picker
- * is remote-aware, so a remote gateway browses its own filesystem. A cold tile
+ * browses the focused chat's owner, so a chat on another machine picks a folder
+ * there, even from a local window. A cold tile
  * has no runtime to re-home, and a tile on another gateway would be browsed on
  * the wrong machine, so the item is hidden for both. Disabled while a turn
  * runs: the backend refuses `session.cwd.set` then.
@@ -44,9 +46,12 @@ export function useChangeWorkspaceItem(
     }
 
     try {
-      const [dir] = await (room
-        ? selectDesktopPaths(options, { owner: { connectionId: room.connectionId, profile: room.profile } })
-        : selectDesktopPaths(options))
+      const [dir] = await selectDesktopPaths(
+        options,
+        room
+          ? { owner: { connectionId: room.connectionId, profile: room.profile } }
+          : { sessionId: $focusedStoredSessionId.get() }
+      )
 
       if (dir) {
         await (room ? room.change(dir) : changeSessionCwd(dir, targetId ?? undefined))

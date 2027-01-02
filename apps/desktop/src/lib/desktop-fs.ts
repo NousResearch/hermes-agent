@@ -17,6 +17,7 @@ import {
   isRemoteFsRenameSupported,
   isUnsupportedRenameRouteError,
   markRemoteFsRenameSupport,
+  type RemoteFsRenameTarget,
   watchRemoteFsRenameSupport
 } from '@/lib/remote-fs-rename'
 import { $connection } from '@/store/session'
@@ -68,11 +69,10 @@ export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope) {
 }
 
 /** Whether a request for `scope` goes to a gateway rather than this computer's disk: the window
- *  is remote, or the scope names another machine (a local window's remote agent, HADESK-814). */
+ *  is remote, or the scope's owner (named, else its session's) is another machine (a local
+ *  window's remote agent, HADESK-814). */
 function routesToGateway(scope?: DesktopFsSessionScope): boolean {
-  const connectionId = scope?.owner?.connectionId?.trim()
-
-  return isDesktopFsRemoteMode() || Boolean(connectionId && connectionId !== LOCAL_CONNECTION_ID)
+  return isDesktopFsRemoteMode(scope)
 }
 
 /** Whether "Open containing folder" can work for a session's workspace: only
@@ -395,11 +395,10 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
 
 /** Whether git for `scope` runs on this computer rather than through the gateway that owns it. */
 function gitRunsHere(scope?: DesktopFsSessionScope): boolean {
-  const explicitConnectionId = scope?.owner?.connectionId?.trim() || ''
+  // A session tagged `local` is on this computer even when the window's primary is remote.
+  const taggedLocal = scope?.owner?.connectionId?.trim() === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles')
 
-  return explicitConnectionId
-    ? explicitConnectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles')
-    : !isDesktopFsRemoteMode()
+  return taggedLocal || !isDesktopFsRemoteMode(scope)
 }
 
 export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
@@ -409,9 +408,7 @@ export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope
     return desktop?.gitRoot ? desktop.gitRoot(path) : null
   }
 
-  const route = fsRoute(scope)
-
-  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, route.owner)).root
+  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, fsRoute(scope).owner)).root
 }
 
 export async function desktopDefaultCwd(scope?: DesktopFsSessionScope): Promise<{ branch: string; cwd: string } | null> {
@@ -454,40 +451,47 @@ export function assertSafeEntryName(rawName: string): string {
   return name
 }
 
-export function captureDesktopFsOperationScope(): DesktopFsOperationScope {
+/** `scope` names whose files the operation acts on (absent = the window's), so a row listed from
+ *  another machine is renamed on that machine. `cacheKey` stays the window's: it is what the
+ *  stale-window check and the foreground refresh after a rename compare against. */
+export function captureDesktopFsOperationScope(scope?: DesktopFsSessionScope): DesktopFsOperationScope {
   const connection = $connection.get()
+  const owner = scope ? fsRoute(scope).owner : { connectionId: connection?.connectionId, profile: connection?.profile }
 
   return {
     cacheKey: desktopFsCacheKey(connection),
-    connectionId: connection?.connectionId || undefined,
-    mode: isDesktopFsRemoteMode() ? 'remote' : 'local',
-    profile: connection?.profile || undefined
+    connectionId: owner.connectionId || undefined,
+    mode: isDesktopFsRemoteMode(scope) ? 'remote' : 'local',
+    profile: owner.profile || undefined
   }
 }
 
-export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get()): boolean {
-  if (!isDesktopFsRemoteMode()) {
+/** The gateway whose `fs_rename` support gates Rename for `scope`'s files. A window-wide answer is
+ *  keyed by the window's connection; an owner's by its request route. */
+function renameSupportTarget(scope?: DesktopFsSessionScope): RemoteFsRenameTarget {
+  const operation = captureDesktopFsOperationScope(scope)
+
+  return {
+    cacheKey: scope ? desktopFsRequestRouteKey({ operationScope: operation }) : operation.cacheKey,
+    connectionId: operation.connectionId,
+    profile: operation.profile
+  }
+}
+
+export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get(), scope?: DesktopFsSessionScope): boolean {
+  if (!isDesktopFsRemoteMode(scope)) {
     return true
   }
 
-  return isRemoteFsRenameSupported(desktopFsCacheKey(), remoteMap)
+  return isRemoteFsRenameSupported(renameSupportTarget(scope).cacheKey, remoteMap)
 }
 
-export function watchCurrentRemoteFsRenameSupport(): () => void {
-  if (!isDesktopFsRemoteMode()) {
+export function watchCurrentRemoteFsRenameSupport(scope?: DesktopFsSessionScope): () => void {
+  if (!isDesktopFsRemoteMode(scope)) {
     return () => undefined
   }
 
-  const connection = $connection.get()
-
-  return watchRemoteFsRenameSupport(
-    {
-      cacheKey: desktopFsCacheKey(connection),
-      connectionId: connection?.connectionId || undefined,
-      profile: connection?.profile || undefined
-    },
-    onRefresh => $workspaceChangeTick.listen(onRefresh)
-  )
+  return watchRemoteFsRenameSupport(renameSupportTarget(scope), onRefresh => $workspaceChangeTick.listen(onRefresh))
 }
 
 // Rename a file/folder in place; returns the new absolute path.
@@ -516,7 +520,9 @@ export async function renameDesktopPath(
       return result?.path || path
     } catch (error) {
       if (isUnsupportedRenameRouteError(error)) {
+        // Both keys renameSupportTarget can gate on: the window's, and the owner route's.
         markRemoteFsRenameSupport(operation.cacheKey, false)
+        markRemoteFsRenameSupport(desktopFsRequestRouteKey({ operationScope: operation }), false)
         throw new Error('Rename is not supported by this gateway')
       }
 

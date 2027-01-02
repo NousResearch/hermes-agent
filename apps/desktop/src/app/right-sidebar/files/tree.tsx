@@ -10,6 +10,7 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import {
   canRenameDesktopFiles,
   desktopFsCacheKey,
+  type DesktopFsSessionScope,
   watchCurrentRemoteFsRenameSupport
 } from '@/lib/desktop-fs'
 import { cn } from '@/lib/utils'
@@ -55,6 +56,8 @@ interface ProjectTreeProps {
   onNodeOpenChange: (id: string, open: boolean) => void
   onPreviewFile?: (path: string) => void
   openState: Record<string, boolean>
+  /** Whose filesystem the rows are on (absent = the window's): row actions act there. */
+  scope?: DesktopFsSessionScope
 }
 
 export function ProjectTree({
@@ -66,7 +69,8 @@ export function ProjectTree({
   onLoadChildren,
   onNodeOpenChange,
   onPreviewFile,
-  openState
+  openState,
+  scope
 }: ProjectTreeProps) {
   markRightPanePerf('project-tree-render')
 
@@ -78,7 +82,7 @@ export function ProjectTree({
   const treeRef = useRef<TreeApi<TreeNode> | null>(null)
   const [size, setSize] = useState({ height: 0, width: 0 })
 
-  useEffect(() => watchCurrentRemoteFsRenameSupport(), [remoteCacheKey])
+  useEffect(() => watchCurrentRemoteFsRenameSupport(scope), [remoteCacheKey, scope])
 
   const syncTreeSize = useCallback((entries: readonly ResizeObserverEntry[]) => {
     const el = containerRef.current
@@ -178,27 +182,30 @@ export function ProjectTree({
   // F2 / Enter on the selected row begins an inline rename. Capture-phase so it
   // beats arborist's own Enter-to-activate; skipped while an edit is in progress
   // (the editor input owns Enter/Esc then) and for placeholder rows.
-  const handleRenameShortcut = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!isRenameShortcut(event) || $renamingPath.get() || !canRenameDesktopFiles()) {
-      return
-    }
+  const handleRenameShortcut = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!isRenameShortcut(event) || $renamingPath.get() || !canRenameDesktopFiles(undefined, scope)) {
+        return
+      }
 
-    const node = treeRef.current?.selectedNodes?.[0]
+      const node = treeRef.current?.selectedNodes?.[0]
 
-    if (!node?.data || node.data.placeholder) {
-      return
-    }
+      if (!node?.data || node.data.placeholder) {
+        return
+      }
 
-    event.preventDefault()
-    event.stopPropagation()
-    beginInlineRename(node.data.id)
-  }, [])
+      event.preventDefault()
+      event.stopPropagation()
+      beginInlineRename(node.data.id, scope)
+    },
+    [scope]
+  )
 
   // Keep a stable node renderer identity across `data` updates (folder expand,
   // git status, workspace ticks) so react-arborist updates rows in place instead
   // of remounting them and wiping an active `InlineRenameInput` draft.
-  const rowPropsRef = useRef({ cwd, onActivateFile, onActivateFolder, onPreviewFile })
-  rowPropsRef.current = { cwd, onActivateFile, onActivateFolder, onPreviewFile }
+  const rowPropsRef = useRef({ cwd, onActivateFile, onActivateFolder, onPreviewFile, scope })
+  rowPropsRef.current = { cwd, onActivateFile, onActivateFolder, onPreviewFile, scope }
   const renderTreeNode = useCallback(
     (props: NodeRendererProps<TreeNode>) => (
       <ProjectTreeRow
@@ -207,6 +214,7 @@ export function ProjectTree({
         onAttachFolder={rowPropsRef.current.onActivateFolder}
         onPreviewFile={rowPropsRef.current.onPreviewFile}
         relativeTo={rowPropsRef.current.cwd}
+        scope={rowPropsRef.current.scope}
       />
     ),
     []
@@ -316,12 +324,14 @@ function ProjectTreeRow({
   onAttachFolder,
   onPreviewFile,
   relativeTo,
+  scope,
   style
 }: NodeRendererProps<TreeNode> & {
   onAttachFile: (path: string) => void
   onAttachFolder: (path: string) => void
   onPreviewFile?: (path: string) => void
   relativeTo?: null | string
+  scope?: DesktopFsSessionScope
 }) {
   const renamingPath = useStore($renamingPath)
   const path = node.data?.id ?? ''
@@ -428,7 +438,13 @@ function ProjectTreeRow({
   }
 
   return (
-    <FileEntryContextMenu isDirectory={isFolder} name={node.data.name} path={node.data.id} relativeTo={relativeTo}>
+    <FileEntryContextMenu
+      isDirectory={isFolder}
+      name={node.data.name}
+      path={node.data.id}
+      relativeTo={relativeTo}
+      scope={scope}
+    >
       {row}
     </FileEntryContextMenu>
   )

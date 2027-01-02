@@ -284,6 +284,20 @@ describe('desktop filesystem facade', () => {
     }
   })
 
+  it('finds the git root on the host that owns the session, whichever host the window is on', async () => {
+    setSessionOwnerResolver(() => ({ connectionId: 'box-b', profile: 'ops' }))
+
+    try {
+      $connection.set({ mode: 'local', profile: 'default' } as never)
+      await expect(desktopGitRoot('/work', { sessionId: 'remote-chat' })).resolves.toBe('/remote')
+
+      $connection.set({ connectionId: 'box-b', mode: 'remote', profile: 'default' } as never)
+      await expect(desktopGitRoot('/work', { owner: { connectionId: 'local' } })).resolves.toBe('/local')
+    } finally {
+      setSessionOwnerResolver(null)
+    }
+  })
+
   it('pins remote filesystem requests to the active registry connection', async () => {
     $connection.set({ connectionId: 'mr-small', mode: 'remote', profile: 'default' } as never)
     setApiRequestConnection('mr-small')

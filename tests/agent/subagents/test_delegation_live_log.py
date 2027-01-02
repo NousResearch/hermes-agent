@@ -11,13 +11,17 @@ Covers:
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.subagents import live_log as dll
 from agent.subagents.live_log import (
+    _STREAM_BUFFER_FLUSH_CHARS,
     LiveTranscriptWriter,
     create_live_transcripts,
     live_transcript_root,
@@ -412,6 +416,307 @@ def test_redaction_covers_every_helper_via_the_event_chokepoint():
     w.finalize({"status": "error", "error": f"f {_ENV_KEY}"})
     body = w.path.read_text(encoding="utf-8")
     assert _ENV_KEY not in body, "a write path escaped the redactor"
+
+
+_PEM_LINE = "QUFBQUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtF"
+_PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + "\n".join([_PEM_LINE] * 20) + "\n-----END " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(("secret", "part"), [(_ENV_KEY, _ENV_KEY[-16:]), (_PEM, _PEM_LINE)], ids=["key", "pem"])
+@pytest.mark.parametrize("tail", ["", " and that is all " + "word " * 3000], ids=["reply-ends", "reply-goes-on"])
+def test_a_streamed_secret_straddling_the_flush_cap_is_redacted(secret, part, tail):
+    """The reply is written in capped lines: the half after the cut has nothing in front of it to match on."""
+    w = LiveTranscriptWriter("deleg_redact_split", 0, "g")
+    text = "word " * (_STREAM_BUFFER_FLUSH_CHARS // 5 - 4) + "the key is " + secret + tail
+    for i in range(0, len(text), 3):
+        w.add_stream_delta(text[i:i + 3])
+    w.flush_stream()
+    assert part not in w.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("name", "value"), [("x-api-key:", "Zq7" * 12), ("Cookie:", "session=" + "Zq7" * 12)],
+                         ids=["api-key", "cookie"])
+@pytest.mark.parametrize("before_cut", [0, 1, 20], ids=["at-the-value", "after-the-break", "in-the-value"])
+def test_a_streamed_header_value_on_the_line_below_its_name_is_redacted(name, value, before_cut):
+    """The log line is masked with its whitespace collapsed, so the cut has to be chosen on that text too."""
+    w = LiveTranscriptWriter("deleg_redact_header", 0, "g")
+    head = "send " + name + "\n"
+    text = "a" * (_STREAM_BUFFER_FLUSH_CHARS - len(head) - before_cut - 1) + " " + head + value + "\nand that is all"
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "Zq7Zq7" not in body
+    assert f"send {name} ***" in body, "the name and its masked value share a line"
+
+
+_PASSWORD = "Zq7Wx2Er5Ty8Ui1Op4As7Df0Gh3Jk6Lz8Xc1"
+_OPTIONS = [f"opt{i}=val{i}" for i in range(9)]
+
+
+@pytest.mark.parametrize("text", [
+    "a" * (_STREAM_BUFFER_FLUSH_CHARS - 40) + " postgresql://db.example.com/app?" + "&".join(_OPTIONS) + "&password=" + _PASSWORD,
+    "a" * (_STREAM_BUFFER_FLUSH_CHARS - 40) + " Host=db.example.com;" + ";".join(_OPTIONS) + ";Password=" + _PASSWORD + ";Timeout=30",
+    "pwd=" + _PASSWORD + ";ApplicationName=" + "n" * (_STREAM_BUFFER_FLUSH_CHARS - 50) + ";Host=db.example.com;Database=app",
+], ids=["url", "connection-string", "name-behind-the-cut"])
+def test_a_streamed_password_far_from_what_names_it_is_redacted(text):
+    """Both sides of a cut are written, so what makes the value a password must stay on its side."""
+    w = LiveTranscriptWriter("deleg_redact_connstr", 0, "g")
+    text += " and that is all " + "word " * 3000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert _PASSWORD[8:] not in body
+    assert "word word" in body
+
+
+@pytest.mark.parametrize("before", ["", "word " * 900], ids=["short-reply", "long-reply"])
+@pytest.mark.parametrize("end", ["finalize", "complete"])
+def test_text_streamed_after_the_end_is_not_logged(before, end):
+    """An interrupted or timed-out child can stream on: the rest of a key has nothing to recognise it by."""
+    w = LiveTranscriptWriter("deleg_late_text", 0, "g")
+    w.observe("subagent.text", preview=before + "the key is " + _ENV_KEY[:20])
+    if end == "complete":
+        w.observe("subagent.complete", status="timeout")
+    else:
+        w.finalize({"status": "interrupted"})
+    w.observe("subagent.text", preview=_ENV_KEY[20:] + " late words")
+    w.finalize({"status": "interrupted"})
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert ("word word" if before else "the key is") in body
+    assert _ENV_KEY[20:] not in body and "late words" not in body
+
+
+def test_text_streamed_after_a_nested_subagent_ended_is_still_logged():
+    """The end of the child's own subagent is relayed through the same callback, with that subagent's id."""
+    w = LiveTranscriptWriter("deleg_nested_end", 0, "g")
+    w.observe("subagent.complete", status="completed", subagent_id="sa-nested")
+    w.observe("subagent.text", preview="later words")
+    w.observe("subagent.complete", status="completed")
+    assert "later words" in w.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("header", ["PRIVATE KEY-----\n", "PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n",
+                                    "RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n",
+                                    "PRIVATE KEY-----\\r\\n"], ids=["pem", "pgp", "encrypted", "escaped"])
+@pytest.mark.parametrize("before", ["", "word " * 798, "word " * 900], ids=["at-the-start", "at-the-cut", "behind-the-cut"])
+@pytest.mark.parametrize("end", ["finalize", "tool"])
+def test_a_private_key_the_stream_stopped_in_is_not_logged(header, before, end):
+    w = LiveTranscriptWriter("deleg_open_key", 0, "g")
+    text = before + "here it is: -----BEGIN " + header + "\n".join([_PEM_LINE] * 12) + "\n" + _PEM_LINE[:12]
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    if end == "tool":
+        w.observe("tool.started", "terminal", "ls")
+    else:
+        w.finalize({"status": "interrupted"})
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE[:12] not in body
+    assert ("word word" if before else "here it is: [REDACTED PRIVATE KEY]") in body
+
+
+def test_text_after_a_mentioned_or_finished_private_key_is_kept():
+    w = LiveTranscriptWriter("deleg_key_mention", 0, "g")
+    w.add_stream_delta("no -----BEGIN " + "PRIVATE KEY----- line was found in agent/subagents/progress/handlers")
+    w.flush_stream()
+    w.add_stream_delta("key: " + _PEM.replace((_PEM_LINE + "\n") * 18, "") + " and the documentation/reference/pages follow")
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "line was found in agent/subagents/progress/handlers" in body
+    assert "[REDACTED PRIVATE KEY] and the documentation/reference/pages follow" in body
+
+
+_KEY_BODY = "\n" + "\n".join([_PEM_LINE] * 12) + "\n"
+_BEGIN, _END = "-----BEGIN ", "-----END "
+_PEM_NAME, _PGP_NAME = "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"
+
+
+@pytest.mark.parametrize("key", [
+    *[_BEGIN + name + "-----" + _KEY_BODY + (_END + name + "-----")[:-cut]
+      for name in (_PEM_NAME, "RSA " + _PEM_NAME, _PGP_NAME) for cut in (1, 3, 5, 8)],
+    _BEGIN + _PGP_NAME + "-----" + _KEY_BODY + _END + "PGP " + _PEM_NAME + "-----",
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + _END + _PEM_NAME + " BLOCK-----",
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + _BEGIN + _PGP_NAME + "-----" + _KEY_BODY + _END + _PGP_NAME + "-----",
+    _BEGIN + _PGP_NAME + "-----" + _KEY_BODY + _PEM,
+    "private_key=" + _BEGIN + _PEM_NAME + "-----" + _KEY_BODY,
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY * 7,
+])
+@pytest.mark.parametrize("before", ["", "word " * 900], ids=["at-the-start", "behind-the-cut"])
+@pytest.mark.parametrize("after", ["", " word" * 4000], ids=["reply-ends", "reply-goes-on"])
+def test_a_private_key_without_its_own_end_line_is_not_logged(key, before, after):
+    """An end line counts only when the masking pairs it with that begin line."""
+    w = LiveTranscriptWriter("deleg_key_end", 0, "g")
+    text = before + "here it is: " + key + after
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.finalize({"status": "interrupted"})
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE[:12] not in body
+    assert ("here " if after else "here it is: ") in body, "the text in front of the key is shown"
+
+
+@pytest.mark.parametrize("after", ["", " word" * 4000], ids=["reply-ends", "reply-goes-on"])
+def test_a_path_behind_a_mentioned_begin_line_is_kept(after):
+    w = LiveTranscriptWriter("deleg_key_path", 0, "g")
+    w.add_stream_delta("After `" + _BEGIN + _PEM_NAME + "-----`, documentation/reference/pages explains it." + after)
+    w.finalize({"status": "completed"})
+    assert "documentation/reference/pages explains it." in w.path.read_text(encoding="utf-8")
+
+
+def test_a_reply_is_withheld_and_not_kept_when_the_masking_is_unavailable(monkeypatch):
+    w = LiveTranscriptWriter("deleg_no_masking", 0, "g")
+    monkeypatch.setitem(sys.modules, "agent.redact", None)
+    for _ in range(3):
+        w.add_stream_delta("plain words " * 1200)
+        assert w._stream_len < _WINDOW
+    w.finalize({"status": "completed"})
+    body = w.path.read_text(encoding="utf-8")
+    assert "plain words" not in body
+    assert "assistant| [line withheld: redaction unavailable]" in body
+
+
+@pytest.mark.parametrize("text", [
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + "word " * 1700 + _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 3)),
+    "".join(_BEGIN + _PGP_NAME + "-----" + _KEY_BODY * 5 + _END + end + "----- " for end in (_PEM_NAME, _PGP_NAME, _PEM_NAME)),
+], ids=["complete", "one-more-without-an-end-line"])
+def test_a_private_key_behind_one_without_an_end_line_is_not_logged(text):
+    """The first key masks all that follows it, so no cut in front of the second one looks clean."""
+    w = LiveTranscriptWriter("deleg_two_keys", 0, "g")
+    text += " word" * 3000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.finalize({"status": "completed"})
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE[:12] not in body
+    assert "word word" in body
+
+
+_WINDOW = _STREAM_BUFFER_FLUSH_CHARS + dll.CONTEXT_CHARS
+_SK = "sk-" + "proj-" + "aBcD1234eFgH5678" * 3 + "TAILpartOfTheKey"
+_URL, _SETTING = "see https://example.com/docs ", "app.password=" + "Hunter2Hunter2 "
+
+
+@pytest.mark.parametrize(("first", "last", "secret"), [
+    (_SETTING, _URL, _SK),
+    ("openai_key=" + "Hunter2Hunter2 ", _URL, _SK),
+    (_URL, _SETTING, _SK),
+    (_BEGIN + _PEM_NAME + "----- ", _END + _PEM_NAME + "----- ", _SK),
+    (_URL, _SETTING, "openai_key=" + _SK),
+    (_SETTING, "", "https://example.com/" + _SK),
+    (_SETTING, _URL, "x-api-key: " + _SK[8:]),
+    (_SETTING, _SETTING + "word " * 386, "https://example.com/" + _SK),
+], ids=["setting-then-url", "lowercase-key-then-url", "url-then-setting", "key-lines-far-apart", "in-a-setting", "in-a-url",
+        "in-a-header", "in-a-url-soon-after-a-setting"])
+@pytest.mark.parametrize("inside", [20, 50, 64])
+def test_a_streamed_secret_across_the_end_of_the_buffer_is_redacted(first, last, secret, inside):
+    """A URL switches the masking of lowercase settings off for the whole text, so masking two sides apart hides
+    more than masking them together. That is no reason to cut at the end of the buffer, where nothing was checked."""
+    w = LiveTranscriptWriter("deleg_buffer_end", 0, "g")
+    room = _WINDOW - len(first) - len(last) - len(secret) + inside
+    text = first + ("word " * _WINDOW)[:room - 1] + " " + last + secret + " and that is all " + "word " * 3000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "TAILpart" not in body
+    assert body.count("| ") > 4
+
+
+def _cookies(pairs: int) -> str:
+    return "Cookie: " + "".join(f"c{i:04d}=Zq7Wx2Er5Ty8Ui1Op4As; " for i in range(pairs)) + "session=TAILpartOfTheCookie"
+
+
+@pytest.mark.parametrize("text", [
+    _cookies(410),
+    "send " + _cookies(410),
+    _SETTING + "ordinary words " * 470 + _URL + _cookies(200),
+], ids=["at-the-start", "in-a-line", "behind-a-setting-and-a-url"])
+def test_a_long_streamed_cookie_list_at_the_end_of_the_buffer_is_redacted(text):
+    """A cut is checked with the header's name in view, however far in front of the cut that name stands."""
+    w = LiveTranscriptWriter("deleg_long_cookie", 0, "g")
+    text += " and that is all " + "ordinary words " * 1000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "Zq7Wx" not in body and "TAILpart" not in body
+    assert "ordinary words ordinary words" in body
+
+
+class _WatchedLock:
+    """A lock that reports when somebody has to wait for it."""
+
+    def __init__(self, waited: threading.Event):
+        self._lock, self._waited = threading.Lock(), waited
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self._waited.set()
+            self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+@pytest.mark.parametrize("other", ["append", "finalize"])
+def test_a_flush_that_overlaps_another_thread_keeps_every_word_once(other):
+    """An interrupted batch finalizes the log from the parent's thread while the child still streams."""
+    w = LiveTranscriptWriter("deleg_stream_race", 0, "g")
+    w.observe("subagent.text", preview="early words ")
+    write, threads, met = w.assistant_text, [], threading.Event()
+    w._stream_lock = _WatchedLock(met)
+
+    def act():
+        if other == "append":
+            w.observe("subagent.text", preview="late words")
+        else:
+            w.finalize({"status": "interrupted"})
+        met.set()  # nothing held it back
+
+    def overlapped(text):
+        if not threads:
+            threads.append(threading.Thread(target=act, daemon=True))
+            threads[0].start()
+            assert met.wait(10), "the other thread must reach the stream before this line is written"
+        write(text)
+
+    w.assistant_text = overlapped
+    w.flush_stream()
+    threads[0].join(10)
+    assert not threads[0].is_alive()
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert body.count("early words") == 1
+    assert body.count("late words") == (other == "append")
+
+
+def test_text_after_a_streamed_secret_longer_than_the_cap_is_still_written():
+    """No cut in front of the secret is possible, so the line ends behind it."""
+    w = LiveTranscriptWriter("deleg_redact_long", 0, "g")
+    text = _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 4)) + "\n" + "word " * 3000
+    for i in range(0, len(text), 50):
+        w.add_stream_delta(text[i:i + 50])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE not in body
+    shown = [ln for ln in body.splitlines() if "| word word" in ln]
+    assert len(shown) >= len("word " * 3000) // _STREAM_BUFFER_FLUSH_CHARS
+
+
+def test_a_long_streamed_reply_is_written_in_order_and_before_it_ends():
+    w = LiveTranscriptWriter("deleg_stream_long", 0, "g")
+    text = "".join(f"n{i:05d} " for i in range(4000))
+    for i in range(0, len(text), 9):
+        w.add_stream_delta(text[i:i + 9])
+        assert w._stream_len < 4 * _STREAM_BUFFER_FLUSH_CHARS, "the buffer must stay bounded"
+    assert "n00000" in w.path.read_text(encoding="utf-8"), "a long reply must show up while it streams"
+    w.flush_stream()
+    lines = [ln.split("| ", 1)[1] for ln in w.path.read_text(encoding="utf-8").splitlines() if "assistant" in ln]
+    starts = [text[at:at + 40].strip() for at in range(0, len(text), _STREAM_BUFFER_FLUSH_CHARS)]
+    assert len(lines) == len(starts)
+    assert all(line.startswith(start) for line, start in zip(lines, starts, strict=True))
 
 
 def test_benign_transcript_content_is_untouched():

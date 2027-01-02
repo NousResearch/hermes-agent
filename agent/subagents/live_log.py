@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
 import time
@@ -20,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.redaction.cut import clean_cut, hidden_head
+from agent.redaction.cut import CONTEXT_CHARS, _candidates, clean_cut, hidden_head
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,15 @@ _KICKOFF_MAX = 500
 # event type arrives (or on completion); capped so a huge reply can't hold memory.
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
+_WHITESPACE_RE = re.compile(r"\s+")
+# A begin line with key text behind it (16 lowercase letters and slashes are a path). Looked for once the finished
+# blocks are masked, so this one has no end line of its own.
+_OPEN_KEY_RE = re.compile(
+    r"-----BEGIN[A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:\\[nr]|[^A-Za-z]){0,12}(?:(?![a-z/]{16})[A-Za-z0-9+/=]{16}|(?:Version|Comment|Hash|Charset|Proc-Type|DEK-Info): ).*")
+_WITHHELD = "[line withheld: redaction unavailable]"
+# When no cut of a whole buffer is clean, how much of its end is looked at alone for one, and how far from the end.
+_BUFFER_END_CHARS, _BUFFER_END_MARGIN = 8000, 1000
 
 
 def show_transcript_paths() -> bool:
@@ -91,7 +101,51 @@ def _redact(text: str) -> str:
         from agent.redact import redact_sensitive_text
         return redact_sensitive_text(text, force=True) or ""
     except Exception:  # pragma: no cover - core module; never leak on failure
-        return "[line withheld: redaction unavailable]"
+        return _WITHHELD
+
+
+def _hide_keys(text: str) -> str:
+    """Mask the private key blocks of one-line *text*; one without its end line is masked up to the end of the text."""
+    try:
+        from agent.redact import _redact_private_key_blocks  # health: allow PLC0415 -- same late import as _redact
+        return _OPEN_KEY_RE.sub("[REDACTED PRIVATE KEY]", _redact_private_key_blocks(text))
+    except Exception:  # health: allow BLE001 -- as in _redact: withhold, and let the buffer drain
+        return _WITHHELD
+
+
+def _clean_split(text: str, at: int, before: str = "") -> int:
+    """The cut nearest to *at*, in front of it if there is one, that no secret spans; 0 when there is none.
+    ``clean_cut`` vouches for the side it keeps only. Both sides are written here, so masking them apart has to
+    give what masking them together gives. Each is masked with *before* in front of it."""
+    def masked(part: str) -> str:
+        return _redact(before + _hide_keys(part)).removeprefix(before)
+
+    whole = masked(text)
+    for keep in ("head", "tail"):
+        for cut in _candidates(text, at, 0, len(text), keep):
+            if masked(text[:cut]) + masked(text[cut:]) == whole:
+                return cut
+    return 0
+
+
+def _split_at(text: str, goes_on: bool) -> int:
+    """Where to end the first line of *text*: at the cap, else in front of the secret there, else behind it."""
+    if len(text) <= _STREAM_BUFFER_FLUSH_CHARS:
+        return len(text)
+    cut = _clean_split(text, _STREAM_BUFFER_FLUSH_CHARS)
+    if cut or not goes_on:
+        return cut or len(text)
+    # What stands far apart can spoil every cut: a URL turns the masking of lowercase settings off for the whole text,
+    # and a key without an end line masks all that follows it. The end of the buffer is no safe place either, a secret
+    # may still be coming in there: end in front of the last key, else at a cut near the end that is clean.
+    if (begin := text.rfind("-----BEGIN")) > 0:
+        return begin
+    # The whole buffer is tried first, a value can stand far behind the header that names it. A header that starts a
+    # line masks all of it, so the text is read as the middle of one: else no cut behind the header's value is clean.
+    for size in (len(text), _BUFFER_END_CHARS):
+        if cut := _clean_split(text[-size:], size - _BUFFER_END_MARGIN, before="| "):
+            return len(text) - size + cut
+    return text.rstrip().rfind(" ") + 1 or len(text)
 
 
 def _joined(*parts: str) -> str:
@@ -112,8 +166,11 @@ class LiveTranscriptWriter:
         self.task_index = task_index
         self._ok = False
         self._lock = threading.Lock()
+        # Held across a whole append or flush: an interrupted batch finalizes the log while the child still streams.
+        self._stream_lock = threading.Lock()
         self._stream_buf: list[str] = []
         self._stream_len = 0
+        self._stream_closed = False
         self.path: Optional[Path] = None
         with _best_effort(f"init ({delegation_id} task {task_index})"):
             goal_line = _one_line(goal, _KICKOFF_MAX)
@@ -167,24 +224,41 @@ class LiveTranscriptWriter:
             dur = ""
         self.event("result", f"{name or '?'} {status}{dur}: {_one_line(result, _RESULT_MAX)}")
 
-    def marker(self, text: str) -> None:
-        """Lifecycle marker: start / final / error / interrupt / budget."""
-        self.flush_stream()
+    def marker(self, text: str, *, last: bool = False) -> None:
+        """Lifecycle marker: start / final / error / interrupt / budget. *last*: no reply text is taken after it."""
+        self.flush_stream(last=last)
         self.event("final", _one_line(text, _ASSISTANT_MAX))
 
     def add_stream_delta(self, delta: str) -> None:
         """Buffer streamed assistant reply text; flushed as one line."""
         if not delta or not self._ok:
             return
-        self._stream_buf.append(delta)
-        self._stream_len += len(delta)
-        if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS:
-            self.flush_stream()
+        with self._stream_lock:
+            if self._stream_closed:
+                return
+            self._stream_buf.append(delta)
+            self._stream_len += len(delta)
+            # Text past the cap stays buffered, so a secret at the cut is seen whole before either half is written.
+            if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS:
+                self._write_stream(keep=_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS - 1)
 
-    def flush_stream(self) -> None:
-        if self._stream_buf:
-            text, self._stream_buf, self._stream_len = "".join(self._stream_buf), [], 0
-            self.assistant_text(text)
+    def flush_stream(self, *, last: bool = False) -> None:
+        with self._stream_lock:
+            # An abandoned child can stream on: the rest of a secret would come without the start that gives it away.
+            self._stream_closed = self._stream_closed or last
+            self._write_stream(keep=0)
+
+    def _write_stream(self, keep: int) -> None:
+        """Write buffered reply text, one line per cap, until at most *keep* chars are left. A cut that would go
+        through a secret moves in front of it, or behind it when the secret starts the text.
+        The caller holds ``_stream_lock``."""
+        # Cut the text as it is masked later, on one line: a header's value can stand on the line below its name.
+        text = _WHITESPACE_RE.sub(" ", "".join(self._stream_buf))
+        while len(text) > keep:
+            cut = _split_at(text[:_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS], goes_on=keep > 0)
+            self.assistant_text(_hide_keys(text[:cut]))
+            text = text[cut:]
+        self._stream_buf, self._stream_len = [text] if text else [], len(text)
 
     def _on_complete(self, tool_name, preview, args, kwargs):
         dur = kwargs.get("duration_seconds")
@@ -192,7 +266,8 @@ class LiveTranscriptWriter:
         self.marker(_joined(
             f"status={kwargs.get('status', '?')}",
             f"duration={dur}s" if dur is not None else "",
-            f"summary: {_one_line(summary, _RESULT_MAX)}" if summary else ""))
+            f"summary: {_one_line(summary, _RESULT_MAX)}" if summary else ""),
+            last="subagent_id" not in kwargs)  # with an id it is one of the child's own subagents that ended
 
     # Event demux (the tool_progress_callback surface): handler(self, tool_name, preview, args, kwargs).
     _OBSERVERS = {
@@ -223,7 +298,7 @@ class LiveTranscriptWriter:
             f"end status={entry.get('status', '?')}",
             f"exit_reason={exit_reason}" if exit_reason else "",
             "(iteration budget exhausted)" if exit_reason == "max_iterations" else "",
-            f"error: {_one_line(entry['error'], _RESULT_MAX)}" if entry.get("error") else ""))
+            f"error: {_one_line(entry['error'], _RESULT_MAX)}" if entry.get("error") else ""), last=True)
 
 
 def wrap_progress_callback(inner_cb, writer: LiveTranscriptWriter):

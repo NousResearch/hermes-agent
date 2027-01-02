@@ -812,14 +812,18 @@ def handle_content_policy_refusal(
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
-    # An output limit may have split the answer before the refusal: its earlier parts belong to it too.
+    # The report so far, with the parts an output limit split off. A structured refusal is the provider's
+    # explanation, promoted to ``content`` by the transport: no part of the report.
+    _provider_data = getattr(_refusal_result, "provider_data", None) or {}
+    _explained = _provider_data.get("refusal")
+    _last_part = "" if isinstance(_explained, str) and _explained.strip() == _refusal_text else _refusal_text
     _answer_so_far = agent._strip_think_blocks(
-        _join_truncated_parts([*truncated_response_parts, (_refusal_text, False)])).strip()
+        _join_truncated_parts([*truncated_response_parts, (_last_part, False)])).strip()
     if not _refusal_text:
         _refusal_text = (agent._extract_reasoning(_refusal_result) or "").strip()
     # Anthropic stop_reason=refusal carries its reason on stop_details (category + optional explanation),
     # not in a content block — without it a classifier halt reads as "(no text)" (#113689).
-    _stop_details = (getattr(_refusal_result, "provider_data", None) or {}).get("stop_details")
+    _stop_details = _provider_data.get("stop_details")
     if not _refusal_text and isinstance(_stop_details, dict):
         _refusal_text = str(_stop_details.get("explanation") or "").strip() or (
             f"provider refusal category: {_stop_details['category']}" if _stop_details.get("category") else ""

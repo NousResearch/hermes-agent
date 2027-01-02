@@ -1320,6 +1320,7 @@ class TestRetryExhaustion:
         assert "content_policy_blocked" in result.get("error", "")
         # The model's refusal text is surfaced to the user, not swallowed.
         assert "I won't help with that." in (result.get("final_response") or "")
+        assert result["refused_text"] == ""  # an explanation, not an unfinished answer
         # Crucial regression guard: a deterministic refusal is NOT retried —
         # exactly one API call, no empty-response retry loop.
         assert agent.client.chat.completions.create.call_count == 1

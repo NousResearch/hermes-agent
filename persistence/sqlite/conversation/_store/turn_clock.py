@@ -14,19 +14,19 @@ from __future__ import annotations
 
 from typing import Optional
 
-from persistence.sqlite._schema_ddl import _non_continuation_child_sql
+from persistence.sqlite.conversation._store.sql_common import _CONTINUATION_EDGE_SQL
 from persistence.sqlite.conversation._store.local import local_conversation_ids
 from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
 
-# The compression chain of ``?``, one direction per statement (``UNION`` ends a damaged cycle).
-_ANCESTORS_SQL = (
-    "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
-    "JOIN sessions p ON p.id = c.parent_session_id WHERE p.end_reason = 'compression'\n"
-    + _non_continuation_child_sql("c.", "p.id") + ") SELECT id FROM segment")
+# The compression chain of the seed (``UNION`` ends a damaged cycle). Listing SQL also
+# probes this exact set of segments for a removed copy, never another child of the root.
+_ANCESTORS_CTE = (
+    "WITH RECURSIVE segment(id) AS (SELECT {seed} UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    f"JOIN sessions p ON p.id = c.parent_session_id WHERE {_CONTINUATION_EDGE_SQL})")
+_ANCESTORS_SQL = _ANCESTORS_CTE.format(seed="?") + " SELECT id FROM segment"
 _CONTINUATIONS_SQL = (
     "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT c.id FROM segment JOIN sessions p ON p.id = segment.id "
-    "JOIN sessions c ON c.parent_session_id = p.id WHERE p.end_reason = 'compression'\n"
-    + _non_continuation_child_sql("c.", "p.id") + ") SELECT id FROM segment")
+    f"JOIN sessions c ON c.parent_session_id = p.id WHERE {_CONTINUATION_EDGE_SQL}) SELECT id FROM segment")
 
 
 def _conversation(conn, session_id: str, chain_sql: str) -> list[str]:

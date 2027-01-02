@@ -30,7 +30,7 @@ import { comboTokens } from '@/lib/keybinds/combo'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { cn } from '@/lib/utils'
-import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { $portalPinnedByActivity, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronJobs } from '@/store/cron'
@@ -72,6 +72,7 @@ import {
   setSidebarWorkspaceOrderIds,
   setSidebarWorkspaceParentOrderIds,
   SIDEBAR_SESSIONS_PAGE_SIZE,
+  type SidebarOrdering,
   toggleSidebarMessagingOpen
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
@@ -150,6 +151,7 @@ import { buildGatewaySessionGroups, scopeGatewaySessionGroups, useGatewaySession
 import { SidebarLoadMoreRow } from './load-more-row'
 import { navItemActive, NavItemTrailing, useSidebarNavItems } from './nav-items'
 import { orderByIds, reconcileOrderIds, sameIds } from './order'
+import { byChatActivity, orderingActivity, type TurnActivity } from './portal/agent-chat-order'
 import { filterSessionsByProfileScope } from './profile-scope'
 import { ProfileRail } from './profile-switcher'
 import { ProjectDialog } from './project-dialog'
@@ -192,8 +194,56 @@ import { useResolvedPins } from './use-resolved-pins'
 import { useSavedSessionOrder } from './use-saved-session-order'
 import { useServerSessionSearch } from './use-server-session-search'
 import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
+import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
+import { useSimplifiedOwner } from './use-simplified-agents'
 
 export { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
+
+function classicOrder(turns?: TurnActivity) {
+  return turns ? byChatActivity(turns) : (a: SessionInfo, b: SessionInfo) => sessionTime(b) - sessionTime(a)
+}
+
+function useClassicPins(sessionByAnyId: Map<string, SessionInfo>, pinnableRows: SessionInfo[], turns?: TurnActivity) {
+  const pins = useResolvedPins(sessionByAnyId, pinnableRows)
+  const byActivity = useStore($portalPinnedByActivity)
+  const pinnedSessions = useMemo(
+    () => byActivity && turns ? pins.toSorted(byChatActivity(turns)) : pins,
+    [byActivity, pins, turns]
+  )
+
+  // Sortable rows carry live session ids; the pinned store is keyed by durable
+  // (lineage-root) ids, so translate before persisting the new order.
+  const reorderPinned = (ids: string[]) => {
+    $portalPinnedByActivity.set(false)
+    setPinnedSessionOrder(
+      ids.map(id => {
+        const session = sessionByAnyId.get(id)
+
+        return session ? sessionPinId(session) : id
+      })
+    )
+  }
+
+  return { pinnedSessions, reorderPinned }
+}
+
+function useClassicActivity(ordering: SidebarOrdering, query: string, archived: boolean) {
+  const turns = useSidebarTurnActivity(useSimplifiedOwner())
+  return !query && !archived && ordering === 'updated' ? turns : undefined
+}
+
+// Classic sorts again for branches and date dividers. Keep every pass on
+// the same clock without changing the activity used for list refreshes.
+function settledRows(rows: SessionInfo[], turns?: TurnActivity) {
+  if (!turns) {
+    return rows
+  }
+
+  return rows.map(row => {
+    const activity = orderingActivity(row, turns) / 1000
+    return activity === row.last_active ? row : { ...row, last_active: activity, last_completed_at: activity }
+  })
+}
 
 // Non-session groups (messaging platforms) stay compact: show a few rows up
 // front, reveal more in larger steps on demand. Keeps a busy platform from
@@ -521,13 +571,15 @@ export function ChatSidebar({
   // Archived rows are excluded from the sessions query, so Archived is a view of
   // its own set rather than a filter over this one — a flat list of archived
   // rows, no project tree, no date or status dividers.
-  const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messagingSessions, displayScope)
+  const turns = useClassicActivity(ordering, trimmedQuery, showArchived)
+  const messaging = useMemo(() => settledRows(messagingSessions, turns), [messagingSessions, turns])
+  const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messaging, displayScope)
 
   const scopedSessions = useMemo(() => {
     const pool = showArchived ? archivedSessions : sessions
 
-    return filterRows(filterSessionsByProfileScope(pool, displayScope))
-  }, [sessions, archivedSessions, showArchived, displayScope, filterRows])
+    return settledRows(filterRows(filterSessionsByProfileScope(pool, displayScope)), turns)
+  }, [sessions, archivedSessions, showArchived, displayScope, filterRows, turns])
 
   // One predicate for the status/project filters, so the flat list and the
   // project lanes narrow by the same rule. A project lane holds rows the loaded
@@ -583,13 +635,12 @@ export function ChatSidebar({
     [scopedSessions, filtersNarrow, sessionMatchesFilters]
   )
 
-  // Recents by activity (last_active || started_at). User send stamps
-  // last_active immediately. Ordering by status doesn't sort here — it re-slots
+  // Recents by settled activity. Ordering by status doesn't sort here — it re-slots
   // rows *inside* whatever dividers are on, via sortOrderIds below — so the
   // date buckets stay chronological either way.
   const sortedSessions = useMemo(
-    () => [...visibleSessions].sort((a, b) => sessionTime(b) - sessionTime(a)),
-    [visibleSessions]
+    () => visibleSessions.toSorted(classicOrder(turns)),
+    [visibleSessions, turns]
   )
 
   const visibleCronSessions = useMemo(
@@ -612,7 +663,7 @@ export function ChatSidebar({
     () => [...mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), ...cronSessions, ...visibleMessagingSessions],
     [visibleSessions, projectTree, hideMessaging, cronSessions, visibleMessagingSessions]
   )
-  const pinnedSessions = useResolvedPins(sessionByAnyId, pinnableRows)
+  const { pinnedSessions, reorderPinned } = useClassicPins(sessionByAnyId, pinnableRows, turns)
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
   // of each session we resolved one to. A pin is stored on the durable lineage
@@ -1231,7 +1282,7 @@ export function ChatSidebar({
 
     return [...bySource.entries()]
       .map(([sourceId, list]) => {
-        const ordered = [...list].sort((a, b) => sessionTime(b) - sessionTime(a))
+        const ordered = list.toSorted(classicOrder(turns))
         const known = messagingPlatformTotals[messagingTotalsKey(messagingProfile, sourceId)]
         const unpinnedKnown = known == null ? null : Math.max(0, known - distinctChatCount(pinnedBySource.get(sourceId) ?? []))
         const total = Math.max(ordered.length, unpinnedKnown ?? 0)
@@ -1248,7 +1299,7 @@ export function ChatSidebar({
         }
       })
       .sort((a, b) => sessionTime(b.sessions[0]) - sessionTime(a.sessions[0]))
-  }, [visibleMessagingSessions, messagingPlatformTotals, messagingTruncated, isPinnedSession, messagingProfile])
+  }, [visibleMessagingSessions, messagingPlatformTotals, messagingTruncated, isPinnedSession, messagingProfile, turns])
 
   // Recents and every messaging platform resolve owner groups the same way
   // ([connectionId, profile]), so a platform's groups line up with recents.
@@ -1420,17 +1471,6 @@ export function ChatSidebar({
   // Persist the new project overview order (drag-to-reorder); orderByIds applies
   // it over the default sort, so stale/new ids reconcile on the next render.
   const reorderProjects = (ids: string[]) => setSidebarProjectOrderIds(ids)
-
-  // Sortable rows carry live session ids; the pinned store is keyed by durable
-  // (lineage-root) ids, so translate before persisting the new order.
-  const reorderPinned = (ids: string[]) =>
-    setPinnedSessionOrder(
-      ids.map(id => {
-        const session = sessionByAnyId.get(id)
-
-        return session ? sessionPinId(session) : id
-      })
-    )
 
   return (
     <Sidebar

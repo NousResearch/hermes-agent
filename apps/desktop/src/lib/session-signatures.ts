@@ -23,6 +23,10 @@ export function sameCronSignature(a: SessionInfo[], b: SessionInfo[]): boolean {
       session.preview === other.preview &&
       session.message_count === other.message_count &&
       session.last_active === other.last_active &&
+      // A completion or a new turn can arrive without a transport clock change.
+      session.last_completed_at === other.last_completed_at &&
+      session.turn_started_at === other.turn_started_at &&
+      session.is_running === other.is_running &&
       session.ended_at === other.ended_at &&
       // A workspace move need not change activity or message counts. Let its
       // authoritative row reach the project overlays and move-target menu.

@@ -720,12 +720,10 @@ export interface SessionInfo {
   actual_cost_usd?: null | number
   estimated_cost_usd?: null | number
   is_active: boolean
-  /** True only when the backend reported a live running turn on this row
-   *  (stamped on `projects.tree` / `projects.project_sessions` rows from
-   *  in-process running sessions and active turn leases). Unlike
-   *  {@link is_active} (a 300s activity window), this is never true for a
-   *  finished chat (#175950). */
+  /** Live turn per gateway process or lease, not the 300s {@link is_active} window (#175950). */
   is_running?: boolean
+  /** Current turn start in epoch seconds, absent on older gateways. */
+  turn_started_at?: number | null
   /** Cron run rows only (`source === 'cron'`): the scheduler still OWNS this
    *  never-closed run — its in-flight execution is held by a live process.
    *  Unlike {@link is_active} (a 300s activity window) it stays true through a
@@ -735,6 +733,8 @@ export interface SessionInfo {
   /** Cron run rows only: the scheduler execution this run session belongs to. */
   cron_execution_id?: null | string
   last_active: number
+  /** Last finished assistant reply in epoch seconds. Null before the first reply, absent on older gateways. */
+  last_completed_at?: number | null
   message_count: number
   model: null | string
   output_tokens: number

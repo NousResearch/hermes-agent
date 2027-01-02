@@ -49,6 +49,7 @@ def test_a_reader_of_the_old_store_answers_none_and_changes_nothing():
         for compact in (False, True):
             page = reader.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5), compact_rows=compact)
             assert [entry.session.turn_started_at for entry in page] == [None]
+            assert "last_completed_at" not in page[0].as_list_row()
         [ref] = reader.sessions.live_listing_facts(["s"]).pending["s"]
         assert (ref.status, ref.started_at) == ("started", None)
         assert reader.admissions.get(admission_id=ref.admission_id).started_at is None
@@ -71,11 +72,24 @@ def test_the_compact_columns_name_each_column_once_and_null_only_a_missing_one()
 
     home = _previous_release_store()
     with open_persistence_reader(home / "state.db", check_drift=True) as reader:
-        old = portability._compact_session_cols(raw_holder(reader)).split(", ")
+        old = portability._listing_session_cols(raw_holder(reader), compact=True).split(", ")
     with open_persistence(profile_scope(home=home), eager=True) as store:
-        current = portability._compact_session_cols(raw_holder(store)).split(", ")
+        projection = portability._listing_session_cols(raw_holder(store), compact=True)
+        current = projection.removesuffix(portability._LAST_COMPLETED_SQL).split(", ")
     assert portability._session_compact_col_names == tuple(col.removeprefix("s.") for col in current)
     assert old == ["NULL AS turn_started_at" if col == "s.turn_started_at" else col for col in current]
+
+
+def test_reader_without_copy_identity_does_not_guess_a_completion():
+    home = profile_home("old-copy-identity")
+    with open_persistence(profile_scope(home=home), eager=True) as store:
+        seed_session(store, "s", "cli")
+        seed_messages(store, "s", {"role": "assistant", "content": "hello"})
+    path = home / "state.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ALTER TABLE messages RENAME COLUMN message_uid TO old_uid")
+    with open_persistence_reader(path) as reader:
+        assert "last_completed_at" not in reader.sessions.summary("s").as_list_row()
 
 
 def test_a_writer_adds_the_columns_once_and_then_times_turns():

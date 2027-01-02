@@ -10,13 +10,18 @@ from persistence.sqlite._state.keys import (
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import declared_columns
+from persistence.conversation.sessions import COMPACT_EXCLUDED_COLUMNS
+from persistence.sqlite._schema_ddl import _sql_json_extract, _sql_literal, declared_columns
+from session_rules.results import UNTYPED_FAILED_TURN_NOTICES
 from persistence.sqlite.conversation._store.core import _session_row_dict
+from persistence.sqlite.conversation._store.messages import _message_column_names
+from persistence.sqlite.conversation._store.messages_sql import DISPLAY_VISIBLE_SQL
 from persistence.sqlite.conversation._store.sql_common import (
     _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
-    absent_optional_columns,
+    _PREVIEW_STANDALONE_SUMMARY_SQL, _SQL_IN_WINDOW, _sql_trim_whitespace, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+from persistence.sqlite.conversation._store.turn_clock import _ANCESTORS_CTE
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, SKILL_SCAFFOLD_SQL_LIKE,
 )
@@ -69,17 +74,54 @@ _CRON_EXECUTION_SQL = (
     f" WHERE target_session_id = s.id AND {_CRON_ADMISSION_SQL} LIMIT 1)")
 
 
-def _compact_session_cols(holder) -> str:
-    """``s.``-prefixed SELECT list of every SCHEMA_SQL ``sessions`` column except
-    prompt storage internals (the compact_rows projection). An optional column the
-    store of a read-only ``holder`` lacks is selected as NULL."""
-    from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
+_FAILED_NOTICES_SQL = ", ".join(map(_sql_literal, UNTYPED_FAILED_TURN_NOTICES))
+
+# Compression clears the parent's turn clock mid-turn. Fence every segment by the surfaced
+# row's clock, taking one reverse index walk per segment only after paging.
+# A carried answer keeps its timestamp. Probe only that index slot for a later rewind,
+# by uid even within a segment. Match by display key only across rotations.
+_LAST_COMPLETED_SQL = f""", ({_ANCESTORS_CTE.format(seed="s.id")} SELECT MAX((
+    SELECT m.timestamp FROM messages m INDEXED BY idx_messages_session
+    WHERE m.session_id = ancestor.id AND m.timestamp {_SQL_IN_WINDOW}
+      AND (s.turn_started_at IS NULL OR m.timestamp < s.turn_started_at)
+      AND m.role = 'assistant' AND (m.active = 1 OR m.compacted = 1)
+      AND COALESCE(m.tool_calls, '') IN ('', '[]')
+      AND COALESCE(m.tool_call_id, '') = '' AND COALESCE(m.tool_name, '') = ''
+      AND LOWER(TRIM(COALESCE(m.finish_reason, ''))) IN ('', 'stop', 'end_turn', 'stop_sequence', 'completed')
+      AND COALESCE(m.display_kind, '') IN ('', 'plain', 'final'){DISPLAY_VISIBLE_SQL}
+      AND COALESCE({_sql_json_extract('m.display_metadata', '$.interrupted')}, 0) = 0
+      AND COALESCE({_sql_json_extract('m.display_metadata', '$.presentation')}, '') <> 'notice'
+      AND COALESCE(m._compressed_summary, 0) = 0 AND NOT {_PREVIEW_STANDALONE_SUMMARY_SQL}
+      AND {_sql_trim_whitespace('m.content')} <> ''
+      AND (COALESCE(m.display_kind, '') != '' OR {_sql_trim_whitespace('m.content')} NOT IN ({_FAILED_NOTICES_SQL}))
+      AND NOT EXISTS (
+          SELECT 1 FROM segment AS copy CROSS JOIN messages AS r INDEXED BY idx_messages_session
+          WHERE r.session_id = copy.id AND r.timestamp = m.timestamp AND r.id > m.id
+            AND r.active = 0 AND r.compacted = 0 AND r.role = 'assistant'
+            AND ((r.message_uid != '' AND r.message_uid = m.message_uid)
+                 OR (r.session_id != m.session_id AND COALESCE(r.display_identity = m.display_identity,
+                     r.tool_calls IS m.tool_calls AND r.tool_call_id IS m.tool_call_id
+                     AND r.tool_name IS m.tool_name AND r.content IS m.content)))
+      )
+    ORDER BY m.timestamp DESC LIMIT 1
+)) FROM segment AS ancestor) AS last_completed_at"""
+
+
+def _listing_session_cols(holder: StoreHolder, compact: bool) -> str:
+    """Shared list and hydration projection. Older readers cannot fence a live turn: omit the clock."""
     global _session_compact_col_names
     if _session_compact_col_names is None:
         _session_compact_col_names = tuple(
-            name for name in declared_columns()["sessions"] if name not in _SESSION_COMPACT_EXCLUDED)
+            name for name in declared_columns()["sessions"] if name not in COMPACT_EXCLUDED_COLUMNS)
     missing = absent_optional_columns(holder, "sessions")
-    return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in _session_compact_col_names)
+    columns = ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}"
+                        for name in _session_compact_col_names) if compact else "s.*"
+    if holder.read_only:
+        with holder._read_ctx() as conn:
+            identities = {"message_uid", "display_identity"}.issubset(_message_column_names(holder, conn))
+        if "turn_started_at" in missing or not identities:
+            return columns
+    return columns + _LAST_COMPLETED_SQL
 
 
 def _rich_row(row) -> dict[str, Any]:
@@ -154,7 +196,8 @@ def list_cron_job_runs(holder: StoreHolder, job_id: str, limit: int = 20, offset
     prefix, prefix_hi = prefix_range(f"cron_{job_id}_")
     request_lo, request_hi = cron_request_range(job_id)
     query = _rich_select(
-        f"s.*, {_CRON_EXECUTION_SQL} AS cron_execution_id", f"s.source = 'cron' AND s.id IN ({_CRON_RUN_IDS_SQL})",
+        f"{_listing_session_cols(holder, compact=False)}, {_CRON_EXECUTION_SQL} AS cron_execution_id",
+        f"s.source = 'cron' AND s.id IN ({_CRON_RUN_IDS_SQL})",
         "\n            ORDER BY s.started_at DESC, s.id DESC\n            LIMIT :limit OFFSET :offset",
         prompt_select=f",\n                {_PROMPT_RESOLVED_SQL}",
     )
@@ -222,7 +265,7 @@ def _get_session_rich_rows_batch(
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
-        _compact_session_cols(holder) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
+        _listing_session_cols(holder, compact_rows), f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )

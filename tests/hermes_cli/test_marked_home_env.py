@@ -458,7 +458,7 @@ def test_marked_home_is_recognized_through_another_spelling_of_its_path(root, tm
     assert "MHE_DOTENV_KEY" not in os.environ
 
 
-_CONFIG_NAMES = ("MHE_CONFIG_SCALAR", "LD_PRELOAD", "NODE_OPTIONS", "HERMES_TIMEZONE")
+_CONFIG_NAMES = ("MHE_CONFIG_SCALAR", "LD_PRELOAD", "NODE_OPTIONS", "HERMES_GATEWAY_BUSY_INPUT_MODE")
 
 
 def _env_after_gateway_import(home: Path) -> dict:
@@ -479,16 +479,16 @@ def _env_after_gateway_import(home: Path) -> dict:
 def test_marked_home_config_yaml_puts_no_variable_into_a_host_process(root):
     """``gateway.run`` copies settings of the home's ``config.yaml`` into the process environment
     when it is imported: every top-level scalar under the scalar's own name where that name is not
-    set yet (``bridge_config_scalars``), and named settings such as ``timezone``. For a marked home
-    the backend the plugin runs writes that file, so this is the ``.env`` rule again: a host
-    process started under the home takes no variable from it. Otherwise that backend chooses
+    set yet (``bridge_config_scalars``), and named settings such as ``display.busy_input_mode``. For
+    a marked home the backend the plugin runs writes that file, so this is the ``.env`` rule again: a
+    host process started under the home takes no variable from it. Otherwise that backend chooses
     ``LD_PRELOAD``, ``NODE_OPTIONS``, ``PYTHONPATH`` or a proxy for the host process and for every
     program it starts."""
     ops = root / "profiles" / "ops"
     planted = {"MHE_CONFIG_SCALAR": "from-config", "LD_PRELOAD": "/marked-home/x.so",
-               "NODE_OPTIONS": "--require /marked-home/x.js", "timezone": "Antarctica/Troll"}
+               "NODE_OPTIONS": "--require /marked-home/x.js", "display": {"busy_input_mode": "queue"}}
     (ops / "config.yaml").write_text(json.dumps(planted), encoding="utf-8")
-    exported = {**{name: planted[name] for name in _CONFIG_NAMES[:3]}, "HERMES_TIMEZONE": planted["timezone"]}
+    exported = {**{name: planted[name] for name in _CONFIG_NAMES[:3]}, "HERMES_GATEWAY_BUSY_INPUT_MODE": "queue"}
 
     assert _env_after_gateway_import(ops) == exported  # a profile that runs here: unchanged
 

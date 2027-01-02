@@ -1327,7 +1327,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `timezone` | empty | `HERMES_TIMEZONE` **(wins outside the gateway)** |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `timezone` | empty | `HERMES_TIMEZONE` **(wins unless the gateway serves several profiles)** |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 
 ## tool_loop_guardrails [#tool_loop_guardrails]
 

@@ -76,7 +76,7 @@ SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("openrouter.response_cache", "HERMES_OPENROUTER_CACHE", True, "agent/auxiliary_client.py"),
     ("openrouter.response_cache_ttl", "HERMES_OPENROUTER_CACHE_TTL", True, "agent/auxiliary_client.py"),
     ("security.redact_secrets", "HERMES_REDACT_SECRETS", "wins in terminal commands", "gateway/run.py"),
-    ("timezone", "HERMES_TIMEZONE", "wins outside the gateway", "hermes_time.py"),
+    ("timezone", "HERMES_TIMEZONE", "wins unless the gateway serves several profiles", "hermes_time.py"),
     ("vertex.project_id", "VERTEX_PROJECT_ID", True, "agent/vertex_adapter.py"),
     ("vertex.region", "VERTEX_REGION", True, "agent/vertex_adapter.py"),
 )

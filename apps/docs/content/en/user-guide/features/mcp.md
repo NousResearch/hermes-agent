@@ -301,7 +301,7 @@ If the token endpoint answers a refresh with HTTP 429 or 5xx, Hermes keeps the s
 
 Refresh tokens are bound to the authorization server that granted them: Hermes records the discovered issuer alongside the cached tokens and, if a server's advertised authorization server ever changes (server migration, metadata edit, or hijack), the stored refresh token is dropped instead of being sent to the new issuer. The current access token keeps working until it expires, then a normal re-authorization runs against the new issuer.
 
-Stored tokens are also tied to the server `url` they were granted for. If you change the `url` but keep the server name, Hermes won't use the old tokens at the new URL. You can switch back to the original URL and reuse valid tokens before starting a new sign-in. To use the new URL, run `hermes mcp login <server>` or select *Authorize* in Desktop or the dashboard. The stored sign-in stays in use until the new one succeeds. When a new sign-in fails, times out or is cancelled, Hermes asks whether to keep the previous one: the terminal asks `Keep using your previous sign-in to NAME? [Y/n]`, and Desktop and the dashboard show **Keep** and **Sign out**. It is deleted only when you answer `n` or choose **Sign out**; without a terminal, and for `reauth --all`, Hermes keeps it and prints how to sign out. `hermes mcp login` exits with 0 when you are signed in, 1 when the sign-in did not complete, and 3 when the server is not in the config. Older token files without a URL record adopt the first URL they're used with.
+Stored tokens are also tied to the server `url` they were granted for. If you change the `url` but keep the server name, Hermes won't use the old tokens at the new URL. You can switch back to the original URL and reuse valid tokens before starting a new sign-in. To use the new URL, run `hermes mcp login <server>` or select *Authorize* in Desktop or the dashboard. The stored sign-in stays in use until the new one succeeds. When a new sign-in fails, times out or is cancelled, Hermes asks whether to keep the previous one: the terminal asks `Keep using your previous sign-in to NAME? [Y/n]`, and Desktop and the dashboard show **Keep** and **Sign out**. It is deleted only when you answer `n` or choose **Sign out**; without a terminal, and for `reauth --all`, Hermes keeps it and prints how to sign out. `hermes mcp login` exits with 0 when you are signed in, 1 when the sign-in did not complete, and 3 when the server is not in the config. Older token files without a URL record adopt the first URL they're used with. The cached metadata is tied to the `url` the same way: a sign-in at the new URL uses only what the new server publishes.
 
 The redirect back from the authorization server is checked against RFC 9207: when the server's metadata advertises `authorization_response_iss_parameter_supported`, a redirect without a matching `iss` is rejected. Figma's authorization server (`https://api.figma.com`) advertises that support and then omits `iss`; Hermes fills the missing value from the discovered issuer for that one issuer and logs a warning, so `hermes mcp login figma` completes. A present-but-different `iss` is still rejected, and no other server gets the exemption.
 
@@ -358,7 +358,7 @@ hermes config set mcp_servers.<server>.oauth.scope "files:read files:write"
 hermes mcp login <server>
 ```
 
-Signing in again without setting `oauth.scope` usually asks for the same scopes as before. Running chats use the new sign-in without a restart. If the server does not say which scope is missing, the error contains no commands: look the scope up in the server's documentation or ask its admin.
+Signing in again without setting `oauth.scope` usually asks for the same scopes as before. Running chats use the new sign-in without a restart. When you are at a terminal, Hermes opens the consent page by itself, but only if the refusal names a scope that your sign-in is not known to have and that `oauth.scope`, when set, includes. If you approve and the provider still does not grant that scope, Hermes does not ask for it again until you sign in again or restart Hermes. If the server does not say which scope is missing, the error contains no commands: look the scope up in the server's documentation or ask its admin.
 
 **Pitfall — config auto-reload race.** When you edit `~/.hermes/config.yaml` from inside a running Hermes session, the CLI auto-reloads MCP connections with a 30s timeout. That's not enough for an interactive OAuth flow. Add the entry, then run `hermes mcp login <server>` from a fresh terminal — it waits the full 5 minutes for you to complete auth.
 
@@ -709,19 +709,27 @@ plugins:
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole
 pass capped at 300 s), so a slow fleet finishes later rather than timing out.
 
-Discovery runs in the background, so the first turn does not wait for every server. Two top-level keys
-set how long the first turn waits before it goes ahead with the servers that are already connected:
+Discovery runs in the background, and nothing waits for a server whose tools Hermes already knows. After
+every successful connection Hermes saves the server's tool list. A chat, one-shot run or scheduled job starts
+with the saved list at once, whether the server is up, slow or down. The saved list is used only while the
+server's config is unchanged.
+
+- A tool call to a server that is still connecting waits about 1 second in a chat, then says that the server
+  is unreachable. In a one-shot run (`hermes -q` / `hermes -z`) the call waits up to
+  `mcp_single_query_discovery_timeout`, and in a scheduled job until the server has connected or failed
+  (`connect_timeout`), because these have no later turn.
+- If the server turns out to offer other tools, a new chat or `/reload mcp` gets the new list. Open chats keep
+  theirs, so their prompt cache stays valid.
+- A server that never connected before has no saved list. Hermes waits for it, 5 seconds at most (longer if
+  you set `mcp_discovery_timeout` above 5), then starts without it and says so. A new chat or `/reload mcp`
+  adds it.
 
 ```yaml
 mcp_discovery_timeout: 1.5                # interactive sessions, in seconds
-mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` runs
+mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` runs: their tool calls
 ```
 
-In an interactive session a server that misses that window still gets its tools registered and picked up
-between turns. A one-shot run has only one turn, so it waits longer by default. A gateway starts serving
-before its MCP servers have connected. A profile's first turns after a gateway start wait, whatever these
-keys say, until that profile's servers have connected or failed (`connect_timeout` bounds each one).
-Messaging chats, the TUI and API streams say that they are waiting; Desktop does not show it yet. These keys bound only the startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call timeouts (`timeout`).
+These keys bound only the startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call timeouts (`timeout`).
 
 ### Lazy start
 
@@ -754,6 +762,8 @@ Reloading rebuilds the tool list baked into the system prompt, so it invalidates
 A running messaging gateway (`hermes gateway run`) also watches `config.yaml` on its own: within about a minute of you removing an `mcp_servers` entry or setting `enabled: false`, that server's connection is torn down; a newly added entry is connected. A server whose first connect failed (an unreachable host, or an OAuth server on a headless box that had no token yet) is retried automatically on its connect cooldown schedule (30 s, doubling up to 10 min) once you fix the cause. No restart or `/reload mcp` needed for the edit to take effect.
 
 **Malformed tools.** A tool whose definition does not follow the MCP schema (no `inputSchema`, `icons` given as text) is skipped; the server's other tools load as usual. `hermes mcp test <server>` names each skipped tool and the reason, and `agent.log` has the same warning.
+
+**Tool text that reads like instructions.** Hermes checks each tool's description and parameter text for phrases often used to steer a model ("ignore previous instructions", "do not tell the user", a `<system>` tag). A match does not block the tool, because harmless tools match too. `hermes mcp add` and `hermes mcp test <server>` name each matching tool with the reason, so you can read its text before you rely on the server, and `agent.log` has the same warning. `hermes mcp test` does not warn about a tool that your `tools.include`/`tools.exclude` filter drops.
 
 **Parked servers.** A server that keeps failing (its initial connect attempts or its reconnect budget are used up) is parked: its tools are removed and Hermes tries one reconnect on its own after 5 minutes, then waits twice as long after each failed try, up to one hour. Each try starts the server once, so a broken `npx`/`uvx` command is not re-run in a tight loop. A healthy session resets the wait to 5 minutes, and `/reload mcp` retries at once.
 

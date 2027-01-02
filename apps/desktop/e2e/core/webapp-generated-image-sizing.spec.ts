@@ -395,6 +395,8 @@ test('generated and inline images fit inside the chat viewport across viewports 
 
     try {
       const page = await context.newPage()
+      // Pin prompts so the compact 390x700 viewport keeps a sticky prompt to bound the frames below.
+      await page.addInitScript(() => localStorage.setItem('hermes.desktop.promptPinned', 'true'))
       await page.goto(webappLaunchLink(sandbox))
 
       const sessionButton = page.getByRole('button', { name: new RegExp(SESSION_TITLE) }).first()

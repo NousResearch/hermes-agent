@@ -69,10 +69,12 @@ def first_429_rotates(
     error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str], base_url: Optional[str],
 ) -> bool:
     """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
-    provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
-    one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
+    provider's reset outlasts a live wait (or its credit is held, however briefly) AND an idle sibling can
+    take over. A sole credential keeps its one retry for the wait: benching it first would leave the next
+    selection with nothing (#147070)."""
     return usage_allowance_spent(error_context) or (
-        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model, base_url))
+        (bool((error_context or {}).get("credit_hold")) or _reset_outlasts_live_wait(error_context))
+        and _idle_sibling(pool, failed, model, base_url))
 
 
 def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Optional[str]) -> bool:
@@ -87,7 +89,7 @@ def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Option
         and (e.auth_type != AUTH_TYPE_OAUTH or (e.access_token or "").strip())
         and not claude_code_row_off(pool.provider, e)
         and credential_pool_entry_serves_endpoint(e, base_url)
-        for e in pool.entries())
+        for e in pool.candidates())
 
 
 def _reset_outlasts_live_wait(error_context: Optional[dict[str, Any]]) -> bool:
@@ -115,9 +117,11 @@ FAILURE_REASON_USAGE_WINDOW = "usage_window"
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
     """The pool's failure reason for a rotation (*reason* is a ``FailoverReason``). A usage-window 402
-    benches only the refused model; an ambiguous billing body is sized as transient, not a 1-hour bench."""
+    benches only the refused model, and so does a model that needs paid credits: buying them brings it back, so it
+    must not get the year-long entitlement bench. An ambiguous billing body is sized as transient, not 1 hour."""
     from agent.error_classifier import FailoverReason
-    if reason == FailoverReason.billing and (error_context or {}).get("usage_window"):
+    if (error_context or {}).get("model_credits") or (
+            reason == FailoverReason.billing and (error_context or {}).get("usage_window")):
         return FAILURE_REASON_USAGE_WINDOW
     if reason == FailoverReason.billing and billing_unverified:
         from agent.credential_pool import FAILURE_REASON_BILLING_UNVERIFIED
@@ -156,6 +160,24 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     return max(active) if active else None
 
 
+def model_hold_is_local(entry: PooledCredential, until: float) -> bool:
+    """Whether the cooldown ending at *until* is a local retry estimate, not a provider window.
+
+    Only a provider-supplied deadline is a recorded reset; a legacy row carrying no source is
+    unverified, so it stays local backoff instead of promoting an old timer to a provider window.
+    A model-less route has several cooldowns and takes the maximum; one provider-supplied deadline
+    among those attaining *until* makes it a reset.
+    """
+    dated = entry.model_cooldown_provider_dated or {}
+    now = time.time()
+    winners = [
+        scoped for scoped, value in (entry.model_cooldowns or {}).items()
+        if isinstance(value, (int, float)) and float(value) == until
+        and not is_entitlement_bench(entry, scoped, value, now)
+    ]
+    return not any(dated.get(scoped) for scoped in winners)
+
+
 def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
     """Latest reset per model across snapshots — each writer only observed its own model."""
     merged: dict[str, float] = {}
@@ -178,6 +200,19 @@ def merge_model_cooldown_kinds(cooldowns: dict[str, float], *rows: dict[str, Any
     return kinds or None
 
 
+def merge_model_cooldown_provider_dated(
+    cooldowns: dict[str, float], *rows: dict[str, Any],
+) -> Optional[dict[str, bool]]:
+    """Whether each merged deadline was provider-supplied, from the row whose reset won."""
+    dated: dict[str, bool] = {}
+    for row in rows:
+        row_cooldowns = row.get("model_cooldowns") or {}
+        row_dated = row.get("model_cooldown_provider_dated") or {}
+        dated.update({model: bool(row_dated[model]) for model, until in cooldowns.items()
+                      if model in row_dated and row_cooldowns.get(model) == until})
+    return dated or None
+
+
 def merge_row_model_cooldowns(
     entry: dict[str, Any], disk_entry: dict[str, Any], base_fingerprint: Optional[str] = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -198,9 +233,13 @@ def merge_row_model_cooldowns(
     cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
     if not cooldowns:
         return entry, False
-    merged = {k: v for k, v in entry.items() if k != "model_cooldown_kinds"}
+    merged = {k: v for k, v in entry.items()
+              if k not in ("model_cooldown_kinds", "model_cooldown_provider_dated")}
     kinds = merge_model_cooldown_kinds(cooldowns, disk_entry, entry)
-    return {**merged, "model_cooldowns": cooldowns, **({"model_cooldown_kinds": kinds} if kinds else {})}, False
+    dated = merge_model_cooldown_provider_dated(cooldowns, disk_entry, entry)
+    return {**merged, "model_cooldowns": cooldowns,
+            **({"model_cooldown_kinds": kinds} if kinds else {}),
+            **({"model_cooldown_provider_dated": dated} if dated else {})}, False
 
 
 class CredentialPoolModelCooldownMixin:
@@ -273,7 +312,7 @@ class CredentialPoolModelCooldownMixin:
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
         now = time.time()
-        strike = None
+        strike, reset_at = None, None
         if failure_reason == "model_entitlement":
             kind, until = COOLDOWN_KIND_ENTITLEMENT, now + MODEL_ENTITLEMENT_BENCH_SECONDS
         else:  # the credential-wide bench's kind and reset, then the model caps
@@ -284,14 +323,25 @@ class CredentialPoolModelCooldownMixin:
                 MODEL_WINDOW_COOLDOWN_CAP_SECONDS)
             until = min(now + cap, reset_at or (now + _exhausted_ttl(
                 429, sole_credential=self._is_sole_credential(), cooldown_kind=kind, transient_strikes=strike)))
+        # The provider's own deadline (a reset header or Retry-After) is a recorded reset even when the
+        # verdict reads transient; a TTL the pool computed is local backoff.
+        provider_dated = reset_at is not None
         failed_key = entry.runtime_api_key
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
             cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
-            kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
+            kinds = dict(scoped.model_cooldown_kinds or {})
+            dated = dict(scoped.model_cooldown_provider_dated or {})
+            winning = (scoped.model_cooldowns or {}).get(model)
+            # A shorter losing failure must not relabel the deadline that wins: provenance travels
+            # only with the cooldown it describes.
+            if not isinstance(winning, (int, float)) or until >= winning:
+                kinds[model] = kind
+                dated[model] = provider_dated
             extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
-            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds, extra=extra)
+            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds,
+                        model_cooldown_provider_dated=dated, extra=extra)
         self._persist()
 
     def limit_state(self, models: Iterable[str]) -> Optional[dict[str, Any]]:
@@ -304,10 +354,12 @@ class CredentialPoolModelCooldownMixin:
         they're left out. Read-only: never clears or persists a cooldown.
         """
         from agent.credential_pool import STATUS_DEAD, _exhausted_until
+        from agent.credential_pool_selection import rows_for_publisher
 
         now = time.time()
         with self._lock:
-            live = [entry for entry in self._entries if entry.last_status != STATUS_DEAD]
+            rows = rows_for_publisher(self.provider, self._entries)  # ty: ignore[missing-attribute]
+            live = [entry for entry in rows if entry.last_status != STATUS_DEAD]
             sole = len(live) <= 1
             benched = {entry.id: until for entry in live
                        if (until := _exhausted_until(entry, sole_credential=sole)) and until > now}

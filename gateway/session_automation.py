@@ -205,6 +205,8 @@ def _fold_completion(event, waiting, identity):
     waiting_source = (waiting['payload'].get('native_text_v1') or {}).get('source') or {}
     if descriptor.get('borrowed_sender') or (requester and str(waiting_source.get('user_id') or requester) != requester):
         event.metadata['borrowed_sender'] = '1'  # one turn for two people's results: it names neither
+    if not descriptor.get('work_succeeded'):
+        event.metadata.pop('completion_succeeded', None)  # one failure in the batch: its answer is shown
     if 'display_text' in event.metadata:
         event.metadata['display_text'] = process_completion_display_text([{}] * len(identities))
 
@@ -442,7 +444,7 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
+    'completion_wakes_parent', 'completion_resumes_parent', 'completion_succeeded', 'requester_user_id', 'plugin_card', 'presentation',
     'private_to', 'borrowed_sender'})
 
 
@@ -664,8 +666,15 @@ def queued_goal_wakes(rows, route, round_key=None):
 
 def restore_origin(event, descriptor):
     """Re-name a restored automation event's producer from its row (``_identity_origin``): any other
-    producer's row restores as ``None``. ``internal``, execution trust, stays as it is."""
+    producer's row restores as ``None``. ``internal``, execution trust, stays as it is. A row of process
+    liveness ticks only expects no reply, on every platform."""
+    from session_rules.display_kinds import USER_PRESENTATION, is_process_heartbeat_identities
     event.set_turn_origin(_identity_origin(descriptor))
+    if descriptor.get('identities'):
+        event.metadata['automation_identities'] = list(descriptor['identities'])
+    if (descriptor.get('presentation') != USER_PRESENTATION
+            and is_process_heartbeat_identities(descriptor.get('identities') or [descriptor.get('identity')])):
+        event.reply_expected = False
     return event
 
 
@@ -725,6 +734,12 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         if event.metadata['completion_resumes_parent'] is not True:
             raise AuthorityRefusal('invalid_params')
         descriptor['resumes_parent'] = True
+    if 'completion_succeeded' in event.metadata:
+        # Every result this turn reports succeeded, so a tagged answer may stay silent
+        # (``reply_delivery.local_silence_verdict``). Only ``True`` is stored: absent is unknown.
+        if event.metadata['completion_succeeded'] is not True:
+            raise AuthorityRefusal('invalid_params')
+        descriptor['work_succeeded'] = True
     if event.metadata.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])
@@ -761,20 +776,15 @@ def restore_local_automation(authority, ref, row):
     live = authority.sessions[ref.session_id]
     descriptor = row['payload']['local_automation_v1']
     from gateway.session_detached import route_entry
-    from session_rules.display_kinds import USER_PRESENTATION, is_process_heartbeat_identities
     entry = route_entry(authority, live.route)
-    identities = descriptor.get('identities') or [descriptor['identity']]
-    is_heartbeat = (descriptor.get('presentation') != USER_PRESENTATION
-                    and is_process_heartbeat_identities(identities))
     event = MessageEvent(text=row['payload']['text'], source=live.source, internal=True,
         allow_gateway_control=False,  # a producer's text, as restore_native's automation branch
-        reply_expected=False if is_heartbeat else None,
         message_id=descriptor['identity'], metadata={'gateway_session_key': live.route,
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
     event.metadata.update(automation_display_metadata(descriptor))
-    if descriptor.get('identities'):
-        event.metadata['automation_identities'] = list(descriptor['identities'])
+    if descriptor.get('work_succeeded') is True:
+        event.metadata['completion_succeeded'] = True
     if descriptor.get('turn_author') is not None:
         event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
     if descriptor.get('heartbeat'):

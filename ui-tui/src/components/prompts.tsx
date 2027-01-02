@@ -1,4 +1,4 @@
-import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
+import { Ansi, Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -6,6 +6,7 @@ import { $clarifyPages, $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { approvalInclude } from '../lib/approvalJobs.js'
+import { clarifyMarkdown } from '../lib/clarifyMarkdown.js'
 import { clarifyAnswerText, clarifyRevisitState } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq } from '../types.js'
@@ -56,7 +57,9 @@ const APPROVAL_CARDS: Record<string, (req: ApprovalReq) => ApprovalCard> = {
       labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
       title: s.editTitle
     }
-  }
+  },
+  // One paid job: the description is what it costs; only allow / deny are offered.
+  spend: req => ({ ...APPROVAL_CARDS.schedule_edit!(req), title: messages().prompt.approval.spendTitle })
 }
 
 export const approvalCard = (req: ApprovalReq): ApprovalCard =>
@@ -568,14 +571,16 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   // other questions (one line each until Tab selects them), saved answers, choices, page line, footer.
   const rowWidth = Math.max(20, cols - 4)
 
-  const questionLines = (activeQuestion?.question ?? '')
+  const questionLines = clarifyMarkdown(activeQuestion?.question ?? '', t.color.accent)
     .split('\n')
     .flatMap(line => wrapAnsi(line, Math.max(20, cols - 6), { hard: true, trim: false }).split('\n'))
+
+  const choiceRows = [...activeChoices.map(c => clarifyMarkdown(c, t.color.accent)), T.prompt.clarify.other]
 
   const choiceLabels =
     typing || activeChoices.length === 0
       ? [`> ${custom}`]
-      : [...activeChoices, T.prompt.clarify.other].map((c, ci) => `▸ ${multi ? '[ ] ' : ''}${ci + 1}. ${c}`)
+      : choiceRows.map((c, ci) => `▸ ${multi ? '[ ] ' : ''}${ci + 1}. ${c}`)
 
   const savedAnswerRows = questions.reduce((n, q) => {
     const answer = answers[q.qid]
@@ -736,7 +741,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
                 {questionLines.slice(qStart, qEnd).map((line, li) => (
                   <Text bold color={t.color.text} key={li} wrap="truncate-end">
                     {li === 0 ? `${marker} ` : '  '}
-                    {line || ' '}
+                    <Ansi>{line || ' '}</Ansi>
                   </Text>
                 ))}
 
@@ -746,7 +751,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
               </>
             ) : (
               <Text color={t.color.muted} wrap="truncate-end">
-                {marker} {q.question.split('\n')[0]}
+                {marker} <Ansi>{clarifyMarkdown(q.question, t.color.accent).split('\n')[0]}</Ansi>
               </Text>
             )}
 
@@ -774,12 +779,12 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
                 </Box>
               ) : (
                 <Box flexDirection="column" paddingLeft={2}>
-                  {[...activeChoices, T.prompt.clarify.other].map((c, ci) => (
+                  {choiceRows.map((c, ci) => (
                     <Text key={ci}>
                       <Text color={t.color.muted} {...chipRowProps(t, sel === ci)}>
                         {sel === ci ? '▸ ' : '  '}
-                        {multi && ci < activeChoices.length ? (picked.includes(c) ? '[x] ' : '[ ] ') : ''}
-                        {ci + 1}. {c}
+                        {multi && ci < activeChoices.length ? (picked.includes(activeChoices[ci]!) ? '[x] ' : '[ ] ') : ''}
+                        {ci + 1}. <Ansi>{c}</Ansi>
                       </Text>
                     </Text>
                   ))}

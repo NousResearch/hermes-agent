@@ -367,6 +367,33 @@ async def test_process_heartbeat_tick_persists_hidden_and_stays_silenceable(tmp_
 
 
 @pytest.mark.asyncio
+async def test_a_quiet_heartbeat_in_a_messaging_chat_sends_no_warning(tmp_path, monkeypatch):
+    """A tick answered with silence stays quiet on Discord and Telegram: its stored row still says that
+    nobody waits for a reply, also when it runs together with another tick."""
+    from gateway.response_filters import display_kind_for_event
+    from gateway.session_envelope import restore_native
+    from gateway.session_queue_batch import compile_claim
+    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
+    try:
+        rows = []
+        for n in (1, 2):
+            evt = {'type': 'heartbeat', 'session_id': f'proc_{n}', 'event_id': f'tick-{n}', 'platform': 'discord',
+                   'session_key': metadata['gateway_session_key'], 'chat_id': '42', 'chat_type': 'dm', 'user_id': '42',
+                   'parent_session_id': metadata['gateway_session_id'], 'command': 'sleep 300', 'output': 'working',
+                   'heartbeat_count': 1, 'elapsed_seconds': 65, 'heartbeat_interval': 60}
+            await runner._inject_watch_notification('[still running]', evt, raise_not_accepted=True)
+            owner = authority.logical_owner(metadata['gateway_session_id'])
+            rows.append(admission_row(authority.persistence.admissions.list(session_id=owner)[-1]))
+        for row in (rows[0], compile_claim(dict(rows[0]), rows)):
+            restored = restore_native(row['payload'], runner)
+            assert display_kind_for_event(restored) == 'hidden'
+            assert runner._silence_allowed_for_source(
+                restored.source, 'hidden', restored.reply_expected, {'completed': True}) is True
+    finally:
+        authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_heartbeat_batched_with_completion_does_not_hide_batch(tmp_path, monkeypatch):
     """If a background-process heartbeat tick is coalesced with a non-heartbeat automation event
     in a single claim batch, the merged batch must not be hidden as a pure heartbeat wake."""

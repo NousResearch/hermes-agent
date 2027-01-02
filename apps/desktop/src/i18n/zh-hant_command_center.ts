@@ -38,7 +38,10 @@ export const zhHantCommandCenter = {
       generatedTag: '生成',
       adoptFailed: '無法領養該寵物。',
       toggleFailed: enabled => `無法${enabled ? '開啟' : '關閉'}寵物顯示。`,
-      noneAvailable: '尚無可用寵物——請在下方選擇一個安裝。'
+      noneAvailable: '尚無可用寵物——請在下方選擇一個安裝。',
+      otherConnection: machine => `此聊天在 ${machine} 上執行。請切換到 ${machine} 以更換其寵物。`,
+      unclearConnection: '無法確定此聊天在哪台機器上執行。請開啟其他聊天以更換寵物。',
+      madeElsewhere: machine => `此寵物是在 ${machine} 上製作的。請切換到 ${machine} 以完成它。`
     },
     generatePet: {
       title: '生成寵物',
@@ -190,6 +193,8 @@ export const zhHantCommandCenter = {
       installedDetail: '填寫憑證以完成連線。',
       installFailed: (name: string) => `無法安裝 ${name}`,
       lazyOff: '外掛自動安裝已關閉（security.allow_lazy_installs），因此 Hermes 不會在此安裝。',
+      pluginNeedsPackage: module => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看閘道日誌。',
       runCommand: '在終端機中安裝：',
     },
     search: '搜尋訊息平台…',
@@ -402,6 +407,7 @@ export const zhHantCommandCenter = {
     importProfile: '匯入設定檔…',
     exportProfile: '匯出設定檔…',
     imported: '設定檔已匯入',
+    importLeftOut: '未從共用的 config.yaml 複製（如有需要請自行設定）',
     exported: '設定檔已匯出',
     failedImport: '匯入設定檔失敗',
     failedExport: '匯出設定檔失敗',
@@ -545,6 +551,7 @@ export const zhHantCommandCenter = {
     },
     deliveryLabels: {
       local: '此桌面',
+      inbox: '收件匣',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

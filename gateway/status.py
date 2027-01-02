@@ -28,7 +28,8 @@ from gateway.status_launcher import resolve_cli_launcher_names
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
-from gateway.status_pid_records import own_start_time
+from gateway.status_pid_records import own_start_time, writer_stamp
+from gateway.status_served import without_previous_roster
 from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
@@ -162,10 +163,9 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
-    existing = _read_json_file(path)
-    if not isinstance(existing, dict):
-        return payload
-    return {**existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
+    existing = without_previous_roster(_read_json_file(path), payload.get("pid"), payload.get("start_time"))
+    return payload if existing is None else {
+        **existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
@@ -1087,8 +1087,8 @@ def _prepare_runtime_status_update(
         # The module snapshot is only ever reassigned (never mutated in place) and
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
-        payload = copy.deepcopy(previous_payload)
         pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
+        payload = without_previous_roster(copy.deepcopy(previous_payload), pid, start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}
@@ -1130,7 +1130,7 @@ def _prepare_runtime_status_update(
                 ("listener_base", listener_base, None),
             ))
             platform_payload.update(
-                updated_at=_utc_now_iso(), writer_pid=pid, writer_start_time=start_time)
+                writer_stamp(pid, start_time), updated_at=_utc_now_iso())
             payload["platforms"][platform] = platform_payload
         _runtime_status_state = payload
         return path, payload, previous_payload
@@ -1285,6 +1285,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     from gateway.host_topology import host_gateway_topology
     from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+    from hermes_cli.profiles import profile_is_standalone
     from hermes_constants import get_default_hermes_root
     # The roster is matched by NAME, and the multiplexer only serves ``<default root>/profiles/<name>``:
     # a profile directory copied to another root (sandbox, restore-from-backup) keeps the name but is
@@ -1298,8 +1299,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     if topology is not None and topology.serves(name):
         pid: Optional[int] = topology.pid
         launch_home = topology.home or launch_home
-    elif name != "default" and named_profile_served_by_running_multiplexer(name):
-        # Config-derived fallback for a record that predates ``served_profiles``.
+    elif name != "default" and not profile_is_standalone(profile_dir) and named_profile_served_by_running_multiplexer(name):
         pid = live_default_gateway_pid()
     else:
         return None
@@ -1497,7 +1497,7 @@ def acquire_scoped_lock(
 def _acquire_scoped_lock_at(
     lock_path: Path, scope: str, identity: str, metadata: Optional[dict[str, Any]]
 ) -> tuple[bool, Optional[dict[str, Any]]]:
-    from gateway.status_scoped_locks import _scoped_lock_record_is_stale
+    from gateway.status_scoped_locks import _publish_json_excl, _remove_dead_scoped_lock, _scoped_lock_record_is_stale
 
     make_user_dir(lock_path.parent, parents=True, exist_ok=True)
     # An existing lock this token may not read (left by an elevated gateway) must raise here:
@@ -1513,10 +1513,10 @@ def _acquire_scoped_lock_at(
     profile = _profile_label_for_home(_get_process_hermes_home())
     if profile:
         record["profile"] = profile
+    present = lock_path.exists()  # probed BEFORE the read: a lock published since is a rival's, not a leftover
     existing = _read_json_file(lock_path)
-    if existing is None and lock_path.exists():
-        # Empty/invalid JSON: previous process died between O_EXCL create and json.dump().
-        _unlink_quietly(lock_path)
+    if existing is None and present:
+        _remove_dead_scoped_lock(lock_path)  # empty/invalid JSON: a writer died mid-write
     if existing:
         existing_pid = _pid_from_record(existing)
         # Same live PID as this process: always self-reacquire. ``start_time`` is a PID-reuse guard for
@@ -1530,15 +1530,9 @@ def _acquire_scoped_lock_at(
             return True, existing
         if not _scoped_lock_record_is_stale(existing, existing_pid):
             return False, existing
-        # Rename to a tombstone instead of unlink(): with unlink()+O_EXCL two racing starters
-        # could both win. os.replace() lets exactly one claim it; a failed replace means another
-        # racer claimed it and O_EXCL below decides.
-        with contextlib.suppress(OSError):
-            tombstone = lock_path.with_name(lock_path.name + ".stale")
-            os.replace(lock_path, tombstone)
-            _unlink_quietly(tombstone)
+        _remove_dead_scoped_lock(lock_path)
     try:
-        _write_json_excl(lock_path, record)
+        _publish_json_excl(lock_path, record)
     except FileExistsError:
         return False, _read_json_file(lock_path)
     return True, None

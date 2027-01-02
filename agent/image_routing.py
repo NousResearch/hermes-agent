@@ -144,6 +144,66 @@ def _custom_provider_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
 
 
+def _vision_route_base_url(
+    cfg: dict[str, Any],
+    provider: str,
+    model: str,
+    base_url: Optional[str],
+) -> str:
+    """The endpoint this lookup is about: an explicit one → the live runtime's own →
+    the saved ``model.base_url``.
+
+    A live runtime endpoint replaces the saved one only on an exact provider+model
+    match, the same guard :func:`_lookup_supports_vision` uses to borrow the runtime's
+    requested identity, so a background lookup never reads another turn's endpoint.
+    An explicit endpoint is final: when it names no entry the saved one must not answer
+    for it (``--provider custom --base-url B`` against a saved ``model.base_url: A``).
+    """
+    if base_url is not None:
+        return _clean_str(base_url)
+    runtime_base_url = _clean_str(_runtime_main("base_url"))
+    if (
+        runtime_base_url
+        and _runtime_main("provider").lower() == _clean_str(provider).lower()
+        and _runtime_main("model") == _clean_str(model)
+    ):
+        return runtime_base_url
+    return _clean_str(_dict_or_empty(cfg.get("model")).get("base_url"))
+
+
+def _route_declares_capability(
+    cfg: dict[str, Any],
+    model: str,
+    route: str,
+    keys: tuple[str, str],
+    base_url: str,
+) -> Optional[bool]:
+    """``models.<model>`` capability of the ``custom_providers``/``providers`` entry at *base_url*.
+
+    A ``custom`` (or unnamed/``auto``) route has no name to match, so its URL is the only
+    identity: the entry the endpoint resolves to speaks for it. A named route only accepts
+    an entry sharing its identity — ``name`` or ``provider_key`` compared through
+    :func:`custom_provider_aliases`, so a legacy ``"Vision Gateway"`` name still answers
+    to ``custom:vision-gateway``.
+    """
+    if not base_url:
+        return None
+    from hermes_cli.config_providers import _entries_for_route
+    from hermes_cli.providers import custom_provider_aliases
+
+    named_route = route not in ("", "custom", "auto")
+    wanted = custom_provider_aliases(route.replace(" ", "-"))
+    for entry in _entries_for_route(base_url, None, cfg):
+        if named_route:
+            names = custom_provider_aliases(_clean_str(entry.get("name")), _clean_str(entry.get("provider_key")))
+            if not names & wanted:
+                continue
+        override = _model_supports_vision_override(entry.get("models"), model, keys)
+        if override is not None:
+            return override
+    return None
+
+
 def _supports_vision_override(
     cfg: Optional[dict[str, Any]],
     provider: str,
@@ -151,14 +211,25 @@ def _supports_vision_override(
     *,
     requested_provider: str = "",
     keys: tuple[str, str] = _VISION_KEYS,
+    base_url: Optional[str] = None,
 ) -> Optional[bool]:
     """Resolve user-declared vision capability (or the one *keys* names) from config.yaml; None when unset.
 
     First hit wins: ``model.supports_vision`` → ``providers.<p>.models.<model>``
-    → legacy ``custom_providers[].models.<model>``. Named custom providers are
-    rewritten to ``provider="custom"`` at runtime while config keeps the user's
-    name under ``model.provider``, so the requested, runtime and config
-    identities are all tried, plus the bare ``<name>`` of any ``custom:<name>``.
+    → legacy ``custom_providers[].models.<model>`` → the entry at the route's
+    active base URL (``custom_providers`` or ``providers``; trailing slashes
+    normalized). Named custom providers are rewritten to ``provider="custom"`` at
+    runtime while config keeps the user's name under ``model.provider``, so the
+    requested, runtime and config identities are all tried, plus the bare
+    ``<name>`` of any ``custom:<name>``.
+
+    The base-URL fallback only runs when no named entry declares the capability, and
+    it reads the endpoint the turn actually uses (:func:`_vision_route_base_url`):
+    an explicit *base_url* or the live runtime's endpoint, never a stale saved
+    ``model.base_url``. A ``custom``/``auto``/unnamed route is identified by that URL
+    alone; a named route (``openai``, ``custom:<name>``, …) accepts only an entry
+    carrying its own name or ``provider_key``, so another provider's endpoint can
+    never grant or revoke its capability.
     """
     if not isinstance(cfg, dict):
         return None
@@ -177,7 +248,25 @@ def _supports_vision_override(
     providers_cfg = _dict_or_empty(cfg.get("providers"))
     model_maps = [_dict_or_empty(providers_cfg.get(p)).get("models") for p in candidates]
     model_maps += [entry.get("models") for entry in _custom_provider_entries(cfg, candidates)]
-    return next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
+    override = next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
+    if override is not None:
+        return override
+    # The live route outranks saved config: a saved ``model.provider: openai`` must not
+    # describe a turn running on another endpoint. The saved name speaks only for its own
+    # endpoint — when the active URL is missing or equals saved ``model.base_url``.
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    runtime_provider = _clean_str(provider)
+    active_base_url = _vision_route_base_url(cfg, provider, model, base_url)
+    saved_route = normalize_route_base_url(_clean_str(model_cfg.get("base_url")))
+    live_route = runtime_provider
+    if runtime_provider.lower() in ("", "custom", "auto") and (
+        not active_base_url or normalize_route_base_url(active_base_url) == saved_route
+    ):
+        live_route = _clean_str(model_cfg.get("provider")) or runtime_provider
+    requested = _clean_str(requested_provider)
+    route = live_route if requested.lower() in ("", "auto", "custom") else requested
+    return _route_declares_capability(cfg, model, route.lower(), keys, active_base_url)
 
 
 def _resolve_inference_value(
@@ -457,8 +546,13 @@ def _lookup_supports_vision(
     cfg: Optional[dict[str, Any]] = None,
     *,
     requested_provider: str = "",
+    base_url: Optional[str] = None,
 ) -> Optional[bool]:
     """Return True/False if vision capability can be resolved, None if unknown.
+
+    *base_url* is the turn's live endpoint when the caller already has one (CLI
+    ``--base-url``, a gateway session runtime); omitted, the context-local main
+    runtime supplies it on an exact provider+model match.
 
     Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
     (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe). A plugin's
@@ -479,12 +573,12 @@ def _lookup_supports_vision(
     ):
         requested_provider = _runtime_main("requested_provider")
 
-    override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
+    override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider, base_url=base_url)
     if override is not None:
         return override
     canonical = _canonical_provider(provider)
     if canonical and canonical != _clean_str(provider):
-        override = _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider)
+        override = _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider, base_url=base_url)
         if override is not None:
             return override
     if not canonical or not model:
@@ -507,9 +601,11 @@ def decide_image_input_mode(
     cfg: Optional[dict[str, Any]],
     *,
     requested_provider: str = "",
+    base_url: Optional[str] = None,
 ) -> str:
     """Return ``"native"`` or ``"text"`` for the given turn (``cfg`` None behaves as
-    auto; ``requested_provider`` is the identity before runtime canonicalization)."""
+    auto; ``requested_provider`` is the identity before runtime canonicalization;
+    ``base_url`` the live endpoint when the caller has one, else the runtime's own)."""
     mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
     if mode_cfg != "auto":
         return mode_cfg
@@ -517,6 +613,8 @@ def decide_image_input_mode(
         return "text"
     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
     extra = {"requested_provider": requested_provider} if requested_provider else {}
+    if base_url is not None:  # explicit "" suppresses the saved model.base_url fallback
+        extra["base_url"] = base_url
     return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
 
 

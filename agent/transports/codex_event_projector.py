@@ -14,6 +14,26 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from tools import results
+
+
+def _truncate_command_output(output: str) -> str:
+    """Keep the configured number of output characters across the head and tail.
+
+    The truncation notice and the JSON exit-status envelope are added outside
+    this character budget.
+
+    Codex app-server runs shell commands through its own runtime, so command
+    output is projected here rather than passing through
+    ``tools/terminal_tool.py`` (which already truncates via
+    ``get_max_bytes()``). Without this cap a single large result -- e.g. a
+    repo-wide ``grep`` returning hundreds of KB -- lands in the conversation
+    history at full size, saturating the model context window and forcing
+    near-constant compression (context loss). Reuse the shared head+tail
+    truncation so behaviour is consistent across runtimes.
+    """
+    return results.truncate_head_tail(output, results.get_max_bytes())
+
 
 def _deterministic_call_id(item_type: str, item_id: str) -> str:
     """Stable tool_call id: the codex item id, else a hash so replay keeps prefix caches valid."""
@@ -105,6 +125,7 @@ class CodexEventProjector:
     def _command_spec(item: dict) -> tuple[str, str, dict, str]:
         args = {"command": item.get("command") or "", "cwd": item.get("cwd") or ""}
         output = item.get("aggregatedOutput") or ""
+        output = _truncate_command_output(output)
         exit_code = item.get("exitCode")
         if exit_code is not None:
             # Preserve executor status so successful marker-like output is not an interrupt.

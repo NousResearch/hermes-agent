@@ -336,3 +336,43 @@ class TestRoleAlternationInvariant:
         assert msgs[0]["role"] == "assistant"
         assert msgs[1]["role"] == "tool"
         assert msgs[1]["tool_call_id"] == msgs[0]["tool_calls"][0]["id"]
+
+
+class TestCommandOutputTruncation:
+    """Codex app-server command output must be capped like terminal_tool's.
+
+    Codex runs shell commands through its own runtime, so output is projected
+    here instead of going through ``tools/terminal_tool.py``. A single large
+    result (e.g. a repo-wide ``grep``) must not land in history at full size
+    and saturate the context window. See ``_truncate_command_output``.
+    """
+
+    def _make_notif(self, output: str, exit_code: int = 0) -> dict:
+        item = {
+            **COMMAND_EXEC_COMPLETED["params"]["item"],
+            "id": "trunc-test",
+            "aggregatedOutput": output,
+            "exitCode": exit_code,
+        }
+        return {
+            "method": "item/completed",
+            "params": {**COMMAND_EXEC_COMPLETED["params"], "item": item},
+        }
+
+    @pytest.fixture(autouse=True)
+    def pin_output_budget(self, monkeypatch):
+        monkeypatch.setattr("tools.results.get_max_bytes", lambda: 20)
+
+    @pytest.mark.parametrize("output", ["hello\nworld\n", "界" * 20])
+    def test_output_within_character_budget_is_unchanged(self, output) -> None:
+        tool = CodexEventProjector().project(self._make_notif(output)).messages[1]
+        assert json.loads(tool["content"]) == {"exit_code": 0, "output": output}
+
+    @pytest.mark.parametrize("head, tail", [
+        ("abcdefgh", "lmnopqrstuvw"),
+        ("一二三四五六七八", "가나다라마바사아자차카타"),
+    ])
+    def test_truncation_preserves_head_tail_and_exit_status(self, head, tail) -> None:
+        tool = CodexEventProjector().project(self._make_notif(head + "XYZ" + tail, exit_code=2)).messages[1]
+        notice = "\n\n... [OUTPUT TRUNCATED - 3 chars omitted out of 23 total] ...\n\n"
+        assert json.loads(tool["content"]) == {"exit_code": 2, "output": head + notice + tail}

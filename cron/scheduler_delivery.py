@@ -1575,10 +1575,12 @@ def _deliver_via_live_adapter(
         # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
         # contended loop would also stall each media send for 30s (#38922): assume the text
         # landed, skip attachments and record the loss.
+        topic_resolved = True
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
-            adapter_ok = _resolve_named_dm_topic(
-                t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
-        if adapter_ok and not timed_out and media_files:
+            topic_resolved = _resolve_named_dm_topic(
+                t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False)
+            adapter_ok = topic_resolved or bool(text_to_send)
+        if topic_resolved and adapter_ok and not timed_out and media_files:
             _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
         elif timed_out and media_files:
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "

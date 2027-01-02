@@ -120,12 +120,17 @@ def _telegram_fallback_ips(extra):
     return parse_fallback_ip_env(configured) or list(SEED_FALLBACK_IPS)
 
 
+class _ProxyUnusable(RuntimeError):
+    """No client could be built on the selected proxy, so nothing was sent."""
+
+
 def _telegram_bot(token, extra=None):
     """Bot built by the gateway adapter's request builder (``telegram_network.build_ptb_requests``:
     pool size, keepalive limits, timeouts, TLS verify): ``extra.base_url``/``base_file_url``
     (self-hosted or compatible Bot API), TELEGRAM_PROXY / ``extra.proxy_url`` checked against the
     server actually reached, else the fallback-IP transport on api.telegram.org. Falls back to PTB
-    defaults (same URLs) on failure."""
+    defaults (same URLs) on failure, unless a proxy was selected: PTB defaults do not use it, so
+    the send fails instead of leaving directly."""
     from telegram import Bot
     from gateway.platforms.base import describe_proxy_error, resolve_proxy_url, safe_proxy_url_for_log
     proxy = None
@@ -145,6 +150,10 @@ def _telegram_bot(token, extra=None):
                                                       verify=telegram_verify(extra, None))
         return Bot(token=token, request=request, get_updates_request=updates_request, **urls)
     except Exception as request_err:
+        if proxy:
+            reason = describe_proxy_error(request_err, proxy) or (
+                f"{_sanitize_error_text(request_err)} via {safe_proxy_url_for_log(proxy)}")
+            raise _ProxyUnusable(f"the Telegram proxy cannot be used ({reason}); not sent without it") from None
         logger.warning("send_message: failed to build the Telegram request (%s), using PTB defaults",
                        describe_proxy_error(request_err, proxy) or _sanitize_error_text(request_err),
                        exc_info=describe_proxy_error(request_err, proxy) is None)
@@ -471,7 +480,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         # receipt came back (``last_msg``: a chunk or the album) and ``outcome`` saw no earlier try
         # that may have posted it.
         return outcome.failure(_error(f"Telegram send failed: {e}"), never_sent=last_msg is None and (
-            kinds.send_error_kind(e) in (kinds.REFUSED, kinds.FLOOD, kinds.UNSENT)))
+            isinstance(e, _ProxyUnusable) or kinds.send_error_kind(e) in (kinds.REFUSED, kinds.FLOOD, kinds.UNSENT)))
 
 
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None, force_document=False,

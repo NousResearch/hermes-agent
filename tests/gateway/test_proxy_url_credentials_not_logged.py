@@ -210,7 +210,10 @@ def test_proxy_secret_never_logged_in_any_shape(monkeypatch, caplog, shape):
         matrix_adapter.MatrixAdapter(PlatformConfig(
             enabled=True, token="syt_test_token",
             extra={"homeserver": "https://matrix.example.org", "user_id": "@bot:example.org"}))
-        send_message_senders._telegram_bot("123456:TOKEN")
+        try:  # a shape the client cannot be built on refuses the send; its error is shown to the caller
+            send_message_senders._telegram_bot("123456:TOKEN")
+        except RuntimeError as refused:
+            _assert_token_absent(str(refused))
         gw_base._aiohttp_socks_connector("socks5://" + proxy.split("://", 1)[-1])
     assert _proxy_lines(caplog), "the adapter must still announce that a proxy is in use"
     _assert_token_absent("\n".join(r.getMessage() for r in caplog.records))

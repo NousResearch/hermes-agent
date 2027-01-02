@@ -164,3 +164,35 @@ def test_every_card_of_a_swarm_reads_the_shared_posts(conn):
     assert "comment from worker `a`" in context
     follow_up = kb.create_task(conn, title="outside the swarm", parents=[s.synthesizer_id])
     assert swarm_root_of(conn, follow_up) is None
+
+
+def test_every_stop_stays_blocked_and_both_ways_out_work(conn):
+    s = _to_check(conn, repair_rounds=0)
+    bad = s.worker_ids[0]
+    assert _finish(conn, s.verifier_id, _fail(bad))
+    assert kb.unblock_task(conn, s.verifier_id)
+    assert _finish(conn, s.verifier_id, _fail(bad))  # the same cause again: an ordinary card goes to triage
+    for _ in range(2):
+        kb.recompute_ready(conn)
+        assert _statuses(conn, s.verifier_id, s.synthesizer_id) == ["blocked", "todo"]
+    assert not kb.unblock_task(conn, s.verifier_id)  # repeated: only a person may move it on
+    assert kb.unblock_task(conn, s.verifier_id, allow_loop_parked=True)
+    assert _finish(conn, s.verifier_id, _fail(bad))
+    assert kb.complete_task(conn, s.verifier_id, summary="good enough", metadata=PASS)
+    assert _statuses(conn, s.verifier_id, s.synthesizer_id) == ["done", "ready"]
+
+
+def test_an_edit_neither_removes_nor_creates_a_pass(conn, monkeypatch):
+    s = _to_check(conn)
+    assert _finish(conn, s.verifier_id, PASS)
+    assert kb.edit_task(conn, s.verifier_id, result="corrected", metadata={"ticket": 42, "gate": "fail"})
+    assert kb.latest_run(conn, s.verifier_id).metadata == {"ticket": 42, "gate": "pass"}
+    assert kb.claim_task(conn, s.synthesizer_id)
+
+    other = _to_check(conn)
+    with monkeypatch.context() as older:
+        older.setattr(swarm_gate, "settle_verdict", lambda *a, **k: False)
+        assert _finish(conn, other.verifier_id)
+    conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (other.verifier_id,))
+    assert kb.edit_task(conn, other.verifier_id, result="fine", metadata=PASS)
+    assert kb.claim_task(conn, other.synthesizer_id) is None

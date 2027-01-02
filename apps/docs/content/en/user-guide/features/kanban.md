@@ -1160,8 +1160,10 @@ The verifier ends its card with a verdict in the completion metadata. The board 
 
 `--repair-rounds N` sets how often a failed check may send work back (default 2; `0` stops at the first failure). When no rounds are left the swarm stops: the verifier card is `blocked` and a comment on the root card says what is still wrong. From there you can:
 
-- check again, with new repair rounds: `hermes kanban unblock <verifier>`
+- check again, with new repair rounds: `hermes kanban unblock <verifier>` (from the second stop on, only a person can do this, not an agent)
 - accept the work as it is: `hermes kanban complete <verifier> --summary "<why>" --metadata '{"gate": "pass"}'`
+
+A verdict is given by completing the card. `hermes kanban edit` on a finished check changes its result and its other metadata, never the recorded `gate`.
 
 Archiving the verifier card or unlinking it from the synthesizer also skips the check; these stay your own overrides. Swarms created before the board enforced verdicts finish the old way: any completion of their verifier starts the write-up.
 

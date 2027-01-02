@@ -25,17 +25,19 @@ HELD_REASON = "held for a person after repeated blocks; a person can specify, de
 # done, in review, a root with children, waiting on a parent the worker named, or
 # requeued by hand. That newer outcome wins; a card merely gated by a link
 # (dependency_wait without kind) or reclaimed by the dispatcher stays held.
-_LOOP_PARKED_SQL = """COALESCE((
+# ``blocked`` with ``held`` is the same escalation on a swarm's check, which never goes to triage.
+_PARKED_KIND_SQL = """(
     SELECT kind FROM task_events
     WHERE task_id = tasks.id AND kind IN (
-        'block_loop_detected', 'triage_escalation_recovered',
+        'block_loop_detected', 'blocked', 'triage_escalation_recovered',
         'unblocked', 'status', 'promoted_manual', 'completed', 'review_requested',
         'decomposed', 'dependency_wait', 'reclaimed'
-    ) AND CASE WHEN kind IN ('status', 'unblocked', 'decomposed', 'dependency_wait', 'reclaimed') THEN CASE
+    ) AND CASE WHEN kind IN ('blocked', 'status', 'unblocked', 'decomposed', 'dependency_wait', 'reclaimed') THEN CASE
         WHEN payload IS NULL THEN kind = 'unblocked'
         WHEN NOT json_valid(payload) THEN 0
         WHEN json_type(payload) != 'object' THEN 0
         WHEN json_extract(payload, '$.automatic') = 1 THEN 0
+        WHEN kind = 'blocked' THEN COALESCE(json_extract(payload, '$.held'), 0) = 1
         WHEN kind = 'status' THEN
             json_type(payload, '$.status') = 'text'
             AND COALESCE(json_extract(payload, '$.reason'), '') != 'ancestor_reopened'
@@ -45,7 +47,15 @@ _LOOP_PARKED_SQL = """COALESCE((
         ELSE json_type(payload, '$.deadline') IS NULL
     END ELSE 1 END
     ORDER BY id DESC LIMIT 1
-) = 'block_loop_detected', 0)"""
+)"""
+_PARKED_STATUS = {"block_loop_detected": "triage", "blocked": "blocked"}
+_LOOP_PARKED_SQL = f"COALESCE({_PARKED_KIND_SQL} IN ('block_loop_detected', 'blocked'), 0)"
+
+
+def parked_status(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """The status a held card waits in for a person, or None: ``triage``, ``blocked`` for a swarm's check."""
+    row = conn.execute(f"SELECT {_PARKED_KIND_SQL} AS kind FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _PARKED_STATUS.get(row["kind"]) if row else None
 
 
 def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -55,9 +65,7 @@ def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:
     model-generated promotions cannot release it, including pre-fix history.
     Existing operator status moves, unblock and manual promote remain releases.
     """
-    return conn.execute(
-        "SELECT 1 FROM tasks WHERE id = ? AND " + _LOOP_PARKED_SQL, (task_id,),
-    ).fetchone() is not None
+    return parked_status(conn, task_id) is not None
 
 
 def restore_loop_triage(conn: sqlite3.Connection, task_id: str, status: str) -> bool:
@@ -67,10 +75,11 @@ def restore_loop_triage(conn: sqlite3.Connection, task_id: str, status: str) -> 
     reached ready/review. Restore the targeted recovery surface without a run
     or release event. Historical, explicitly released escalations pass through.
     """
-    if not is_loop_parked(conn, task_id):
+    parked = parked_status(conn, task_id)
+    if parked is None:
         return False
     conn.execute(
-        "UPDATE tasks SET status = 'triage' WHERE id = ? AND status = ? AND claim_lock IS NULL", (task_id, status),
+        "UPDATE tasks SET status = ? WHERE id = ? AND status = ? AND claim_lock IS NULL", (parked, task_id, status),
     )
     return True
 

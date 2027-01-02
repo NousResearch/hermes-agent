@@ -3032,7 +3032,7 @@ def edit_task(
                 changed_fields.append("metadata")
             run = conn.execute(
             """
-            SELECT id FROM task_runs
+            SELECT id, metadata FROM task_runs
              WHERE task_id = ?
                AND outcome = 'completed'
              ORDER BY COALESCE(ended_at, started_at, 0) DESC, id DESC
@@ -3042,12 +3042,14 @@ def edit_task(
         ).fetchone()
             if run is None:
                 run_id = _synthesize_ended_run(
-                    conn, task_id, outcome="completed", summary=handoff_summary, metadata=metadata,
+                    conn, task_id, outcome="completed", summary=handoff_summary,
+                    metadata=_swarm_gate.keep_verdict(conn, task_id, metadata, {}),
                 )
             else:
                 run_id = int(run["id"])
                 conn.execute("UPDATE task_runs SET summary = ? WHERE id = ?", (handoff_summary, run_id))
                 if metadata is not None:
+                    metadata = _swarm_gate.keep_verdict(conn, task_id, metadata, _json_dict(run["metadata"]))
                     conn.execute(
                         "UPDATE task_runs SET metadata = ? WHERE id = ?",
                         (json.dumps(metadata, ensure_ascii=False), run_id),
@@ -3126,6 +3128,7 @@ def block_task(
         new_status, event_kind, set_sql, params, payload = _route_block(
             kind, reason, source_status, prev_kind=_row_get(cur_row, "block_kind"),
             prev_recurrences=int(_row_get(cur_row, "block_recurrences") or 0),
+            swarm_check=_swarm_gate.is_check(conn, task_id),
         )
         if rekind_reason:
             payload["requested_kind"] = requested_kind
@@ -3157,7 +3160,7 @@ def block_task(
 
 def _route_block(
     kind: Optional[str], reason: Optional[str], source_status: str, *,
-    prev_kind: Optional[str], prev_recurrences: int,
+    prev_kind: Optional[str], prev_recurrences: int, swarm_check: bool = False,
 ) -> tuple[str, str, str, tuple, dict]:
     """``(new_status, event_kind, set_sql, params, payload)`` for :func:`block_task`.
 
@@ -3170,7 +3173,9 @@ def _route_block(
     returned the task to the pool), so a stored ``block_kind`` equal to the
     incoming one means blocked -> unblocked -> re-block for the same cause
     (un-typed None compares equal to a prior un-typed block). At
-    ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human.
+    ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human. A swarm's
+    check stays ``blocked`` (``held`` the same way): nothing can be specified or
+    decomposed there, and the swarm's ways out act on a blocked card.
     """
     payload = {"reason": reason, "kind": kind, "source_status": source_status}
     if kind == "dependency":
@@ -3180,6 +3185,8 @@ def _route_block(
     payload = {"reason": reason, "kind": kind, "recurrences": recurrences, "source_status": source_status}
     if recurrences >= BLOCK_RECURRENCE_LIMIT:
         payload["limit"] = BLOCK_RECURRENCE_LIMIT
+        if swarm_check:
+            return "blocked", "blocked", set_sql, (kind, recurrences), {**payload, "held": True}
         return "triage", "block_loop_detected", set_sql, (kind, recurrences), payload
     return "blocked", "blocked", set_sql, (kind, recurrences), payload
 

@@ -59,6 +59,19 @@ def _contract(conn: sqlite3.Connection, task_id: str) -> dict:
     return _kb._json_dict(_kb._row_get(_kb._latest_event(conn, task_id, CONTRACT_EVENT), "payload"))
 
 
+def is_check(conn: sqlite3.Connection, task_id: str) -> bool:
+    return bool(_contract(conn, task_id))
+
+
+def keep_verdict(conn: sqlite3.Connection, task_id: str, metadata: Any, recorded: dict) -> Any:
+    """*metadata* for an edited completion that *recorded* this until now. A check's verdict is given by
+    completing its card, so an edit can neither remove nor add one."""
+    if not isinstance(metadata, dict) or not is_check(conn, task_id):
+        return metadata
+    return {**{key: value for key, value in metadata.items() if key != "gate"},
+            **({"gate": recorded["gate"]} if "gate" in recorded else {})}
+
+
 def _verdict(metadata: dict) -> str:
     return str(metadata.get("gate") or "").strip().lower()
 

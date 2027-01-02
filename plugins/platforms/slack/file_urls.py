@@ -32,6 +32,12 @@ def is_slack_signin_redirect(url: str) -> bool:
     return _is_slack_host(parsed) and parsed.path in ("", "/")
 
 
+def is_slack_signin_page(body: bytes) -> bool:
+    """True when an HTML body links to Slack's sign-in page, as the page Slack serves in place of an
+    unreadable file does. An uploaded page may link there too: compare the declared size first."""
+    return re.search(rb"slack\.com/(workspace-)?signin", body) is not None
+
+
 def _is_slack_host(parsed: SplitResult) -> bool:
     host = (parsed.hostname or "").lower().rstrip(".")
     return bool(host) and parsed.scheme == "https" and (

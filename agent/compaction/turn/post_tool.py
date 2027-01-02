@@ -45,6 +45,7 @@ def compress_after_tool_results(
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.compaction.turn.admission import RequestFacts
+    from agent.encrypted_content import has_oversized_latest_checkpoint
 
     v = PostToolCompressionVerdict(
         end_turn=False, messages=messages, active_system_prompt=active_system_prompt,
@@ -55,7 +56,7 @@ def compress_after_tool_results(
     compressor = agent.context_compressor
     # A new checkpoint must reach the provider before stale usage can trigger
     # local compression, overflow warnings, or destructive tool-result pruning.
-    if flow._awaiting_real_usage(compressor):
+    if flow._awaiting_real_usage(compressor) or has_oversized_latest_checkpoint(agent, messages):
         return v
     tokens = _pressure_after_tools(agent, compressor, messages, active_system_prompt)
     if agent.compression_enabled and compression_attempts < max_compression_attempts:

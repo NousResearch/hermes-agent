@@ -14,6 +14,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
+from agent.encrypted_content import MAX_ENCRYPTED_CONTENT_CHARS, validate_encrypted_fields
 from agent.message_sanitization import coerce_tool_name, matches_reasoning_echo_family
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
@@ -1394,6 +1395,7 @@ def _preflight_codex_input_items(
         normalized_item = (handler or _preflight_role_message)(item, idx, ctx)
         if normalized_item is not None:
             normalized.append(normalized_item)
+    validate_encrypted_fields(normalized)
     return normalized
 
 
@@ -1660,6 +1662,8 @@ def _capture_encrypted_item(
     encrypted = getattr(item, "encrypted_content", None)
     if not _nonempty_str(encrypted):
         return None
+    if len(encrypted) > MAX_ENCRYPTED_CONTENT_CHARS:
+        logger.warning("Captured %s encrypted_content (%d chars) exceeds the replay limit", item_type, len(encrypted))
     raw_item: dict[str, Any] = {"type": item_type, "encrypted_content": encrypted}
     if item_type == "compaction" and not is_usable_checkpoint(raw_item):
         return None

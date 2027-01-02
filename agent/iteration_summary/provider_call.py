@@ -31,6 +31,9 @@ def managed_summary_call(agent: Any, api_request_id: str, request: dict[str, Any
         return send(next_request)
 
     if not llm_execution_middleware_active():
+        if getattr(agent, "api_mode", None) == "codex_responses":
+            from agent.encrypted_content import validate_encrypted_fields
+            validate_encrypted_fields(request.get("input"))
         return send(request)
 
     def own_copy():

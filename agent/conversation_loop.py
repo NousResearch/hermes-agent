@@ -1596,6 +1596,25 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     return None
 
 
+def _prepare_model_call(agent, s: _LoopState):
+    """Protect the selected checkpoint before any local pressure relief or offload."""
+    from agent.encrypted_content import encrypted_content_limit_result, has_oversized_latest_checkpoint
+
+    # Before charging an iteration or falling through to the budget-limit summary.
+    if has_oversized_latest_checkpoint(agent, s.messages):
+        # An incomplete response may exist only in memory. Managed workers return
+        # a scalar receipt, so the owner needs the checkpoint in the session store.
+        agent._persist_session(s.messages, s.conversation_history)
+        return "return", encrypted_content_limit_result(agent, s.messages, s.api_call_count)
+    if not allows_another_model_call(agent, s.api_call_count) or _run_phase(begin_iteration, agent, s).action == "break":
+        return "break", None
+    _run_phase(prepare_iteration, agent, s)
+    _run_phase(route_change_offload, agent, s)
+    _run_phase(assemble_api_request, agent, s)
+    gate = resume_deferred_preflight(agent, s, _run_phase(run_preflight_gate, agent, s))
+    return gate.action, gate.result
+
+
 def _run_conversation_turn(
     agent,
     user_message: Any,
@@ -1642,6 +1661,8 @@ def _run_conversation_turn(
     agent._held_transforms = held_stream_transforms()
     agent._hold_stream = bool(agent._held_transforms)
 
+    from agent.encrypted_content import OversizedCheckpointAtTurnStart, encrypted_content_limit_result
+
     # Per-turn setup: build_turn_context mutates ``agent`` and returns the locals the loop reads.
     try:
         _ctx = build_turn_context(
@@ -1660,6 +1681,13 @@ def _run_conversation_turn(
             set_current_write_origin=set_current_write_origin,
             title_user_message=title_user_message,
         )
+    except OversizedCheckpointAtTurnStart as exc:
+        # No new row to save, but _bind_turn_identity registered this turn.
+        from agent.agent_runtime_helpers import note_turn_persisted
+        note_turn_persisted(agent)
+        result = encrypted_content_limit_result(agent, exc.history, 0)
+        result["turn_exit_reason"] = "encrypted_content_limit_before_turn"
+        return result
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
         return _preflight_timeout_result(agent, _preflight_timeout_exc, conversation_history)
     # Voice turns may run on auxiliary.voice_chat: bound after the prompt/row/compaction were settled
@@ -1696,18 +1724,13 @@ def _run_conversation_turn(
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
-        if _run_phase(begin_iteration, agent, s).action == "break":
+    while _prelude_action != "break":
+        action, early_result = _prepare_model_call(agent, s)
+        if action == "return":
+            return early_result
+        if action == "break":
             break
-        _run_phase(prepare_iteration, agent, s)
-        _run_phase(route_change_offload, agent, s)
-        _run_phase(assemble_api_request, agent, s)
-        _pg = resume_deferred_preflight(agent, s, _run_phase(run_preflight_gate, agent, s))
-        if _pg.action == "return":
-            return _pg.result
-        if _pg.action == "break":
-            break
-        if _pg.action == "continue":
+        if action == "continue":
             continue
         _run_phase(announce_api_call, agent, s)
 
@@ -1920,6 +1943,7 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         if (
             result.get("compression_exhausted") or result.get("compression_deferred")
             or result.get("failure_reason") in ("context_overflow", "content_policy_blocked")
+            or result.get("turn_exit_reason") == "encrypted_content_limit_before_turn"
         ):
             return
         messages = result.get("messages")

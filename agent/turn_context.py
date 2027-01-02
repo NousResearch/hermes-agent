@@ -466,10 +466,12 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
     too; ``current_turn_message_uid`` rides along so the store selects by it, never re-guessing by text).
     Otherwise the keys are omitted and hosts fail closed.
 
-    A preflight-timeout envelope carries the prior history without this turn's row (#7100), so a
+    A pre-turn stop can carry the prior history without this turn's row (#7100), so a
     repeated prompt would resolve to its historical copy: nothing is exported there.
     """
-    if not isinstance(result, dict) or result.get("turn_exit_reason") == "context_compression_timeout":
+    if not isinstance(result, dict) or result.get("turn_exit_reason") in (
+        "context_compression_timeout", "encrypted_content_limit_before_turn",
+    ):
         return result
     messages = result.get("messages")
     turn_id = str(getattr(agent, "_current_turn_id", "") or "")
@@ -1638,6 +1640,11 @@ def build_turn_context(
         persist_user_timestamp, persist_user_platform_id,
     )
     _reset_per_turn_agent_state(agent)
+
+    # Check the restored route and recovered history, after binding a fresh reply identity
+    # but before staging the user's input or running turn-start compression.
+    from agent.encrypted_content import check_turn_checkpoint
+    check_turn_checkpoint(agent, conversation_history)
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")

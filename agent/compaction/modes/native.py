@@ -749,8 +749,7 @@ def try_native_manual_compaction(
     agent: Any, messages: _Rows, *, system_message: Optional[str], force: bool,
     focus_topic: Optional[str], check_stale: Optional[Callable[[Any], None]] = None,
 ) -> Optional[_Rows]:
-    """Attempt compaction via Responses ``compaction_trigger``; returns checkpointed
-    messages or ``None`` to fall back to the local summarizer. A cancellation (a ``BaseException``) propagates."""
+    """Return checkpointed rows or None for local fallback. Cancellation and field limits propagate."""
     if not messages:
         return None
     try:
@@ -764,13 +763,12 @@ def try_native_manual_compaction(
         items = _checkpoint_request(agent, route, request, len(messages)).send()
         if not items:
             return None
-        return _native_success(
-            agent, _build_compacted_messages(messages, items), "via compaction_trigger", check_stale)
+        return _native_success(agent, _build_compacted_messages(messages, items), "via compaction_trigger", check_stale)
     except Exception as exc:
-        logger.warning(
-            "Native compaction via compaction_trigger failed (%s: %s); falling back to local summarizer",
-            type(exc).__name__, exc, exc_info=True,
-        )
+        from agent.encrypted_content import raise_for_encrypted_field_limit
+        raise_for_encrypted_field_limit(exc)
+        logger.warning("Native compaction via compaction_trigger failed (%s: %s); falling back to local summarizer",
+                       type(exc).__name__, exc, exc_info=True)
         return None
 
 
@@ -827,15 +825,16 @@ class CheckpointRequest:
     covered: int  # how many of the chat's rows, from the first, the request carries
 
     def send(self) -> Optional[_Rows]:
-        """The stamped checkpoint items, or None when the server returned none. Honours this thread's auxiliary
-        cancel source and progress hook; raises ``AuxiliaryExplicitCancellation`` once cancelled."""
+        """Return replayable stamped checkpoints or None. Cancellation and field limits propagate."""
         from agent.auxiliary_client import AuxiliaryExplicitCancellation, _CodexStreamGuard
+        from agent.encrypted_content import validate_encrypted_fields
         from agent.usage_pricing import normalize_usage
 
         # Pass client=None so a timeout closes only this attempt's stream, never the chat's client.
         guard = _CodexStreamGuard(None, self.timeout)
         if guard.cancel_requested():
             raise AuxiliaryExplicitCancellation()
+        validate_encrypted_fields(self.kwargs.get("input"))
         with _closed_on_cancel(guard):
             try:
                 completed, response, usage = self._receive(guard)
@@ -850,6 +849,7 @@ class CheckpointRequest:
         if not items:
             logger.warning("Native compaction via compaction_trigger returned no checkpoint item")
             return None
+        validate_encrypted_fields(items, source="output")
         tokens = normalize_usage(usage, api_mode="codex_responses")
         logger.info("Native compaction checkpoint: in=%d cached=%d out=%d", tokens.prompt_tokens,
                     tokens.cache_read_tokens, tokens.output_tokens)
@@ -951,10 +951,10 @@ def checkpoint_ahead(
 
 
 def _attach_ready_checkpoint(agent: Any, messages: _Rows) -> Optional[_Rows]:
-    """*messages* with the checkpoint prepared ahead (or the one still being written, once it lands) on the row
-    it was asked for, or None: nothing fits, the server compacted later rows meanwhile, or the rows since it
-    would by themselves fill the prompt to the trigger again."""
+    """Attach a prepared checkpoint only if it still fits and no later checkpoint supersedes it."""
+    from agent.compaction.host_views import compaction_attempt_id
     from agent.compaction.modes.prepared import PreparedCompaction
+    from agent.encrypted_content import validate_encrypted_fields
     from agent.model_metadata import estimate_request_tokens_rough
     from agent.turn_surface_tools import request_tools
     from session_rules.checkpoints import newest_checkpoint_carrier
@@ -973,10 +973,10 @@ def _attach_ready_checkpoint(agent: Any, messages: _Rows) -> Optional[_Rows]:
             tools=request_tools(agent, agent.tools) or None) >= compressor.threshold_tokens:
         logger.info("prepared compaction: checkpoint not attached session=%s (too little covered)", agent.session_id)
         return None
-    from agent.compaction.host_views import compaction_attempt_id
-
+    items = list(ready.items)
+    validate_encrypted_fields(items, source="prepared checkpoint")  # possibly saved by an older agent
     state.checkpoint_attached(ready, compaction_attempt_id(agent))
-    return _build_compacted_messages(messages, list(ready.items), carrier)
+    return _build_compacted_messages(messages, items, carrier)
 
 
 def wrap_compress_with_native_manual(

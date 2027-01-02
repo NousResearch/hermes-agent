@@ -20,6 +20,7 @@ from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
+from agent.encrypted_content import is_encrypted_content_limit_error
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
     reset_envelope, unwrap_error_list, zero_model_allowance,
@@ -67,6 +68,7 @@ class FailoverReason(enum.Enum):
     incomplete_response = "incomplete_response"  # Codex/Responses turn stuck emitting reasoning only (no answer, no tool call) after replay + nudge — hand to a different provider
     format_error = "format_error"        # 400 bad request — abort or strip + retry
     role_alternation = "role_alternation"  # Strict chat template rejected adjacent same-role messages — merge them for this destination and retry
+    encrypted_content_too_large = "encrypted_content_too_large"
     invalid_encrypted_content = "invalid_encrypted_content"  # Responses replay blob rejected — strip replay state and retry
     multimodal_tool_content_unsupported = "multimodal_tool_content_unsupported"  # Provider rejected list-type content in tool messages (e.g. Xiaomi MiMo) — downgrade to text and retry
     reasoning_mandatory = "reasoning_mandatory"  # Route rejects reasoning: {enabled: false} — send the disable no more on this route and retry
@@ -1234,6 +1236,9 @@ def classify_api_error(
     # Read the 429 body, headers and buffered envelope from the same response. Hooks still see the wrapper.
     rate_limit_error = provider_error_source(error) if status_code == 429 else None
     body = (_body_of(rate_limit_error) or {}) if rate_limit_error is not None else _extract_error_body(error)
+    if is_encrypted_content_limit_error(error, status_code, body):
+        return ClassifiedError(_R.encrypted_content_too_large, status_code, provider, model, retryable=False,
+                               message="Responses encrypted_content exceeds its character limit.")
     c = _Ctx(
         error, status_code, body, _build_error_msg(error, body), provider, model,
         approx_tokens, context_length, num_messages, str(base_url or ""),
@@ -1249,9 +1254,7 @@ def classify_api_error(
         verdict = {**verdict, "error_context": {**(verdict.get("error_context") or {}), **extra}}
     message = _extract_message(error, body)
     if verdict["reason"] in (_R.auth, _R.auth_permanent):
-        # An auth refusal from a non-stock route names the host, so a credential posted to the
-        # wrong endpoint (a stale ``model.base_url`` after a provider switch, #113719) reads as
-        # such — not as a bad key.
+        # Name a stale model.base_url after a provider switch rather than blaming the key (#113719).
         host = _off_route_host(c)
         if host:
             message = f"{message} (endpoint: {host})"
@@ -1944,11 +1947,7 @@ def _extract_error_body(error: Exception) -> dict:
 
 
 def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool) -> str:
-    """Code/type from ``payload.error`` or a top-level key; ``"400"`` is not a code.
-    ``peek_message`` also parses a JSON ``error.message`` for a nested code
-    (Responses API surfaces ``invalid_encrypted_content`` this way). Gemini
-    puts the HTTP status in ``error.code`` and the symbolic code
-    (``UNAVAILABLE``) in ``error.status``, so a numeric code defers to it."""
+    """Read symbolic codes (including nested JSON messages); skip numeric Gemini HTTP codes."""
     if not isinstance(payload, dict):
         return ""
     error_obj = payload.get("error", {})

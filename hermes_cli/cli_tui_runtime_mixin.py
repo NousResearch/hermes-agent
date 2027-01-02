@@ -201,6 +201,8 @@ class CLITuiRuntimeMixin:
             user_input = self._expand_paste_references(user_input)
         if literal:  # chat() may put it back in line: it must come back as text
             user_input = SubmittedPrompt(user_input, submitted_at=original.submitted_at, literal=True)
+        from hermes_cli.yolo_inline import apply_queued_yolo
+        apply_queued_yolo(self, original)
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 

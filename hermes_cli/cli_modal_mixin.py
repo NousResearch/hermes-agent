@@ -20,6 +20,7 @@ from hermes_cli.callbacks import prompt_for_secret
 from hermes_cli.cli_approval_kinds import BatchJob, approval_card, batch_answer
 from hermes_cli.cli_approval_panel import LONG_COMMAND, fit_approval_panel, print_full_approval_text
 from typing import Any, Optional
+from hermes_cli.yolo_inline import defers_yolo_command, submit_composer_yolo
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
 _SETTLED = object()  # ... and when its ``settled`` says the prompt was closed without this terminal
@@ -327,6 +328,7 @@ class CLIModalMixin:
             if app is not None:
                 app.invalidate()
 
+        text = submit_composer_yolo(self, text, buffer.text)
         # `!<command>` shell mode is checked before slash dispatch, matching the Enter path.
         try:
             if self.handle_bang_shell(text):
@@ -337,7 +339,7 @@ class CLIModalMixin:
             _done()
             return
 
-        if _looks_like_slash_command(text):
+        if _looks_like_slash_command(text) and not defers_yolo_command(self, text):
             try:
                 if not self.process_command(text):
                     self._should_exit = True
@@ -352,7 +354,7 @@ class CLIModalMixin:
         if self._agent_running:
             # Agent busy → honour the configured busy-input behaviour (interrupt/steer remain
             # reachable via the normal Enter path).
-            if self.busy_input_mode == "interrupt":
+            if self.busy_input_mode == "interrupt" and not getattr(text, "yolo", False):
                 self._interrupt_queue.put(text)
             else:
                 self._pending_input.put(text)

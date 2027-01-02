@@ -3477,6 +3477,24 @@ approvals:
   denial_breaker_threshold: 3   # 0 disables the breaker
 ```
 
+### /yolo without the queue, and /yolo! on a prompt
+
+Both shortcuts are enabled by default in the classic CLI. YOLO itself stays off until you ask for it.
+
+```yaml
+approvals:
+  yolo_immediate: true   # /yolo typed while the agent runs applies at once
+  inline_yolo: true      # "fix the build /yolo!" turns YOLO on and sends "fix the build"
+```
+
+With `yolo_immediate`, `/yolo`, `/yolo on` and `/yolo off` typed during a turn apply immediately, and the running turn's next dangerous command sees the new state. Without it they wait in the queue.
+
+With `inline_yolo`, ending a message with `/yolo!` switches YOLO **on** for the session and sends the message without it. The gesture works on Enter and on an external-editor (Ctrl+G) save, and only as the very last word. Everything else stays ordinary text, including a plain `/yolo` anywhere in a prompt. The gesture is also ignored when it is on a quoted (`>`) or indented line, in or after unbalanced backticks or `~~~` fences, on a `!` or slash command, or on a line that reached the composer by paste.
+
+Mid-turn, a `/yolo!` prompt turns YOLO on immediately and then follows `busy_input_mode`. With `yolo_immediate: false` it is queued as its own turn, whatever the busy mode, and YOLO turns on when that turn starts.
+
+Paste detection relies on the terminal reporting pastes (bracketed paste, or several characters arriving at once). It cannot see text pasted inside an external editor, so check the last line before saving. Set `inline_yolo: false` to keep all prompt text literal. Messaging gateways already apply `/yolo` mid-turn and have no `/yolo!` gesture.
+
 ### Deny rules
 
 `approvals.deny` is a list of glob patterns that block matching terminal commands unconditionally — even under `--yolo`, `/yolo`, or `mode: off`. It's the user-editable counterpart to the built-in hardline blocklist:

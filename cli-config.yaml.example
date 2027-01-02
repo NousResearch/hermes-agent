@@ -2391,6 +2391,19 @@ auth:
 
 
 # =============================================================================
+# /yolo conveniences (classic CLI)
+# =============================================================================
+approvals:
+  # Apply a /yolo typed while the agent is running at once, instead of queueing it
+  # until the current turn ends.
+  yolo_immediate: true
+  # Let a prompt that ends with "/yolo!" ("fix the build /yolo!") switch YOLO on for the
+  # session; the gesture is stripped before the prompt is sent. A plain /yolo, quoted,
+  # code or pasted text stays literal.
+  inline_yolo: true
+
+
+# =============================================================================
 # Update Behavior
 # =============================================================================
 updates:

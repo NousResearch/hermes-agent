@@ -978,8 +978,8 @@ class CLISessionMixin:
         # swallow exceptions but would lose every field after the failure.
         return is_session_yolo_enabled(getattr(self, "session_id", None) or "default")
 
-    def _toggle_yolo(self, enabled=None):
-        """Toggle (or set, with *enabled*) per-session YOLO mode (skip dangerous-command approvals).
+    def _toggle_yolo(self, enabled: bool | None = None):
+        """Toggle per-session YOLO mode (skip dangerous-command approvals); ``enabled`` forces a state.
 
         Mirrors the gateway/TUI ``/yolo`` handlers. Deliberately does NOT touch
         ``HERMES_YOLO_MODE``: that env var is frozen into ``approval.gate._YOLO_MODE_FROZEN``

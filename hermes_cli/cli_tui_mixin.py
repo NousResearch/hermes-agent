@@ -58,6 +58,7 @@ from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_ap
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
+from hermes_cli.yolo_inline import note_paste, submit_composer_yolo
 
 # Rows below an overlay panel taken by spinner/tool-progress, status bar, input, separators and
 # prompt symbol (measured ~6 during live PTY approval prompts) — shared by every panel budget.
@@ -1411,6 +1412,7 @@ class CLITuiMixin:
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
+        text = submit_composer_yolo(self, text, buf.text)
         if self._tui_enter_inline_command(event, text, has_images):
             return
         images = list(self._attached_images)
@@ -1421,7 +1423,8 @@ class CLITuiMixin:
         # be routed into steer/redirect (injecting `!git status` into the model's context as a
         # prompt). It queues and runs locally once the loop drains.
         _is_local_dispatch = bool(text) and (_looks_like_slash_command(text) or text.strip().startswith("!"))
-        if self._agent_running and not _is_local_dispatch:
+        # A flagged ``/yolo!`` prompt must run through the local dequeue: never steer, redirect or owner FIFO.
+        if self._agent_running and not _is_local_dispatch and not getattr(text, "yolo", False):
             self._tui_enter_while_busy(text, images, payload)
         else:
             self._pending_input.put(payload)
@@ -1658,6 +1661,7 @@ class CLITuiMixin:
             # Sanitize surrogates (Word/Google Docs paste) before writing.
             from agent.message_sanitization import _sanitize_surrogates
             pasted_text = _sanitize_surrogates(pasted_text)
+            note_paste(self, pasted_text)
             line_count = pasted_text.count('\n')
             buf = event.current_buffer
             if (
@@ -1711,6 +1715,8 @@ class CLITuiMixin:
         newlines_added = line_count - self._tui_prev_newline_count
         self._tui_prev_newline_count = line_count
         is_paste = chars_added > 1 or newlines_added >= 4
+        if is_paste:
+            note_paste(self, text)
         if (
             self._tui_paste_over_threshold(text, line_count, "paste_collapse_threshold_fallback")
             and is_paste

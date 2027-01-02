@@ -151,7 +151,9 @@ def join_queued_prompts(cli, item):
 
     def plain(entry):
         # A leading ``/`` always runs alone, as in the owner's FIFO (which reads its own commands there).
-        return isinstance(entry, SubmittedPrompt) and not entry.lstrip().startswith("/") and (entry.literal or not (
+        # A ``/yolo!`` prompt runs alone, so the bypass never covers text queued around it.
+        return isinstance(entry, SubmittedPrompt) and not entry.yolo and not entry.lstrip().startswith("/") and (
+            entry.literal or not (
             cli._pending_resume_sessions  # a typed bare number may answer the /resume list
             or entry.startswith("!") or _detect_file_drop(entry)))
     if not plain(item):

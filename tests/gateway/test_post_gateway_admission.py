@@ -50,12 +50,12 @@ def _runner(*, multiplex=False):
     return runner
 
 
-def _event(text="queue my report", profile=None):
+def _event(text="queue my report", profile=None, metadata=None):
     source = SessionSource(
         platform=Platform.WHATSAPP, user_id="15551234567@s.whatsapp.net",
         chat_id="15551234567@s.whatsapp.net", user_name="tester", chat_type="dm", profile=profile,
     )
-    return MessageEvent(text=text, message_id="m1", source=source)
+    return MessageEvent(text=text, message_id="m1", source=source, metadata=metadata or {})
 
 
 @pytest.fixture(autouse=True)
@@ -200,3 +200,142 @@ async def test_webhook_deliveries_fire_the_hook_once_per_admission_never_on_a_pr
         rows = db._read_all("SELECT request_id FROM session_admissions")
     assert [row["request_id"] for row in rows] == ["d-keep"]
     assert fired == ["d-eat", "d-keep"]
+
+
+def _poll_vote_metadata(poll_id="POLL_123", selected=None):
+    selected_options = list(selected or ["Option A"])
+    return {
+        "whatsapp_native_type": "pollUpdateMessage",
+        "whatsapp_native": {
+            "pollUpdate": {
+                "pollId": poll_id,
+                "selectedOptions": selected_options,
+                "aggregation": [
+                    {"name": "Option A", "voters": ["15551234567@s.whatsapp.net"]},
+                    {"name": "Option B", "voters": []},
+                ],
+            }
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_hook_receives_poll_vote_metadata_snapshot():
+    seen = []
+
+    def consume(session_key, platform, source, message_id, text, metadata):
+        seen.append(metadata)
+        poll = metadata.get("whatsapp_native", {}).get("pollUpdate", {})
+        if poll.get("pollId") == "POLL_42":
+            return {"action": "handled", "reply": f"Recorded: {', '.join(poll['selectedOptions'])}"}
+        return None
+
+    _register(consume)
+    runner = _runner()
+    event = _event(text="Option A", metadata=_poll_vote_metadata("POLL_42", ["Option A"]))
+
+    assert await runner._handle_message(event) == "Recorded: Option A"
+    runner._handle_message_with_agent.assert_not_awaited()
+    assert seen == [_poll_vote_metadata("POLL_42", ["Option A"])]
+
+
+@pytest.mark.asyncio
+async def test_legacy_hook_without_metadata_parameter_still_works():
+    seen = []
+
+    def legacy_consume(session_key, platform, source, message_id, text):
+        seen.append((platform, message_id, text))
+        return {"action": "handled", "reply": "legacy-ok"}
+
+    _register(legacy_consume)
+    runner = _runner()
+    event = _event(text="Option A", metadata=_poll_vote_metadata("POLL_LEGACY"))
+
+    assert await runner._handle_message(event) == "legacy-ok"
+    assert seen == [("whatsapp", "m1", "Option A")]
+
+
+@pytest.mark.asyncio
+async def test_mutating_hook_metadata_does_not_mutate_original_event():
+    ran = []
+
+    def mutating_observer(session_key, platform, source, message_id, text, metadata):
+        ran.append(True)
+        metadata["injected"] = True
+        metadata["whatsapp_native"]["pollUpdate"]["selectedOptions"].append("Tampered")
+
+    _register(mutating_observer)
+    runner = _runner()
+    original_metadata = _poll_vote_metadata("POLL_IMMUTABLE", ["Option A"])
+    event = _event(text="Option A", metadata=original_metadata)
+
+    assert await runner._handle_message(event) == "agent-ok"
+    assert ran == [True]
+    assert event.metadata == _poll_vote_metadata("POLL_IMMUTABLE", ["Option A"])
+    assert "injected" not in event.metadata
+
+
+@pytest.mark.asyncio
+async def test_oversized_and_non_json_metadata_follow_existing_projection_limits():
+    seen = []
+
+    def inspect_meta(metadata, **_kwargs):
+        seen.append(metadata)
+
+    _register(inspect_meta)
+    runner = _runner()
+
+    oversized_event = _event(
+        text="Contact: Ann",
+        metadata={
+            "whatsapp_native_type": "contactMessage",
+            "whatsapp_native": {"contact": {"displayName": "Ann", "vcard": "A" * 20000}},
+        },
+    )
+    non_json_event = _event(
+        text="Option A",
+        metadata={
+            "whatsapp_native_type": "pollUpdateMessage",
+            "whatsapp_native": {"pollUpdate": {"pollId": "P1", "bad": {1, 2}}},
+        },
+    )
+    disallowed_key_event = _event(
+        text="hello",
+        metadata={"whatsapp_native_type": "conversation", "gateway_session_id": "secret"},
+    )
+
+    assert await runner._handle_message(oversized_event) == "agent-ok"
+    assert await runner._handle_message(non_json_event) == "agent-ok"
+    assert await runner._handle_message(disallowed_key_event) == "agent-ok"
+    assert seen == [
+        {"whatsapp_native_type": "contactMessage"},
+        {},
+        {},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_poll_vote_answering_pending_clarify_is_consumed_by_clarify_before_hook():
+    from approval import clarify_gateway
+
+    fired = []
+    _register(lambda **kwargs: fired.append(kwargs) or {"action": "handled", "reply": "plugin-stole-it"})
+    runner = _runner()
+    event = _event(text="Option A", metadata=_poll_vote_metadata("POLL_CLARIFY", ["Option A"]))
+    session_key = runner._session_key_for_source(event.source)
+
+    entry = clarify_gateway.register(
+        clarify_id="clarify-poll-1",
+        session_key=session_key,
+        question="Pick one",
+        choices=["Option A", "Option B"],
+        authority={"requester_id": event.source.user_id},
+    )
+    try:
+        result = await runner._handle_message(event)
+        assert entry.response == "Option A"
+        assert fired == []
+        assert result != "plugin-stole-it"
+        runner._handle_message_with_agent.assert_not_awaited()
+    finally:
+        clarify_gateway.clear_session(session_key)

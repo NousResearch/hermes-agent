@@ -105,6 +105,113 @@ def test_gui_reads_are_server_requests_to_the_session_viewers(window):
     assert terminal["params"] == {"session_id": "canon", "start": 0, "count": 2}
 
 
+@pytest.mark.parametrize("method", ["preview.read", "preview.act"])
+@pytest.mark.parametrize("empty", [{"value": ""}, None])
+@pytest.mark.parametrize("empty_first", [True, False])
+def test_unavailable_viewer_does_not_mask_preview_answer(method, empty, empty_first):
+    other, owner = object(), object()
+    calls = []
+
+    def write(frame):
+        calls.append(frame["method"])
+        replies = [(other, empty), (other, empty), (owner, _ANSWERS[method])]
+        for client, result in replies if empty_first else reversed(replies):
+            session_server_requests.resolve({"id": frame["id"], "result": result}, transport=client)
+
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: [other, owner], write=write))
+    assert session_server_requests.ask_viewer(
+        stream, "canon", method, {}, timeout=1, replay=False) == _ANSWERS[method]["value"]
+    assert calls == [method]
+
+
+@pytest.mark.parametrize("method, first, expected", [
+    ("preview.read", {"value": ""}, ""),
+    ("preview.act", {"value": '{"success":false}'}, '{"success":false}'),
+    ("terminal.read", {"value": ""}, ""),
+])
+def test_preview_declines_preserve_unanimous_empty_and_real_answers(method, first, expected):
+    a, b = object(), object()
+    accepted = []
+
+    def write(frame):
+        for client, result in [(a, first), (b, {"value": ""})]:
+            accepted.append(session_server_requests.resolve({"id": frame["id"], "result": result}, transport=client))
+
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: [a, b], write=write))
+    assert session_server_requests.ask_viewer(stream, "canon", method, {}, timeout=1, replay=False) == expected
+    assert accepted == [True, method == "preview.read"]
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_empty_preview_with_no_remaining_viewer_finishes_without_timeout(disconnect, monkeypatch):
+    monkeypatch.setattr(session_server_requests, "_POLL_S", 0.001)
+
+    class Viewer:
+        closed = False
+
+    other, owner = Viewer(), Viewer()
+    withdrawals = []
+
+    def write(frame):
+        session_server_requests.resolve({"id": frame["id"], "result": {"value": ""}}, transport=other)
+        owner.closed = True
+
+    viewers = [other, owner] if disconnect else [other]
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: viewers, write=write),
+                             publish=lambda sid, payload, **kw: withdrawals.append(payload["reason"]))
+    assert session_server_requests.ask_viewer(stream, "canon", "preview.read", {}, timeout=5, replay=False) == ""
+    assert withdrawals == ["interrupted" if disconnect else "resolved"]
+
+
+@pytest.mark.parametrize("detach_first", [True, False])
+def test_preview_stops_waiting_for_a_viewer_that_left_the_chat(monkeypatch, detach_first):
+    from tui_gateway.transport import FanoutTransport
+
+    other, owner = object(), object()
+    fanout = FanoutTransport(other, owner)
+    withdrawals = []
+    monkeypatch.setattr(session_server_requests, "_POLL_S", 0.001)
+
+    def write(frame):
+        if detach_first:
+            assert fanout.detach(owner)
+        session_server_requests.resolve({"id": frame["id"], "result": {"value": ""}}, transport=other)
+        if not detach_first:
+            assert fanout.detach(owner)
+        fanout.attach(object())  # A later subscriber never received this action.
+
+    monkeypatch.setattr(fanout, "write", write)
+    stream = SimpleNamespace(fanout=fanout, publish=lambda sid, payload, **kw: withdrawals.append(payload["reason"]))
+    assert session_server_requests.ask_viewer(stream, "canon", "preview.act", {}, timeout=0.05, replay=False) == ""
+    assert withdrawals == ["interrupted"]
+
+
+@pytest.mark.parametrize("last", [{"error": {"code": -32601}}, {"result": {"value": "page"}}])
+def test_preview_keeps_waiting_for_the_attached_owner_after_a_poll(monkeypatch, last):
+    other, owner = object(), object()
+    requests = []
+    monkeypatch.setattr(session_server_requests, "_POLL_S", 0.001)
+
+    def write(frame):
+        requests.append(frame["id"])
+        session_server_requests.resolve({"id": frame["id"], "result": None}, transport=other)
+
+    def after_poll():
+        # The cancellation callback runs on each wait tick; deliver the owner on the second tick.
+        nonlocal ticks
+        ticks += 1
+        if ticks == 2:
+            assert session_server_requests.resolve({"id": requests[0], **last}, transport=owner)
+        return False
+
+    ticks = 0
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: [other, owner], write=write))
+    value = session_server_requests.ask_viewer(stream, "canon", "preview.read", {}, cancelled=after_poll,
+                                               timeout=1, replay=False)
+    assert value == ("page" if "result" in last else "")
+    assert ticks == 2 and len(requests) == 1
+
+
 def test_the_agent_hears_that_its_chat_is_not_on_screen(window):
     window.viewer.elsewhere = True
     local_viewer_events.wire(window.turn, window.agent)

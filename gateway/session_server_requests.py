@@ -104,17 +104,30 @@ def may_settle(authority, actor, session_id, events) -> bool:
     return live is not None and actor in live.subscribers.values()
 
 
-def _is_decline(frame) -> bool:
-    error = frame.get("error")
-    return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
+def _multi_viewer_preview(pending) -> bool:
+    return (pending.method in ("preview.read", "preview.act") and not pending.replay
+            and not pending.addressed and len(pending.recipients) > 1)
 
 
-def _all_declined(pending) -> bool:
+def _is_decline(pending, frame) -> bool:
+    if "error" in frame:
+        error = frame["error"]
+        return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
+    # Desktop's answerValue sends an empty string for an unavailable surface. Don't
+    # treat a serialized refusal or an unrelated result object as unavailable.
+    result = frame.get("result")
+    if result is None:
+        return "result" in frame and _multi_viewer_preview(pending)
+    return (isinstance(result, dict) and result.get("value") == "" and len(result) == 1
+            and _multi_viewer_preview(pending))
+
+
+def _all_declined(pending, attached=None) -> bool:
     """Every viewer the request was written to has declined it, or disconnected (call under
     ``_lock``). A disconnect counts only for a request no reconnecting viewer gets again: a replayable
     prompt (sudo, secret, clarify) survives a reload of its only window, whose replay answers it."""
     return all(t in pending.declined or (not pending.replay and getattr(t, "closed", False))
-               for t in pending.recipients)
+               for t in pending.recipients if attached is None or t in attached)
 
 
 def is_response_frame(frame) -> bool:
@@ -134,7 +147,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     nothing about the settlement. A targeted request settles only from its own *transport*, which must
     be entitled the same way.
 
-    A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer the
+    A decline (including an unavailable preview from one of several viewers) settles nothing until every viewer the
     request was written to has declined or disconnected: a bystander window or a terminal must not beat
     the window that acts (#113348), and with none to act the agent hears so at once (#119333)."""
     with _lock:
@@ -148,11 +161,12 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
                 return False
         elif not session_ok(pending.session_id, pending.events):
             return False
-        if pending.target is None and _is_decline(frame):
+        if pending.target is None and _is_decline(pending, frame):
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)
-            pending.not_shown |= frame["error"]["code"] == NOT_SHOWN_CODE
+            if "error" in frame:
+                pending.not_shown |= frame["error"]["code"] == NOT_SHOWN_CODE
             if not _all_declined(pending):
                 return True
             pending.outcome = "undelivered"
@@ -344,8 +358,12 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             reason, outcome = "interrupted", "undelivered"
             break
         if target is None and pending.recipients:
+            # Leaving a chat detaches its viewer without closing the shared socket.
+            # Sample outside the registry lock, only on the existing wait path. A
+            # newly attached viewer never received this non-replayed request.
+            attached = set(events.fanout.transports()) if _multi_viewer_preview(pending) else None
             with _lock:
-                gone = _all_declined(pending)
+                gone = _all_declined(pending, attached)
             if gone:
                 # every recipient declined or disconnected: none is left to answer
                 reason, outcome = "interrupted", "undelivered"

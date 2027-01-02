@@ -694,3 +694,42 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
     assert result.files
     assert "'/c/remote-tools/rg' --files" in rg_commands[0]
     assert "C:/remote-tools/rg" not in rg_commands[0]
+
+
+@pytest.mark.parametrize("engine", ["rg", "find"])
+def test_filename_search_never_lists_merged_stderr_diagnostics(engine, monkeypatch):
+    """The transport merges stderr into stdout: engine and shell diagnostics must not list as paths."""
+    noisy_files = (
+        "/repo/real.py\n"
+        "rg: ./x: IO error for operation on ./x: Permission denied (os error 13)\n"
+        "grep: ./y: Permission denied\n"
+        "find: './z': Permission denied\n"
+        "bash: warning: setlocale: LC_ALL: cannot change locale (xx_XX.UTF-8)\n"
+        "sh: 1: cannot create temp file\n"
+        "/repo/plain.py\n"
+    )
+
+    def responder(cmd, _kw):
+        if cmd.startswith("test -e "):
+            return {"output": "exists\n", "returncode": 0}
+        if cmd.startswith("command -v rg"):
+            return {"output": "/usr/bin/rg\n" if engine == "rg" else "",
+                    "returncode": 0 if engine == "rg" else 1}
+        if cmd.startswith("find -H "):
+            return {"output": "5 /repo/subdir\nbash: warning: foo\nfind: './q': Permission denied\n",
+                    "returncode": 0}
+        if "--files" in cmd or cmd.startswith("set -o pipefail; find "):
+            return {"output": noisy_files, "returncode": 0}
+        if "--version" in cmd:
+            return {"output": "ripgrep 14.1.1\n", "returncode": 0}
+        return {"output": "", "returncode": 1}
+
+    ops = ShellFileOperations(_StubSearchEnv(responder))
+    monkeypatch.setattr(ops.shell, "has_command",
+                        lambda command, cwd=None: command in {"rg", "find"} if engine == "rg" else command == "find")
+    result = ops.search("*.py", path="/repo", target="files")
+    assert result.error is None
+    expected = ["/repo/real.py", "/repo/plain.py"]
+    if engine == "rg":
+        expected.append("/repo/subdir")  # the directory supplement never lists its diagnostics either
+    assert result.files == expected

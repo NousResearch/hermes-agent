@@ -85,7 +85,10 @@ def _stored_token_scopes() -> list[str]:
 def _gws_binary() -> str | None:
     override = os.getenv("HERMES_GWS_BIN")
     if override:
-        return override
+        resolved = shutil.which(override)
+        if not resolved:
+            print(f"WARNING: HERMES_GWS_BIN={override!r} is not executable; using Python client.", file=sys.stderr)
+        return resolved
     return shutil.which("gws")
 
 

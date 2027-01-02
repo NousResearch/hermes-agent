@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Ensure sibling modules (_hermes_home) are importable when run standalone.
@@ -87,14 +87,26 @@ def get_valid_token() -> str:
         print("ERROR: No Google token found. Run setup.py --auth-url first.", file=sys.stderr)
         sys.exit(1)
 
-    token_data = json.loads(token_path.read_text(encoding="utf-8"))
+    try:
+        token_data = json.loads(token_path.read_text(encoding="utf-8"))
+        if not isinstance(token_data, dict):
+            raise ValueError("not a JSON object")
+        expiry = token_data.get("expiry")
+        exp_dt = datetime.fromisoformat(expiry) if expiry else None
+    except (TypeError, ValueError) as e:  # not JSON, not UTF-8, or an unreadable expiry
+        print(f"ERROR: {token_path} is corrupt ({e}). Re-run setup.py.", file=sys.stderr)
+        sys.exit(1)
 
-    expiry = token_data.get("expiry", "")
-    if expiry:
-        exp_dt = datetime.fromisoformat(expiry)
-        now = datetime.now(UTC)
-        if now >= exp_dt:
-            token_data = refresh_token(token_data)
+    if exp_dt is None:
+        # No recorded expiry counts as expired, as in google-auth, when it can be refreshed.
+        needs_refresh = bool(token_data.get("refresh_token"))
+    else:
+        if exp_dt.tzinfo is None:  # no offset means UTC, as google-auth reads it
+            exp_dt = exp_dt.replace(tzinfo=UTC)
+        # 60 s margin so the token does not expire mid-call.
+        needs_refresh = datetime.now(UTC) >= exp_dt - timedelta(seconds=60)
+    if needs_refresh or not token_data.get("token"):
+        token_data = refresh_token(token_data)
 
     return token_data["token"]
 
@@ -109,8 +121,12 @@ def main():
     env = os.environ.copy()
     env["GOOGLE_WORKSPACE_CLI_TOKEN"] = access_token
 
-    # Pass-through wrapper: gws keeps the caller's stdin (piped uploads/bodies).
-    result = subprocess.run(["gws"] + sys.argv[1:], stdin=sys.stdin, env=env, check=False)  # health: allow HX006 -- pass-through wrapper; the caller's terminal tool bounds the run
+    try:
+        # Pass-through wrapper: gws keeps the caller's stdin (piped uploads/bodies).
+        result = subprocess.run(["gws"] + sys.argv[1:], stdin=sys.stdin, env=env, check=False)  # health: allow HX006 -- pass-through wrapper; the caller's terminal tool bounds the run
+    except FileNotFoundError:
+        print("ERROR: gws not installed (https://github.com/googleworkspace/cli).", file=sys.stderr)
+        sys.exit(127)
     sys.exit(result.returncode)
 
 

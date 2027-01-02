@@ -9,6 +9,7 @@ import sys
 import types
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -328,3 +329,62 @@ def test_revoke_keeps_a_file_it_cannot_read(revoke, monkeypatch, capsys):
     monkeypatch.setattr(Path, "read_text", denied)
     assert revoke(_TOKEN) == (1, True)
     assert not revoke.requests and "cannot read" in capsys.readouterr().out
+
+
+def test_bridge_refreshes_naive_and_near_expiry(monkeypatch, tmp_path):
+    br = _load("gws_bridge", monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(br, "refresh_token", lambda d: calls.append(1) or {**d, "token": "new"})
+    tok = tmp_path / "google_token.json"
+    naive_past = (datetime.now(UTC) - timedelta(hours=1)).replace(tzinfo=None).isoformat()
+    tok.write_text(json.dumps({"token": "old", "expiry": naive_past}))
+    assert br.get_valid_token() == "new"
+    soon = (datetime.now(UTC) + timedelta(seconds=20)).isoformat()
+    tok.write_text(json.dumps({"token": "old", "expiry": soon}))
+    assert br.get_valid_token() == "new"
+    later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    tok.write_text(json.dumps({"token": "old", "expiry": later}))
+    assert br.get_valid_token() == "old"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("content", [b"{not json", b"\xff\xfe{", b'["AT"]', b'{"token": "AT", "expiry": "soon"}', b'{"token": "AT", "expiry": 5}'])
+def test_bridge_reports_an_unreadable_token_file(monkeypatch, tmp_path, capsys, content):
+    br = _load("gws_bridge", monkeypatch, tmp_path)
+    br.get_token_path().write_bytes(content)
+    with pytest.raises(SystemExit) as exc:
+        br.get_valid_token()
+    assert exc.value.code == 1
+    assert "corrupt" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("token,expected", [
+    ({"token": "AT"}, "AT"),  # cannot be refreshed: let gws try it
+    ({"token": "AT", "refresh_token": "RT"}, "new"),
+    ({"refresh_token": "RT"}, "new"),
+])
+def test_bridge_without_a_recorded_expiry(monkeypatch, tmp_path, token, expected):
+    br = _load("gws_bridge", monkeypatch, tmp_path)
+    monkeypatch.setattr(br, "refresh_token", lambda d: {**d, "token": "new"})
+    br.get_token_path().write_text(json.dumps(token))
+    assert br.get_valid_token() == expected
+
+
+def test_bridge_says_when_gws_is_not_installed(monkeypatch, tmp_path, capsys):
+    br = _load("gws_bridge", monkeypatch, tmp_path)
+    br.get_token_path().write_text(json.dumps({"token": "AT"}))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["gws_bridge.py", "gmail"])
+    monkeypatch.setattr(sys, "stdin", None)
+    with pytest.raises(SystemExit) as exc:
+        br.main()
+    assert exc.value.code == 127 and "gws not installed" in capsys.readouterr().err
+
+
+def test_an_unusable_gws_override_falls_back_to_the_python_client(monkeypatch, tmp_path, capsys):
+    api = _load("google_api", monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_GWS_BIN", str(tmp_path / "missing"))
+    assert api._gws_binary() is None
+    assert "HERMES_GWS_BIN" in capsys.readouterr().err
+    monkeypatch.setenv("HERMES_GWS_BIN", sys.executable)
+    assert api._gws_binary() == sys.executable

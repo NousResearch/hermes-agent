@@ -24,10 +24,12 @@ _atexit_registered = False
 def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str = "") -> bool:
     """Queue *content* on the live session whose ``session_key`` matches.
 
-    Returns False when this process has no such session, so the caller can fall
-    through to the messaging-gateway slot. Never reroutes to a different session.
-    A busy session only queues (a notice must not cancel in-flight work). An idle
-    session drains so the queued prompt starts a turn.
+    Returns False when this process has no such session, or when its agent is
+    not attached yet (and the session does not run on a compute host), so the
+    caller can fall through or retry instead of losing the prompt to
+    ``agent_init_failed``. Never reroutes to a different session. A busy session
+    only queues (a notice must not cancel in-flight work). An idle session
+    drains so the queued prompt starts a turn.
     """
     del plugin_id  # accepted so the host matches the gateway injector kwargs
     if not isinstance(session_key, str) or not session_key:
@@ -50,7 +52,14 @@ def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str
         return False
     if session.get("history_lock") is None:
         return False
+    uses_compute_host = session.get("agent") is None and _session_uses_compute_host(session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if session.get("agent") is None and not uses_compute_host:
+        return False
     with session["history_lock"]:
+        if session.get("lazy") or session.get("_closing") or session.get("_finalized"):
+            return False
+        if session.get("agent") is None and not uses_compute_host:
+            return False
         queued = session.get("queued_prompt") or {}
         keep_transport = queued.get("transport") if isinstance(queued, dict) else None
         running = bool(session.get("running"))

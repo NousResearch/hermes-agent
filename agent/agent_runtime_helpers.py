@@ -38,7 +38,7 @@ from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
 )
 from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import FailoverReason, _TRANSPORT_ERROR_TYPES
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
     body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
@@ -980,11 +980,10 @@ def restore_primary_runtime(agent) -> bool:
         return False
 
 
-# Transient transport failures worth one more attempt with a rebuilt client / connection pool.
-_TRANSIENT_TRANSPORT_ERRORS = frozenset({
-    "ReadTimeout", "ConnectTimeout", "PoolTimeout", "ConnectError", "ReadError", "RemoteProtocolError",
-    "APIConnectionError", "APITimeoutError",
-})
+# Share the canonical transport error name set with error_classifier so
+# socket-layer errors (e.g. BrokenPipeError, ConnectionResetError) trigger
+# a client/pool rebuild instead of silently skipping primary recovery (#52216).
+_TRANSIENT_TRANSPORT_ERRORS = _TRANSPORT_ERROR_TYPES
 _INLINE_REASONING_PATTERNS = tuple(
     re.compile(rf"<{tag}>(.*?)</{tag}>", re.DOTALL | re.IGNORECASE)
     for tag in THINK_TAG_NAMES

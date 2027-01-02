@@ -15,6 +15,7 @@ from hermes_cli import curses_ui, doctor_live
 from hermes_cli.gateway_session_store import GatewaySessionStore
 
 from hermes_cli.mcp_config import (
+    _get_mcp_servers,
     cmd_mcp_add,
     cmd_mcp_disable,
     cmd_mcp_enable,
@@ -165,6 +166,43 @@ def test_cli_add_stdio_command_error_paths_and_redaction(
     assert "tok-abc-999" not in redacted
     assert "secret-key-xyz" not in redacted
     assert redact_mcp_header_display("Authorization", "Bearer top-secret") == "***"
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("apply", [False, True], ids=["escape", "apply"])
+def test_windows_chat_mcp_picker_keeps_input_in_the_composer(hermes_home, monkeypatch, apply):
+    hermes_home.write_config({"mcp_servers": {"pick": {"command": "unused", "tools": {"include": ["tool_0"]}}}})
+    tools = tuple(PickerTool(f"tool_{i}", f"tool_{i}", "", enabled=i == 0) for i in range(17))
+    monkeypatch.setattr(cli, "load_server_tools", lambda name: (tools, None))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(curses_ui, "curses_radiolist", lambda *a, **kw: pytest.fail("chat already owns stdin"))
+    monkeypatch.setattr(curses_ui, "curses_checklist", lambda *a, **kw: pytest.fail("chat already owns stdin"))
+
+    # Select a tool beyond the first page, then leave the checklist and both parent menus.
+    answers = iter(["pick", "View tools", "tool_16", "Apply" if apply else None, None])
+    target = next(answers)
+
+    def choose(*, title, detail, choices):
+        nonlocal target
+        if target is None:
+            return "cancel"
+        for value, label, _ in choices:
+            if target in label:
+                target = next(answers)
+                return value
+        return next(value for value, label, _ in choices if label == "Next page")
+
+    chat = cli.HermesCLI.__new__(cli.HermesCLI)
+    chat._app = Mock(is_running=True)
+    chat._reload_mcp = Mock()
+    chat._prompt_text_input_modal = choose
+    chat._cmd_mcp()
+
+    assert target is None
+    assert chat._reload_mcp.call_count == int(apply)
+    expected = {"tool_0", "tool_16"} if apply else {"tool_0"}
+    assert set(_get_mcp_servers()["pick"]["tools"]["include"]) == expected
 
 
 def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_home, monkeypatch, tmp_path):

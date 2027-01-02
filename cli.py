@@ -52,7 +52,7 @@ from hermes_cli.cli_init_mixin import CLIInitMixin
 from hermes_cli.cli_tui_runtime_mixin import CLITuiRuntimeMixin
 from hermes_cli.cli_backtrack import CLIBacktrackMixin
 from hermes_cli.gateway_side import connection_for
-from hermes_cli.mcp_picker import load_server_tools, run_mcp_picker
+from hermes_cli.mcp_picker import MCPChatMenu, load_server_tools, run_mcp_picker
 # Extracted clusters (mechanical split, #116911); re-exported here so `cli.<name>` stays the seam.
 from hermes_cli.cli_shutdown import (
     _CLEANUP_STEPS,
@@ -1143,7 +1143,14 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 return connection.call("mcp.servers.test", name=name, refresh=False, timeout=probe_timeout + 5)
 
             load_tools = functools.partial(load_server_tools, read_tools=read_tools)
-        run_mcp_picker(on_reload=self._reload_mcp, load_tools_fn=load_tools)
+        # The Windows numbered fallback calls input() on the process thread while
+        # prompt_toolkit already owns stdin. Use the running composer's modal instead.
+        app = getattr(self, "_app", None)
+        menu = MCPChatMenu(self._prompt_text_input_modal) if sys.platform == "win32" and app and app.is_running else None
+        run_mcp_picker(
+            on_reload=self._reload_mcp, load_tools_fn=load_tools,
+            radiolist_fn=menu.radio if menu else None, checklist_fn=menu.checklist if menu else None,
+        )
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:

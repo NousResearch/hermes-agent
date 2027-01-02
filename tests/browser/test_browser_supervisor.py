@@ -257,6 +257,48 @@ def test_main_frame_alert_detection_and_dismiss(chrome_cdp, supervisor_registry)
     assert supervisor.snapshot().pending_dialogs == ()
 
 
+def test_supervised_dialog_stays_visible_to_another_cdp_client(chrome_cdp, supervisor_registry):
+    """browser_exec's daemon is a second CDP client on the page and reports the dialogs Chrome announces
+    to it, so supervising that page must not hide them from it (#181139)."""
+    import websockets
+
+    cdp_url, _port = chrome_cdp
+    supervisor = supervisor_registry.get_or_start(task_id="pytest-second-client", cdp_url=cdp_url)
+
+    async def open_confirm_and_answer_it():
+        async with websockets.connect(cdp_url, max_size=50 * 1024 * 1024) as ws:
+
+            async def send(call_id, method, params=None, session_id=None):
+                await ws.send(json.dumps({"id": call_id, "method": method, "params": params or {},
+                                          **({"sessionId": session_id} if session_id else {})}))
+
+            async def wait_for(wanted):
+                async for raw in ws:
+                    if wanted(message := json.loads(raw)):
+                        return message
+
+            await send(1, "Target.getTargets")
+            targets = (await wait_for(lambda m: m.get("id") == 1))["result"]["targetInfos"]
+            page = next(t["targetId"] for t in targets if t["type"] == "page")
+            await send(2, "Target.attachToTarget", {"targetId": page, "flatten": True})
+            sid = (await wait_for(lambda m: m.get("id") == 2))["result"]["sessionId"]
+            await send(3, "Page.enable", session_id=sid)
+            await send(4, "Page.navigate", {"url": _test_page_url()}, sid)
+            await wait_for(lambda m: m.get("method") == "Page.loadEventFired")
+            await send(5, "Runtime.evaluate",
+                       {"expression": "setTimeout(() => { window.__answer = confirm('PYTEST-SECOND-CLIENT') }, 50)"}, sid)
+            opened = await asyncio.wait_for(wait_for(lambda m: m.get("method") == "Page.javascriptDialogOpening"), 5)
+            # Answer while this client is still connected: Chrome cancels a dialog when a client watching it leaves.
+            answered = await asyncio.to_thread(supervisor.respond_to_dialog, "accept")
+            return opened["params"]["message"], answered
+
+    message, answered = asyncio.run(asyncio.wait_for(open_confirm_and_answer_it(), 20))
+    assert message == "PYTEST-SECOND-CLIENT"
+    assert answered["ok"] is True
+    assert supervisor.evaluate_runtime("window.__answer")["result"] is True
+    assert supervisor.snapshot().recent_dialogs[-1].closed_by == "agent"
+
+
 def test_iframe_contentwindow_alert(chrome_cdp, supervisor_registry):
     """alert() fired from inside a same-origin iframe surfaces too."""
     cdp_url, _port = chrome_cdp

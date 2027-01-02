@@ -3,8 +3,8 @@
 Two capture paths feed one ``PendingDialog`` queue: native ``Page.javascriptDialogOpening``
 events (answered with ``Page.handleJavaScriptDialog``), and the injected *dialog bridge* —
 a page script rewriting alert/confirm/prompt into a sync XHR to a magic host we intercept
-via the CDP ``Fetch`` domain and answer with ``Fetch.fulfillRequest``. The bridge works on
-Browserbase (whose CDP proxy auto-dismisses native dialogs) because the native dialog never fires.
+via the CDP ``Fetch`` domain and answer with ``Fetch.fulfillRequest``. The bridge is only for
+Browserbase, whose CDP proxy auto-dismisses native dialogs: it works there because none ever fires.
 ``DialogSupervisionMixin`` relies on state ``CDPSupervisor.__init__`` sets.
 """
 
@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
+
+from utils import base_url_host_matches
 
 # Logger-name parity with the origin module (records must look unchanged).
 logger = logging.getLogger("browser.supervisor")
@@ -62,14 +64,17 @@ DIALOG_BRIDGE_HOST = "hermes-dialog-bridge.invalid"
 DIALOG_BRIDGE_URL_PATTERN = f"http://{DIALOG_BRIDGE_HOST}/*"
 
 # Injected into every frame via Page.addScriptToEvaluateOnNewDocument. Sync GET with
-# query params so the Fetch interceptor never parses a body; unreachable bridge → null
-# so the page still sees *some* behavior. onbeforeunload is left native (can't be
+# query params so the Fetch interceptor never parses a body; when the bridge
+# cannot answer (an HTTPS page blocks its http request), the native dialog it replaced opens, so
+# the supervisor still records it. onbeforeunload is left native (can't be
 # prompted synchronously without racing navigation); the native path still records it.
 _DIALOG_BRIDGE_SCRIPT = r"""
 (() => {
   if (window.__hermesDialogBridgeInstalled) return;
   window.__hermesDialogBridgeInstalled = true;
   const ENDPOINT = "http://hermes-dialog-bridge.invalid/";
+  const UNAVAILABLE = {};  // the bridge could not answer, as opposed to the agent answering cancel
+  const { alert: realAlert, confirm: realConfirm, prompt: realPrompt } = window;
   function ask(kind, message, defaultPrompt) {
     try {
       const xhr = new XMLHttpRequest();
@@ -80,27 +85,32 @@ _DIALOG_BRIDGE_SCRIPT = r"""
       });
       xhr.open("GET", ENDPOINT + "?" + params.toString(), false);  // sync
       xhr.send(null);
-      if (xhr.status !== 200) return null;
+      if (xhr.status !== 200) return UNAVAILABLE;
       let parsed;
-      try { parsed = JSON.parse(xhr.responseText || ""); } catch (e) { return null; }
+      try { parsed = JSON.parse(xhr.responseText || ""); } catch (e) { return UNAVAILABLE; }
       if (kind === "alert") return undefined;
       if (kind === "confirm") return Boolean(parsed && parsed.accept);
       if (kind === "prompt") {
         if (!parsed || !parsed.accept) return null;
         return parsed.prompt_text == null ? "" : String(parsed.prompt_text);
       }
-      return null;
+      return UNAVAILABLE;
     } catch (e) {
-      return null;
+      return UNAVAILABLE;
     }
   }
-  window.alert   = function(message) { ask("alert",   message, ""); };
+  window.alert   = function(message) {
+    if (ask("alert", message, "") === UNAVAILABLE) realAlert.call(window, message);
+  };
   window.confirm = function(message) {
     const r = ask("confirm", message, "");
+    if (r === UNAVAILABLE) return realConfirm.call(window, message);
     return r === null ? false : Boolean(r);
   };
   window.prompt  = function(message, def) {
-    const r = ask("prompt", message, def == null ? "" : def);
+    const d = def == null ? "" : def;
+    const r = ask("prompt", message, d);
+    if (r === UNAVAILABLE) return realPrompt.call(window, message, d);
     return r === null ? null : String(r);
   };
 })();
@@ -144,6 +154,8 @@ class DialogRecord:
 class DialogSupervisionMixin:
     """Dialog event handling for ``CDPSupervisor`` (all methods run on its loop)."""
 
+    cdp_url: str
+
     async def _cdp_quiet(self, method: str, params: dict[str, Any], *, session_id: Optional[str],
                          timeout: float, what: str) -> None:
         """Best-effort CDP call: failures are logged at debug and swallowed."""
@@ -153,10 +165,15 @@ class DialogSupervisionMixin:
             logger.debug("%s failed (%s): %s", method, what, e)
 
     async def _install_dialog_bridge(self, session_id: str) -> None:
-        """Install the dialog-bridge init script + Fetch interceptor on a session. Idempotent at
+        """Install the dialog-bridge init script + Fetch interceptor on a session, on Browserbase only.
+        Elsewhere, replacing a native dialog hides it from browser_exec, whose ``page_info()`` reports
+        only native ones; and on an HTTPS page Chrome blocks the bridge's http request, so ``confirm()``
+        answers false with no record. Idempotent at
         the CDP level (Chromium de-dupes identical add-script calls; Fetch.enable replaces prior
         patterns); the final Runtime.evaluate injects into the already-loaded document so
         existing pages pick up the override on reconnect."""
+        if not base_url_host_matches(self.cdp_url, "browserbase.com"):
+            return
         sid = (session_id or "")[:16]
         steps = (
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _DIALOG_BRIDGE_SCRIPT, "runImmediately": True},
@@ -254,11 +271,10 @@ class DialogSupervisionMixin:
 
     async def _handle_dialog_cdp(self, dialog: PendingDialog, *, accept: bool, prompt_text: str) -> None:
         """Agent response path. The dialog is retired regardless of outcome — a CDP
-        error usually means it already closed (browser auto-dismissed after navigation)."""
-        try:
-            await self._respond(dialog, accept=accept, prompt_text=prompt_text)
-        finally:
-            self._retire_dialog(dialog.id, "agent")
+        error usually means it already closed (browser auto-dismissed after navigation) — and
+        BEFORE answering, or the ``closed`` event our answer causes records it as ``remote``."""
+        self._retire_dialog(dialog.id, "agent")
+        await self._respond(dialog, accept=accept, prompt_text=prompt_text)
 
     async def _dialog_timeout_expired(self, dialog_id: str) -> None:
         with self._state_lock:

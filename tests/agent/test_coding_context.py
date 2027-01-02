@@ -364,6 +364,8 @@ class TestProfiles:
             assert kept not in compact
         # General posture demotes nothing.
         general = cc.resolve_runtime_mode(platform="telegram", cwd=tmp_path, config={})
+        panel = cc.resolve_runtime_mode(platform="hermes-panel", cwd=tmp_path, config={})
+        assert panel.is_coding is True
         assert general.compact_skill_categories() == frozenset()
 
 

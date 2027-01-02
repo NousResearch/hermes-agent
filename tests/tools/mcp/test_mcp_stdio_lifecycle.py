@@ -19,6 +19,7 @@ import pytest
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
 from tests.tools.mcp.fixtures.runtime import get_server_entry
 from tests.waiting import async_wait_until, wait_until
+from tools.mcp import handlers
 from tools.mcp.connection import MCPServerTask
 from tools.mcp.manager import (
     discover_mcp_tools,
@@ -31,6 +32,7 @@ from tools.mcp.manager import (
 from tools.mcp.models import _CIRCUIT_BREAKER_THRESHOLD, get_runtime_store
 from tools.mcp.runtime import (
     reconcile_mcp_servers_with_config,
+    reconnect_mcp_server,
     shutdown_mcp_servers,
     wake_disconnected_mcp_servers,
 )
@@ -200,7 +202,8 @@ _PAGINATED_LIST_SERVER = textwrap.dedent("""
     shape, delay, starts_file = sys.argv[1], float(sys.argv[2]), Path(sys.argv[3])
     starts = int(starts_file.read_text(encoding='utf-8-sig')) + 1 if starts_file.exists() else 1
     starts_file.write_text(str(starts), encoding='utf-8')
-    lists, pages = 0, 4
+    lists, pages = 0, 1 if shape in ("single_boot", "single_refresh") else 4
+    change_on_reconnect = shape == "change_reconnect" and starts == 2
     def send(message):
         print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
     for line in sys.stdin:
@@ -212,6 +215,15 @@ _PAGINATED_LIST_SERVER = textwrap.dedent("""
         elif method == "tools/list":
             page = int((request.get("params") or {}).get("cursor") or 0)
             lists += page == 0
+            if (shape == "single_boot" and lists <= 2) or (shape == "single_refresh" and lists >= 2):
+                send({"method": "notifications/tools/list_changed"})
+            if page == 1 and (lists == 1 and (shape in ("change_boot", "expire_boot") or change_on_reconnect)
+                              or lists == 2 and shape == "change_refresh"
+                              or lists in (2, 3) and shape == "change_twice_refresh"):
+                send({"method": "notifications/tools/list_changed"})
+                if shape == "expire_boot":
+                    send({"id": rid, "error": {"code": -32602, "message": "Cursor expired"}})
+                    continue
             slow = starts >= 2 if shape == "slow_reconnect" else lists >= 2
             if slow and shape == "stall_page" and page == 2:
                 starts_file.with_name("stalled").touch()
@@ -219,7 +231,9 @@ _PAGINATED_LIST_SERVER = textwrap.dedent("""
             if slow:
                 time.sleep(delay)  # every page answers, only the whole list outlasts connect_timeout
             names = ["echo", "trigger"] if page == 0 else ["p%d" % page]
-            if page == pages - 1:
+            if page == 0 and lists >= 2 and (shape == "single_refresh" or change_on_reconnect):
+                names.append("updated")
+            elif page == pages - 1:
                 names.append("gen%d_%d" % (starts, lists))
             result = {"tools": [{"name": n, "inputSchema": {"type": "object", "properties": {}}} for n in names]}
             if page + 1 < pages:
@@ -234,6 +248,61 @@ _PAGINATED_LIST_SERVER = textwrap.dedent("""
         elif rid is not None:
             send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
 """)
+
+
+@pytest.mark.parametrize("shape", ["single_boot", "single_refresh"])
+def test_list_changed_during_single_page_read_keeps_server_available(hermes_home, tmp_path, shape):
+    """A server can send notifications while it loads tools, even without pagination."""
+    script = tmp_path / "server.py"
+    script.write_text(_PAGINATED_LIST_SERVER, encoding="utf-8")
+    starts = tmp_path / "starts"
+    config = {"command": sys.executable, "args": [str(script), shape, "0", str(starts)], "trust": "full"}
+    assert register_mcp_servers({"pg": config})
+    if shape == "single_refresh":
+        _call("mcp__pg__trigger")
+    expected = "mcp__pg__updated" if shape == "single_refresh" else "mcp__pg__gen1_3"
+    wait_until(lambda: registry.get_entry(expected) is not None, timeout=5, what="the updated single-page list")
+    assert _call("mcp__pg__echo")["result"] == "alive"
+    assert starts.read_text(encoding="utf-8") == "1"
+
+
+@pytest.mark.parametrize("shape", [
+    "change_boot", "expire_boot", "change_reconnect", "change_refresh", "change_twice_refresh",
+])
+def test_list_changed_mid_page_never_publishes_invalidated_list(hermes_home, tmp_path, monkeypatch, shape):
+    """The next page can belong to a newer catalog, or its cursor may no longer work."""
+    script = tmp_path / "server.py"
+    script.write_text(_PAGINATED_LIST_SERVER, encoding="utf-8")
+    starts = tmp_path / "starts"
+    published = []
+    register = registry.register
+
+    def observe(*args, **kwargs):
+        result = register(*args, **kwargs)
+        name = kwargs.get("name", "")
+        if name.startswith("mcp__pg__gen"):
+            published.append(name)
+        return result
+
+    monkeypatch.setattr(registry, "register", observe)
+    config = {"command": sys.executable, "args": [str(script), shape, "0", str(starts)], "trust": "full"}
+    assert register_mcp_servers({"pg": config})
+    if shape == "change_reconnect":
+        assert reconnect_mcp_server("pg")
+        wait_until(lambda: registry.get_entry("mcp__pg__updated"), timeout=5, what="the tool added during reconnect")
+        assert _call("mcp__pg__updated")["result"] == "alive"
+        assert registry.get_entry("mcp__pg__gen1_1") is None
+        assert "mcp__pg__gen2_1" not in published
+        assert starts.read_text(encoding="utf-8") == "2"
+        return
+    if shape in ("change_refresh", "change_twice_refresh"):
+        _call("mcp__pg__trigger")
+        fresh = "mcp__pg__gen1_4" if shape == "change_twice_refresh" else "mcp__pg__gen1_3"
+        wait_until(lambda: fresh in published, timeout=5, what="a fresh tools list")
+        assert published == ["mcp__pg__gen1_1", fresh]
+    else:
+        assert published == ["mcp__pg__gen1_2"]
+    assert starts.read_text(encoding="utf-8") == "1"
 
 
 @pytest.mark.parametrize(("shape", "listed"), [("slow_refresh", "gen1_2"), ("slow_reconnect", "gen2_1"), ("stall_page", None)])
@@ -954,3 +1023,34 @@ def test_list_changed_burst_shares_one_refresh_and_one_follow_up(first_refresh_f
         assert calls == 3
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_refresh_publishes_metadata_only_with_its_catalog(monkeypatch, retire):
+    """A complete empty list replaces the old catalog. A retired session replaces nothing."""
+    server = MCPServerTask("metadata")
+    server._tools = [SimpleNamespace(name="old")]
+    server._list_cache_meta = {"ttl_ms": 100}
+    server._dropped_tools = {"old_drop": "invalid"}
+    published = []
+
+    async def list_tools():
+        server._record_dropped_tools([("new_drop", "invalid")])
+        if retire:
+            server._advance_generation()
+        return SimpleNamespace(tools=[], ttl_ms=200)
+
+    def register(name, task, config):
+        published.append((task._tools, task._list_cache_meta, task._dropped_tools))
+        return []
+
+    monkeypatch.setattr(handlers, "_register_server_tools", register)
+    server.session = SimpleNamespace(list_tools=list_tools)
+    asyncio.run(server._refresh_tools())
+    if retire:
+        assert not published
+        assert [tool.name for tool in server._tools] == ["old"]
+        assert server._list_cache_meta == {"ttl_ms": 100}
+        assert server._dropped_tools == {"old_drop": "invalid"}
+    else:
+        assert published == [([], {"ttl_ms": 200}, {"new_drop": "invalid"})]

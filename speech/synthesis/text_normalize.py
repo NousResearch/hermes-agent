@@ -140,11 +140,14 @@ def normalize_symbols_for_tts(text: str) -> str:
 # apps/desktop/src/lib/speech-text.ts — keep both in lockstep and extend the
 # shared corpus (tests/fixtures/identifier_speech_corpus.json) first.
 
+_FILENAME_EXTENSIONS = (
+    "wav", "ogg", "mp3", "flac", "m4a", "aac", "py", "pyc", "ts", "tsx", "js", "jsx", "mjs", "cjs",
+    "json", "yaml", "yml", "toml", "md", "mdx", "txt", "csv", "xlsx", "xls", "pdf", "png", "jpg",
+    "jpeg", "gif", "webp", "svg", "log", "sql", "sh", "bash", "zsh", "rs", "go", "java", "rb", "php",
+    "html", "css", "lock", "tar", "gz", "zip", "db", "sqlite", "sqlite3", "onnx", "pt", "bin", "env",
+    "ini", "conf", "cfg", "xml")
 _FILENAME_EXT_RE = re.compile(
-    r"[\w.-]{0,60}\.(?:wav|ogg|mp3|flac|m4a|aac|py|pyc|ts|tsx|js|jsx|mjs|cjs|json|yaml|yml|toml|"
-    r"md|mdx|txt|csv|xlsx|xls|pdf|png|jpg|jpeg|gif|webp|svg|log|sql|sh|bash|zsh|rs|go|java|rb|php|"
-    r"html|css|lock|tar|gz|zip|db|sqlite|sqlite3|onnx|pt|bin|env|ini|conf|cfg|xml)\b",
-    re.IGNORECASE)
+    r"[\w.-]{0,60}\.(?:" + "|".join(_FILENAME_EXTENSIONS) + r")\b", re.IGNORECASE)
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _HASH_PREFIX_HEX_RE = re.compile(
     r"\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32?)[:\s]+[0-9a-fA-F]{7,64}", re.IGNORECASE)
@@ -183,13 +186,64 @@ def _is_dense_identifier(token: str) -> bool:
     return "/" in token or (hyphens >= 1 and seps >= 1)
 
 
+# Human-readable technical terms are spoken, not silenced (VOICE-03): a voice
+# reads "Node.js" fine as "Node JS", but deleting it broke the sentence — and
+# a lone such token left nothing to synthesize. Machine tokens (hashes, UUIDs,
+# dated filename slugs, paths) still fall through to the silence rule above.
+_SPOKEN_DOTFILES = {".env": "dot env", ".gitignore": "git ignore"}
+_VERSION_TOKEN_RE = re.compile(r"v?\d+(?:\.\d+){2,}(?:-[A-Za-z]+(?:\.\d+)?)?")
+_RATIO_TOKEN_RE = re.compile(r"\d{1,3}/\d{1,3}")
+_SHORT_FILENAME_RE = re.compile(r"([A-Za-z][A-Za-z0-9-]*)\.([A-Za-z]+)")
+_LONG_DIGIT_RUN_RE = re.compile(r"\d{4,}")
+
+
+def _spoken_identifier_token(token: str) -> str | None:
+    """Expanded spoken form for a human-readable technical token, else None."""
+    suffix = "."
+    core = token[:-1] if token.endswith(".") and not token.endswith("..") else token
+    if not core.endswith("."):
+        suffix = ""
+    if "@" in core or _DATE_TOKEN_RE.fullmatch(core) or _PHONE_TOKEN_RE.fullmatch(core):
+        return None  # emails, dates, phone numbers pass through verbatim below
+    if core.startswith(("~/", "./", "../", "/")) or _UUID_RE.search(core):
+        return None  # paths and UUIDs stay silenced
+    if _HEX_RUN_RE.fullmatch(core) and re.search(r"\d", core):
+        return None  # hex-hash runs stay silenced
+    dotfile = _SPOKEN_DOTFILES.get(core.lower())
+    if dotfile is not None:
+        return dotfile + suffix
+    if _RATIO_TOKEN_RE.fullmatch(core):
+        return token  # "24/7" reads itself
+    if _VERSION_TOKEN_RE.fullmatch(core):
+        return core.replace("-", " ") + suffix
+    if _LONG_DIGIT_RUN_RE.search(core):
+        return None  # dated slugs ("peyton-sample-20260922.wav") stay silenced
+    filename = _SHORT_FILENAME_RE.fullmatch(core)
+    if filename and filename.group(2).lower() in _FILENAME_EXTENSIONS \
+            and not re.search(r"\d{2,}", filename.group(1)):
+        return f"{filename.group(1)} {filename.group(2).upper()}" + suffix
+    if re.search(r"\d", core) and core.count("-") + core.count("/") >= 2:
+        segments = re.split(r"[-/]", core)
+        if len(core) <= 40 and all(0 < len(segment) <= 12 for segment in segments) \
+                and any(segment.isalpha() and len(segment) >= 3 for segment in segments) \
+                and all(not segment.isdigit() or len(segment) <= 3 for segment in segments):
+            return re.sub(r"[-/]", " ", core) + suffix
+    return None
+
+
+def _prune_identifier_token(token: str) -> str:
+    spoken = _spoken_identifier_token(token)
+    if spoken is not None:
+        return spoken
+    return " " if _is_dense_identifier(token) else token
+
+
 def prune_identifier_tokens_for_tts(text: str) -> str:
     """Silence identifier-dense tokens; keep ordinary prose verbatim."""
     if not text:
         return ""
     text = _HASH_PREFIX_HEX_RE.sub(" ", text)
-    return _IDENTIFIER_TOKEN_RE.sub(
-        lambda m: " " if _is_dense_identifier(m.group(0)) else m.group(0), text)
+    return _IDENTIFIER_TOKEN_RE.sub(lambda m: _prune_identifier_token(m.group(0)), text)
 
 
 def smooth_whitespace_for_tts(text: str) -> str:
@@ -234,7 +288,7 @@ def smooth_whitespace_for_tts(text: str) -> str:
         lines.append(line)
     flush_pending()
     text = "\n".join(lines)
-    for pattern, repl in ((r"\n{3,}", "\n\n"), (r"[ \t]{2,}", " "), (r"\s+([,.;:!?])", r"\1"),
+    for pattern, repl in ((r"\n{3,}", "\n\n"), (r"[ \t]{2,}", " "), (r"\s+([,.;:!?])(?=\s|$)", r"\1"),
                           # A sentence mark only gains a space when NOT glued to
                           # a word char on both sides — "user@example.com" is a
                           # single token, not "example. com".

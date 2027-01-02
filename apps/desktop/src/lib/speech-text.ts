@@ -79,10 +79,86 @@ function isDenseIdentifier(token: string): boolean {
   return token.includes('/') || (hyphens >= 1 && seps >= 1)
 }
 
+// Human-readable technical terms are spoken, not silenced (VOICE-03): a voice
+// reads "Node.js" fine as "Node JS", but deleting it broke the sentence — and
+// a lone such token left nothing to synthesize. Machine tokens (hashes, UUIDs,
+// dated filename slugs, paths) still fall through to the silence rule above.
+// Mirrored token-for-token by speech/synthesis/text_normalize.py
+// (`_spoken_identifier_token`) — keep both in lockstep.
+const FILENAME_EXTENSIONS = new Set([
+  'wav', 'ogg', 'mp3', 'flac', 'm4a', 'aac', 'py', 'pyc', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
+  'json', 'yaml', 'yml', 'toml', 'md', 'mdx', 'txt', 'csv', 'xlsx', 'xls', 'pdf', 'png', 'jpg',
+  'jpeg', 'gif', 'webp', 'svg', 'log', 'sql', 'sh', 'bash', 'zsh', 'rs', 'go', 'java', 'rb', 'php',
+  'html', 'css', 'lock', 'tar', 'gz', 'zip', 'db', 'sqlite', 'sqlite3', 'onnx', 'pt', 'bin', 'env',
+  'ini', 'conf', 'cfg', 'xml'
+])
+const SPOKEN_DOTFILES: Record<string, string> = { '.env': 'dot env', '.gitignore': 'git ignore' }
+const VERSION_TOKEN_RE = /^v?\d+(?:\.\d+){2,}(?:-[A-Za-z]+(?:\.\d+)?)?$/
+const RATIO_TOKEN_RE = /^\d{1,3}\/\d{1,3}$/
+const SHORT_FILENAME_RE = /^([A-Za-z][A-Za-z0-9-]*)\.([A-Za-z]+)$/
+
+function spokenIdentifierToken(token: string): string | null {
+  const suffix = token.endsWith('.') && !token.endsWith('..') ? '.' : ''
+  const core = suffix ? token.slice(0, -1) : token
+
+  if (core.includes('@') || DATE_TOKEN_RE.test(core) || PHONE_TOKEN_RE.test(core)) {
+    return null // emails, dates, phone numbers pass through verbatim below
+  }
+
+  if (/^(?:~\/|\.\.?\/|\/)/.test(core) || UUID_RE.test(core)) {
+    return null // paths and UUIDs stay silenced
+  }
+
+  if (/^[0-9a-fA-F]{7,64}$/.test(core) && /\d/.test(core)) {
+    return null // hex-hash runs stay silenced
+  }
+
+  const dotfile = SPOKEN_DOTFILES[core.toLowerCase()]
+
+  if (dotfile) {
+    return dotfile + suffix
+  }
+
+  if (RATIO_TOKEN_RE.test(core)) {
+    return token // "24/7" reads itself
+  }
+
+  if (VERSION_TOKEN_RE.test(core)) {
+    return core.replace(/-/g, ' ') + suffix
+  }
+
+  if (/\d{4,}/.test(core)) {
+    return null // dated slugs ("peyton-sample-20260922.wav") stay silenced
+  }
+
+  const filename = SHORT_FILENAME_RE.exec(core)
+
+  if (filename && FILENAME_EXTENSIONS.has(filename[2].toLowerCase()) && !/\d{2,}/.test(filename[1])) {
+    return `${filename[1]} ${filename[2].toUpperCase()}${suffix}`
+  }
+
+  if (/\d/.test(core) && (core.split('-').length - 1) + (core.split('/').length - 1) >= 2) {
+    const segments = core.split(/[-/]/)
+
+    if (
+      core.length <= 40 &&
+      segments.every(segment => segment.length > 0 && segment.length <= 12) &&
+      segments.some(segment => /^[A-Za-z]+$/.test(segment) && segment.length >= 3) &&
+      segments.every(segment => !/^\d+$/.test(segment) || segment.length <= 3)
+    ) {
+      return core.replace(/[-/]/g, ' ') + suffix
+    }
+  }
+
+  return null
+}
+
 function pruneIdentifierTokens(text: string): string {
-  return text
-    .replace(HASH_PREFIX_HEX_RE, ' ')
-    .replace(IDENTIFIER_TOKEN_RE, token => (isDenseIdentifier(token) ? ' ' : token))
+  return text.replace(HASH_PREFIX_HEX_RE, ' ').replace(IDENTIFIER_TOKEN_RE, token => {
+    const spoken = spokenIdentifierToken(token)
+
+    return spoken ?? (isDenseIdentifier(token) ? ' ' : token)
+  })
 }
 
 const MARKDOWN_TABLE_DELIMITER_CELL_RE = /^:?-{3,}:?$/

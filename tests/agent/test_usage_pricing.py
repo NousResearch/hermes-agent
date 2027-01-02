@@ -616,6 +616,27 @@ def test_normalize_usage_handles_dict_openai_chat_completions():
     assert result.reasoning_tokens == 30
 
 
+@pytest.mark.parametrize("cached", [0, 320])
+def test_chat_input_token_alias_keeps_cache_details(cached):
+    usage = {
+        "input_tokens": 500,
+        "output_tokens": 20,
+        "input_tokens_details": {
+            "cached_tokens": cached,
+            "cache_write_tokens": 80,
+            "cache_write_tokens_details": {"ttl_30m_tokens": 80},
+        },
+    }
+
+    result = normalize_usage(usage, api_mode="chat_completions")
+
+    assert result.cache_reported and result.cache_write_reported
+    assert (result.cache_read_tokens, result.cache_write_tokens) == (cached, 80)
+    assert result.cache_write_by_ttl == (("30m", 80),)
+    assert result.input_tokens == 500 - cached - 80
+    assert result.total_tokens == 520
+
+
 def test_normalize_usage_openai_reads_nested_cache_creation_tokens():
     usage = SimpleNamespace(
         prompt_tokens=1000,
@@ -642,6 +663,7 @@ def test_normalize_usage_openai_prefers_nested_cache_write_tokens():
         ),
         cache_creation_input_tokens=400,
         cache_write_tokens=500,
+        input_tokens_details=SimpleNamespace(cache_write_tokens=600),
     )
 
     normalized = normalize_usage(usage, provider="openrouter", api_mode="chat_completions")

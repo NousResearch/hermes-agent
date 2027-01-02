@@ -716,9 +716,11 @@ _CODEX_USAGE_SHAPE = (
 _CHAT_USAGE_SHAPE = (
     (("prompt_tokens",), ("input_tokens",)),
     (("completion_tokens",), ("output_tokens",)),
-    (("prompt_tokens_details", "cached_tokens"), ("cache_read_input_tokens",), ("prompt_cache_hit_tokens",), ("cached_tokens",)),
+    (("prompt_tokens_details", "cached_tokens"), ("cache_read_input_tokens",), ("prompt_cache_hit_tokens",),
+     ("cached_tokens",), ("input_tokens_details", "cached_tokens")),
     (("prompt_tokens_details", "cache_write_tokens"), ("prompt_tokens_details", "cache_creation_input_tokens"),
-     ("cache_creation_input_tokens",), ("cache_write_tokens",)),
+     ("cache_creation_input_tokens",), ("cache_write_tokens",), ("input_tokens_details", "cache_write_tokens"),
+     ("input_tokens_details", "cache_creation_tokens")),
 )
 
 

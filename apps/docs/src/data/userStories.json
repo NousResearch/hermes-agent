@@ -150,7 +150,7 @@
     "date": "2026-12-01",
     "category": "business-ops",
     "headline": "Sorts and rates resume folders and checks manufacturing production sheets every 3 hours",
-    "quote": "1. I drop a stack of resumes in a folder and have my Hermes review them, sort them, rate them and place them in a seperate folder for my teams review. … 2. Cron Job checks manufacturing production spreadsheet every 3 hours and reports if our team is not hitting goals.",
+    "quote": "1. I drop a stack of resumes in a folder and have my Hermes review them, sort them, rate them and place them in a separate folder for my teams review. … 2. Cron Job checks manufacturing production spreadsheet every 3 hours and reports if our team is not hitting goals.",
     "size": "md"
   },
   {

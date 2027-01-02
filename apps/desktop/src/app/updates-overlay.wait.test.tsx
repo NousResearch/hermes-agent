@@ -14,6 +14,7 @@ import {
   $updateOverlayTarget,
   resetUpdateApplyState
 } from '@/store/updates'
+import { stubMenuDomApis } from '@/test/jsdom'
 
 import { UpdatesOverlay } from './updates-overlay'
 
@@ -58,6 +59,7 @@ function renderOverlay() {
 
 describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
   beforeEach(() => {
+    stubMenuDomApis()
     vi.clearAllMocks()
     $connection.set({
       baseUrl: 'http://remote:8443',

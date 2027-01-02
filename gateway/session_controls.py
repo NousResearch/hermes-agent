@@ -531,6 +531,8 @@ class AuthorityConnection:
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
+        from gateway.session_append import append_message
+        handlers['session.append_message'] = partial(append_message, self)
         from gateway.session_clarify_lock import clarify_activity, clarify_lock
         handlers['clarify.lock'] = partial(clarify_lock, self)
         handlers['clarify.activity'] = partial(clarify_activity, self)

@@ -103,10 +103,41 @@ def sent_server_requests() -> set[str]:
     return names
 
 
-def test_catalog_covers_the_whole_wire():
+async def _append_event(home):
+    """Record through the real owner and count only the event a client can actually receive."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "s", "test")
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(home), instance_id="owner",
+                                     epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=db)
+        live = authority.sessions["s"] = LiveSession(None, "route")
+        owner = AuthorityConnection(authority, object(), {"user_id": "owner"})
+        request = {"id": 1, "method": "session.append_message", "params": {
+            "session_id": "s", "client_id": "one", "role": "user", "content": "Hello"}}
+        watermark = live.event_stream.watermark()
+        try:
+            reply = await owner.dispatch(request)
+            event, = live.event_stream.since(*watermark)["events"]
+            assert event["type"] == "session.messages.appended"
+            assert event["payload"] == {"session_id": "s", "message_ids": [reply["result"]["id"]]}
+            assert await owner.dispatch(request) == reply
+            assert live.event_stream.since(*watermark)["events"] == [event]
+            return event["type"]
+        finally:
+            await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_covers_the_whole_wire(tmp_path):
     """Every registered method, every emitted event and every sent server request has a contract,
     and no contract is orphaned (a deleted handler must take its contract with it)."""
     from tui_gateway import server
     from tui_gateway.contracts import registry
 
-    registry.assert_complete(server._methods, emitted_event_names(), sent_server_requests())
+    registry.assert_complete(server._methods, emitted_event_names() | {await _append_event(tmp_path)}, sent_server_requests())

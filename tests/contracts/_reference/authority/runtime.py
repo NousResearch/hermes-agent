@@ -8,12 +8,19 @@ Reference limits: ``mutate`` with ``Reset``, ``Branch`` or ``Compress`` runs its
 from __future__ import annotations
 
 import copy
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
+
+from persistence.authority.external_messages import ExternalAppendOutcome, ExternalMessage, ExternalMessageReceipt
+from persistence.conversation.messages import NewMessage
+from persistence.core.errors import AuthorityRefusal
 
 from session_rules.state_compat import FEATURE_MARKER_PREFIX
 
 from .._authority import AuthorityState, authority_state, record_retirement
 from ..backend import register_repository
+from ..conversation.lineage import compression_tip
+from ..conversation.transcript_store import insert_rows
+from .bindings_lineage import local_physical_target
 from .mutation import RECEIPT_FAILPOINT, MutationMixin
 from .runtime_meta import RuntimeMetaMixin
 
@@ -31,6 +38,37 @@ class InMemorySessionRuntimeRepository(MutationMixin, RuntimeMetaMixin):
 
     def _tables(self) -> dict[str, Any]:
         return self._backend.scope_store(self._backend.scope)
+
+    def append_external_messages(self, *, epoch: int, session_id: str,
+                                 messages: Sequence[ExternalMessage]) -> ExternalAppendOutcome:
+        state, store = self._state(), self._backend
+        with state.guarded():
+            state.require_epoch(state.snapshot, epoch)
+            sessions = self._tables().get("sessions", {})
+            if session_id not in sessions:
+                raise AuthorityRefusal("not_found")
+            physical = local_physical_target(store, store.scope, state.snapshot["meta"], sessions, session_id)
+            target = compression_tip(store, store.scope, physical)
+            store.messages._write_guards(store.scope, target)
+            transcript = store.messages._created(store.scope, target)
+            receipts = state.snapshot.setdefault("external_messages", {})
+            results, inserted = [], []
+            for item in messages:
+                key = (session_id, item.client_id)
+                if item.client_id is not None and key in receipts:
+                    original, receipt = receipts[key]
+                    if original != item:
+                        raise AuthorityRefusal("client_id_conflict", field="client_id")
+                else:
+                    message = NewMessage(role=item.role, content=item.content, observed=item.observed)
+                    row, = insert_rows(store.messages._ns(store.scope), transcript, [message])
+                    assert row.message.message_uid
+                    receipt = ExternalMessageReceipt(row.id, row.message.message_uid, target, item.role, item.client_id)
+                    inserted.append(row.id)
+                    if item.client_id is not None:
+                        receipts[key] = (item, receipt)
+                results.append(receipt)
+            return ExternalAppendOutcome(session_id, tuple(results), tuple(inserted))
 
     # ── fixture seeding seams ─────────────────────────────────────────────────
 

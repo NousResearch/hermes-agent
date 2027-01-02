@@ -1,0 +1,20 @@
+name: review-queue
+title: Review Queue
+repo: https://github.com/Riversid17/hermes-review-queue
+sha: 96319ecaf4d08733cef8978ef6f4d07d8ac561e4
+description: "One ranked queue of the pinned chats that wait for you: the agent finished its turn or asked a question. Done unpins the chat and opens the next one, Later snoozes it until the agent answers again (or for N days), Restore undoes either, and a reply in a queued chat moves you on. Ranking is plain local rules (quick, critical, less urgent), no model call. Desktop gets a Queue pane beside Sessions, a status-bar counter, a strip above the composer and rebindable shortcuts; the web dashboard gets a Review Queue page. Disclosure — the backend reads the pinned sessions (titles and last few messages) of the active profile through Hermes' persistence API, writes only their pin flag (Done unpins, Restore pins again) and its own state file in plugin-data/review-queue (ids, times and titles, including up to 200 characters of message preview for untitled chats). The Desktop half imports only the plugin SDK and React and talks only to its own backend. No network, model calls, credentials, shell, background process or telemetry."
+maintainer: Riversid17
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+docs_url: https://github.com/Riversid17/hermes-review-queue#readme
+readme: true
+platforms: []
+known_issues:
+  - Requires Hermes Desktop for the full workflow; enable Review Queue in Capabilities > Plugins after installation (off by default).
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,52 @@
+name: hacmdn
+title: HACMDN-Net Decentralized Node Network (Local Simulation)
+repo: https://github.com/Jpalmer95/hacmdn-net
+sha: 74b3e4684e878d2891752078da47fa9a72239da7
+description: >-
+  Local, deterministic SQLite simulation of the Hermes Agent Community
+  Microtuned Decentralized Node Network (HACMDN-Net) protocol. All tools,
+  slash/CLI commands, web dashboard views, and Hermes Desktop panes run
+  entirely locally with zero network calls: no live mesh, no Hugging Face
+  ZeroGPU call, no Iroh/QUIC P2P traffic, and no real Lightning payments.
+  Simulates neighborhood routing across micro-to-32B/MoE specialist
+  descriptors, semantic-entropy conformal abstention, confidence-weighted and
+  proxy bidding, a 6-tier escalation ladder (with locally simulated Tier 3
+  buffer fallback and explicitly marked demo outputs), 4 compute pools with
+  Game-Guard hardware profiling, missing-expertise gap sensing, an offline
+  execution-verified distillation curriculum generator, simulated Iroh/QUIC
+  hole-punching and BLAKE3 LoRA blob gossip, and a simulated 70/10/10/10
+  attribution ledger with a Fair-Share Cap, Patron Compute Overflow, and
+  simulated L402 demo invoices/macaroons. Disclosure — stores simulated
+  network state in a profile-scoped SQLite database via
+  plugins.plugin_storage.plugin_db("hacmdn"); writes HTML preview widgets and
+  synthetic distillation curricula under <hermes_home>/cache/scratch/ via
+  hermes_constants.get_hermes_home(); reads /proc/meminfo on Linux to check
+  available RAM for Game-Guard profiling; requests no secrets or credentials;
+  mounts /api/plugins/hacmdn/* REST routes and a dashboard tab on the Hermes
+  web dashboard plus a right-docked pane and status-bar chip in Hermes Desktop
+  via @hermes/plugin-sdk; and optionally starts a loopback HTTP server on
+  127.0.0.1:8765 only when the user explicitly runs `hermes hacmdn gui --serve`.
+maintainer: Jpalmer95
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Jpalmer95/hacmdn-net#readme
+version: "1.0.0"
+image: https://raw.githubusercontent.com/Jpalmer95/hacmdn-net/74b3e4684e878d2891752078da47fa9a72239da7/docs/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Jpalmer95/hacmdn-net/74b3e4684e878d2891752078da47fa9a72239da7/docs/assets/contributor-hub.png
+  - https://raw.githubusercontent.com/Jpalmer95/hacmdn-net/74b3e4684e878d2891752078da47fa9a72239da7/docs/assets/banner.png
+platforms: []
+readme: true
+capabilities:
+  provides_tools:
+    - hacmdn_route_query
+    - hacmdn_publish_specialist
+    - hacmdn_bid_task
+    - hacmdn_bounty_flywheel
+    - hacmdn_network_status
+    - hacmdn_worker_pool
+    - hacmdn_contributor_hub
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

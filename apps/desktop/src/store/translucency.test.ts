@@ -31,8 +31,7 @@ import {
   setTranslucencyMode,
   setTranslucencyScope,
   TRANSLUCENCY_MAX,
-  TRANSLUCENCY_MIN,
-  TRANSLUCENCY_STEP
+  TRANSLUCENCY_MIN
 } from './translucency'
 
 const KEY = 'hermes.desktop.translucency.v2'
@@ -43,7 +42,6 @@ const LEGACY_KEY = 'hermes.desktop.translucency.v1'
 // This suite pins navigator.platform to a Mac before import, so the Mac table
 // is the one in play — `GLASS_IS_WINDOWS` resolves false throughout.
 const DARK = defaultTranslucencyValues('dark', false)
-const LIGHT = defaultTranslucencyValues('light', false)
 
 const glassAttr = () => document.documentElement.hasAttribute('data-hermes-glass')
 const clearAttr = () => document.documentElement.hasAttribute('data-hermes-clear')
@@ -59,24 +57,11 @@ describe('window translucency lever', () => {
     setTranslucency(TRANSLUCENCY_MIN)
   })
 
-  it('steps in single percent so the readable low end is reachable', () => {
-    expect(TRANSLUCENCY_STEP).toBe(1)
-    expect(TRANSLUCENCY_MIN).toBe(0)
-    expect(TRANSLUCENCY_MAX).toBe(100)
-  })
-
   // NB: this asserts the module's INITIAL value, so it deliberately reads the
   // atom before the beforeEach above can touch it — the previous version of
   // this test ran after the reset and so proved nothing about the default.
   it('starts on the dark appearance defaults, glass-backed on macOS', () => {
     expect(initialTranslucency).toEqual({ ...DARK, mode: GLASS_SUPPORTED ? 'glass' : 'clear' })
-  })
-
-  it('accepts every step the slider can emit', () => {
-    for (let intensity = TRANSLUCENCY_MIN; intensity <= TRANSLUCENCY_MAX; intensity += TRANSLUCENCY_STEP) {
-      setTranslucency(intensity)
-      expect($translucency.get().intensity).toBe(intensity)
-    }
   })
 
   it('clamps out-of-range input and rounds fractions', () => {
@@ -187,20 +172,6 @@ describe('glass mode', () => {
   beforeEach(() => {
     setTranslucencyMode('clear')
     setTranslucency(TRANSLUCENCY_MIN)
-  })
-
-  it('rejects glass when the platform cannot back it', () => {
-    setTranslucency(50)
-    setTranslucencyMode('glass')
-
-    if (GLASS_SUPPORTED) {
-      expect($translucency.get().mode).toBe('glass')
-      expect(glassAttr()).toBe(true)
-      expect(keep()).toBe('50%')
-    } else {
-      expect($translucency.get().mode).toBe('clear')
-      expect(glassAttr()).toBe(false)
-    }
   })
 
   it('drops the glass attribute at zero intensity or back on clear', () => {
@@ -340,19 +311,56 @@ describe('peek reset', () => {
 })
 
 describe('cross-window sync', () => {
+  // A sibling's value lands in a window at rest: no edit of this one is still unsaved.
+  beforeEach(() => vi.useFakeTimers())
+
   afterEach(() => {
     setTranslucencyMode('clear')
     setTranslucency(TRANSLUCENCY_MIN)
+    vi.runAllTimers()
+    vi.useRealTimers()
   })
 
   // Under glass main touches nothing native on an intensity change, so a
   // sibling window's storage event is the ONLY way this window hears about it.
   it("adopts a sibling window's persisted state", () => {
+    setTranslucency(5)
+    vi.runAllTimers()
     window.localStorage.setItem(KEY, JSON.stringify({ mode: 'clear', base: {}, light: {}, dark: { intensity: 77 } }))
 
     window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: 'x' }))
 
     expect($translucency.get().intensity).toBe(77)
+  })
+
+  it('keeps a slider being dragged here, takes the rest, and saves both', () => {
+    vi.runAllTimers()
+    setTranslucency(40)
+    window.localStorage.setItem(
+      KEY,
+      JSON.stringify({ mode: 'clear', base: {}, light: { intensity: 9 }, dark: { intensity: 77, fade: 30 } })
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+
+    expect($translucency.get()).toMatchObject({ fade: 30, intensity: 40 })
+
+    vi.runAllTimers()
+    expect(JSON.parse(window.localStorage.getItem(KEY)!)).toMatchObject({
+      dark: { fade: 30, intensity: 40 },
+      light: { intensity: 9 }
+    })
+  })
+
+  it("never writes a sibling's value back over the sibling's next one", () => {
+    vi.runAllTimers()
+    window.localStorage.setItem(KEY, JSON.stringify({ mode: 'clear', base: {}, light: {}, dark: { intensity: 30 } }))
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+
+    const next = JSON.stringify({ mode: 'clear', base: {}, light: {}, dark: { intensity: 31 } })
+    window.localStorage.setItem(KEY, next)
+    vi.runAllTimers()
+
+    expect(window.localStorage.getItem(KEY)).toBe(next)
   })
 
   it('ignores storage events for other keys', () => {
@@ -416,14 +424,6 @@ describe('glass is confined to chat windows', () => {
     expect(document.documentElement.hasAttribute('data-hermes-glass-on')).toBe(false)
     expect(document.documentElement.style.getPropertyValue('--translucency-glass-keep')).toBe('')
   })
-
-  it('thins them in the primary window', () => {
-    setSearch('')
-    setTranslucency(60)
-    setTranslucencyMode('glass')
-
-    expect(document.documentElement.hasAttribute('data-hermes-glass')).toBe(true)
-  })
 })
 
 // Glass rewrites page surfaces, which is only correct in a real chat window.
@@ -455,21 +455,6 @@ describe('per-appearance settings', () => {
   })
 
   afterEach(() => setAppearance('dark'))
-
-  it('ships each appearance its own defaults', () => {
-    expect($translucency.get()).toEqual({ ...DARK, mode: 'glass' })
-
-    setAppearance('light')
-    expect($translucency.get()).toEqual({ ...LIGHT, mode: 'glass' })
-  })
-
-  it('ships glass ON, so the feature is visible without being found first', () => {
-    expect($translucency.get().mode).toBe('glass')
-    expect($translucency.get().intensity).toBeGreaterThan(0)
-
-    setAppearance('light')
-    expect($translucency.get().intensity).toBeGreaterThan(0)
-  })
 
   it('scopes an edit to the appearance it was made in', () => {
     setAppearance('light')

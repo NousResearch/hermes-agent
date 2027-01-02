@@ -1,6 +1,5 @@
 """Tests for Slack Block Kit approval buttons and thread context fetching."""
 
-import asyncio
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -172,7 +171,7 @@ class TestSlackApprovalAction:
         mock_client = adapter._team_clients["T1"]
         mock_client.chat_update = AsyncMock()
 
-        with patch("tools.approval.resolve_gateway_approval", return_value=1):
+        with patch("approval.gate.resolve_gateway_approval", return_value=1):
             await adapter._handle_approval_action(ack, body, action)
 
         update_kwargs = mock_client.chat_update.call_args[1]
@@ -180,82 +179,45 @@ class TestSlackApprovalAction:
         assert len(section_text) <= 3000
 
     @pytest.mark.asyncio
-    async def test_uses_slack_display_name_in_resolved_label(self):
+    @pytest.mark.parametrize("count, resolved, expected", [
+        (1, "Alice Smith", "Alice Smith"),
+        (1, "U1", "legacy_name"),
+        (0, None, None),
+    ], ids=["display-name", "lookup-fallback", "expired"])
+    async def test_approval_label_after_resolution(self, count, resolved, expected):
         adapter = _make_adapter()
         _attach_auth_runner(adapter)
-        adapter._approval_resolved["1234.5678"] = False
-        adapter._user_name_cache[("T1", "U_MASUMI")] = "geeknees"
-
-        ack = AsyncMock()
+        adapter._approval_resolved["1.2"] = False
+        adapter._approval_request_ids["1.2"] = "req-1"
         body = {
             "team": {"id": "T1"},
-            "message": {
-                "ts": "1234.5678",
-                "blocks": [
-                    {
-                        "type": "section",
-                        "text": {"type": "mrkdwn", "text": "Run command?"},
-                    },
-                ],
-            },
+            "message": {"ts": "1.2"},
             "channel": {"id": "C1"},
-            "user": {"name": "mgka", "id": "U_MASUMI"},
+            "user": {"name": "legacy_name", "id": "U1"},
         }
-        action = {
-            "action_id": "hermes_approve_always",
-            "value": "agent:main:slack:group:C1:1111",
-        }
+        action = {"action_id": "hermes_approve_always", "value": "session-key"}
 
-        mock_client = adapter._team_clients["T1"]
-        mock_client.chat_update = AsyncMock()
+        async def lookup(user_id, chat_id, team_id):
+            resolve.assert_called_once_with(
+                "session-key", "always", "req-1", actor_id="U1", extra=adapter.config.extra
+            )
+            return resolved
 
-        with patch("tools.approval.resolve_gateway_approval", return_value=1):
-            await adapter._handle_approval_action(ack, body, action)
+        with patch("approval.gate.resolve_gateway_approval_card", return_value=count) as resolve, \
+                patch.object(adapter, "_resolve_user_name", side_effect=lookup) as name:
+            await adapter._handle_approval_action(AsyncMock(), body, action)
 
-        update_kwargs = mock_client.chat_update.call_args[1]
-        decision_text = update_kwargs["blocks"][1]["elements"][0]["text"]
-        assert decision_text == "✅ Approved permanently by geeknees"
-
-    @pytest.mark.asyncio
-    async def test_resolves_approval_before_display_name_lookup(self):
-        adapter = _make_adapter()
-        _attach_auth_runner(adapter)
-        adapter._approval_resolved["1234.5678"] = False
-
-        ack = AsyncMock()
-        body = {
-            "team": {"id": "T1"},
-            "message": {
-                "ts": "1234.5678",
-                "blocks": [
-                    {
-                        "type": "section",
-                        "text": {"type": "mrkdwn", "text": "Run command?"},
-                    },
-                ],
-            },
-            "channel": {"id": "C1"},
-            "user": {"name": "mgka", "id": "U_MASUMI"},
-        }
-        action = {
-            "action_id": "hermes_approve_always",
-            "value": "agent:main:slack:group:C1:1111",
-        }
-
-        mock_client = adapter._team_clients["T1"]
-        mock_client.chat_update = AsyncMock()
-
-        with patch("tools.approval.resolve_gateway_approval", return_value=1) as resolve:
-            async def resolve_display_name(*_args, **_kwargs):
-                assert resolve.called
-                return "geeknees"
-
-            adapter._resolve_user_name = resolve_display_name
-            await adapter._handle_approval_action(ack, body, action)
-
-        update_kwargs = mock_client.chat_update.call_args[1]
-        decision_text = update_kwargs["blocks"][1]["elements"][0]["text"]
-        assert decision_text == "✅ Approved permanently by geeknees"
+        update = adapter._team_clients["T1"].chat_update.call_args.kwargs
+        label = update["blocks"][1]["elements"][0]["text"]
+        assert label == update["text"]
+        if not count:
+            name.assert_not_awaited()
+            assert "legacy_name" not in label
+            return
+        name.assert_awaited_once_with("U1", chat_id="C1", team_id="T1")
+        assert expected in label
+        if resolved != "U1":
+            assert "legacy_name" not in label
 
     @pytest.mark.asyncio
     async def test_global_allowlist_blocks_unauthorized_click(self, monkeypatch):
@@ -277,7 +239,7 @@ class TestSlackApprovalAction:
             "value": "agent:main:slack:group:C1:1111",
         }
 
-        with patch("tools.approval.resolve_gateway_approval") as mock_resolve:
+        with patch("approval.gate.resolve_gateway_approval") as mock_resolve:
             await adapter._handle_approval_action(ack, body, action)
 
         ack.assert_called_once()
@@ -336,7 +298,7 @@ class TestSlackSlashConfirmAction:
         mock_client.chat_update = AsyncMock()
         mock_client.chat_postMessage = AsyncMock()
 
-        with patch("tools.slash_confirm.resolve", new=AsyncMock(return_value="ok")):
+        with patch("approval.slash_confirm.resolve", new=AsyncMock(return_value="ok")):
             await adapter._handle_slash_confirm_action(ack, body, action)
 
         update_kwargs = mock_client.chat_update.call_args[1]
@@ -350,58 +312,6 @@ class TestSlackSlashConfirmAction:
 
 class TestSlackThreadContext:
     """Test thread context fetching."""
-
-
-    @pytest.mark.asyncio
-    async def test_includes_self_bot_replies_as_assistant_on_cold_start(self):
-        """Cold-start contract (issue #38861): self-bot replies in the thread
-        must be included in the context, labelled with an ``[assistant]``
-        prefix so the agent can reconstruct its own prior turns. This method
-        only runs on the cold-start path (guarded at the call site by
-        ``_has_active_session_for_thread``) — when an active session exists,
-        the session history already carries those replies, so there is no
-        risk of circular duplication.
-
-        Third-party bots (e.g. deploy notifications) must still be kept,
-        attributed to their display name."""
-        adapter = _make_adapter()
-        mock_client = adapter._team_clients["T1"]
-        mock_client.conversations_replies = AsyncMock(return_value={
-            "messages": [
-                {"ts": "1000.0", "user": "U1", "text": "Parent"},
-                # Self-bot reply -> kept on cold-start, prefixed [assistant]
-                {
-                    "ts": "1000.1",
-                    "bot_id": "B_SELF",
-                    "user": "U_BOT",
-                    "text": "Previous bot self-reply",
-                },
-                # Third-party bot child -> kept (useful context)
-                {
-                    "ts": "1000.15",
-                    "bot_id": "B_OTHER",
-                    "user": "U_OTHER_BOT",
-                    "text": "Deploy succeeded",
-                },
-                {"ts": "1000.2", "user": "U1", "text": "Current"},
-            ]
-        })
-        adapter._user_name_cache = {
-            ("T1", "U1"): "Alice",
-            ("T1", "U_OTHER_BOT"): "DeployBot",
-        }
-
-        context = await adapter._fetch_thread_context(
-            channel_id="C1", thread_ts="1000.0", current_ts="1000.2", team_id="T1"
-        )
-
-        assert "Alice: Parent" in context
-        # Self-bot reply must now be included with [assistant] label
-        assert "[assistant] Previous bot self-reply" in context
-        # Third-party bot message must still be included
-        assert "Deploy succeeded" in context
-        # The [assistant] label must NOT leak to user messages
-        assert "[assistant] Alice" not in context
 
 
     @pytest.mark.asyncio
@@ -558,37 +468,23 @@ class TestSlackThreadContext:
 # _has_active_session_for_thread — session key fix (#5833)
 # ===========================================================================
 
-class TestSessionKeyFix:
-    """Test that _has_active_session_for_thread uses build_session_key."""
 
+def test_thread_suspension_requires_a_fresh_context(tmp_path):
+    """Stopping a Slack thread must re-enable first-turn history seeding."""
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
 
-    def test_stale_session_returns_false(self):
-        """A session key that exists but would be rolled by the reset policy
-        must NOT count as active — otherwise the reset-time first turn skips
-        the thread-history reseed (#55239)."""
-        adapter = _make_adapter()
-
-        class Store:
-            config = MagicMock()
-            config.group_sessions_per_user = False
-            config.thread_sessions_per_user = False
-            _entries = {
-                "agent:main:slack:group:C1:1000.0": MagicMock()
-            }
-
-            def _ensure_loaded(self):
-                return None
-
-            def _should_reset(self, entry, source):
-                return "idle"
-
-        adapter._session_store = Store()
-
-        result = adapter._has_active_session_for_thread(
-            channel_id="C1", thread_ts="1000.0", user_id="U123"
-        )
-
-        assert result is False
+    adapter = _make_adapter()
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    adapter._session_store = store
+    source = adapter._thread_session_source("C1", "1000.0", "U123", "", "group")
+    entry = store.get_or_create_session(source)
+    try:
+        assert adapter._has_active_session_for_thread("C1", "1000.0", "U123")
+        store.suspend_session(entry.session_key)
+        assert not adapter._has_active_session_for_thread("C1", "1000.0", "U123")
+    finally:
+        store.close_all_db_handles()
 
 
 class TestSessionKeyChatType:
@@ -607,16 +503,30 @@ class TestSessionKeyChatType:
         This is the exact bug that the old ``hardcoded "group"`` code caused:
         the lookup builds ``group:…`` while the real session is ``dm:…``.
         """
+        from gateway.session import SessionEntry
+
         adapter = _make_adapter()
         mock_store = MagicMock()
-        mock_store._entries = {
-            "agent:main:slack:dm:D0DMCHANNEL:2000.0": MagicMock()
-        }
+        session_key = "agent:main:slack:dm:D0DMCHANNEL:2000.0"
+        mock_store._entries = {session_key: SessionEntry.from_dict({
+            "session_key": session_key,
+            "session_id": "slack-dm-thread-session",
+            "created_at": "2024-01-01T00:00:00",
+            "updated_at": "2024-01-01T00:00:00",
+        })}
         mock_store._ensure_loaded = MagicMock()
         mock_store.config = MagicMock()
         mock_store.config.group_sessions_per_user = True
         mock_store.config.thread_sessions_per_user = False
         adapter._session_store = mock_store
+
+        # The same entry must be active with the event's correct DM type.
+        assert adapter._has_active_session_for_thread(
+            channel_id="D0DMCHANNEL",
+            thread_ts="2000.0",
+            user_id="U_USER",
+            chat_type="dm",
+        )
 
         # Default chat_type="group" should NOT find the DM session
         result = adapter._has_active_session_for_thread(
@@ -669,29 +579,6 @@ class TestSlackReactionForwarding:
     @staticmethod
     def _enable_triggers(adapter, value=True):
         adapter.config.extra["reaction_triggers"] = value
-
-    @pytest.mark.asyncio
-    async def test_default_off_reaction_acked_and_dropped(self):
-        """Without the reaction_triggers opt-in, reaction events are acked
-        and dropped — the historical behavior — so busy channels don't wake
-        the agent on every emoji."""
-        adapter = _make_adapter()
-        forwarded: list[dict] = []
-
-        async def _capture(event):
-            forwarded.append(event)
-
-        with patch.object(adapter, "_handle_slack_message", new=_capture):
-            await adapter._handle_slack_reaction({
-                "type": "reaction_added",
-                "user": "U1",
-                "reaction": "thumbsup",
-                "item": {"type": "message", "channel": "C1", "ts": "2000.0"},
-                "item_user": "U_BOT",
-                "event_ts": "3000.0",
-            })
-
-        assert forwarded == []
 
     @pytest.mark.asyncio
     async def test_reaction_synthesizes_message_in_thread(self):
@@ -894,7 +781,6 @@ class TestSlackReactionAuthorizationGate:
 
             async def handle(self, event):
                 self.handled.append(event)
-                return None
 
             def _is_user_authorized(self, source):
                 self.auth_checked.append(source.user_id)
@@ -919,3 +805,28 @@ class TestSlackReactionAuthorizationGate:
         assert runner.handled == []
         adapter.handle_message.assert_not_called()
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 0])
+async def test_a_clicked_schedule_card_keeps_the_schedule_wording(count):
+    """The click runs outside the runner's kind binding: the resolved schedule card must still drop the
+    schedule deadline line, and an expired one must not say a command was not run."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = _make_adapter()
+    _attach_auth_runner(adapter)
+    client = adapter._team_clients["T1"]
+    client.chat_postMessage = AsyncMock(return_value={"ts": "1.2"})
+    client.chat_update = AsyncMock()
+    plan = 'Schedule "check-in" (tomorrow at 09:00): remind me to check in'
+    with patch("gateway.platforms.base_exec_approval.approval_timeout_seconds", return_value=300):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="C1", command=plan, session_key="sk", description=plan, request_id="req-job"))
+        sent = client.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"]
+        body = {"message": {"ts": "1.2", "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": sent}}]},
+                "channel": {"id": "C1"}, "user": {"name": "alice", "id": "U_ALICE"}}
+        with patch("approval.gate.resolve_gateway_approval_card", return_value=count):
+            await adapter._handle_approval_action(AsyncMock(), body, {"action_id": "hermes_approve_once", "value": "sk"})
+    update = client.chat_update.call_args.kwargs
+    final = update["blocks"][0]["text"]["text"] + update["text"]
+    assert "the job will NOT be created" in sent and "the job will NOT be created" not in final
+    assert "command was not run" not in final

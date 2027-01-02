@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from gateway.config import PlatformConfig
+from gateway.config import Platform, PlatformConfig
+from tests.gateway.test_slash_access_dispatch import _make_runner
 
 
 def _ensure_slack_mock():
@@ -36,7 +37,6 @@ def _ensure_slack_mock():
     ]:
         sys.modules.setdefault(name, mod)
 
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()
@@ -45,7 +45,7 @@ import plugins.platforms.slack.adapter as _slack_mod
 
 _slack_mod.SLACK_AVAILABLE = True
 
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from plugins.platforms.slack.adapter import SlackAdapter
 
 
 BOT_USER_ID = "U_TARGET_BOT"
@@ -172,3 +172,66 @@ class TestSlackPeerAgentSmoke:
         )
         smoke_adapter._fetch_thread_context.assert_awaited_once()
 
+
+
+    @pytest.mark.asyncio
+    async def test_peer_bot_known_only_via_users_info_arrives_flagged_as_bot(self, smoke_adapter):
+        """A peer agent posting as a bot *user* (no bot_id/subtype) passes the drop gates under
+        allow_bots=mentions via users.info; it must reach the gateway as a bot, or the bot loop
+        guard and SLACK_ALLOW_BOTS never see it (#143370)."""
+        smoke_adapter._get_client = lambda *_a, **_kw: smoke_adapter._app.client
+        smoke_adapter._app.client.users_info = AsyncMock(
+            return_value={"ok": True, "user": {"is_bot": True, "profile": {}}})
+
+        await smoke_adapter._handle_slack_message(_make_event(
+            text=f"<@{BOT_USER_ID}> your turn", user=PEER_USER_ID, ts=REPLY_TS))
+
+        smoke_adapter.handle_message.assert_awaited_once()
+        assert smoke_adapter.handle_message.await_args.args[0].source.is_bot is True
+
+    @pytest.mark.asyncio
+    async def test_peer_bot_early_authorization_uses_cached_users_info_verdict(self, smoke_adapter):
+        """A bot with no payload bot markers must not be rejected as an unlisted human
+        before SLACK_ALLOW_BOTS=mentions can grant it access (#143370)."""
+        smoke_adapter._get_client = lambda *_a, **_kw: smoke_adapter._app.client
+        smoke_adapter._app.client.users_info = AsyncMock(
+            return_value={"ok": True, "user": {"is_bot": True, "profile": {}}})
+        checked_bot_flags = []
+
+        def authorize_bot_only(user_id, chat_type, chat_id, *, is_bot=False, thread_id=None):
+            checked_bot_flags.append(is_bot)
+            return user_id == PEER_USER_ID and is_bot
+
+        smoke_adapter.set_authorization_check(authorize_bot_only)
+
+        await smoke_adapter._handle_slack_message(_make_event(
+            text=f"<@{BOT_USER_ID}> your turn", user=PEER_USER_ID, ts=REPLY_TS))
+
+        assert checked_bot_flags and checked_bot_flags[0] is True
+        smoke_adapter.handle_message.assert_awaited_once()
+        assert smoke_adapter.handle_message.await_args.args[0].source.is_bot is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("sender", "lists", "runs"), [
+        pytest.param({"user": "U_HUMAN"}, {}, True, id="human"),
+        pytest.param({"user": PEER_USER_ID, "bot_id": "B_PEER"}, {}, False, id="bot-no-list"),
+        pytest.param({"user": PEER_USER_ID, "bot_id": "B_PEER"},
+                     {"group_user_allowed_commands": ["restart"]}, True, id="bot-allowed-command"),
+        pytest.param({"user": PEER_USER_ID, "bot_id": "B_PEER"},
+                     {"group_allow_admin_from": [PEER_USER_ID]}, True, id="bot-admin"),
+    ])
+    async def test_peer_bot_mention_runs_a_command_only_if_a_list_permits_it(
+        self, smoke_adapter, sender, lists, runs
+    ):
+        """``@hermes /restart`` from an admitted peer bot, through the adapter and the real runner."""
+        await smoke_adapter._handle_slack_message(_make_event(text=f"<@{BOT_USER_ID}> /restart", ts=REPLY_TS, **sender))
+        event = smoke_adapter.handle_message.await_args.args[0]
+        assert event.source.is_bot is ("bot_id" in sender)
+        assert event.get_command() == "restart"
+
+        runner = _make_runner(platform=Platform.SLACK, platform_extra=lists)
+        runner._handle_restart_command = AsyncMock(return_value="restart-handled")
+        reply = await runner._handle_message(event)
+
+        assert (reply == "restart-handled") is runs
+        assert runner._handle_restart_command.await_count == int(runs)

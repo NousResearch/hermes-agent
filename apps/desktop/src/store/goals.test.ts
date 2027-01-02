@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $gateway } from './gateway'
@@ -8,6 +9,8 @@ describe('goal store', () => {
   afterEach(() => {
     vi.useRealTimers()
     $goalsBySession.set({})
+    $gateway.set(null as never)
+    resetBackgroundPollingGuard()
   })
 
   it('stores active goals from /goal output', () => {

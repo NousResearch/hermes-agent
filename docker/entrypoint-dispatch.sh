@@ -14,7 +14,23 @@
 
 set -e
 
+# No command and no input at all (`docker run -d <image>`: stdin is /dev/null): the chat would quit
+# at once and restart forever (#159590), so run the documented headless mode. Decided before /init,
+# so boot sees the same `gateway run` command. A terminal (-t) or a pipe (-i) still gets the chat.
+if [ $# -eq 0 ] && [ -c /dev/stdin ] && ! [ -t 0 ]; then
+    echo "[hermes] no command and no input: running 'hermes gateway run' (use 'docker run -it' for the interactive CLI)" >&2
+    set -- /opt/hermes/bin/hermes gateway run
+fi
+
 if [ "$$" -eq 1 ]; then
+    # The interactive CMD owns the terminal. Supervised gateways and dashboard
+    # output must go to s6's logger instead of overwriting the TUI or shell.
+    # Resolve this before /init wires the service descriptors, leaving headless
+    # docker logs and explicit s6 settings unchanged.
+    if [ -t 0 ] && [ -t 1 ]; then
+        export S6_LOGGING="${S6_LOGGING:-2}"
+        export S6_CMD_USE_TERMINAL="${S6_CMD_USE_TERMINAL:-1}"
+    fi
     exec /init /opt/hermes/docker/main-wrapper.sh "$@"
 fi
 

@@ -18,7 +18,7 @@ def test_provider_match_requires_exact_non_custom_identity():
 
 def test_custom_pool_match_is_scoped_by_endpoint():
     with patch(
-        "agent.credential_pool.get_custom_provider_pool_key",
+        "agent.credential_pool.providers.get_custom_provider_pool_key",
         return_value="custom:lab",
     ):
         assert credential_pool_matches_provider(
@@ -40,7 +40,7 @@ def test_named_custom_pool_match_requires_configured_identity_and_endpoint():
             },
         )
     ]
-    with patch("agent.credential_pool._iter_custom_providers", return_value=configured):
+    with patch("agent.credential_pool.providers._iter_custom_providers", return_value=configured):
         assert credential_pool_matches_provider(
             "custom:gemini-display",
             "gemini-no-filter",
@@ -88,15 +88,15 @@ def test_runtime_pool_key_resolves_all_custom_runtime_identities():
             },
         )
     ]
-    with patch("agent.credential_pool._iter_custom_providers", return_value=configured):
-        assert resolve_runtime_pool_key("custom", endpoint) == "custom:sibling-display"
+    with patch("agent.credential_pool.providers._iter_custom_providers", return_value=configured):
+        assert resolve_runtime_pool_key("custom", endpoint) == "sibling-provider"
         assert (
             resolve_runtime_pool_key("gemini-no-filter", endpoint)
-            == "custom:gemini-display"
+            == "gemini-no-filter"
         )
         assert (
             resolve_runtime_pool_key("custom:gemini-no-filter", endpoint)
-            == "custom:gemini-display"
+            == "gemini-no-filter"
         )
         assert (
             resolve_runtime_pool_key(
@@ -124,14 +124,14 @@ def test_runtime_pool_key_resolves_modern_provider_in_mixed_config():
         },
     }
 
-    with patch("agent.credential_pool._load_config_safe", return_value=config):
+    with patch("agent.credential_pool.providers._load_config_safe", return_value=config):
         assert (
             resolve_runtime_pool_key("gemini-no-filter", endpoint)
-            == "custom:gemini-display"
+            == "gemini-no-filter"
         )
         assert (
             resolve_runtime_pool_key("custom:gemini-no-filter", endpoint)
-            == "custom:gemini-display"
+            == "gemini-no-filter"
         )
         assert (
             resolve_runtime_pool_key(
@@ -142,8 +142,55 @@ def test_runtime_pool_key_resolves_modern_provider_in_mixed_config():
         )
 
 
+def test_keyed_provider_pool_matches_runtime_aliases():
+    configured = [
+        (
+            "b.ai",
+            {
+                "name": "B.AI",
+                "provider_key": "b-ai",
+                "base_url": "https://api.b.ai/v1",
+            },
+        )
+    ]
+    with patch("agent.credential_pool.providers._iter_custom_providers", return_value=configured):
+        assert credential_pool_matches_provider(
+            "b-ai", "b-ai", base_url="https://api.b.ai/v1"
+        )
+        assert credential_pool_matches_provider(
+            "b-ai", "custom", base_url="https://api.b.ai/v1"
+        )
+        assert credential_pool_matches_provider(
+            "b-ai", "custom:b.ai", base_url="https://api.b.ai/v1"
+        )
+        assert not credential_pool_matches_provider(
+            "b-ai", "custom", base_url="https://other.example/v1"
+        )
+        assert not credential_pool_matches_provider(
+            "b-ai", "deepseek", base_url="https://api.b.ai/v1"
+        )
+
+
+def test_runtime_pool_key_prefers_durable_provider_slug():
+    endpoint = "https://api.b.ai/v1"
+    configured = [
+        (
+            "b.ai",
+            {
+                "name": "B.AI",
+                "provider_key": "b-ai",
+                "base_url": endpoint,
+            },
+        )
+    ]
+    with patch("agent.credential_pool.providers._iter_custom_providers", return_value=configured):
+        assert resolve_runtime_pool_key("b-ai", endpoint) == "b-ai"
+        assert resolve_runtime_pool_key("custom", endpoint) == "b-ai"
+        assert resolve_runtime_pool_key("custom:b.ai", endpoint) == "b-ai"
+
+
 def test_runtime_pool_key_preserves_non_custom_identity():
-    with patch("agent.credential_pool._iter_custom_providers", return_value=[]):
+    with patch("agent.credential_pool.providers._iter_custom_providers", return_value=[]):
         assert (
             resolve_runtime_pool_key("openai-codex", "https://chatgpt.com/backend-api")
             == "openai-codex"
@@ -161,7 +208,7 @@ def test_runtime_ignores_pool_loaded_for_different_provider(monkeypatch):
     pool = SimpleNamespace(
         provider="openai-codex",
         has_credentials=lambda: True,
-        select=lambda: entry,
+        select=lambda **_kwargs: entry,
     )
     monkeypatch.setattr(rp, "load_pool", lambda _provider: pool)
     monkeypatch.setattr(rp, "resolve_provider", lambda *_a, **_kw: "deepseek")

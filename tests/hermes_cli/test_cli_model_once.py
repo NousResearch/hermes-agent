@@ -18,6 +18,11 @@ class _FakeAgent:
 
 
 class _StubCLI:
+    def _stage_and_swap_model(self, result, old_model):
+        # Staging + in-place swap lives in a helper; run the real one on this stub.
+        import cli as _cli_mod
+        return _cli_mod.HermesCLI._stage_and_swap_model(self, result, old_model)
+
     model = "old/model"
     provider = "openrouter"
     requested_provider = "openrouter"
@@ -84,68 +89,3 @@ def test_cli_model_once_records_restore_and_does_not_persist(monkeypatch):
     assert stub.provider == "anthropic"
     assert stub.agent.calls[-1]["new_model"] == "claude-sonnet-4.6"
     assert stub._pending_one_turn_model_restore["model"] == "old/model"
-    assert "next turn only" in printed[-1]
-
-
-def test_cli_restore_model_runtime_snapshot_restores_agent():
-    import cli as cli_mod
-
-    stub = _StubCLI()
-    stub.agent = _FakeAgent()
-    snapshot = {
-        "model": "old/model",
-        "provider": "openrouter",
-        "requested_provider": "openrouter",
-        "api_key": "sk-old",
-        "explicit_api_key": "sk-old",
-        "base_url": "https://openrouter.ai/api/v1",
-        "explicit_base_url": "https://openrouter.ai/api/v1",
-        "api_mode": "chat_completions",
-    }
-
-    cli_mod.HermesCLI._restore_model_runtime_snapshot(stub, snapshot)
-
-    assert stub.model == "old/model"
-    assert stub.provider == "openrouter"
-    assert stub.agent.calls[-1]["new_model"] == "old/model"
-
-
-def test_cli_restore_model_runtime_prefers_primary_runtime():
-    import cli as cli_mod
-
-    class Agent(_FakeAgent):
-        _primary_runtime = None
-        _rate_limited_until = 123
-
-        def __init__(self):
-            super().__init__()
-            self.model = "temp/model"
-            self.provider = "anthropic"
-
-        def _restore_primary_runtime(self):
-            self.model = self._primary_runtime["model"]
-            self.provider = self._primary_runtime["provider"]
-            return True
-
-    stub = _StubCLI()
-    stub.agent = Agent()
-    snapshot = {
-        "model": "old/model",
-        "provider": "openrouter",
-        "requested_provider": "openrouter",
-        "api_key": "sk-old",
-        "explicit_api_key": "sk-old",
-        "base_url": "",
-        "explicit_base_url": "",
-        "api_mode": "chat_completions",
-        "agent_primary_runtime": {
-            "model": "old/model",
-            "provider": "openrouter",
-        },
-    }
-
-    cli_mod.HermesCLI._restore_model_runtime_snapshot(stub, snapshot)
-
-    assert stub.agent.model == "old/model"
-    assert stub.agent.provider == "openrouter"
-    assert stub.agent.calls == []

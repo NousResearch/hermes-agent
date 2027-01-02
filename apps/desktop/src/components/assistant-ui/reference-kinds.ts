@@ -171,3 +171,91 @@ export function textWithoutReferenceLines(text: string): string {
     .join('\n')
     .trim()
 }
+
+/** A composer attachment ref (`@file:`/`@folder:`), which renders as a chip, not a thumbnail. */
+export const isAttachmentRef = (ref: string): boolean => /^@(?:file|folder):/.test(ref)
+
+/**
+ * Peel the attachment block off the top of a stored user prompt.
+ *
+ * The composer sends attachments as one `@file:`/`@folder:` line each, ahead
+ * of the typed text, and keeps them out of the bubble as `attachmentRefs`. A
+ * persisted turn carries that block inline, so without this a reloaded (or
+ * reconciled) bubble opens with a raw path and a blank line where the live one
+ * showed a chip under the prompt. Only the leading run moves: a ref typed
+ * mid-prose stays where the user put it.
+ */
+export function splitLeadingAttachmentRefs(text: string): { refs: string[]; text: string } {
+  // An image-ref line lifted off the top first leaves its blank separator behind.
+  const lines = text.trimStart().split('\n')
+  const refs: string[] = []
+
+  while (lines.length && isAttachmentRef(lines[0]) && REFERENCE_LINE_RE.test(lines[0].trimEnd())) {
+    refs.push(lines.shift()!.trimEnd())
+  }
+
+  return refs.length ? { refs, text: lines.join('\n').trim() } : { refs, text }
+}
+
+/** Remove optional wire-format quotes while preserving every character in the value. */
+export function unquoteReferenceValue(raw: string): string {
+  if (raw.length < 2) {
+    return raw
+  }
+
+  const head = raw[0]
+  const tail = raw[raw.length - 1]
+
+  return (head === '`' && tail === '`') || (head === '"' && tail === '"') || (head === "'" && tail === "'")
+    ? raw.slice(1, -1)
+    : raw
+}
+
+/**
+ * Remove wire-format quotes; bare directives also shed terminal prose punctuation.
+ *
+ * Punctuation inside a quoted value is part of that value, while a bare
+ * `@file:report!` retains the historical sentence-boundary behavior.
+ */
+export function unwrapReferenceValue(raw: string): string {
+  const value = unquoteReferenceValue(raw)
+
+  return value === raw ? value.replace(/[,.;!?]+$/, '') : value
+}
+
+// Webapp uploads are staged as `web-<16 hex chars>-<sanitized original name>`;
+// file.attach preserves that staged basename when it copies into attachments/.
+const STAGED_UPLOAD_RE = /[\\/](?:attachments|uploads)[\\/]web-[0-9a-f]{16}-([^\\/]+)$/
+
+/** The last part of a POSIX or Windows path, without the staging prefix of an upload. */
+export function referenceFileName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '')
+
+  return STAGED_UPLOAD_RE.exec(trimmed)?.[1] ?? (trimmed.split(/[\\/]/).pop() || path)
+}
+
+// A quoted value may lose its closing quote to a length cut: then it runs to the end of the text.
+const LEADING_PATH_REF_RE =
+  /^\s*@(?:file|folder|image|line):(?:([`"'])(.+?)(?:\1(?::\d+(?:-\d+)?)?[,.;!?]*|$)|(\S+))/
+
+/**
+ * A chat's label without the file references its first message opens with; their
+ * names when nothing else was typed. Display only. Twin of the gateway's
+ * `session_rules/reference_labels.py`, for the row shown before the gateway
+ * answers and for gateways that still send the raw path.
+ */
+export function labelWithoutLeadingRefs(text: string): string {
+  const names: string[] = []
+  let rest = text
+
+  for (let found = LEADING_PATH_REF_RE.exec(rest); found; found = LEADING_PATH_REF_RE.exec(rest)) {
+    names.push(referenceFileName(found[2] ?? unwrapReferenceValue(found[3])))
+    rest = rest.slice(found[0].length)
+  }
+
+  if (!names.length) {
+    return text
+  }
+
+  return /[\p{L}\p{N}]/u.test(rest) ? rest.trimStart() : names.join(', ')
+}

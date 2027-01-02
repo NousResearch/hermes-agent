@@ -92,9 +92,18 @@ export const ga: Translations = {
     webUi: "Web UI",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "Soláthraí cuimhne gníomhach",
+    noProvider: "dada — ionsuite amháin",
+    builtinLayer: "Ciseal ionsuite",
+    builtinNote: "Is iad MEMORY.md agus USER.md cuimhne Hermes féin, ar leith ó aon soláthraí seachtrach. Luchtaítear an dá cheann i seisiúin de réir réamhshocraithe; múchann na lasca cumraíochta (memory.memory_enabled / memory.user_profile_enabled) gach ceann acu. Cuireann soláthraí leo; ní chuireann sé ina n-áit riamh.",
+  },
+
   status: {
     actionFailed: "Theip ar an ngníomh",
     actionFinished: "Críochnaithe",
+    actionFinishedOwed: "Nuashonraithe, ach fós le críochnú (rith `hermes update` arís chun é a chríochnú)",
     actions: "Gníomhartha",
     agent: "Agent",
     activeSessions: "Seisiúin ghníomhacha",
@@ -140,6 +149,7 @@ export const ga: Translations = {
     noMatch: "Níl seisiún ar bith ag teacht le do chuardach",
     startConversation: "Tosaigh comhrá chun é a fheiceáil anseo",
     noMessages: "Gan teachtaireachtaí",
+    showEarlier: "Taispeáin teachtaireachtaí níos luaithe",
     untitledSession: "Seisiún gan teideal",
     deleteSession: "Scrios an seisiún",
     confirmDeleteTitle: "Scrios an seisiún?",
@@ -162,9 +172,14 @@ export const ga: Translations = {
     deleteSelectedConfirmMessage:
       "Bainfear {count} seisiún roghnaithe agus a dteachtaireachtaí go léir go buan. Ní féidir é seo a chur ar ais.",
     selectedSessionsDeleted: "Scriosadh {count} seisiún",
+    selectedSessionsSkippedActive: "Scriosadh {deleted}; coinníodh {count} mar go bhfuil seal ar siúl",
     failedToDeleteSelected: "Theip ar scriosadh na seisiún roghnaithe",
     resumeInChat: "Lean ar aghaidh sa chomhrá",
     newChat: "Comhrá nua",
+    workspace: "spás oibre",
+    workspaceDefault: "Réamhshocrú",
+    workspaceRescan: "Athscan na stórtha",
+    workspaceCustom: "Cosán eile…",
     previousPage: "Leathanach roimhe seo",
     nextPage: "An chéad leathanach eile",
     roles: {
@@ -203,7 +218,6 @@ export const ga: Translations = {
 
   models: {
     modelsUsed: "Samhlacha úsáidte",
-    estimatedCost: "Costas measta",
     tokens: "tokens",
     sessions: "seisiúin",
     avgPerSession: "meán/seisiún",
@@ -332,6 +346,8 @@ export const ga: Translations = {
     disableRuntime: "Díchumasaigh",
     enableAfterInstall: "Cumasaigh tar éis suiteála",
     enableRuntime: "Cumasaigh",
+    toggleTakesEffectAfterRestart:
+      "Sábháilte — atosaigh an gateway chun an t-athrú a chur i bhfeidhm.",
     forceReinstall: "Cuir iallach ar athshuiteáil (scrios an fillteán atá ann ar dtús)",
     headline:
       "Faigh, suiteáil, cumasaigh agus nuashonraigh plugins Hermes (paireacht le `hermes plugins`).",
@@ -362,6 +378,13 @@ export const ga: Translations = {
     authRequired: "Fíordheimhniú riachtanach",
     authRequiredHint: "Rith an t-ordú seo chun fíordheimhniú a dhéanamh:",
     updateGit: "Git pull",
+    updateAll: "Nuashonraigh uile",
+    updatingAll: "Plugins á nuashonrú…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Nuashonraithe ${updated}, athbhreithniú ag teastáil ${needsReview}, theip ${failed}`,
+    autoUpdate: "Uath-nuashonrú",
+    autoUpdateDesc: (hours: number) =>
+      `Cuir nuashonruithe plugin i bhfeidhm go huathoibríoch nuair a sheiceálann an geata (gach ${hours} u). Lódáiltear an cód nuashonraithe i seisiúin nua.`,
     versionBadge: "Leagan",
     showInSidebar: "Taispeáin sa bharra taoibh",
     hideFromSidebar: "Folaigh ón mbarra taoibh",
@@ -477,6 +500,8 @@ export const ga: Translations = {
     copyCliCommand: "Cóipeáil ordú CLI (le haghaidh úsáide seachtraí / cúltaca)",
     connect: "Ceangail",
     sessionExpires: "Téann an seisiún as feidhm i {time}",
+    sessionExpiredNoError:
+      "Chuaigh an síniú isteach in éag gan an soláthraí a bhaint amach. De ghnáth ciallaíonn sé seo gur stop leathanach an tsínithe isteach sa chluaisín oscailte (fadhb ar thaobh an fhreastalaí) — críochnaigh an síniú isteach ansin, ansin cliceáil Atriail. Má theipeann air i gcónaí, úsáid eochair API nó an CLI ina ionad.",
     initiatingLogin: "Ag tosú an tsreabha logála isteach…",
     exchangingCode: "Ag malartú an chóid ar tokens…",
     connectedClosing: "Ceangailte! Á dhúnadh…",
@@ -781,5 +806,26 @@ export const ga: Translations = {
       "conair workspace (roghnach, díorthaithe ón sannaí má tá sé folamh)",
     logTruncated: "(taispeántar an 100 KB deireanach — loga iomlán ag ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Tá do shíniú isteach roimhe seo ar ${name} fós in úsáid.`,
+    keep: "Coinnigh",
+    signOut: "Sínigh amach",
+    signedOut: (name: string) => `Sínithe amach as ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Ar fáil le suiteáil",
+    hint: "Ardáin teachtaireachta ó chatalóg breiseán Hermes. Cuireann suiteáil an breiseán leis agus cumasaíonn sé é, ansin osclaítear a shocrú.",
+    badgeOfficial: "Oifigiúil",
+    badgeVerified: "Fíoraithe",
+    disclosure: "Nochtadh:",
+    lazyInstallsOff: "Tá suiteálacha uathoibríocha breiseán múchta (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Teastaíonn an pacáiste Python ${module} ón mbreiseán seo, agus níl sé suiteáilte. Nuashonraigh nó athshuiteáil an breiseán, ansin atosaigh an geata.`,
+    pluginNotLoaded: "Níorbh fhéidir an breiseán seo a lódáil. Féach loga an gheata chun an chúis a fháil.",
+    run: "Rith:",
+    install: "Suiteáil",
+    installing: "Á shuiteáil…",
+    installed: (title: string) => `${title} suiteáilte. Cuir isteach a dhintiúir chun é a nascadh.`,
+    installFailed: (title: string) => `Níorbh fhéidir ${title} a shuiteáil`,
   },
 };

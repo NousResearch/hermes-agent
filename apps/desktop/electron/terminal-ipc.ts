@@ -10,10 +10,19 @@ import path from 'node:path'
 import { app, ipcMain } from 'electron'
 import nodePty from 'node-pty'
 
-import { resolveTerminalConnectionForSender } from './connection-apply'
+import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
+import { mountFreeEnv } from './relaunch-target'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
 import { buildInteractiveSshArgs } from './ssh-connection'
+import {
+  requestedTerminalGateway,
+  type SshTerminalTarget,
+  type TerminalGatewayOwner,
+  type TerminalGatewayTarget
+} from './terminal-gateway-target'
+import { stripTerminalIdentity } from './terminal-identity-env'
 import { createTerminalOutputGate } from './terminal-output-gate'
+import { applyWindowsMsysBashEnvDefaults } from './windows-msys-bash-env'
 import { buildWindowsInteractiveCommand } from './windows-remote-lifecycle'
 
 export interface TerminalIpcDeps {
@@ -21,8 +30,15 @@ export interface TerminalIpcDeps {
   findOnPath: (command: string) => null | string
   rememberLog: (line: string) => void
   activeSshTerminalTarget: (webContentsId: number) => unknown
+  /** The ssh client to spawn for remote terminals (resolveSshBinary). */
+  sshBinary: () => string
   ensureBackend: (webContentsId: number) => Promise<unknown>
-  getSshConnectionState: (scope: string) => undefined | { remotePlatform?: string }
+  getSshConnectionState: (scope: string) => undefined | { registryConnectionId?: null | string; remotePlatform?: string }
+  /** The host of the gateway a tab was opened on. A tab owns its gateway: the
+   *  window-backend route (which a Sessions pick never re-points) only serves
+   *  tabs that recorded none. */
+  gatewayTarget: (owner: TerminalGatewayOwner) => TerminalGatewayTarget
+  ensureGatewayBackend: (owner: TerminalGatewayOwner) => Promise<unknown>
 }
 
 export interface TerminalIpcApi {
@@ -31,13 +47,35 @@ export interface TerminalIpcApi {
   disposeAllTerminalSessions: () => void
 }
 
+// macOS accepts the bare charset name "UTF-8" as a locale; glibc does not, so
+// every Linux pane would print `bash: warning: setlocale: LC_CTYPE: cannot
+// change locale (UTF-8)`. Reuse the user's LANG there, else the glibc-guaranteed
+// C.UTF-8. Pure: the platform arrives as data so tests need not fake the host.
+export function terminalLcCtype(
+  env: { LANG?: string; LC_CTYPE?: string },
+  platform: NodeJS.Platform = process.platform
+): string {
+  if (env.LC_CTYPE) {
+    return env.LC_CTYPE
+  }
+
+  return platform === 'darwin' ? 'UTF-8' : env.LANG || 'C.UTF-8'
+}
+
+// xterm's answer to the cursor-position query (ESC[6n).
+// eslint-disable-next-line no-control-regex
+const CURSOR_REPORT_RE = /\x1b\[\d+;\d+R/
+
 export function registerTerminalIpc({
   isWindows,
   findOnPath,
   rememberLog,
   activeSshTerminalTarget,
+  sshBinary,
   ensureBackend,
-  getSshConnectionState
+  getSshConnectionState,
+  gatewayTarget,
+  ensureGatewayBackend
 }: TerminalIpcDeps): TerminalIpcApi {
   const terminalSessions = new Map()
 
@@ -124,11 +162,11 @@ export function registerTerminalIpc({
     return posixShellSpec(shellPath || '/bin/sh')
   }
 
-  function safeTerminalCwd(cwd) {
+  async function safeTerminalCwd(cwd) {
     const candidate = path.resolve(String(cwd || app.getPath('home')))
 
     try {
-      const stat = fs.statSync(candidate)
+      const stat = await fs.promises.stat(candidate)
 
       return stat.isDirectory() ? candidate : path.dirname(candidate)
     } catch {
@@ -136,13 +174,15 @@ export function registerTerminalIpc({
     }
   }
 
-  function terminalShellEnv() {
-    const env = { ...process.env }
+  function terminalShellEnv(command: string) {
+    const env = { ...mountFreeEnv(process.env, command) }
 
-    // Electron is commonly launched through `npm run dev`; do not leak npm's
-    // managed prefix into a user's interactive shell (nvm/proto warn loudly).
+    // Electron is commonly launched through `pnpm run dev`; do not leak the
+    // package manager's settings into a user's interactive shell (nvm/proto warn
+    // loudly, and the user's own pnpm would inherit them). Package managers inject
+    // lowercase names: a user's own NPM_CONFIG_REGISTRY stays.
     for (const key of Object.keys(env)) {
-      if (key === 'npm_config_prefix' || key.startsWith('npm_config_') || key.startsWith('npm_package_')) {
+      if (key.startsWith('npm_config_') || key.startsWith('npm_package_') || key.startsWith('pnpm_config_')) {
         delete env[key]
       }
     }
@@ -155,8 +195,10 @@ export function registerTerminalIpc({
     delete env.FORCE_COLOR
     delete env.COLORFGBG
 
+    stripTerminalIdentity(env)
+
     env.COLORTERM = 'truecolor'
-    env.LC_CTYPE = env.LC_CTYPE || 'UTF-8'
+    env.LC_CTYPE = terminalLcCtype(env)
     env.TERM = 'xterm-256color'
     env.TERM_PROGRAM = 'Hermes'
     env.TERM_PROGRAM_VERSION = app.getVersion()
@@ -166,7 +208,7 @@ export function registerTerminalIpc({
     // which marks the agent *backend* and gates cron/gateway behavior.
     env.HERMES_DESKTOP_TERMINAL = '1'
 
-    return env
+    return applyWindowsMsysBashEnvDefaults(env, isWindows)
   }
 
   function terminalChannel(id, suffix) {
@@ -218,6 +260,23 @@ export function registerTerminalIpc({
     })
   }
 
+  // ConPTY with an inherited cursor asks the terminal where it is, and closing
+  // it with that query open crashes this process. A tab can close before its
+  // xterm answered, so answer for it.
+  function killPty(sessionInfo) {
+    if (sessionInfo.cursorQueryOpen) {
+      sessionInfo.cursorQueryOpen = false
+
+      try {
+        sessionInfo.pty.write('\x1b[1;1R')
+      } catch {
+        // Already gone.
+      }
+    }
+
+    sessionInfo.pty.kill()
+  }
+
   function disposeTerminalSession(id: string) {
     const sessionInfo = terminalSessions.get(id)
 
@@ -228,7 +287,7 @@ export function registerTerminalIpc({
     terminalSessions.delete(id)
 
     try {
-      sessionInfo.pty.kill()
+      killPty(sessionInfo)
     } catch {
       // Process may already be gone.
     }
@@ -236,18 +295,35 @@ export function registerTerminalIpc({
     return true
   }
 
-  // SSH teardown: close every pane whose PTY rode the disconnected tunnel.
+  // SSH teardown: end every pane whose PTY rode the disconnected tunnel.
+  // The tab survives as disconnected: Enter re-resolves its gateway, so an
+  // edited gateway reconnects and a removed one says so.
   function disposeTerminalSessionsForSshScope(scope: string) {
     for (const [id, info] of [...terminalSessions.entries()]) {
-      if (info.sshScope === scope) {
-        disposeTerminalSession(id)
+      if (info.sshScope !== scope) {
+        continue
+      }
+
+      info.outputGate.exit({ code: null, signal: 'disconnected' })
+
+      // An attached tab got the exit and the flush already disposed the
+      // session. An unattached one keeps its entry (as a normal exit does) so
+      // the late attach still delivers `disconnected` and arms Enter; only the
+      // shell stops now.
+      if (terminalSessions.has(id)) {
+        try {
+          killPty(info)
+        } catch {
+          // Already gone.
+        }
       }
     }
   }
 
   // App shutdown: kill every open PTY before environment teardown.
   function disposeAllTerminalSessions() {
-    for (const id of [...terminalSessions.keys()]) {
+    for (const [id, info] of [...terminalSessions.entries()]) {
+      info.outputGate.silence()
       disposeTerminalSession(id)
     }
   }
@@ -284,34 +360,80 @@ export function registerTerminalIpc({
     }
   }
 
+  // The tab's recorded gateway decides the host; only a tab that recorded none
+  // follows the window-backend route.
+  async function resolveStartTarget(
+    owner: null | TerminalGatewayOwner,
+    webContentsId: number
+  ): Promise<{ sshTarget: null | SshTerminalTarget } | { unavailable: 'missing' | 'no-shell' }> {
+    if (!owner) {
+      return { sshTarget: await resolveTerminalConnectionForSender(webContentsId, activeSshTerminalTarget, ensureBackend) }
+    }
+
+    const target = await resolveTerminalConnection(
+      () => gatewayTarget(owner),
+      () => ensureGatewayBackend(owner)
+    )
+
+    if (target === 'missing' || target === 'no-shell') {
+      return { unavailable: target }
+    }
+
+    return { sshTarget: target === 'local' ? null : target }
+  }
+
+  // Where the shell runs, so a tab that recorded no gateway adopts this one.
+  function spawnedOn(owner: null | TerminalGatewayOwner, sshTarget: null | SshTerminalTarget): null | string {
+    if (owner) {
+      return owner.connectionId
+    }
+
+    return sshTarget ? getSshConnectionState(sshTarget.scope)?.registryConnectionId || null : 'local'
+  }
+
   ipcMain.handle('hermes:terminal:start', async (event, payload = {}) => {
     ensureNodePtySpawnHelper()
 
     const id = crypto.randomUUID()
     const { args, command, name } = terminalShellCommand()
-    const cwd = safeTerminalCwd(payload?.cwd)
+    const cwd = await safeTerminalCwd(payload?.cwd)
     const cols = Math.max(2, Number.parseInt(String(payload?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
 
-    const sshTarget = await resolveTerminalConnectionForSender(event.sender.id, activeSshTerminalTarget, ensureBackend)
+    const owner = requestedTerminalGateway(payload)
+    const resolved = await resolveStartTarget(owner, event.sender.id)
 
-    const remote = Boolean(sshTarget)
-    const remoteState = remote ? getSshConnectionState(sshTarget.scope) : null
+    // Removed gateway, or one with no shell transport: report it instead of
+    // spawning a local shell the tab would label with the remote's name.
+    if ('unavailable' in resolved) {
+      return { connectionId: owner?.connectionId ?? null, cwd: null, id: '', shell: '', unavailable: resolved.unavailable }
+    }
+
+    const { sshTarget } = resolved
+    const remoteState = sshTarget ? getSshConnectionState(sshTarget.scope) : null
 
     const remoteCommand =
       remoteState?.remotePlatform === 'Windows'
         ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
         : undefined
 
-    const ptyProcess = remote
+    // Without conptyInheritCursor a new ConPTY clears the screen, and with it the
+    // history the tab just restored. node-pty ignores the option elsewhere.
+    const ptyOptions = {
+      cols,
+      conptyInheritCursor: isWindows,
+      env: terminalShellEnv(command),
+      name: 'xterm-256color',
+      rows
+    }
+
+    const ptyProcess = sshTarget
       ? nodePty.spawn(
-          process.platform === 'win32'
-            ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe')
-            : 'ssh',
+          sshBinary(),
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
-          { cols, cwd: app.getPath('home'), env: terminalShellEnv(), name: 'xterm-256color', rows }
+          { ...ptyOptions, cwd: app.getPath('home') }
         )
-      : nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(), name: 'xterm-256color', rows })
+      : nodePty.spawn(command, args, { ...ptyOptions, cwd })
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {
@@ -322,25 +444,38 @@ export function registerTerminalIpc({
     }
 
     const outputGate = createTerminalOutputGate({
-      onExitFlushed: () => terminalSessions.delete(id),
+      onExitFlushed: () => disposeTerminalSession(id),
       sendData: data => send('data', data),
       sendExit: payload => send('exit', payload)
     })
 
     terminalSessions.set(id, {
+      cursorQueryOpen: isWindows,
       outputGate,
       pty: ptyProcess,
       webContentsId: event.sender.id,
-      ...(remote ? { sshScope: sshTarget.scope, remoteCwd: String(payload?.cwd || '') } : {})
+      ...(sshTarget ? { sshScope: sshTarget.scope, remoteCwd: String(payload?.cwd || '') } : {})
     })
 
     ptyProcess.onData(data => outputGate.data(data))
     ptyProcess.onExit(({ exitCode, signal }) => {
-      outputGate.exit({ code: exitCode, signal: signal == null ? null : String(signal) })
+      // node-pty reports signal 0 for a normal exit; only a real signal number is a kill.
+      outputGate.exit({ code: exitCode, signal: signal ? String(signal) : null })
+
+      // The child is gone but node-pty keeps the /dev/ptmx master fd open
+      // until kill() runs; release it here instead of waiting for the tab to
+      // close (or the renderer to attach), or repeated `exit`s exhaust macOS
+      // PTYs (#128942). The map entry stays until the gate flushes the
+      // buffered exit, so a late attach still receives it.
+      try {
+        ptyProcess.kill()
+      } catch {
+        // Already reaped.
+      }
     })
     event.sender.once('destroyed', () => disposeTerminalSession(id))
 
-    return { cwd: remote ? null : cwd, id, shell: remote ? 'ssh' : name }
+    return { connectionId: spawnedOn(owner, sshTarget), cwd: sshTarget ? null : cwd, id, shell: sshTarget ? 'ssh' : name }
   })
 
   ipcMain.handle('hermes:terminal:attach', (event, id) => {
@@ -362,7 +497,15 @@ export function registerTerminalIpc({
       return false
     }
 
-    sessionInfo.pty.write(String(data || ''))
+    if (sessionInfo.cursorQueryOpen && CURSOR_REPORT_RE.test(String(data || ''))) {
+      sessionInfo.cursorQueryOpen = false
+    }
+
+    try {
+      sessionInfo.pty.write(String(data || ''))
+    } catch {
+      return false
+    }
 
     return true
   })
@@ -377,7 +520,11 @@ export function registerTerminalIpc({
     const cols = Math.max(2, Number.parseInt(String(size?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(size?.rows || 24), 10) || 24)
 
-    sessionInfo.pty.resize(cols, rows)
+    try {
+      sessionInfo.pty.resize(cols, rows)
+    } catch {
+      return false
+    }
 
     return true
   })

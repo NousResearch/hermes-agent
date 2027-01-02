@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Bot-relay socket retention (#93594): the desktop bot relay RPCs every
@@ -81,17 +82,6 @@ afterEach(() => {
 })
 
 describe('bot-relay gateway retention (#93594)', () => {
-  it('without retention every drain tick dials a fresh socket (the churn this fix removes)', async () => {
-    // Baseline: three request-leased RPCs against an otherwise-unheld route.
-    for (let tick = 0; tick < 3; tick += 1) {
-      await requestGatewayForAgent('homelab', 'research', 'bot_relay.outbox.drain', {})
-    }
-
-    // Refcount hits 0 after each call → dispose → next tick constructs anew.
-    expect(gatewayMocks.constructions).toBe(3)
-    expect(gatewayMocks.connect).toHaveBeenCalledTimes(3)
-  })
-
   it('a retained relay route holds ONE persistent socket across multiple drain ticks', async () => {
     const release = retainGatewayForRelay('homelab', 'research')
 

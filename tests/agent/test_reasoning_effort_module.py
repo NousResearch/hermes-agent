@@ -16,7 +16,7 @@ supported vocabulary. The policy under test:
 import pytest
 
 from agent.reasoning_effort import (
-    CODEX_RESPONSES_EFFORTS,
+    CODEX_GPT56_EFFORTS,
     EFFORT_LADDER,
     GLM52_EFFORTS,
     GLM52_OVERRIDES,
@@ -137,8 +137,8 @@ class TestGlm52Vocabulary:
 
 class TestCodexVocabulary:
     def test_minimal_and_ultra(self):
-        assert clamp_effort("minimal", CODEX_RESPONSES_EFFORTS) == "low"
-        assert clamp_effort("ultra", CODEX_RESPONSES_EFFORTS) == "max"
+        assert clamp_effort("minimal", CODEX_GPT56_EFFORTS) == "low"
+        assert clamp_effort("ultra", CODEX_GPT56_EFFORTS) == "max"
 
     def test_per_model_max_support(self):
         """Live-verified (Aug 2026, #68365): 'max' is gpt-5.6-only — gpt-5.5
@@ -159,6 +159,32 @@ class TestCodexVocabulary:
         assert clamp_effort("max", CODEX_LEGACY_EFFORTS) == "xhigh"
         assert clamp_effort("ultra", CODEX_LEGACY_EFFORTS) == "xhigh"
         assert clamp_effort("minimal", CODEX_LEGACY_EFFORTS) == "low"
+
+    @pytest.mark.parametrize("model,request_,wire", [
+        # api.openai.com "Supported values are: …" (live 2026-11-04): these 400 on xhigh, gpt-5/o3 on none too.
+        ("gpt-5.1", "xhigh", "high"), ("openai/gpt-5.1-2025-11-13", "max", "high"), ("gpt-5", "xhigh", "high"),
+        ("o3", "max", "high"), ("o3-pro", "minimal", "low"),
+        ("gpt-5-pro", "medium", "high"), ("gpt-5.5-pro", "low", "medium"),
+        # Wider ladders are untouched.
+        ("gpt-5.2", "xhigh", "xhigh"), ("gpt-5.1-codex-max", "xhigh", "xhigh"), ("gpt-5.6", "max", "max"),
+    ])
+    def test_older_openai_models_get_their_own_narrower_ladder(self, model, request_, wire):
+        from agent.reasoning_effort import codex_supported_efforts
+
+        assert clamp_effort(request_, codex_supported_efforts(model)) == wire
+
+    @pytest.mark.parametrize(
+        "model",
+        ["gpt-daybreak-blue-latest", "gpt-daybreak-blue-latest-900k"],
+    )
+    def test_daybreak_alias_uses_gpt56_max_support(self, model):
+        """Daybreak Blue is a GPT-5.6 Sol alias, so its base and 900k picker
+        slugs must preserve Sol's max reasoning level."""
+        from agent.reasoning_effort import codex_supported_efforts
+
+        supported = codex_supported_efforts(model)
+        assert clamp_effort("max", supported) == "max"
+        assert clamp_effort("ultra", supported) == "max"
 
 
 class TestRequestedEffort:

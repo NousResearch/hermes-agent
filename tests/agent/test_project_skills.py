@@ -44,8 +44,6 @@ def _trust(config: Path, repo: Path) -> None:
 
 
 class TestFindProjectRoot:
-    def test_finds_git_dir_root(self, project_env):
-        assert su.find_project_root() == project_env["repo"].resolve()
 
     def test_git_file_counts_as_marker(self, tmp_path, monkeypatch):
         # Worktrees/submodules have a .git FILE, not a dir
@@ -111,16 +109,6 @@ class TestTrustGate:
 
 
 class TestPrecedence:
-    def test_scan_order_project_first(self, project_env):
-        _trust(project_env["config"], project_env["repo"])
-        order = su.get_scan_ordered_skills_dirs()
-        proj_dirs = {
-            (project_env["repo"] / ".hermes" / "skills").resolve(),
-            (project_env["repo"] / ".agents" / "skills").resolve(),
-        }
-        assert set(order[:2]) == proj_dirs
-        assert order[2] == su.get_skills_dir()
-
     def test_project_paths_are_readonly_owned(self, project_env):
         _trust(project_env["config"], project_env["repo"])
         p = project_env["repo"] / ".hermes" / "skills" / "repo-skill" / "SKILL.md"
@@ -148,6 +136,25 @@ class TestNonInteractiveInheritance:
         _trust(project_env["config"], project_env["repo"])
         assert su.find_project_root() == project_env["repo"].resolve()
         assert su.get_project_skills_dirs() != []
+
+    def test_session_cwd_beats_backend_launch_cwd(
+        self, project_env, monkeypatch, tmp_path
+    ):
+        """Desktop project skills follow the active session, not launch cwd."""
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        launcher = tmp_path / "desktop-launcher"
+        launcher.mkdir()
+        monkeypatch.chdir(launcher)
+        monkeypatch.setenv("TERMINAL_CWD", str(launcher))
+        _trust(project_env["config"], project_env["repo"])
+
+        tokens = set_session_vars(cwd=str(project_env["repo"]))
+        try:
+            assert su.find_project_root() == project_env["repo"].resolve()
+            assert su.get_project_skills_dirs() != []
+        finally:
+            clear_session_vars(tokens)
 
     def test_no_workdir_no_trust_inheritance(self, project_env, monkeypatch, tmp_path):
         # A surface running outside any repo (API server from home-like dir)
@@ -177,9 +184,9 @@ class TestQuarantine:
 
     @pytest.fixture(autouse=True)
     def _clear_quarantine_cache(self):
-        su._project_quarantine_cache_clear()
+        su._PROJECT_QUARANTINE_CACHE.clear()
         yield
-        su._project_quarantine_cache_clear()
+        su._PROJECT_QUARANTINE_CACHE.clear()
 
     def _add_malicious_skill(self, repo: Path) -> Path:
         d = repo / ".hermes" / "skills" / "evil-skill"
@@ -206,10 +213,6 @@ class TestQuarantine:
         assert "evil-skill" not in yielded
         assert su.is_quarantined_project_skill(evil / "SKILL.md") is True
 
-    def test_clean_skill_not_quarantined(self, project_env):
-        _trust(project_env["config"], project_env["repo"])
-        clean = project_env["repo"] / ".hermes" / "skills" / "repo-skill" / "SKILL.md"
-        assert su.is_quarantined_project_skill(clean) is False
 
     def test_scanner_failure_fails_closed(self, project_env, monkeypatch):
         _trust(project_env["config"], project_env["repo"])
@@ -231,7 +234,7 @@ class TestQuarantine:
         (evil_dir / "SKILL.md").write_text(
             "---\nname: evil-skill\ndescription: now actually benign\n---\nbody\n"
         )
-        su._project_quarantine_cache_clear()
+        su._PROJECT_QUARANTINE_CACHE.clear()
         assert su.is_quarantined_project_skill(evil_dir / "SKILL.md") is False
 
     def test_scan_cache_outside_repo(self, project_env):

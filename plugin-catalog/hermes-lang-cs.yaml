@@ -1,0 +1,17 @@
+name: hermes-lang-cs
+repo: https://github.com/ostravajih/hermes-lang-cs
+sha: 3a3a0989a5fc411ac18d18c1f263179e677d7b3a
+title: Czech (Čeština) Language Pack
+description: "Czech (Čeština) language pack 1.1.1 for Hermes Agent 1.1.1. Validated against the release's English catalogs: CLI/gateway (3,704/3,704 keys), Ink TUI (1,482/1,482) and Desktop (7,796/7,956, including 1,292 redesign entries). The remaining Desktop keys use app defaults, primarily conditional messages, plural forms and arrays. YAML catalogs with a no-op register() for Desktop installation compatibility. No network access or extra dependencies. Select Čeština in the language picker or set display.language to cs. Česká lokalizace pro Hermes Agent 1.1.1. Disclosure — Translation text plus a `register()` that does nothing; no network access or dependencies. 160 Desktop strings use the app's defaults, and some older Czech strings do not match current behaviour. The Czech debug-upload confirmation is outdated: full logs sent to Nous can include conversations and are retained for 14 days."
+maintainer: ostravajih
+tier: community
+category: general
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/ostravajih/hermes-lang-cs#readme
+version: "1.1.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

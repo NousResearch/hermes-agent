@@ -1,0 +1,54 @@
+/* Chat connector and catalog-install cards (HADESK-1188): one quiet, borderless surface.
+   The card offers an action; a row's mark is a status, never a control. */
+:root[data-shell='portal'] .connector-card {
+  border: 0;
+  border-radius: var(--portal-radius-connector-card);
+  background: var(--portal-surface-card-inline);
+  font-family: var(--portal-font-body);
+  /* Only the vertical rhythm changes: the card keeps its horizontal inset. */
+  padding-block: 0;
+}
+
+:root[data-shell='portal'] .connector-card [data-connector-card-title] {
+  padding-block: 14px 6px;
+}
+
+/* One row, one decision: 14px of air above and below, and never a second surface inside the card. */
+:root[data-shell='portal'] .connector-card [data-connector-row] {
+  padding-block: 14px;
+}
+
+:root[data-shell='portal'] .connector-card [data-connector-row] + [data-connector-row] {
+  border-block-start: 1px solid var(--portal-raw-ink-5);
+}
+
+/* Classic keeps its own card chrome; multi-item catalog cards still need row rhythm and dividers. */
+:root:not([data-shell='portal']) [data-catalog-install-card] .connector-card [data-connector-row] {
+  padding-block: 10px;
+}
+
+:root:not([data-shell='portal']) [data-catalog-install-card] .connector-card [data-connector-row] + [data-connector-row] {
+  border-block-start: 1px solid var(--ui-stroke-tertiary);
+}
+
+/* Not now / Skip remaining: recognizable secondary action, neutral gray fill, no resting border,
+   and the shell's one keyboard focus ring. Outranks portal-controls.css's (0, 5, 1) secondary
+   button selector and clears its inset box-shadow border. */
+:root[data-shell='portal'] [data-connector-offer] button[data-size][data-variant='secondary'].connector-skip {
+  background: var(--portal-surface-control);
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  box-shadow: none;
+  color: var(--ui-text-secondary);
+}
+
+:root[data-shell='portal'] [data-connector-offer] button[data-size][data-variant='secondary'].connector-skip:hover {
+  background: var(--portal-surface-control-hover);
+  box-shadow: none;
+  color: var(--ui-text-primary);
+}
+
+:root[data-shell='portal'] [data-connector-offer] button[data-size][data-variant='secondary'].connector-skip:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}

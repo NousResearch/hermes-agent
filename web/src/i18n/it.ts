@@ -92,9 +92,18 @@ export const it: Translations = {
     webUi: "Web UI",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "Provider di memoria attivo",
+    noProvider: "nessuno — solo integrata",
+    builtinLayer: "Livello integrato",
+    builtinNote: "MEMORY.md e USER.md sono la memoria propria di Hermes, indipendente da qualsiasi provider esterno. Entrambi vengono caricati nelle sessioni per impostazione predefinita; le opzioni di configurazione (memory.memory_enabled / memory.user_profile_enabled) disattivano ciascuno. Un provider si aggiunge a essi; non li sostituisce mai.",
+  },
+
   status: {
     actionFailed: "Azione non riuscita",
     actionFinished: "Completata",
+    actionFinishedOwed: "Aggiornato, ma ancora in sospeso (riesegui `hermes update` per completare)",
     actions: "Azioni",
     agent: "Agente",
     activeSessions: "Sessioni attive",
@@ -140,6 +149,7 @@ export const it: Translations = {
     noMatch: "Nessuna sessione corrisponde alla ricerca",
     startConversation: "Avvia una conversazione per vederla qui",
     noMessages: "Nessun messaggio",
+    showEarlier: "Mostra messaggi precedenti",
     untitledSession: "Sessione senza titolo",
     deleteSession: "Elimina sessione",
     confirmDeleteTitle: "Eliminare la sessione?",
@@ -162,9 +172,14 @@ export const it: Translations = {
     deleteSelectedConfirmMessage:
       "Verranno eliminate definitivamente {count} sessioni selezionate e tutti i loro messaggi. L'operazione non può essere annullata.",
     selectedSessionsDeleted: "{count} sessioni eliminate",
+    selectedSessionsSkippedActive: "{deleted} eliminate; {count} mantenute perché un turno è in corso",
     failedToDeleteSelected: "Impossibile eliminare le sessioni selezionate",
     resumeInChat: "Riprendi nella chat",
     newChat: "Nuova chat",
+    workspace: "area di lavoro",
+    workspaceDefault: "Predefinito",
+    workspaceRescan: "Riesamina i repository",
+    workspaceCustom: "Altro percorso…",
     previousPage: "Pagina precedente",
     nextPage: "Pagina successiva",
     roles: {
@@ -203,7 +218,6 @@ export const it: Translations = {
 
   models: {
     modelsUsed: "Modelli utilizzati",
-    estimatedCost: "Costo stim.",
     tokens: "token",
     sessions: "sessioni",
     avgPerSession: "media/sessione",
@@ -324,6 +338,8 @@ export const it: Translations = {
     disableRuntime: "Disabilita",
     enableAfterInstall: "Abilita dopo l'installazione",
     enableRuntime: "Abilita",
+    toggleTakesEffectAfterRestart:
+      "Salvato: riavvia il gateway per applicare la modifica.",
     forceReinstall: "Forza reinstallazione (elimina prima la cartella esistente)",
     headline:
       "Scopri, installa, abilita e aggiorna i plugin Hermes (parità con `hermes plugins`).",
@@ -354,6 +370,13 @@ export const it: Translations = {
     authRequired: "Autenticazione richiesta",
     authRequiredHint: "Esegui questo comando per autenticarti:",
     updateGit: "Git pull",
+    updateAll: "Aggiorna tutto",
+    updatingAll: "Aggiornamento plugin…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Aggiornati ${updated}, da rivedere ${needsReview}, non riusciti ${failed}`,
+    autoUpdate: "Aggiornamento automatico",
+    autoUpdateDesc: (hours: number) =>
+      `Applica automaticamente gli aggiornamenti dei plugin quando il gateway controlla (ogni ${hours} h). Il codice aggiornato viene caricato nelle nuove sessioni.`,
     versionBadge: "Versione",
     showInSidebar: "Mostra nella barra laterale",
     hideFromSidebar: "Nascondi dalla barra laterale",
@@ -469,6 +492,8 @@ export const it: Translations = {
     copyCliCommand: "Copia comando CLI (per uso esterno / fallback)",
     connect: "Connetti",
     sessionExpires: "La sessione scade tra {time}",
+    sessionExpiredNoError:
+      "L'accesso è scaduto senza raggiungere il provider. Di solito significa che la pagina di accesso si è bloccata nella scheda aperta (problema lato server): completa l'accesso lì, poi fai clic su Riprova. Se continua a fallire, usa una chiave API o la CLI.",
     initiatingLogin: "Avvio del flusso di accesso…",
     exchangingCode: "Scambio del codice per i token…",
     connectedClosing: "Connesso! Chiusura…",
@@ -772,5 +797,26 @@ export const it: Translations = {
       "percorso del workspace (facoltativo, derivato dall'assegnatario se vuoto)",
     logTruncated: "(mostrando ultimi 100 KB — log completo in ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `L'accesso precedente a ${name} è ancora in uso.`,
+    keep: "Mantieni",
+    signOut: "Esci",
+    signedOut: (name: string) => `Disconnesso da ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Disponibile per l’installazione",
+    hint: "Piattaforme di messaggistica dal catalogo plugin di Hermes. L’installazione aggiunge e attiva il plugin, poi ne apre la configurazione.",
+    badgeOfficial: "Ufficiale",
+    badgeVerified: "Verificato",
+    disclosure: "Avvertenza:",
+    lazyInstallsOff: "Le installazioni automatiche dei plugin sono disattivate (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Questo plugin richiede il pacchetto Python ${module}, che non è installato. Aggiorna o reinstalla il plugin, poi riavvia il gateway.`,
+    pluginNotLoaded: "Impossibile caricare questo plugin. Consulta il log del gateway per la causa.",
+    run: "Esegui:",
+    install: "Installa",
+    installing: "Installazione…",
+    installed: (title: string) => `${title} installato. Inserisci le credenziali per collegarlo.`,
+    installFailed: (title: string) => `Impossibile installare ${title}`,
   },
 };

@@ -1,0 +1,25 @@
+name: market-desk
+title: Market Desk
+repo: https://github.com/NousResearch/hermes-labs-plugins
+sha: 178e2ad6a96378c01d0f359453f721bb23fc8510
+subdir: market-desk
+description: "Prices, SEC filings and your own files on one desk beside your chat. Ask Hermes about a company and watch its searches branch out; click any numbered source in the answer to open the exact paragraph or query behind it. Arrange live panels on your own boards, or ask Hermes to add one: a market map of the S&P 500 and five other indexes, candles, where a company's money went, company comparisons and filing search. No API keys. A Hermes Labs plugin: built by Nous Research, not supported. Not investment advice. Disclosure — nothing is installed until you press Install or run hermes market-desk setup, which downloads about 1.1 GB of Python packages from PyPI into a separate environment (OpenBB, edgartools, DuckDB, Haystack), including openbb-yfinance, which is licensed AGPL-3.0. Prices, quotes and headlines come from Yahoo Finance, whose terms are for personal use, and may be delayed or wrong. Filings come from sec.gov, which receives the contact email you enter at setup; yields come from treasury.gov; lists of index members come from Wikipedia. Yahoo and the SEC see the tickers or companies you look up. The data worker runs as its own process without your API keys. Prices, filings and files you add are kept in your Hermes home, and what Hermes reads from them goes to your chat model."
+maintainer: NousResearch
+tier: community
+category: tools
+requires_hermes: ">=1.0.3"
+version: "1.1.0"
+image: https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/98f47b25c72eaf62e18d0560c9ef56929f9df6b9/desk-card-charts.png
+screenshots:
+  - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/45c6ec49112581d065c3d81c5ec63a2b49e2b617/board-map.png
+  - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/45c6ec49112581d065c3d81c5ec63a2b49e2b617/board-today.png
+  - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/84248ade4c1ea2cfff8d5e30de467005020d91c8/desk-evidence.png
+  - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/84248ade4c1ea2cfff8d5e30de467005020d91c8/desk-company.png
+  - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/84248ade4c1ea2cfff8d5e30de467005020d91c8/desk-filing.png
+docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/market-desk
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: [market_data, market_search, market_sql, market_add_file, market_cite, market_board]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

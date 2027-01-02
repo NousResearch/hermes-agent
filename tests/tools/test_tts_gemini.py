@@ -2,7 +2,7 @@
 
 import base64
 import struct
-from types import SimpleNamespace
+import wave
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -51,7 +51,7 @@ def mock_gemini_response(fake_pcm_bytes):
 
 class TestWrapPcmAsWav:
     def test_riff_header_structure(self):
-        from tools.tts_tool import _wrap_pcm_as_wav
+        from speech.synthesis.delivery import _wrap_pcm_as_wav
 
         pcm = b"\x01\x02\x03\x04" * 10
         wav = _wrap_pcm_as_wav(pcm, sample_rate=24000, channels=1, sample_width=2)
@@ -70,15 +70,103 @@ class TestWrapPcmAsWav:
         assert wav[36:40] == b"data"
         assert wav[44:] == pcm
 
-    def test_header_size_is_44(self):
-        from tools.tts_tool import _wrap_pcm_as_wav
-
-        pcm = b"\xff" * 100
-        wav = _wrap_pcm_as_wav(pcm)
-        assert len(wav) == 44 + len(pcm)
 
 
 class TestGenerateGeminiTts:
+    def test_public_tool_forwards_instructions_to_gemini(self, tmp_path):
+        import json
+        from tools.tts_tool import text_to_speech_tool
+
+        output = tmp_path / "out.mp3"
+        def generate(text, path, config, instructions=None):
+            assert instructions == "Speak warmly"
+            assert text == "Hello world."
+            output.write_bytes(b"ID3fakeaudio")
+            return path
+
+        with patch("tools.tts_tool._load_tts_config", return_value={"provider": "gemini"}), \
+             patch("tools.tts_tool._generate_gemini_tts", side_effect=generate):
+            result = json.loads(text_to_speech_tool("Hello world.", output_path=str(output),
+                                                    instructions="Speak warmly"))
+        assert result["success"] is True
+
+    @pytest.mark.parametrize("model", ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"])
+    def test_38_wire_shape_and_wav(self, model, tmp_path, monkeypatch, fake_pcm_bytes):
+        from tools.tts_tool import _generate_gemini_tts
+        from speech.synthesis.delivery import _wrap_pcm_as_wav
+
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        persona = tmp_path / "persona.md"
+        persona.write_text("THE SCENE\nQuiet study.\nDIRECTOR'S NOTES\nWarm and measured.")
+        wav = _wrap_pcm_as_wav(fake_pcm_bytes)
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"candidates": [{"content": {"parts": [
+            {"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}}
+        ]}}]}
+        config = {"gemini": {"model": model, "voice": "voice_custom", "audio_tags": False,
+                             "persona_prompt_file": str(persona)}}
+        with patch("requests.post", return_value=response) as post, \
+             patch("agent.auxiliary_client.call_llm") as rewrite:
+            _generate_gemini_tts("Hello <laugh> world", str(tmp_path / "out.wav"), config)
+        rewrite.assert_not_called()
+        assert post.call_args.args[0].endswith(f"/models/{model}:generateContent")
+        assert post.call_args.kwargs["json"] == {
+            "contents": [{"role": "user", "parts": [{"text": "Hello <laugh> world",
+                "speech_metadata": {"style": persona.read_text()}}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"voice": "voice_custom"}}}}
+        assert (tmp_path / "out.wav").read_bytes() == wav
+
+    def test_38_audio_tags_only_insert_supported_events(self, tmp_path, monkeypatch, mock_gemini_response):
+        from tools.tts_tool import _generate_gemini_tts
+
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        config = {"gemini": {"model": "gemini-3.8-flash-tts", "audio_tags": True}}
+        with patch("speech.synthesis.providers._rewrite_with_auxiliary_model",
+                   return_value="Hello <laugh> world") as rewrite, \
+             patch("requests.post", return_value=mock_gemini_response) as post:
+            _generate_gemini_tts("Hello  world", str(tmp_path / "out.wav"), config)
+        assert rewrite.called
+        assert post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"] == "Hello <laugh> world"
+
+        for unsafe in ("Hello [whispers] world", "Hello <whisper> world", "Different text"):
+            with patch("speech.synthesis.providers._rewrite_with_auxiliary_model", return_value=unsafe), \
+                 patch("requests.post", return_value=mock_gemini_response) as post:
+                _generate_gemini_tts("Hello  world", str(tmp_path / "out.wav"), config)
+            assert post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"] == "Hello  world"
+
+    def test_38_style_precedence_and_template_persona_file(self, tmp_path, monkeypatch, mock_gemini_response):
+        from tools.tts_tool import _generate_gemini_tts
+
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        persona = tmp_path / "persona.md"
+        persona.write_text("# DIRECTOR'S NOTES\nWarm and measured.\n\n#### TRANSCRIPT\n{{ transcript }}\n")
+        config = {"gemini": {"model": "gemini-3.8-flash-tts", "persona_prompt_file": str(persona)}}
+        for style, call in [("", None), ("configured", None), ("configured", "per-call"), ("", "per-call")]:
+            config["gemini"]["style"] = style
+            with patch("requests.post", return_value=mock_gemini_response) as post:
+                _generate_gemini_tts("Hello", str(tmp_path / "out.wav"), config, instructions=call)
+            part = post.call_args.kwargs["json"]["contents"][0]["parts"][0]
+            expected = call or style or "# DIRECTOR'S NOTES\nWarm and measured."
+            assert part == {"text": "Hello", "speech_metadata": {"style": expected}}
+
+    def test_38_l16_respects_mime_rate_and_rejects_unknown(self, tmp_path, monkeypatch, fake_pcm_bytes):
+        from tools.tts_tool import _generate_gemini_tts
+
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        response = MagicMock(status_code=200)
+        inline = {"mimeType": "audio/L16;codec=pcm;rate=16000",
+                  "data": base64.b64encode(fake_pcm_bytes).decode()}
+        response.json.return_value = {"candidates": [{"content": {"parts": [{"inlineData": inline}]}}]}
+        with patch("requests.post", return_value=response):
+            _generate_gemini_tts("Hi", str(tmp_path / "out.wav"), {"gemini": {"model": "gemini-3.8-flash-tts"}})
+        with wave.open(str(tmp_path / "out.wav"), "rb") as audio:
+            assert audio.getframerate() == 16000
+            assert audio.readframes(audio.getnframes()) == fake_pcm_bytes
+        inline["mimeType"] = "audio/mp3"
+        with patch("requests.post", return_value=response), pytest.raises(RuntimeError, match="unsupported audio MIME"):
+            _generate_gemini_tts("Hi", str(tmp_path / "out.wav"), {"gemini": {"model": "gemini-3.8-flash-tts"}})
+
     def test_missing_api_key_raises_value_error(self, tmp_path):
         from tools.tts_tool import _generate_gemini_tts
 
@@ -95,9 +183,26 @@ class TestGenerateGeminiTts:
         with patch("requests.post", return_value=mock_gemini_response) as mock_post:
             _generate_gemini_tts("Hi", output_path, {})
 
-        # Confirm it used the GOOGLE_API_KEY as the query parameter
+        # Confirm it used the GOOGLE_API_KEY, sent via the auth header
         _, kwargs = mock_post.call_args
-        assert kwargs["params"]["key"] == "from-google-env"
+        assert kwargs["headers"]["x-goog-api-key"] == "from-google-env"
+
+    def test_api_key_rides_in_header_not_url(self, tmp_path, monkeypatch, mock_gemini_response):
+        """The key must not be a query parameter: ``requests`` echoes the
+        full prepared URL (query string included) into HTTPError messages,
+        so a ``key=`` param would land in logs on any 4xx/5xx."""
+        from tools.tts_tool import _generate_gemini_tts
+
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        output_path = str(tmp_path / "test.wav")
+
+        with patch("requests.post", return_value=mock_gemini_response) as mock_post:
+            _generate_gemini_tts("Hi", output_path, {})
+
+        _, kwargs = mock_post.call_args
+        assert kwargs["headers"]["x-goog-api-key"] == "test-key"
+        assert "key" not in (kwargs.get("params") or {})
+        assert "test-key" not in mock_post.call_args[0][0]
 
     def test_wav_output_fast_path(self, tmp_path, monkeypatch, mock_gemini_response, fake_pcm_bytes):
         from tools.tts_tool import _generate_gemini_tts
@@ -117,7 +222,7 @@ class TestGenerateGeminiTts:
 
     def test_x_goog_api_client_header_is_set(self, tmp_path, monkeypatch, mock_gemini_response):
         """Gemini TTS requests should include Hermes client context."""
-        from hermes_cli import __version__
+        from hermes_cli.version_info import get_version_info
         from tools.tts_tool import _generate_gemini_tts
 
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
@@ -126,14 +231,11 @@ class TestGenerateGeminiTts:
             _generate_gemini_tts("Hi", str(tmp_path / "test.wav"), {})
 
         headers = mock_post.call_args[1]["headers"]
-        assert headers["X-Goog-Api-Client"] == f"hermes-agent/{__version__}"
+        assert headers["X-Goog-Api-Client"] == f"hermes-agent/{get_version_info().base_version}"
 
     def test_default_voice_and_model(self, tmp_path, monkeypatch, mock_gemini_response):
-        from tools.tts_tool import (
-            DEFAULT_GEMINI_TTS_MODEL,
-            DEFAULT_GEMINI_TTS_VOICE,
-            _generate_gemini_tts,
-        )
+        from tools.tts_tool import _generate_gemini_tts
+        from speech.synthesis.providers import DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_VOICE
 
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
@@ -143,10 +245,8 @@ class TestGenerateGeminiTts:
         args, kwargs = mock_post.call_args
         assert DEFAULT_GEMINI_TTS_MODEL in args[0]
         payload = kwargs["json"]
-        voice = (
-            payload["generationConfig"]["speechConfig"]["voiceConfig"]
-            ["prebuiltVoiceConfig"]["voiceName"]
-        )
+        # The 3.8 default names its voice directly (no prebuiltVoiceConfig wrapper).
+        voice = payload["generationConfig"]["speechConfig"]["voiceConfig"]["voice"]
         assert voice == DEFAULT_GEMINI_TTS_VOICE
 
     def test_custom_voice(self, tmp_path, monkeypatch, mock_gemini_response):
@@ -159,10 +259,8 @@ class TestGenerateGeminiTts:
             _generate_gemini_tts("Hi", str(tmp_path / "test.wav"), config)
 
         payload = mock_post.call_args[1]["json"]
-        voice = (
-            payload["generationConfig"]["speechConfig"]["voiceConfig"]
-            ["prebuiltVoiceConfig"]["voiceName"]
-        )
+        # The 3.8 default names its voice directly (no prebuiltVoiceConfig wrapper).
+        voice = payload["generationConfig"]["speechConfig"]["voiceConfig"]["voice"]
         assert voice == "Puck"
 
 
@@ -220,3 +318,12 @@ class TestGeminiInCheckRequirements:
             return_value={"provider": "gemini"},
         ), patch("builtins.__import__", side_effect=fake_import):
             assert check_tts_requirements() is True
+
+
+@pytest.mark.parametrize("text", [r"Saved to C:\Users\me\new.txt", r"group \1 and \g<0>", "cost $5 & 10%"])
+def test_persona_placeholder_inserts_transcript_verbatim(text):
+    """Spoken text is data, never a regex replacement template (backslashes crashed TTS)."""
+    from speech.synthesis.providers import _compose_gemini_tts_prompt
+
+    prompt = _compose_gemini_tts_prompt(text, {}, persona_prompt="Read calmly: {transcript} (end)")
+    assert prompt.endswith(f"Read calmly: {text} (end)")

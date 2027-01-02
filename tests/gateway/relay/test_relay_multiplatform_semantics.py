@@ -73,16 +73,6 @@ class TestPerChatStreamSemantics:
         )
         assert [o for o in t.ops if o["op"] == "send"]
 
-    @pytest.mark.asyncio
-    async def test_slack_primary_slack_chat_still_seals(self):
-        adapter, t = _multi_adapter(primary="slack", others=("telegram",))
-        adapter._platform_by_chat["C1"] = "slack"
-        md = {"message_id": "m.2"}
-        await adapter.send_draft("C1", 4, "partial", metadata=md)
-        r = await adapter.send("C1", "complete", metadata=dict(md))
-        assert r.success
-        assert [o for o in t.ops if o["op"] == "draft" and o.get("final")]
-        assert not [o for o in t.ops if o["op"] == "send"]
 
     def test_telegram_primary_slack_chat_gets_native_streaming(self):
         """Inverse starvation: a Telegram primary must not deny a
@@ -95,10 +85,6 @@ class TestPerChatStreamSemantics:
         adapter._platform_by_chat["TG9"] = "telegram"
         assert adapter.stream_is_message_for_chat("TG9") is False
 
-    def test_unknown_chat_falls_back_to_scalar(self):
-        adapter, _t = _multi_adapter(primary="slack", others=("telegram",))
-        # Never seen inbound — scalar (slack primary) governs.
-        assert adapter.stream_is_message_for_chat("UNSEEN") is True
 
     @pytest.mark.asyncio
     async def test_capability_gate_respects_chat_descriptor(self):

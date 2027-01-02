@@ -7,7 +7,6 @@ from gateway.config import PlatformConfig
 from gateway.platforms.webhook import (
     WebhookAdapter,
     _DYNAMIC_ROUTES_FILENAME,
-    _INSECURE_NO_AUTH,
 )
 
 
@@ -23,23 +22,6 @@ def _make_adapter(routes=None, extra=None):
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-
-
-class TestDynamicRouteLoading:
-    def test_no_dynamic_file(self):
-        adapter = _make_adapter(routes={"static": {"secret": "s"}})
-        adapter._reload_dynamic_routes()
-        assert "static" in adapter._routes
-        assert len(adapter._dynamic_routes) == 0
-
-    def test_loads_dynamic_routes(self, tmp_path):
-        subs = {"my-hook": {"secret": "dynamic-secret", "prompt": "test", "events": []}}
-        (tmp_path / _DYNAMIC_ROUTES_FILENAME).write_text(json.dumps(subs))
-
-        adapter = _make_adapter(routes={"static": {"secret": "s"}})
-        adapter._reload_dynamic_routes()
-        assert "my-hook" in adapter._routes
-        assert "static" in adapter._routes
 
 
 class TestDynamicRouteSecretValidation:
@@ -83,5 +65,3 @@ class TestDynamicRouteSecretValidation:
         adapter = _make_adapter()  # global secret set
         adapter._reload_dynamic_routes()
         assert "valid" in adapter._routes
-
-

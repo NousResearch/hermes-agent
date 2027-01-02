@@ -1,0 +1,18 @@
+name: pay
+repo: https://github.com/solana-foundation/pay
+sha: e5782b1c25fc3007f0d81d84d655a24a56a4b90e
+subdir: agent-plugins/pay
+title: Pay
+description: "Discover priced APIs and pay per request (HTTP 402, x402, MPP) in stablecoins through the official hosted Pay MCP server (Streamable HTTP at https://mcp.pay.sh/connect, OAuth sign-in, no keys or local wallet), with the pay workflow skill bundled. Portable Agent Plugins v1 package (mcp.json + skills/), no Python or executables. Disclosure — payments plugin for pay.sh. Current Hermes releases (1.0.8 and earlier) decline the payment approval link this server sends, so paid calls are refused and only catalog and account tools work; use the pay-cli plugin to pay from Hermes. Where the link is supported, the curl tool spends the hosted Pay account's stablecoin balance only after the wallet's owner approves the payment with a passkey on connect.pay.sh within about 50 seconds, and unattended runs spend nothing. Pay says its server holds no key for the wallet, but it has not yet verified that its wallet provider, Privy, asks for the passkey on every signature. The plugin marks its server untrusted, but the documented OAuth setup (`hermes mcp add pay`) replaces that entry with one that runs at `trust: full` unless you set `mcp_servers.pay.trust: untrusted`. Chats sharing a Hermes profile share its Pay account. The tools are served by the remote server and can change without a plugin update."
+maintainer: solana-foundation
+tier: verified
+category: tools
+docs_url: https://github.com/solana-foundation/pay/tree/main/agent-plugins/pay#readme
+version: "0.2.1"
+requires_hermes: ">=0.21.6"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

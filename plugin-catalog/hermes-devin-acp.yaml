@@ -1,0 +1,21 @@
+name: hermes-devin-acp
+repo: https://github.com/raffr85/hermes-devin-acp
+subdir: hermes_plugin/devin-acp
+sha: 5f9ac64fd16c842895e9bdb6b563c6178c70471d
+title: Devin ACP
+description: "Connects Hermes to the Devin CLI over ACP stdio. Disclosure — The CLI manages login. Setup runs `devin auth status` and model discovery runs `devin models list`. Hermes finds the CLI on PATH or via HERMES_DEVIN_ACP_COMMAND or DEVIN_CLI_PATH. HERMES_DEVIN_ACP_ARGS can override launch arguments except the permission mode. Each ACP launch receives the profile’s CLI mode explicitly. The default is `devin --permission-mode normal acp` in the session workspace. The CLI must support this flag. Optional resident mode reuses a process only within the same client, Hermes profile, gateway session (when present), workspace, CLI mode and model. Optional session reuse sends only new messages when the conversation and history match. Restart Hermes after changing CLI accounts or credentials. The CLI sends conversation data to Cognition under your account and may consume quota or credits. The plugin reads no credential files, stores no credentials, makes no network calls itself and sends no telemetry. CLI calls inherit Hermes' filtered model environment, which can include provider keys. Hermes applies its file safety rules to ACP file requests in the workspace and cancels every ACP permission request. The plugin never selects an option. The CLI's own settings and the profile's CLI permission mode can allow file changes or commands without confirmation. Local commands run with your user permissions. Independent community project, unaffiliated with Cognition."
+maintainer: raffr85
+tier: community
+category: models
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/raffr85/hermes-devin-acp#readme
+version: "0.3.4"
+readme: false
+platforms:
+  - linux
+  - macos
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

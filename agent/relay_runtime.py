@@ -27,6 +27,7 @@ from home_retirement import per_home
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
+from hermes_platform.host import facts
 
 if TYPE_CHECKING:
     from nemo_relay.plugin import DynamicPluginKind, DynamicPluginValidationReport
@@ -866,6 +867,9 @@ class NoopRelayRuntime:
 
     profile_key: str
     reason: str
+    # Set when the fallback comes from the platform-expected absence (Intel macOS has
+    # no nemo-relay wheel), not from a genuine initialization failure.
+    expected_absence: bool = False
 
     def apply_tool_request_intercepts(self, *, session_id: str, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         return args
@@ -897,6 +901,14 @@ class RelayHostRegistry:
                 return host
             try:
                 host = RelayRuntime(profile_key=key)
+            except ModuleNotFoundError as exc:
+                if _is_expected_missing_relay(exc):
+                    logger.info("NeMo Relay is unavailable on Intel macOS; using NoopRelayRuntime")
+                    expected = True
+                else:
+                    logger.warning("Hermes Relay runtime initialization failed", exc_info=True)
+                    expected = False
+                host = NoopRelayRuntime(profile_key=key, reason=str(exc), expected_absence=expected)
             except Exception as exc:
                 logger.warning("Hermes Relay runtime initialization failed", exc_info=True)
                 host = NoopRelayRuntime(profile_key=key, reason=str(exc))
@@ -1348,6 +1360,17 @@ def get_runtime(*, create: bool = True, profile_key: str | None = None) -> Relay
     return host if isinstance(host, RelayRuntime) else None
 
 
+def core_runtime_absence_expected(*, profile_key: str | None = None) -> bool:
+    """Return whether the profile's core host is the platform-expected Noop fallback.
+
+    Consumers layered on the core host (shared metrics) use this to downgrade their
+    own initialization failure to the same reduced-capability path instead of
+    re-warning on a host that will never exist on this platform.
+    """
+    host = HOST_REGISTRY.for_profile(profile_key, create=False)
+    return isinstance(host, NoopRelayRuntime) and host.expected_absence
+
+
 def current_profile_key() -> str:
     """Return the canonical profile identity used for runtime isolation."""
     home = get_hermes_home().expanduser()
@@ -1385,6 +1408,45 @@ def _load_nemo_relay() -> Any:
                 name="nemo_relay",
             )
     return importlib.import_module("nemo_relay")
+
+
+def _relay_host_platform() -> tuple[str, str]:
+    """Return the host facts that decide binding availability: OS family and process architecture."""
+    return facts.os_family(), facts.process_arch()
+
+
+def _relay_binding_discoverable() -> bool:
+    """Return whether a ``nemo_relay`` package is installed, regardless of whether it imports."""
+    return importlib.util.find_spec("nemo_relay") is not None
+
+
+def relay_platform_has_no_binding(*, os_family: str, arch: str) -> bool:
+    """Return whether Relay ships no native binding for this host (Intel macOS)."""
+    return os_family == "darwin" and arch == "amd64"
+
+
+def is_expected_missing_relay(
+    exc: ModuleNotFoundError, *, os_family: str, arch: str, discoverable: bool
+) -> bool:
+    """Return whether the binding is genuinely absent on a host that ships no binding.
+
+    ``_load_nemo_relay`` also raises ``ModuleNotFoundError(name="nemo_relay")`` when an
+    installed binding crashed the native import probe, so a discoverable package is never
+    an expected absence: that failure keeps its warning.
+    """
+    return (
+        exc.name == "nemo_relay"
+        and not discoverable
+        and relay_platform_has_no_binding(os_family=os_family, arch=arch)
+    )
+
+
+def _is_expected_missing_relay(exc: ModuleNotFoundError) -> bool:
+    """Host-wired form of ``is_expected_missing_relay``."""
+    os_family, arch = _relay_host_platform()
+    return is_expected_missing_relay(
+        exc, os_family=os_family, arch=arch, discoverable=_relay_binding_discoverable()
+    )
 
 
 def _configured_plugin_inputs() -> Path | None:

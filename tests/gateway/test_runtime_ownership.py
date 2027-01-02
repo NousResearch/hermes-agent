@@ -173,3 +173,22 @@ def test_unusable_gateway_lock_held_or_linked_is_never_unlinked(tmp_path):
     finally:
         holder.stdin.close()
         holder.wait(timeout=10)
+
+
+def test_one_profile_folder_spelled_two_ways_is_reserved_once(tmp_path):
+    """On a case-insensitive disk both names are one folder, whose lock this process already holds."""
+    from gateway.runtime_ownership import OwnershipConflict, ProfileOwnership
+
+    spellings = [tmp_path / "Profiles" / "work", tmp_path / "profiles" / "work"]
+    ours, other = ProfileOwnership(), ProfileOwnership()
+    try:
+        ours.reserve(spellings)
+        for home in spellings:
+            with pytest.raises(OwnershipConflict):
+                other.reserve([home])
+    finally:
+        for home in ours.homes:
+            ours.release(home)
+    other.reserve(spellings)
+    for home in other.homes:
+        other.release(home)

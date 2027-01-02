@@ -267,7 +267,29 @@ def _should_yield_tick_to_fresh_gateway() -> tuple[str, str] | None:
     return skew
 
 
-def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
+# Class hierarchy behind the mixed-module shape below. The crash-delivery path hands the summarizer
+# ``str(e)``, which carries NO class name, so a name-only regex misses a plain AttributeError or a
+# custom ImportError subclass there; the firing code passes the exception itself instead.
+_SKEW_ERROR_TYPES = (ImportError, AttributeError)
+
+
+def _mixed_module_failure(lower: str, exc: BaseException | None) -> bool:
+    """Does this failure have the shape a stale gateway produces (mixed ``sys.modules``)?
+
+    Text match covers the run handler's own copy (it formats ``ClassName: message``); the
+    exception match covers the crash path, where the delivered text is ``str(e)`` and the class
+    name is gone. Kept as a named helper so the summarizer stays inside its complexity ratchet.
+    """
+    if exc is not None and isinstance(exc, _SKEW_ERROR_TYPES):
+        return True
+    return re.search(
+        r"cannot import name|modulenotfounderror|importerror|attributeerror", lower
+    ) is not None
+
+
+def _summarize_cron_failure_for_delivery(
+    job: dict, error: str | None, *, exc: BaseException | None = None
+) -> str:
     """One-line failure notice for chat delivery (full details stay in the run output).
 
     Deterministic scheduler/script shapes are matched first (their text can contain "timed out"
@@ -311,15 +333,18 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
         cleaned = cleaned[:177].rstrip() + "..."
     message = generic_failure_notice(job_name, job_id, cleaned)
 
-    # Import-class failures (#95294 part 3): a long-lived gateway whose checkout was updated
-    # underneath it (interrupted `hermes update`, manual git pull) serves MIXED modules and every
-    # agent cron job dies with `cannot import name X`. The error reads like a code bug, so APPEND
-    # cause + fix — never replace the raw error, which carries the failing symbol. Fail-safe: skew
-    # is None on non-git/no-fingerprint; no_agent jobs excluded (a fresh subprocess resolves
-    # imports against disk, so its ImportError is the script's own problem).
-    if not job.get("no_agent") and re.search(
-        r"cannot import name|modulenotfounderror|importerror", lower
-    ):
+    # Import/attribute-class failures (#95294 part 3): a long-lived gateway whose checkout was
+    # updated underneath it (interrupted `hermes update`, manual git pull) serves MIXED modules and
+    # every agent cron job dies with `cannot import name X` — or with an AttributeError when the
+    # fresh caller wants an attribute the stale cached class never had (field incident:
+    # `AttributeError: 'AIAgent' object has no attribute '_adopted_turn'` after an update whose
+    # gateway restart stayed pending behind live work). The
+    # error reads like a code bug, so APPEND cause + fix — never replace the raw error, which
+    # carries the failing symbol. Fail-safe: skew is None on non-git/no-fingerprint; no_agent jobs
+    # excluded (a fresh subprocess resolves imports against disk, so its ImportError is the
+    # script's own problem). ``exc`` is the live exception where the caller has one: the crash path
+    # delivers ``str(e)``, whose text has no class name, so the shape gate needs the class itself.
+    if not job.get("no_agent") and _mixed_module_failure(lower, exc):
         try:
             skew = _detect_gateway_code_skew()
         except Exception:
@@ -2997,9 +3022,14 @@ def _save_compose_deliver(
 
 
 def _deliver_crash_failure(
-    job: dict, err_text: str, *, adapters, loop,
+    job: dict, err_text: str, *, adapters, loop, exc: BaseException | None = None,
 ) -> tuple[Optional[str], str]:
-    """Failure notice for a run that raised out of run_job. Returns (delivery_error, outcome)."""
+    """Failure notice for a run that raised out of run_job. Returns (delivery_error, outcome).
+
+    ``err_text`` is what gets booked and matched (incident key, persisted execution error); ``exc``
+    is the live exception, forwarded only so the failure copy can recognize the mixed-module shape
+    when ``str(e)`` carries no class name. Passing it changes nothing that is stored.
+    """
     normalized_deliver = _normalize_deliver_value(_delivery_lane_value(job, for_failure=True))
     # Same ack gate as the normal failure delivery: acked signatures stay silent here too.
     incident_acked, failure_incident_id = _upsert_incident_for_failure(job, err_text)
@@ -3011,7 +3041,7 @@ def _deliver_crash_failure(
             job,
             # Same text as the normal failure delivery: this run also counts toward
             # failure_streak, so the nudge must leave through here too.
-            _summarize_cron_failure_for_delivery(job, err_text) + _failure_streak_nudge(job),
+            _summarize_cron_failure_for_delivery(job, err_text, exc=exc) + _failure_streak_nudge(job),
             adapters=adapters,
             loop=loop,
             for_failure=True,
@@ -3287,7 +3317,7 @@ def _run_one_job_body(
             and not _fire_claim_ownership_lost()
         ):
             delivery_error, delivery_outcome = _deliver_crash_failure(
-                job, _err_text, adapters=adapters, loop=loop)
+                job, _err_text, adapters=adapters, loop=loop, exc=e)
         try:
             if (
                 not _consume_interrupted_flag(job["id"], execution_token)

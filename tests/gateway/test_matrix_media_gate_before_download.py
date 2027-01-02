@@ -22,6 +22,7 @@ def _make_adapter(monkeypatch):
         enabled=True, token="syt_test_token",
         extra={"homeserver": "https://matrix.example.org", "user_id": "@hermes:example.org"}))
     adapter._startup_ts = time.time() - 10
+    adapter._text_batch_delay_seconds = 0
     adapter.handle_message = AsyncMock()
     adapter._client = None
     adapter._resolve_room_identity = AsyncMock(return_value=SimpleNamespace(

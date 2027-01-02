@@ -1745,7 +1745,7 @@ class TestMatrixReadReceipts:
 
 class TestMatrixImageOnlyMediaNormalization:
     def setup_method(self):
-        self.adapter = _make_adapter()
+        self.adapter = _make_adapter(); self.adapter._text_batch_delay_seconds = 0
         self.adapter._client = MagicMock()
         self.adapter._client.versions = AsyncMock(side_effect=RuntimeError("no homeserver"))  # first mxc-read step
         self.adapter._is_dm_room = AsyncMock(return_value=True)

@@ -183,7 +183,16 @@ def test_a_purpose_only_save_racing_a_routing_change_never_restores_the_old_rout
     assert context.room_context(room_db, placement="profile", room_id=ROOM_ID)["routing"] == "everyone"
 
 
-@pytest.mark.parametrize(("text", "first"), [("@grace what broke?", "grace"), ("@everyone status", "ada")])
+@pytest.mark.parametrize(
+    ("text", "first"),
+    [
+        ("@grace what broke?", "grace"),
+        ("@everyone status", "ada"),
+        # #151802: prose punctuation after a handle used to name nobody, so the message took a routing turn.
+        ("@grace: what broke?", "grace"),
+        ("@everyone. status", "ada"),
+    ],
+)
 def test_mentions_and_everyone_bypass_the_lead(room_db, text: str, first: str):
     _lead_room(room_db)
     seq = _say(room_db, text)
@@ -358,11 +367,15 @@ def test_lead_assignment_accepts_core_aliases_without_broadcasting():
             "members": [
                 {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
                 {"member_id": "m-research", "profile": "research", "handle": "research"},
+                {"member_id": "m-ops", "profile": "ops", "handle": "all."},
             ],
         },
-        local_profiles=("default", "research"),
+        local_profiles=("default", "research", "ops"),
     )
     assert lead_routing.parse_assignment('{"assign": ["@hermes"]}', validated) == ("m-default",)
     assert lead_routing.parse_assignment('{"assign": ["default"]}', validated) == ("m-default",)
     assert lead_routing.parse_assignment('{"assign": ["@all"]}', validated) == ()
+    assert lead_routing.parse_assignment('{"assign": ["@all:"]}', validated) == ()
+    # A member may be called "all."; that is a name, not the whole room.
+    assert lead_routing.parse_assignment('{"assign": ["@all.:"]}', validated) == ("m-ops",)
     assert lead_routing.parse_assignment('{"assign": ["hermes extra"]}', validated) == ()

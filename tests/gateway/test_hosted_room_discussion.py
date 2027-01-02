@@ -379,6 +379,38 @@ def test_mentions_select_handles_or_everyone(
     assert _next_task(room, db).member.profile == expected_profile
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("@build: please inspect this", ["build"]),
+        ("Thanks @build.", ["build"]),
+        ("@build- please inspect this", ["build"]),
+        ("Waiting for @build...", ["build"]),
+        ("@Builder: please inspect this", ["build"]),
+        ("@everyone.", ["build", "docs.", "docs"]),
+        ("@all:", ["build", "docs.", "docs"]),
+        ("@docs. please check", ["docs."]),
+        ("@team. please check", ["docs."]),
+        ("@docs: please check", ["docs"]),
+        ("@docs.. please check", ["docs."]),
+        ("@docs.: please check", ["docs."]),
+        ("@team.: please check", ["docs."]),
+        ("@build-x: please check", []),
+    ],
+)
+def test_punctuation_after_a_mention_is_not_part_of_the_name(text: str, expected: list[str]):
+    """#151802: a name may itself end in punctuation, so the exact name wins over the trimmed one."""
+    members = [
+        discussion.DiscussionMember("m-1", "build", "build", aliases=("builder",)),
+        discussion.DiscussionMember("m-2", "ops", "docs.", aliases=("team.",)),
+        discussion.DiscussionMember("m-3", "docs", "docs"),
+    ]
+
+    resolved = discussion.resolve_mentions((text,), members, default_all=False)
+
+    assert [member.handle for member in resolved] == expected
+
+
 def test_member_mention_joins_the_next_round_not_the_current_round(
     room_db: tuple[Persistence, dict],
 ):
@@ -394,6 +426,21 @@ def test_member_mention_joins_the_next_round_not_the_current_round(
     assert second.round_index == 1
     assert "@research lead this" in second.payload["prompt"]
     assert "@build can add the implementation detail." in second.payload["prompt"]
+
+
+def test_a_member_mention_written_in_prose_joins_the_next_round(
+    room_db: tuple[Persistence, dict],
+):
+    """#151802: a peer handed work on as `@build: ...` was never cited, so no next round was scheduled and
+    the room settled after the reply that addressed somebody."""
+    db, room = room_db
+    _append_user(db, event_id="user-1", text="@research lead this")
+
+    first = _settle_next(room, db, text="@build: can add the implementation detail.")
+    second = _next_task(room, db)
+
+    assert (first.member.profile, first.round_index) == ("research", 0)
+    assert (second.member.profile, second.round_index) == ("build", 1)
 
 
 def test_member_control_frames_are_relabelled_before_the_next_prompt(

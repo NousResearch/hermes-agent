@@ -102,6 +102,26 @@ describe('routing', () => {
     expect(parsed.mentioned.size).toBe(1)
   })
 
+  it('leaves sentence punctuation out of a mentioned name, unless a member is really called that', async () => {
+    const { rounds } = await loadRoom()
+    const plain: GroupMember[] = [{ name: 'builder' }, { name: 'design', title: 'User Research' }]
+    const dotted: GroupMember[] = [{ name: 'builder' }, { name: 'all.' }]
+
+    for (const [text, members, everyone, mentioned] of [
+      ['Please check @everyone.', plain, true, []],
+      ['@All. go', plain, true, []],
+      ['Thanks @builder.', plain, false, ['builder']],
+      ['@builder-x hi', plain, false, []],
+      ['Your call, @user.', plain, false, []],
+      ['@all. please', dotted, false, ['all.']],
+      ['@all.. please', dotted, false, ['all.']]
+    ] as const) {
+      const parsed = rounds.parseGroupChatMentions(text, members)
+
+      expect([text, parsed.everyone, [...parsed.mentioned]]).toEqual([text, everyone, mentioned])
+    }
+  })
+
   it('resolves @hermes to the default member', async () => {
     const { rounds } = await loadRoom()
 

@@ -34,7 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
-from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
+from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher, key_spans_after_escapes
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
 from agent.redact_credential_stores import (
@@ -1510,6 +1510,10 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
                                     keep_phone_numbers=keep_phone_numbers, command=command)
 
 
+def _key_spans_after_escapes(text: str) -> list:
+    return key_spans_after_escapes(text, _PREFIX_SUB_RE, _is_opaque_prefixed_token)
+
+
 @as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
@@ -1534,9 +1538,10 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         # runs by first matching on a control-stripped copy, then re-masking the corresponding span in the
         # original (the stripped copy and the original are aligned 1:1 for non-control chars).
         text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
-                                         may_match=_may_start_prefixed_token)
-        if _may_start_prefixed_token(text):
-            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+                                         may_match=_may_start_prefixed_token, more_spans=_key_spans_after_escapes)
+        escaped = _key_spans_after_escapes(text)  # ``%22ghp_…``; again, the pass above may have moved the offsets
+        if escaped or _may_start_prefixed_token(text):
+            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier, escaped)
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token

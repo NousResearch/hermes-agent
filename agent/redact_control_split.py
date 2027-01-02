@@ -71,7 +71,8 @@ def _strip_shadow(text: str) -> tuple:
 
 
 def mask_control_split_tokens(text: str, mask_fn, prefix_re: re.Pattern,
-                              sub_re: re.Pattern | None = None, skip=None, may_match=None) -> str:
+                              sub_re: re.Pattern | None = None, skip=None, may_match=None,
+                              more_spans=None) -> str:
     """Mask ``prefix_re`` tokens split by control chars or CSI sequences.
 
     The original span is replaced only when its live chars are all token-body chars and it does
@@ -80,6 +81,8 @@ def mask_control_split_tokens(text: str, mask_fn, prefix_re: re.Pattern,
     too; ``skip(m, field)`` drops the candidates the contiguous pass would keep (``scikit-learn``),
     judged on ``field``: the live text up to the first tab or line break, which the contiguous
     pass never reads across (``task_sk-learn<TAB>Installed2024Version`` stays whole).
+    ``more_spans(text)`` gives the spans of further keys a later pass will mask (keys after an escape):
+    one that overlaps a span masked here is masked with it, or its match would end at that mask.
     """
     if _CONTROL_CHARS_RE.search(text) is None and "\x9b" not in text:
         return text
@@ -104,6 +107,8 @@ def mask_control_split_tokens(text: str, mask_fn, prefix_re: re.Pattern,
         # take such a key into the span. Keys clear of every span are left to that pass.
         spans.extend((m.start(1), m.end(1), True) for m in _iter_with_swallowed(sub_re, text)
                      if skip is None or not skip(m, m.group(1)))
+    if more_spans is not None:
+        spans.extend(more_spans(text))
     out, pos = [], 0
     for start, end, plain in _union(spans):
         if not plain:
@@ -171,11 +176,13 @@ def _union(spans) -> list:
     return merged
 
 
-def mask_prefix_matches(text: str, mask_fn, sub_re: re.Pattern, skip) -> str:
+def mask_prefix_matches(text: str, mask_fn, sub_re: re.Pattern, skip, more_spans=()) -> str:
     """Mask every ``sub_re`` match (and swallowed one, see ``_iter_with_swallowed``) that ``skip``
-    keeps out; overlapping matches are masked as one span."""
+    keeps out, and every span of ``more_spans`` (found on the same text); overlapping ones are
+    masked as one span."""
+    spans = [(m.start(1), m.end(1), True) for m in _iter_with_swallowed(sub_re, text) if not skip(m)]
     out, pos = [], 0
-    for start, end, _ in _union((m.start(1), m.end(1), True) for m in _iter_with_swallowed(sub_re, text) if not skip(m)):
+    for start, end, _ in _union(spans + list(more_spans)):
         out += [text[pos:start], mask_fn(text[start:end])]
         pos = end
     out.append(text[pos:])

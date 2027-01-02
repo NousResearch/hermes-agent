@@ -99,15 +99,25 @@ class _SlashWorker:
         threading.Thread(target=self._drain_stderr, daemon=True).start()
 
     def _drain_stdout(self):
-        for line in self.proc.stdout or []:
-            with contextlib.suppress(json.JSONDecodeError):
-                self.stdout_queue.put(json.loads(line))
-        self.stdout_queue.put(None)
+        stream = self.proc.stdout
+        try:
+            for line in stream or []:
+                with contextlib.suppress(json.JSONDecodeError):
+                    self.stdout_queue.put(json.loads(line))
+        finally:
+            if stream is not None:
+                stream.close()
+            self.stdout_queue.put(None)
 
     def _drain_stderr(self):
-        for line in self.proc.stderr or []:
-            if text := line.rstrip("\n"):
-                self.stderr_tail = (self.stderr_tail + [text])[-80:]
+        stream = self.proc.stderr
+        try:
+            for line in stream or []:
+                if text := line.rstrip("\n"):
+                    self.stderr_tail = (self.stderr_tail + [text])[-80:]
+        finally:
+            if stream is not None:
+                stream.close()
 
     def run(self, command: str) -> str:
         """Run one command; return its output text.
@@ -152,9 +162,10 @@ class _SlashWorker:
         try:
             _stop_worker_group(proc)
         finally:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                with contextlib.suppress(Exception):
-                    stream.close()
+            # The drain threads own stdout/stderr. Closing either here can block on a read
+            # while a descendant of an exited worker still holds the pipe open.
+            with contextlib.suppress(Exception):
+                proc.stdin.close()
 
 
 def _stop_worker_group(proc) -> None:

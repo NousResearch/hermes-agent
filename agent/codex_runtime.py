@@ -734,6 +734,113 @@ def _codex_turn_service_tier(agent) -> str | None:
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 
+def _hermes_named_provider_settings(provider_name: str) -> dict[str, str]:
+    """``base_url`` / ``key_env`` Hermes holds for a named provider, for the TOML snippet only."""
+    try:
+        from hermes_cli.config import load_config
+        providers = load_config().get("providers")
+    except Exception:
+        logger.debug("could not read Hermes provider settings for codex preflight", exc_info=True)
+        return {}
+    entry = providers.get(provider_name) if isinstance(providers, dict) else None
+    if not isinstance(entry, dict):
+        return {}
+    return {
+        "base_url": str(entry.get("base_url") or "").strip(),
+        "key_env": str(entry.get("key_env") or entry.get("api_key_env") or "").strip(),
+    }
+
+
+# Codex reserves these ids for its built-in providers (RESERVED_MODEL_PROVIDER_IDS in
+# codex-rs/config/src/config_toml.rs). A ``[model_providers.<id>]`` table makes codex refuse the
+# whole config ("Built-in providers cannot be overridden"), and without the table codex silently
+# uses its own local endpoint instead of the Hermes base_url — so the missing-table advice is wrong
+# either way and the only fix is a rename. ``openai`` is reserved too, with its own rules.
+_CODEX_BUILTIN_PROVIDER_IDS = frozenset({"ollama", "lmstudio"})
+
+
+def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
+    """Tell the user once per provider when codex's config is missing what ``modelProvider`` needs.
+
+    Hermes sends only the provider id; codex resolves the endpoint from its own config.toml, so a
+    missing ``[model_providers.<id>]`` table fails the first turn with an opaque ``-32600`` and no
+    hint. Name the missing piece before it runs; the turn still proceeds — this is a heads-up, not a
+    gate (add the table, or ``/codex-runtime auto``). The top-level ``model_provider`` that codex
+    0.166-0.167 also checks is supplied by the launch override (``-c model_provider=<id>``), so it is
+    not worth warning about. Unknown config (missing file, invalid TOML) is not treated as missing,
+    so a profile or ``-c`` override never draws a false warning. Preflight must never fail the turn.
+    """
+    if not model_provider:
+        return
+    checked = getattr(agent, "_codex_provider_preflight", None)
+    if checked is None:
+        checked = {}
+        try:
+            agent._codex_provider_preflight = checked
+        except AttributeError:
+            return
+    if model_provider in checked:
+        # One verdict per provider per agent instance; a second agent costs one small file read.
+        return
+    if model_provider in _CODEX_BUILTIN_PROVIDER_IDS:
+        # Independent of the local config, so no config read: renaming is the only working setup.
+        checked[model_provider] = "reserved"
+        table_header = f"[model_providers.{model_provider}]"
+        message = (
+            f"providers.{model_provider} uses a codex built-in provider id: codex ignores this "
+            f"entry's base_url and uses its own local {model_provider} endpoint, and adding "
+            f"{table_header} makes codex reject the config. Rename the Hermes provider entry "
+            f"(for example {model_provider}-custom) and point the model at "
+            f"custom:{model_provider}-custom, or switch runtime with /codex-runtime auto."
+        )
+        logger.warning(message)
+        agent._emit_warning(message)
+        return
+    try:
+        from pathlib import Path
+
+        from hermes_cli.codex_provider_tables import (
+            codex_config_path,
+            codex_provider_config,
+            model_provider_table_snippet,
+            toml_key,
+        )
+        table_ids = codex_provider_config()
+        if table_ids is None:
+            # Unreadable / unparsable config: we cannot say what to add. Do not memoize — the file
+            # may be fixed (or created) before the next turn.
+            return
+        if model_provider in table_ids:
+            checked[model_provider] = "ok"
+            return
+        config_path = codex_config_path()
+        try:
+            display = "~/" + config_path.expanduser().resolve().relative_to(
+                Path.home().resolve()).as_posix()
+        except (OSError, ValueError):
+            display = str(config_path)
+        table_header = f"[model_providers.{toml_key(model_provider)}]"
+        base_url = str(getattr(agent, "base_url", "") or "")
+        env_key = str(getattr(agent, "key_env", "") or getattr(agent, "api_key_env", "") or "")
+        if not (base_url and env_key):
+            settings = _hermes_named_provider_settings(model_provider)
+            base_url = base_url or settings.get("base_url", "")
+            env_key = env_key or settings.get("key_env", "")
+        snippet = model_provider_table_snippet(model_provider, base_url=base_url, env_key=env_key)
+        logger.warning(
+            "codex has no %s table in %s; this turn will fail until you add:\n%s",
+            table_header, display, snippet.rstrip(),
+        )
+        user_message = (
+            f"Codex has no {table_header} table in {display}; "
+            "this turn will fail until you add it (see log) or switch runtime with /codex-runtime auto."
+        )
+        checked[model_provider] = "table"
+        agent._emit_warning(user_message)
+    except Exception:  # health: allow BLE001 -- preflight must never fail the turn
+        logger.debug("codex model-provider preflight failed", exc_info=True)
+
+
 def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -> None:
     """Lazily spawn one CodexAppServerSession per AIAgent (reused across turns, closed by the _cleanup hook).
     A live session whose thread was started with a different prompt composition (TUI/Desktop ``/personality``
@@ -743,6 +850,10 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
+    # Codex resolves [model_providers.<id>] itself; a missing table fails the first turn as JSON-RPC
+    # -32600 with no hint. Warn now so the table can be added (or the runtime switched) before
+    # decoding a traceback. Continue either way — this is not a gate.
+    _warn_codex_provider_preflight(agent, model_provider)
     if getattr(agent, "_codex_session", None) is not None:
         # Only a session whose recorded composition differs is stale; one attached without a record is kept.
         # The provider is fixed per thread (turn/start can switch the model, not the provider), so an

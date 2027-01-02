@@ -6063,6 +6063,8 @@ export interface CanonicalPendingPrompt {
   why?: string | null
   effect?: Record<string, unknown> | null
   file_diff?: ApprovalFileDiff | null
+  smart_reason?: string | null
+  smart_denied?: boolean | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null

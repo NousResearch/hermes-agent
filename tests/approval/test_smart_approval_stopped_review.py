@@ -63,7 +63,7 @@ def _guardian(monkeypatch, verdict, *, stop, abandoned):
     """The guardian answers *verdict*; the turn is stopped (:func:`_stop`) while it is thinking."""
     def answer(_command, _description):
         _stop(stop, abandoned)
-        return verdict
+        return verdict, ""  # _smart_approve returns (verdict, reason) since the guardian-reason PR
     monkeypatch.setattr(smart, "_smart_approve", answer)
 
 
@@ -115,7 +115,7 @@ def test_a_review_that_outlives_the_turn_starts_nothing(smart_session, monkeypat
     def guardian(_command, _description):
         asked.set()
         answer.wait(30)
-        return "approve"
+        return "approve", ""  # (verdict, reason) tuple contract
 
     def stop_once_asked():
         wait_until(asked.is_set, timeout=10)

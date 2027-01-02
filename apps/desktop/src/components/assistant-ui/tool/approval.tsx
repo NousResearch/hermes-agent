@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { CardStack, type CardStackAction } from '@/components/ui/card-stack'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
+import { CopyButton } from '@/components/ui/copy-button'
 import {
   Dialog,
   DialogContent,
@@ -435,6 +436,29 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
   )
 }
 
+/** The guardian LLM's own words on why a command escalated ('' / absent = nothing to
+ * show). Kept out of ApprovalCard so the card keeps its shape, and deliberately not
+ * localised: the reason is the guardian's English output, not a UI string.
+ * (#133398: the card used to show only the detector category, e.g. "script execution
+ * via -c flag", which tells the user nothing about the actual risk.) */
+function ApprovalReasonRow({ text }: { text?: string }) {
+  const reason = text?.trim()
+
+  if (!reason) {
+    return null
+  }
+
+  return (
+    <div
+      className="flex items-start gap-1.5 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)"
+      data-slot="tool-approval-reason"
+    >
+      <Codicon className="mt-0.5 shrink-0" name="warning" size="0.875rem" />
+      <span>{reason}</span>
+    </div>
+  )
+}
+
 const ApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   if (!isTurnApproval(request)) {
     return <AccessApprovalCard position={position} request={request} stack={stack} total={total} />
@@ -584,27 +608,57 @@ function useApprovalCardSpeech({ position, request, total }: ApprovalCardProps) 
   }
 }
 
-/** The card's visible kind line; its spoken name already says this and "2 of 3" in words. */
+/** The card's visible kind line; its spoken name already says this and "2 of 3" in words.
+ *  With copyText the line also carries the command's copy affordance (the approver needs to
+ *  weigh and paste the exact command), so the heading leaves the aria-hidden region for it. */
 function ApprovalCardHeading({
+  copyText,
+  copyTitle,
   icon,
   position,
   title,
   total
 }: {
+  copyText?: string
+  copyTitle?: string
   icon: string
   position: number
   title: string
   total: number
 }) {
+  if (!copyText) {
+    return (
+      <div aria-hidden="true" className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
+        <Codicon name={icon} size="0.875rem" />
+        <span>{title}</span>
+        {total > 1 && (
+          <span className="ml-auto text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
+            {position} / {total}
+          </span>
+        )}
+      </div>
+    )
+  }
   return (
-    <div aria-hidden="true" className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
-      <Codicon name={icon} size="0.875rem" />
-      <span>{title}</span>
-      {total > 1 && (
-        <span className="ml-auto text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
-          {position} / {total}
-        </span>
-      )}
+    <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
+      <span aria-hidden="true" className="flex items-center gap-2">
+        <Codicon name={icon} size="0.875rem" />
+        <span>{title}</span>
+      </span>
+      <span className="ml-auto flex items-center gap-1">
+        {total > 1 && (
+          <span aria-hidden="true" className="text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
+            {position} / {total}
+          </span>
+        )}
+        <CopyButton
+          appearance="tool-row"
+          className="opacity-100"
+          stopPropagation
+          text={copyText}
+          title={copyTitle}
+        />
+      </span>
     </div>
   )
 }
@@ -1052,13 +1106,22 @@ const TurnApprovalCard: FC<ApprovalCardProps> = props => {
       {...cardInput}
       {...speech.group}
     >
-      <ApprovalCardHeading icon={view.icon} position={position} title={view.title} total={total} />
+      <ApprovalCardHeading
+        copyText={kind === 'command' ? request.command : undefined}
+        copyTitle={t.common.copy}
+        icon={view.icon}
+        position={position}
+        title={view.title}
+        total={total}
+      />
       <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />
+      <ApprovalReasonRow text={request.smartReason} />
       <ApprovalFileChange change={request.fileDiff} id={speech.detailsId} />
       {view.body.length > 0 &&
         (view.code ? (
           <pre
-            className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)"
+            className="m-0 max-h-64 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)"
+            data-selectable-text="true"
             id={speech.detailsId}
           >
             {view.body}

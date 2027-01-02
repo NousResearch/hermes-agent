@@ -801,6 +801,11 @@ class ProviderProfile:
             logger.debug("fetch_models(%s): %s", self.name, exc)
             return None
 
+    def lists_models_at(self, base_url: str) -> bool:
+        """Whether *base_url* serves a model list at all. Return False for a route that has none: the
+        built-in list is then the real catalog there, not a stand-in for an endpoint that is offline."""
+        return self.supports_model_listing
+
     # ── Lane L4: catalog / metadata seams ─────────────────────
     # Hosts (exact or any subdomain) that serve THIS provider's API, so a ``custom`` endpoint or an
     # auto-routed aux client at one of them is recognised as this provider (``providers.profile_for_host``).

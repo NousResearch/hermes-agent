@@ -181,6 +181,18 @@ _OLLAMA_LOCAL_PROBE_FAILURE_TTL: int = 30
 _OLLAMA_LOCAL_CACHE_MAX_ENTRIES: int = 256
 
 
+_ollama_refreshes = 0  # a probe that began before the last refresh doesn't record its failure
+
+
+def forget_ollama_probes() -> None:
+    """Drop every remembered probe, whatever its root URL, so a refresh asks the server again."""
+    global _ollama_refreshes
+    _ollama_refreshes += 1
+    _OLLAMA_LOCAL_MODELS_CACHE.clear()
+    _OLLAMA_LOCAL_PROBE_FAILURE_CACHE.clear()
+    _OLLAMA_LOCAL_PROBE_REACHABLE.clear()
+
+
 def _evict_related_ollama_cache_entries(key: str) -> None:
     _OLLAMA_LOCAL_MODELS_CACHE.pop(key, None)
     _OLLAMA_LOCAL_PROBE_REACHABLE.pop(key, None)
@@ -245,6 +257,7 @@ def probe_ollama_local_models(
         if time.monotonic() - failed_at < _OLLAMA_LOCAL_PROBE_FAILURE_TTL:
             return None
         _OLLAMA_LOCAL_PROBE_FAILURE_CACHE.pop(failure_key, None)
+    refreshes = _ollama_refreshes
     try:
         request_headers = {"User-Agent": hermes_user_agent(), **(headers or {})}
         req = urllib.request.Request(root.rstrip("/") + "/api/tags", headers=request_headers)
@@ -254,6 +267,8 @@ def probe_ollama_local_models(
             json.JSONDecodeError, UnicodeDecodeError):
         models = None
     if models is None:
+        if refreshes != _ollama_refreshes:
+            return None
         _remember_ollama_cache(_OLLAMA_LOCAL_PROBE_REACHABLE, cache_key, False)
         _remember_ollama_cache(_OLLAMA_LOCAL_PROBE_FAILURE_CACHE, failure_key, time.monotonic())
         return None
@@ -672,6 +687,7 @@ def fetch_ollama_cloud_models(
     only → ``[]``. ``cache_only`` (GUI read path) never runs the 8s network probe and never writes
     the disk cache. Never None."""
     from hermes_cli.models import fetch_api_models
+    from hermes_cli.models_catalog_static import CuratedFallbackModels
     if not force_refresh:
         cached = _load_ollama_cloud_cache()
         if cached is not None:
@@ -702,4 +718,4 @@ def fetch_ollama_cloud_models(
         return merged
 
     stale = _load_ollama_cloud_cache(ignore_ttl=True)
-    return stale["models"] if stale is not None else merged
+    return CuratedFallbackModels(stale["models"] if stale is not None else merged)

@@ -162,6 +162,7 @@ class AcmeProfile(ProviderProfile):
 | `supports_streaming` | `None` keeps transport defaults, `True` opts a process client into streaming, `False` disables it | `None` |
 | `supports_health_check` | `False`: `hermes doctor` skips the `/models` probe | `True` |
 | `supports_model_listing` | `False`: `fetch_models()` returns `None` without a network call | `True` |
+| `lists_models_at(base_url)` | Method: return `False` for a route with no model list, so the built-in list is the real catalog there | `supports_model_listing` |
 | `auth_handler` | Provider-owned `hermes auth add\|status\|logout\|refresh <name>`; truthy return = handled | `None` |
 | `refresh_credential` | Rotates a pooled OAuth row and returns the rotated fields | `None` |
 | `classify_api_error` | Error classification for this provider's failures, before the built-in pipeline | `None` |

@@ -6,11 +6,13 @@ maps. Split out of ``hermes_cli.models``.
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
+
+_Row = TypeVar("_Row")
 
 
-class CuratedFallbackModels(list[str]):
-    """A curated list served because the provider's live catalog was unavailable. The disk cache
+class CuratedFallbackModels(list[_Row]):
+    """A curated or saved list served because the provider's live catalog was unavailable. The disk cache
     treats it as a placeholder, never as the account's real catalog (#107391)."""
 
 
@@ -723,3 +725,22 @@ _MODELS_DEV_PREFERRED: frozenset[str] = frozenset({
 # gpt-4o on the same endpoint worked). Broad enough for vendor-renamed deployments (gpt-5.x-codex,
 # o1-preview), tight enough to leave GPT-4 / 3.5 / Llama / Mistral / Grok on chat completions.
 _AZURE_FOUNDRY_RESPONSES_PREFIXES = ("codex", "gpt-5", "o1", "o3", "o4")
+
+
+def has_live_source(normalized: str, fetcher: Any) -> bool:
+    """Whether the endpoint in use can list its models, so the built-in list only stands in for it."""
+    if fetcher is not None:
+        return True
+    from hermes_cli.models import _api_key_credentials, _configured_relay_base_url
+    from providers import get_provider_profile
+    profile = get_provider_profile(normalized)
+    if profile is None:
+        return False
+    auth_type = getattr(profile, "auth_type", "")
+    if auth_type not in {"api_key", "external_process"} or not getattr(profile, "supports_model_listing", True):
+        return False
+    if auth_type == "external_process":
+        return True
+    base_url = _configured_relay_base_url(normalized, respect_opt_in=False) or (
+        profile.base_url and (_api_key_credentials(normalized)[1] or profile.base_url))
+    return bool(base_url) and profile.lists_models_at(base_url)

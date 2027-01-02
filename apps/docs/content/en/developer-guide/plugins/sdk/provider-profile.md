@@ -306,6 +306,14 @@ Fetch the live model list from the provider's models endpoint.
 ProviderProfile.fetch_models(*, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0) -> list[str] | None
 ```
 
+### ProviderProfile.lists_models_at [#provider-profile-lists-models-at]
+
+Whether *base_url* serves a model list at all. Return False for a route that has none: the built-in list is then the real catalog there, not a stand-in for an endpoint that is offline.
+
+```python
+ProviderProfile.lists_models_at(base_url: str) -> bool
+```
+
 ### ProviderProfile.live_context_length [#provider-profile-live-context-length]
 
 Context window from the provider's live, credentialed catalog; consulted after the persistent cache.

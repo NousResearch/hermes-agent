@@ -12,7 +12,7 @@ def build_model_parser(subparsers, *, cmd_model: Callable) -> None:
         description="Interactively select your inference provider and default model")
     model_parser.add_argument(
         "--refresh", action="store_true",
-        help="Wipe the model picker disk cache and re-fetch every provider's live /v1/models list.")
+        help="Ask every provider for its current models. One that can't be reached keeps its last list.")
     model_parser.add_argument(
         "--portal-url", help="Portal base URL for Nous login (default: production portal)")
     model_parser.add_argument(

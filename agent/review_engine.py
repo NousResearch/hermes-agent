@@ -1,7 +1,8 @@
 """Shared engine for the /review command — every surface calls this.
 
 /review spawns an independent, full-privilege background subagent (the same async rail as
-``delegate_task(background=true)``) to review whatever the recent conversation presented;
+``delegate_task(background=true)``) to review whatever the recent conversation presented, plus the
+git changes the command names (``agent.review_targets``);
 its result re-enters the spawning session as a normal async-delegation completion.
 Model routing: ``auxiliary.review`` when configured, else the parent agent's credentials,
 passed as ``credentials_cfg`` to ``delegate_task`` so native-SDK providers, api_mode
@@ -16,6 +17,7 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.review_targets import git_changes, parse_target
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 logger = logging.getLogger(__name__)
@@ -99,9 +101,9 @@ def collect_parent_loaded_skills(parent_agent, messages: list[dict[str, Any]], l
 
 
 def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loaded_skills: Optional[list[str]] = None,
-                      image_count: int = 0) -> tuple:
+                      image_count: int = 0, git_target: str = "", git_context: str = "") -> tuple:
     """Compose a viewer-friendly goal and the complete reviewer briefing."""
-    focus = " ".join(user_prompt.split())
+    focus = " ".join([*git_target.split(), *user_prompt.split()])
     goal = f"Review: {focus}" if focus else "Review recent work"
     if len(goal) > 80:
         goal = goal[:79].rstrip() + "…"
@@ -118,6 +120,9 @@ def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loa
     for message in snapshot:
         lines += [f"[{'USER' if message['role'] == 'user' else 'PRIMARY AGENT'}]", message["text"], ""]
     lines.append("--- End of conversation excerpt ---")
+    if git_context:
+        lines += ["", "The user asked for a review of these git changes. Review all of them, not only what the "
+                  "conversation mentions:", "", "--- Git changes ---", git_context, "--- End of git changes ---"]
     if loaded_skills:
         skill_list = ", ".join(loaded_skills)
         lines += [
@@ -186,8 +191,10 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     snapshot = snapshot_recent_messages(messages)
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
-    goal, context = build_review_task(snapshot, user_prompt, collect_parent_loaded_skills(parent_agent, messages),
-                                      image_count=len(images or []))
+    target, instructions = parse_target(user_prompt)
+    goal, context = build_review_task(snapshot, instructions, collect_parent_loaded_skills(parent_agent, messages),
+                                      image_count=len(images or []), git_target=" ".join(target or ()),
+                                      git_context=git_changes(target) if target else "")
     credentials_cfg = _load_review_credentials_cfg()
 
     from agent.subagents.spawn import delegate_task

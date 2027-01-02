@@ -381,7 +381,12 @@ Listing an agent in `delegation.backends.profile_routes` lets this agent's subag
 ```
 /review                       # review whatever the last 10 messages presented
 /review focus on security     # add extra instructions for the reviewer
+/review uncommitted           # review everything changed since the last commit
+/review base main             # review every commit on this branch since it left main
+/review commit abc1234        # review one commit
 ```
+
+`uncommitted`, `base <branch>` and `commit <sha>` must come first; instructions can follow. The reviewer then gets the list of changed files and the diff itself, next to the conversation excerpt, so it sees the whole change and not only what the chat mentioned. The diff is read from the chat's working folder and cut at 100,000 characters, with a note where it was cut. Files that may hold credentials (`.env` and the like) are named without their contents. When there is nothing to review, Hermes says so and starts no reviewer. Git targets need commands to run on this machine: with a Docker or SSH terminal, describe the change in words instead.
 
 What happens:
 

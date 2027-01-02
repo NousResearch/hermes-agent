@@ -171,6 +171,8 @@ def slice_search_response(response: dict, limit: int) -> dict:
 # ─── Extract cache (disk-backed, reuses cache/web) ────────────────────────────
 
 _index_lock = threading.Lock()
+_index_cache_key: Optional[tuple[str, int, int, int]] = None
+_index_cache_data: dict = {}
 
 
 def _cache_dir() -> Optional[Path]:
@@ -183,18 +185,39 @@ def _cache_dir() -> Optional[Path]:
         return None
 
 
-def _load_index() -> dict:
+def _index_stat_key(path: Path) -> Optional[tuple[str, int, int, int]]:
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _load_index(*, copy: bool = True) -> dict:
+    global _index_cache_key, _index_cache_data
     d = _cache_dir()
     if d is None:
         return {}
-    try:
-        data = json.loads((d / _INDEX_FILENAME).read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
+    path = d / _INDEX_FILENAME
+    key = _index_stat_key(path)
+    if key is None:
+        _index_cache_key = None
+        _index_cache_data = {}
         return {}
+    if key == _index_cache_key:
+        return dict(_index_cache_data) if copy else _index_cache_data
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        parsed = data if isinstance(data, dict) else {}
+    except Exception:
+        parsed = {}
+    _index_cache_key = key
+    _index_cache_data = parsed
+    return dict(parsed) if copy else parsed
 
 
 def _save_index(index: dict) -> None:
+    global _index_cache_key, _index_cache_data
     if (d := _cache_dir()) is None:
         return
     path = d / _INDEX_FILENAME
@@ -205,6 +228,8 @@ def _save_index(index: dict) -> None:
         # CLI, gateway, cron, and subagents all write this index; the replace is atomic, so the worst case
         # under concurrent writers is a lost insert, never a truncated index.
         atomic_json_write(path, index, indent=None)
+        _index_cache_key = _index_stat_key(path)
+        _index_cache_data = dict(index)
     except Exception as exc:
         logger.debug("Failed to save web extract cache index: %s", exc)
 
@@ -282,7 +307,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
     if not _cacheable(url):
         return None
     with _index_lock:
-        entry = _load_index().get(_url_digest(url, format, provider))
+        entry = _load_index(copy=False).get(_url_digest(url, format, provider))
     if not entry or (time.time() - float(entry.get("fetched_at", 0))) >= ttl_seconds():
         return None
     try:

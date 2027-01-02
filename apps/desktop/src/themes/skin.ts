@@ -10,9 +10,12 @@
  * Skins carry terminal-oriented keys (banner/status/completion). We seed the
  * desktop model from the load-bearing few (background, foreground, accent, error)
  * and derive every glass/shadcn surface by mixing toward bg/fg — the same "naive
- * token converter" strategy as the VS Code importer. A skin is single-mode, so
- * both `colors` and `darkColors` get the converted palette; `renderedModeFor`
- * still picks `.dark` from the real background luminance.
+ * token converter" strategy as the VS Code importer. A plain skin is single-mode,
+ * so both `colors` and `darkColors` get the converted palette; `renderedModeFor`
+ * still picks `.dark` from the real background luminance. A skin that also ships
+ * a `light_colors` / `dark_colors` overlay (the same pairing the TUI resolves by
+ * terminal polarity) becomes a two-mode theme: the overlay fills the opposite
+ * slot, so Light/Dark/System in the desktop follow it like a built-in preset.
  */
 
 import { ensureContrast, mix } from '@hermes/shared/color'
@@ -40,18 +43,8 @@ const pick = (colors: SkinColors, keys: string[], backdrop: string): string | nu
 
 const titleCase = (name: string): string => name.charAt(0).toUpperCase() + name.slice(1)
 
-/**
- * Convert a resolved skin into a `DesktopTheme`, or null when it carries no
- * usable colors (so a broken/empty skin never registers junk).
- */
-export function skinToDesktopTheme(skin: HermesSkin): DesktopTheme | null {
-  const name = (skin.name ?? '').trim()
-  const colors = skin.colors
-
-  if (!name || !colors || typeof colors !== 'object') {
-    return null
-  }
-
+/** Derive the full desktop palette from one CLI-shaped color map. */
+function paletteFromColors(colors: SkinColors): DesktopThemeColors {
   // Background is the backdrop every other token flattens alpha over. Skins are
   // terminal-first so most only tint chrome — `status_bar_bg` is the closest
   // thing to an app surface; `background` is the explicit opt-in for GUI authors.
@@ -106,16 +99,42 @@ export function skinToDesktopTheme(skin: HermesSkin): DesktopTheme | null {
     userBubbleBorder: border
   }
 
+  return palette
+}
+
+const isPalette = (value: unknown): value is SkinColors =>
+  !!value && typeof value === 'object' && Object.keys(value as object).length > 0
+
+/**
+ * Convert a resolved skin into a `DesktopTheme`, or null when it carries no
+ * usable colors (so a broken/empty skin never registers junk).
+ */
+export function skinToDesktopTheme(skin: HermesSkin): DesktopTheme | null {
+  const name = (skin.name ?? '').trim()
+  const colors = skin.colors
+
+  if (!name || !colors || typeof colors !== 'object') {
+    return null
+  }
+
+  const base = paletteFromColors(colors)
+  const baseIsDark = luminance(base.background) < 0.4
+  // Overlays sit on top of the base palette (key-wise fallback, like the TUI).
+  const overlay = baseIsDark ? skin.light_colors : skin.dark_colors
+  const other = isPalette(overlay) ? paletteFromColors({ ...colors, ...overlay }) : null
+
   return {
     name,
     label: titleCase(name),
     description: 'Hermes skin',
-    // Single palette in both slots: a skin is one-mode, so the light/dark toggle
-    // shouldn't invert it. renderedModeFor still paints `.dark` from luminance.
-    colors: palette,
-    darkColors: palette,
+    // Single-mode skins put one palette in both slots so the light/dark toggle
+    // doesn't invert them (renderedModeFor still paints `.dark` from luminance).
+    // Paired skins put each palette in its own slot.
+    colors: other && baseIsDark ? other : base,
+    darkColors: other && !baseIsDark ? other : base,
     // Pass through raw CSS so the desktop can inject it as a scoped <style>
     // tag — users put CSS in their skin YAML instead of hacking app.asar.
+    // Mode-specific rules can key off `:root.dark` / `:root:not(.dark)`.
     customCSS: skin.customCSS?.trim() || undefined
   }
 }

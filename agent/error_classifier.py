@@ -178,7 +178,8 @@ _BILLING_ERROR_CODES = frozenset({
     "credit_balance_exhausted", "organization_spend_limit_exceeded",
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
-    "insufficient_credits_for_paid_model",
+    # LiteLLM spent key budget arrives as a 422 with type "budget_exceeded" (#166122).
+    "insufficient_credits_for_paid_model", "budget_exceeded",
 })
 # Anthropic ``error.details.error_code`` → our code: its monthly cap, and one model that needs paid credits.
 _DETAIL_WALL_CODES = {"enforced_spend_limit_reached": "monthly_cap", "credits_required": "model_credits"}
@@ -1643,6 +1644,9 @@ def _tail_400(c: _Ctx, size_text: str) -> Verdict:
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:
     """422: pydantic relays report the same content-field shapes as 400 (#104731, #112473)."""
+    # LiteLLM's error.code is the string "422", so its billing code is only in error.type (#166122).
+    if {str(v).strip().lower() for v in (_error_payload(c.body).get("type"), c.code)} & _BILLING_ERROR_CODES:
+        return _V_BILLING
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
     if any(p in c.msg for p in _TGI_OVERFLOW_PATTERNS):

@@ -325,7 +325,7 @@ jobs:
 
       # The same payload on its own, for Hermes Light to download. It must never cost the AppImage its verdict.
       - name: Stage the standalone agent for Hermes Light
-        if: startsWith(inputs.tag, 'canary.') && inputs.variant != 'light'
+        if: (startsWith(inputs.tag, 'canary.') || startsWith(inputs.tag, 'v')) && inputs.variant != 'light'
         continue-on-error: true
         shell: bash
         timeout-minutes: 15
@@ -337,10 +337,10 @@ jobs:
           RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
         run: |
           # This checkout is the release commit, which may predate the packer.
-          if [ ! -f scripts/releases/local_agent.py ]; then exit 0; fi
+          if ! python -m scripts.releases.local_agent --help 2>/dev/null | grep -q -- "$TARGET"; then exit 0; fi
           python -m scripts.releases.local_agent stage --payload "$LINUX_APP/resources/agent-payload" \
             --out .build/local-agent --tag "$HERMES_PAYLOAD_TAG" --archive "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" \
-            --commit "$RELEASE_COMMIT" --arch "${TARGET#linux-}"
+            --commit "$RELEASE_COMMIT" --target "$TARGET"
 
   build-linux-arm64:
     name: bundled linux-arm64

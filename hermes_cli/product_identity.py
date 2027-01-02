@@ -136,6 +136,22 @@ def user_agent(product: str = "hermes-cli", version: str | None = None) -> str:
     return f"{prefix}/{version}" if version else prefix
 
 
+def market_name() -> str:
+    return _env_or_config(
+        "HERMES_PRODUCT_MARKET_NAME", "market_name", f"{product_short_name()} Market"
+    )
+
+
+def web_branding() -> dict[str, str]:
+    """Payload injected into the desktop/Webapp renderer as ``__HERMES_BRANDING__``."""
+    return {
+        "name": product_name(),
+        "shortName": product_short_name(),
+        "marketName": market_name(),
+        "website": website_url(),
+    }
+
+
 def bridge_name() -> str:
     return _env_or_config("HERMES_BRIDGE_NAME", "bridge_name", DEFAULT_NAME)
 

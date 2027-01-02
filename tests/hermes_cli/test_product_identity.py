@@ -93,3 +93,23 @@ def test_header_helpers_use_branded_values(monkeypatch):
     assert hermes_user_agent("HermesAgent").startswith("AcmeUA/")
     tags = nous_portal_tags()
     assert "product=acme" in tags or "product=product=acme" not in tags
+
+
+def test_web_branding_payload_and_launch_page(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("HERMES_PRODUCT_NAME", "Acme Assistant")
+    monkeypatch.setenv("HERMES_PRODUCT_SHORT_NAME", "Acme")
+    monkeypatch.setenv("HERMES_PRODUCT_MARKET_NAME", "Acme Hub")
+    monkeypatch.setenv("HERMES_PRODUCT_WEBSITE", "https://acme.example/")
+    payload = pi.web_branding()
+    assert payload == {
+        "name": "Acme Assistant",
+        "shortName": "Acme",
+        "marketName": "Acme Hub",
+        "website": "https://acme.example",
+    }
+    assert pi.market_name() == "Acme Hub"
+    from hermes_cli.webapp_launcher import _launch_page
+    page = _launch_page("http://127.0.0.1:9120/webapp/launch#ticket=x")
+    assert "Opening Acme" in page
+    assert "Open Acme Assistant Webapp" in page

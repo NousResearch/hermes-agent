@@ -13,6 +13,7 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { runtimeTranslations, type Translations, useI18n } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { brandMarketName } from '@/lib/branding'
 import { LinkPaneContext } from '@/lib/external-link'
 import {
   $routeTiles,
@@ -75,7 +76,7 @@ const BUILTIN_PAGES: Record<string, BuiltinPage> = {
     render: () => <CapabilitiesView surface="capabilities" />,
     title: 'Capabilities',
     // The redesign names this destination "Hermes Market"; classic keeps "Capabilities".
-    label: () => 'Hermes Market'
+    label: () => brandMarketName()
   },
   [INBOX_ROUTE]: { render: () => <InboxView />, title: 'Inbox', label: t => t.sidebar.nav.inbox },
   [MAIL_ROUTE]: { render: () => <MailView />, title: 'Hermes Mail', label: () => 'Mail' },

@@ -398,8 +398,11 @@ class ProviderProfile:
     _: KW_ONLY
 
     # ── L6: provider-owned setup + sign-in surfaces (all optional; None/empty = core's generic path) ──
-    # ``account_card``: Accounts-tab card overrides ``{name, flow, cli_command, docs_url}`` for the
-    # Desktop/dashboard (``/api/providers/oauth``); non-empty also lists a Keys-tab profile there.
+    # ``account_card``: Accounts-tab card overrides for the Desktop/dashboard (``/api/providers/oauth``).
+    # OAuth/external cards use ``{name, flow, cli_command, docs_url}`` plus optional presentation keys;
+    # API-key cards may also declare ``flow: "api_key"`` with ``{env_key, description, subtitle,
+    # docs_url, after}`` so a Keys-tab provider renders as a first-class row on Accounts and Onboarding.
+    # Non-empty also lists a Keys-tab profile on Accounts.
     account_card: dict[str, Any] = field(default_factory=dict)
     # ``account_status() -> Mapping``: that card's live status (``logged_in``, ``source``, ``source_label``…);
     # subprocess- and network-free, it runs on every Accounts list. None = ``auth.get_auth_status(name)``.
@@ -468,6 +471,15 @@ class ProviderProfile:
 
         None (the default) keeps the built-in behavior: background cache refresh and a chip in
         the model picker. Return a plain ``dict``; unknown keys and bad values are ignored.
+        """
+        return None
+
+    def credential_probe(self, env_var: str = "") -> dict[str, str] | None:
+        """Optional live credential probe for ``POST /api/env/validate``.
+
+        Return ``{"url": "https://.../models", "auth": "bearer" | "<header-name>"}``
+        to validate *env_var* directly against the provider, or ``None`` to fall
+        back to core's built-in probe table.
         """
         return None
 

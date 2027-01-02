@@ -122,6 +122,8 @@ export interface OAuthProviderLink {
 }
 
 export interface OAuthProvider {
+  /** Optional provider slug this card should appear directly after. */
+  after?: string
   cli_command: string
   /** The app can run this external CLI's own sign-in (`login_args`); `accounts` when it can also add more
    *  accounts to the profile's pool (`login_dir_env_var`). */
@@ -132,6 +134,8 @@ export interface OAuthProvider {
   completion?: 'provider' | 'saved_model'
   connections_label?: string
   connections_url?: string
+  /** Optional one-line description shown on unconnected account rows (especially `api_key` cards). */
+  description?: string
   disconnect_confirm?: string
   disconnect_label?: string
   /** Shell command that clears an external provider's credentials, run in the
@@ -140,7 +144,9 @@ export interface OAuthProvider {
   disconnect_hint?: null | string
   disconnectable?: boolean
   docs_url: string
-  flow: 'device_code' | 'external' | 'pkce'
+  /** Primary env var for `api_key` account cards (opens/preselects this key). */
+  env_key?: string
+  flow: 'api_key' | 'device_code' | 'external' | 'pkce'
   id: string
   links?: OAuthProviderLink[]
   name: string

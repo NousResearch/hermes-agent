@@ -185,3 +185,35 @@ def test_hermes_model_dispatch_and_effort_picker_consult_the_profile(acme, monke
     assert _main_model_reasoning_efforts("acme-1", NAME) == ["low", "high"]
     assert _main_model_reasoning_efforts("plain", NAME) is None
     assert _profile_model_setup_flow("openrouter") is None  # no bespoke step: the generic dispatch
+
+
+def test_describe_profile_serializes_account_card_and_credential_probe():
+    from hermes_cli.plugin_host_child import describe_profile
+    from providers.base import ProviderProfile
+
+    class _HostedKeyProfile(ProviderProfile):
+        def credential_probe(self, env_var: str = "") -> dict[str, str] | None:
+            return {"url": "https://hosted.example/v1/models", "auth": "bearer"}
+
+    profile = _HostedKeyProfile(
+        name="hosted-key",
+        display_name="Hosted Key API",
+        auth_type="api_key",
+        env_vars=("HOSTED_KEY_API_KEY",),
+        base_url="https://hosted.example/v1",
+        account_card={
+            "name": "Hosted Key API",
+            "flow": "api_key",
+            "env_key": "HOSTED_KEY_API_KEY",
+            "after": "google-ai-ultra",
+        },
+    )
+    described = describe_profile(profile)
+    assert described["fields"]["account_card"] == {
+        "name": "Hosted Key API",
+        "flow": "api_key",
+        "env_key": "HOSTED_KEY_API_KEY",
+        "after": "google-ai-ultra",
+    }
+    assert "credential_probe" in described["calls"]
+    assert described["calls"]["credential_probe"]["field"] is False

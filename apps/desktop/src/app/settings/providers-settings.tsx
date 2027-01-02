@@ -48,7 +48,7 @@ import { CliLoginAccounts } from './cli-login-accounts'
 import { isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
 import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
-import { providerGroup, providerMeta, providerPriority } from './helpers'
+import { providerGroup, providerMeta } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import {
@@ -71,7 +71,7 @@ import {
 import { useSettingsPagesCopy } from './settings-pages-copy'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { hasUnsavedProviderEdits } from './unsaved-provider-edits'
-import { useDeepLinkHighlight } from './use-deep-link-highlight'
+import { openEnclosingDisclosures, useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
 
@@ -128,6 +128,20 @@ const OWN_PANE_VIEW: Partial<Record<ProviderView, true>> = { 'custom-endpoints':
 // Only entries that resolve to neither (the "Other" bucket) are skipped.
 const providerKeyElementId = (name: string) => `provider-key-${name.replace(/\W+/g, '-')}`
 
+/** Presentation overlay (priority, blurb, docs) for a provider key group. When a plugin renames
+ *  a provider, inherit priority/fallback copy from the env-key prefix group while keeping the
+ *  backend/plugin's own description and docs URL. */
+function resolveKeyGroupMeta(name: string, primary: [string, EnvVarInfo]) {
+  const exactMeta = providerMeta(name)
+  const prefixMeta = exactMeta ? undefined : providerMeta(providerGroup(primary[0]))
+
+  return {
+    description: exactMeta?.description ?? (primary[1].description || prefixMeta?.description),
+    docsUrl: exactMeta?.docsUrl ?? (primary[1].url || prefixMeta?.docsUrl || undefined),
+    priority: exactMeta?.priority ?? prefixMeta?.priority ?? 99
+  }
+}
+
 function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGroup[] {
   const buckets = new Map<string, [string, EnvVarInfo][]>()
 
@@ -175,10 +189,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
       continue
     }
 
-    // Presentation overlay (priority, blurb, docs) is keyed by the prefix-based
-    // group name; when the backend introduced this provider it may have no
-    // overlay entry, so fall back to the backend/env metadata for display.
-    const meta = providerMeta(name)
+    const { description, docsUrl, priority } = resolveKeyGroupMeta(name, primary)
 
     groups.push({
       // Advanced = the provider's non-key knobs (base URL, region, deployment).
@@ -188,12 +199,13 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
       advanced: entries
         .filter(([k, i]) => k !== primary[0] && (!isKeyVar(k, i) || i.is_set))
         .sort(([a], [b]) => a.localeCompare(b)),
-      description: meta?.description ?? primary[1].description,
-      docsUrl: meta?.docsUrl ?? primary[1].url ?? undefined,
+      allKeys: entries.map(([k]) => k),
+      description,
+      docsUrl,
       hasAnySet: entries.some(([, i]) => i.is_set),
       name,
       primary,
-      priority: providerPriority(name)
+      priority
     })
   }
 
@@ -217,10 +229,10 @@ interface PortalOAuthPickerProps {
   embedded?: boolean
   expiredRows: ReactNode
   featured: null | OAuthProvider
-  onOpenKeys: () => void
+  onOpenKeys: (envKey?: string) => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
-  onWantApiKey: () => void
+  onWantApiKey: (envKey?: string) => void
   onWantLocalModels: () => void
   others: OAuthProvider[]
   profile?: ProfileScope
@@ -250,7 +262,15 @@ function PortalOAuthPicker({
 }: PortalOAuthPickerProps) {
   const { t } = useI18n()
   const p = t.settings.providers
-  const select = (provider: OAuthProvider) => startManualProviderOAuth(provider.id, profile)
+  const select = (provider: OAuthProvider) => {
+    if (provider.flow === 'api_key') {
+      onWantApiKey(provider.env_key)
+
+      return
+    }
+
+    startManualProviderOAuth(provider.id, profile)
+  }
 
   const card = (
     <SettingsCard className="portal-provider-list">
@@ -296,10 +316,10 @@ function PortalOAuthPicker({
             </div>
           ))}
           <div className="portal-provider-row">
-            <FireworksProviderRow onClick={onWantApiKey} />
+            <FireworksProviderRow onClick={() => onWantApiKey('FIREWORKS_API_KEY')} />
           </div>
           <div className="portal-provider-row">
-            <OpenRouterProviderRow onClick={onWantApiKey} />
+            <OpenRouterProviderRow onClick={() => onWantApiKey('OPENROUTER_API_KEY')} />
           </div>
         </>
       )}
@@ -328,7 +348,7 @@ function PortalOAuthPicker({
     <SettingsGroup
       description={p.intro}
       meta={
-        <Button onClick={onWantApiKey} size="inline" type="button" variant="textStrong">
+        <Button onClick={() => onWantApiKey()} size="inline" type="button" variant="textStrong">
           {p.haveApiKey}
         </Button>
       }
@@ -354,10 +374,10 @@ function OAuthPicker({
   disconnecting: null | string
   embedded?: boolean
   onCheckAgain: () => Promise<void>
-  onOpenKeys: () => void
+  onOpenKeys: (envKey?: string) => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
-  onWantApiKey: () => void
+  onWantApiKey: (envKey?: string) => void
   onWantLocalModels: () => void
   providers: OAuthProvider[]
   profile?: ProfileScope
@@ -372,7 +392,15 @@ function OAuthPicker({
     return null
   }
 
-  const select = (p: OAuthProvider) => startManualProviderOAuth(p.id, profile)
+  const select = (p: OAuthProvider) => {
+    if (p.flow === 'api_key') {
+      onWantApiKey(p.env_key)
+
+      return
+    }
+
+    startManualProviderOAuth(p.id, profile)
+  }
 
   // The free tier holds a token but no account: it is never "connected"; the featured Nous row
   // names it (Nous · free tier) and offers the sign-in that keeps its connectors.
@@ -425,7 +453,7 @@ function OAuthPicker({
         <SettingsCategoryHeading icon={KeyRound} title={p.connectAccount} />
         <Button
           className="text-[length:var(--conversation-caption-font-size)]"
-          onClick={onWantApiKey}
+          onClick={() => onWantApiKey()}
           size="inline"
           type="button"
           variant="textStrong"
@@ -465,8 +493,8 @@ function OAuthPicker({
           {others.map(p => (
             <OtherProviderRow key={p.id} onSelect={select} profile={profile} provider={p} />
           ))}
-          <FireworksProviderRow onClick={onWantApiKey} />
-          <OpenRouterProviderRow onClick={onWantApiKey} />
+          <FireworksProviderRow onClick={() => onWantApiKey('FIREWORKS_API_KEY')} />
+          <OpenRouterProviderRow onClick={() => onWantApiKey('OPENROUTER_API_KEY')} />
         </>
       )}
       {collapsible && (
@@ -665,14 +693,16 @@ function connectedRowModel(
 ) {
   // A CLI the app signs in itself opens the sign-in card, not a terminal.
   const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
-  // Hermes can clear this provider's creds via the API — except a login the default profile owns,
-  // which is never deleted from here whatever the backend says: that would sign out every profile.
-  const canDisconnect = (provider.disconnectable ?? provider.flow !== 'external') && !provider.status?.inherited
+  // Hermes can clear this provider's creds via the API — except a login the default profile owns
+  // (never deleted from here whatever the backend says) or API-key flows managed on Keys.
+  const canDisconnect =
+    (provider.disconnectable ?? (provider.flow !== 'external' && provider.flow !== 'api_key')) &&
+    !provider.status?.inherited
   // External (CLI-managed) provider Hermes can't clear via the API, but ships a
   // command we can run in the embedded terminal (Electron shell only).
   const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal
   // An API-key-configured account is managed on the Keys page.
-  const keyConfigured = provider.status?.source === 'env_var'
+  const keyConfigured = provider.status?.source === 'env_var' || provider.flow === 'api_key'
   // A login the default profile owns is named by the backend as English prose; the row says it in
   // the UI language instead. Otherwise the backend's own hint, then a static one when it sends none.
   const inheritedHint = readsAsInheritedLogin(provider)
@@ -686,6 +716,7 @@ function connectedRowModel(
   const showHint = !canDisconnect && !terminalDisconnect && !provider.cli_login?.accounts
   const subtitle =
     provider.subtitle ||
+    provider.description ||
     (provider.cli_login ? onboarding.cliSignIn.rowSubtitle : onboarding.flowSubtitles[provider.flow])
 
   return { canDisconnect, hint, inherited: inheritedHint !== null, keyConfigured, showHint, subtitle, terminalDisconnect, Trail }
@@ -732,7 +763,7 @@ function ConnectedProviderRow({
   provider
 }: {
   disconnecting: boolean
-  onOpenKeys: () => void
+  onOpenKeys: (envKey?: string) => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onSelect: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
@@ -755,7 +786,7 @@ function ConnectedProviderRow({
     }
 
     if (keyConfigured) {
-      onOpenKeys()
+      onOpenKeys(provider.env_key)
 
       return
     }
@@ -973,6 +1004,78 @@ function PinnedOwnerNote() {
   ) : null
 }
 
+/** Imperative counterpart to `?key=` deep links when Accounts and API keys share one page
+ *  (Agent Settings › Providers & Keys): expand, scroll to, highlight, and focus the requested
+ *  provider card once its env catalog is loaded. */
+function useFocusEnvKey(
+  request: null | ProviderKeyFocusRequest | undefined,
+  apiKeysShown: boolean,
+  keyGroupByEnv: Map<string, string>,
+  onResolve: (groupName: string) => void
+) {
+  const handledTokenRef = useRef<null | number>(null)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot focus-token latch avoids re-rendering after focusing the input, not an atom mirror
+  useEffect(() => {
+    if (!request || !apiKeysShown || handledTokenRef.current === request.token) {
+      return
+    }
+
+    const groupName = keyGroupByEnv.get(request.envKey)
+
+    if (!groupName) {
+      return
+    }
+
+    onResolve(groupName)
+
+    let cancelled = false
+    let attempts = 0
+    let timer = 0
+
+    const attempt = () => {
+      if (cancelled) {
+        return
+      }
+
+      const element = document.getElementById(providerKeyElementId(groupName))
+
+      if (element) {
+        handledTokenRef.current = request.token
+        openEnclosingDisclosures(element)
+        element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        const input = element.querySelector<HTMLInputElement>('input[data-slot="input"]:not([readonly])')
+
+        if (input) {
+          input.focus({ preventScroll: true })
+        } else {
+          if (!element.hasAttribute('tabindex')) {
+            element.tabIndex = -1
+          }
+
+          element.focus({ preventScroll: true })
+        }
+
+        element.classList.add('setting-field-highlight')
+        window.setTimeout(() => element.classList.remove('setting-field-highlight'), 1600)
+
+        return
+      }
+
+      if (attempts++ < 20) {
+        timer = window.setTimeout(attempt, 80)
+      }
+    }
+
+    timer = window.setTimeout(attempt, 80)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [apiKeysShown, keyGroupByEnv, onResolve, request])
+}
+
 /** One mount per (machine, agent): typed keys, open rows and the accounts list never carry over to another one. */
 export function ProvidersSettings(props: ProvidersSettingsProps) {
   return <ScopedProvidersSettings key={profileScopeKey(useCredentialScope(useStore($settingsRequestProfile)))} {...props} />
@@ -980,9 +1083,11 @@ export function ProvidersSettings(props: ProvidersSettingsProps) {
 
 function ScopedProvidersSettings({
   embedded = false,
+  focusEnvKey = null,
   onClose,
   onConfigSaved,
   onMainModelChanged,
+  onOpenApiKey,
   onViewChange,
   showViewSwitcher = false,
   view
@@ -1011,7 +1116,7 @@ function ScopedProvidersSettings({
     const byEnv = new Map<string, string>()
 
     for (const group of vars ? buildProviderKeyGroups(vars) : []) {
-      for (const [key] of [group.primary, ...group.advanced]) {
+      for (const key of group.allKeys) {
         byEnv.set(key, group.name)
       }
     }
@@ -1020,6 +1125,11 @@ function ScopedProvidersSettings({
   }, [vars])
 
   const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && !OWN_PANE_VIEW[view])
+
+  const resolveKeyGroup = useCallback((groupName: string) => {
+    setKeyQuery('')
+    setOpenProvider(groupName)
+  }, [])
 
   // Deep link from a rejected-key error card (?pview=keys&key=<ENV_KEY>):
   // clear the filter, expand that provider's card and scroll to it.
@@ -1032,6 +1142,8 @@ function ScopedProvidersSettings({
     param: 'key',
     ready: key => apiKeysShown && keyGroupByEnv.has(key)
   })
+
+  useFocusEnvKey(focusEnvKey, apiKeysShown, keyGroupByEnv, resolveKeyGroup)
 
   const refreshOAuthProviders = oauth.refresh
 
@@ -1216,13 +1328,7 @@ function ScopedProvidersSettings({
   if (showApiKeys) {
     const q = normalize(keyQuery)
 
-    const visibleGroups = q
-      ? keyGroups.filter(group => {
-          const haystack = [group.name, group.description ?? '', group.primary[0], ...group.advanced.map(([k]) => k)]
-
-          return haystack.some(s => s.toLowerCase().includes(q))
-        })
-      : keyGroups
+    const visibleGroups = q ? keyGroups.filter(group => matchesKeyQuery(group, q)) : keyGroups
 
     return (
       <SettingsContent>
@@ -1291,10 +1397,10 @@ function ScopedProvidersSettings({
         disconnecting={disconnecting}
         embedded={embedded}
         onCheckAgain={oauth.refresh}
-        onOpenKeys={() => onViewChange('keys')}
+        onOpenKeys={envKey => (envKey && onOpenApiKey ? onOpenApiKey(envKey) : onViewChange('keys'))}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
-        onWantApiKey={() => onViewChange('keys')}
+        onWantApiKey={envKey => (envKey && onOpenApiKey ? onOpenApiKey(envKey) : onViewChange('keys'))}
         onWantLocalModels={() => onViewChange('local')}
         profile={requestScope}
         providers={oauthProviders}
@@ -1304,7 +1410,7 @@ function ScopedProvidersSettings({
 }
 
 function matchesKeyQuery(group: ProviderKeyGroup, q: string): boolean {
-  const haystack = [group.name, group.description ?? '', group.primary[0], ...group.advanced.map(([k]) => k)]
+  const haystack = [group.name, group.description ?? '', ...group.allKeys]
 
   return haystack.some(s => s.toLowerCase().includes(q))
 }
@@ -1389,6 +1495,7 @@ function RedesignProviderKeys({
 
 interface ProviderKeyGroup {
   advanced: [string, EnvVarInfo][]
+  allKeys: string[]
   description?: string
   docsUrl?: string
   hasAnySet: boolean
@@ -1397,12 +1504,21 @@ interface ProviderKeyGroup {
   priority: number
 }
 
+export interface ProviderKeyFocusRequest {
+  envKey: string
+  token: number
+}
+
 interface ProvidersSettingsProps {
   /** The caller already renders the group heading (Agent Settings' Accounts section). */
   embedded?: boolean
+  /** Imperatively expand, scroll to, and focus one provider's API-key card when Keys is mounted. */
+  focusEnvKey?: null | ProviderKeyFocusRequest
   onClose: () => void
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
+  /** Jump straight to a specific provider's API-key card (falls back to `onViewChange('keys')`). */
+  onOpenApiKey?: (envKey: string) => void
   onViewChange: (view: ProviderView) => void
   /** Standalone redesign page: the visible stand-in for the hidden sidebar's provider sub-nav. */
   showViewSwitcher?: boolean

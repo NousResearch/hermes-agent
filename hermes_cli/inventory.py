@@ -1130,10 +1130,20 @@ def _apply_picker_hints(rows: list[dict]) -> None:
                 row["warning"] = _external_process_next_step(row["slug"])
             continue
         if "authenticated" in row:
+            if not row.get("is_user_defined"):
+                if auth_type:
+                    row.setdefault("auth_type", auth_type)
+                if key_env:
+                    row.setdefault("key_env", key_env)
             continue
         # Skeleton rows (_append_unconfigured_rows) have empty `models` AND source="canonical".
         is_skeleton = row.get("source") == "canonical" and not row.get("models")
         row["authenticated"] = not is_skeleton
+        if not row.get("is_user_defined"):
+            if auth_type:
+                row.setdefault("auth_type", auth_type)
+            if key_env:
+                row.setdefault("key_env", key_env)
         if not is_skeleton or row.get("is_user_defined"):
             continue
         row["auth_type"] = auth_type

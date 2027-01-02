@@ -22,8 +22,53 @@ const assetPath = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/
 export const providerTitle = (p: OAuthProvider) => PROVIDER_DISPLAY_NAMES[p.id] ?? p.name
 const orderOf = (p: OAuthProvider) => PROVIDER_ORDER[p.id] ?? 99
 
-export const sortProviders = (providers: OAuthProvider[]) =>
-  [...providers].sort((a, b) => orderOf(a) - orderOf(b) || a.name.localeCompare(b.name))
+export const sortProviders = (providers: OAuthProvider[]) => {
+  const compare = (a: OAuthProvider, b: OAuthProvider) => orderOf(a) - orderOf(b) || a.name.localeCompare(b.name)
+  const ids = new Set(providers.map(p => p.id.toLowerCase()))
+  const afterMap = new Map<string, OAuthProvider[]>()
+  const roots: OAuthProvider[] = []
+
+  for (const provider of providers) {
+    const anchor = provider.after?.trim().toLowerCase()
+
+    if (anchor && anchor !== provider.id.toLowerCase() && ids.has(anchor)) {
+      const list = afterMap.get(anchor) ?? []
+      list.push(provider)
+      afterMap.set(anchor, list)
+    } else {
+      roots.push(provider)
+    }
+  }
+
+  const emitted = new Set<string>()
+  const result: OAuthProvider[] = []
+
+  const emit = (provider: OAuthProvider) => {
+    if (emitted.has(provider.id)) {
+      return
+    }
+
+    emitted.add(provider.id)
+    result.push(provider)
+    const anchored = afterMap.get(provider.id.toLowerCase())
+
+    if (anchored) {
+      for (const child of [...anchored].sort(compare)) {
+        emit(child)
+      }
+    }
+  }
+
+  for (const root of [...roots].sort(compare)) {
+    emit(root)
+  }
+
+  for (const provider of [...providers].sort(compare)) {
+    emit(provider)
+  }
+
+  return result
+}
 
 export function FeaturedProviderRow({
   onSelect,
@@ -179,6 +224,7 @@ export function ProviderRow({
         {loggedIn && email ? <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{email}</p> : null}
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
           {(loggedIn && provider.subtitle) ||
+            (!loggedIn && provider.description) ||
             (provider.cli_login ? t.onboarding.cliSignIn.rowSubtitle : t.onboarding.flowSubtitles[provider.flow])}
         </p>
       </div>

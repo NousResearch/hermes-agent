@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -52,15 +53,43 @@ _SAVING = "_pkce_saving"   # True while the owner runs on_complete outside the s
 # Optional Accounts-card presentation keys a provider profile may declare in ``account_card``;
 # each passes through ``GET /api/providers/oauth`` only when set (and, for URLs, http(s)).
 _CARD_TEXT_KEYS = (
-    "subtitle", "plan_notice", "connections_label", "sign_in_label", "sign_out_label",
+    "description", "subtitle", "plan_notice", "connections_label", "sign_in_label", "sign_out_label",
     "sign_out_confirm", "disconnect_label", "disconnect_confirm",
 )
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_VALID_CARD_FLOWS = frozenset({"api_key", "device_code", "pkce", "external"})
 
 
 def _http_url(value: Any) -> Optional[str]:
     if isinstance(value, str) and value.strip().lower().startswith(("https://", "http://")):
         return value.strip()
     return None
+
+
+def valid_env_key(value: Any) -> Optional[str]:
+    """Return a normalized uppercase env-var name, or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped if _ENV_KEY_RE.match(stripped) else None
+
+
+def valid_card_after(value: Any) -> Optional[str]:
+    """Return a normalized lowercase provider slug anchor for card ordering, or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip().lower()
+    return stripped if _SLUG_RE.match(stripped) else None
+
+
+def normalize_card_flow(value: Any, *, default: str) -> str:
+    """Return a validated account-card flow name, falling back to *default*."""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _VALID_CARD_FLOWS:
+            return normalized
+    return default
 
 
 def account_card_extras(card: dict[str, Any]) -> dict[str, Any]:
@@ -73,6 +102,12 @@ def account_card_extras(card: dict[str, Any]) -> dict[str, Any]:
         value = card.get(key)
         if isinstance(value, str) and value.strip():
             extras[key] = value.strip()
+    env_key = valid_env_key(card.get("env_key"))
+    if env_key:
+        extras["env_key"] = env_key
+    after = valid_card_after(card.get("after"))
+    if after:
+        extras["after"] = after
     url = _http_url(card.get("connections_url"))
     if url:
         extras["connections_url"] = url

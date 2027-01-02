@@ -419,3 +419,81 @@ def test_disconnect_account_refuses_results_that_removed_nothing(outcome, status
     ok = oauth_pkce.disconnect_account(lambda **_kw: {"revoked": True, "removed_subs": ["s"]}, "p", "Example",
                                        "disconnect", "s", http_error=http_error)
     assert ok["ok"] is True and ok["removed_subs"] == ["s"]
+
+
+def test_api_key_account_card_metadata_status_and_route_guards(pkce_app, request, monkeypatch):
+    """A Keys-tab profile with ``flow='api_key'`` passes validated metadata, reports env_var status,
+    and refuses OAuth /start and DELETE."""
+    client, provider, _hooks = pkce_app
+    explicit_id = f"{provider}-key-explicit"
+    derived_id = f"{provider}-key-derived"
+    explicit_env = "FIXTURE_EXPLICIT_API_KEY"
+    derived_env = "FIXTURE_DERIVED_API_KEY"
+
+    register_provider(ProviderProfile(
+        name=explicit_id,
+        display_name="Explicit Key Provider",
+        description="Fallback description",
+        auth_type="api_key",
+        env_vars=(explicit_env,),
+        base_url="https://explicit.example.invalid/v1",
+        account_card={
+            "name": "Explicit Key Card",
+            "flow": "api_key",
+            "env_key": explicit_env,
+            "description": "Direct key description",
+            "subtitle": "Using your explicit key",
+            "docs_url": "https://explicit.example.invalid/keys",
+            "after": "Google-AI-Ultra",
+        },
+    ))
+    register_provider(ProviderProfile(
+        name=derived_id,
+        display_name="Derived Key Provider",
+        description="Derived card description",
+        auth_type="api_key",
+        env_vars=(derived_env,),
+        base_url="https://derived.example.invalid/v1",
+        account_card={
+            "flow": "api_key",
+            "env_key": "not valid env!",
+            "after": "invalid slug with spaces!",
+        },
+    ))
+    for name in (explicit_id, derived_id):
+        request.addfinalizer(lambda name=name: (
+            providers._REGISTRY.pop(name, None),
+            hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None),
+            hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name),
+        ))
+
+    monkeypatch.setenv(explicit_env, "sk-fixture-12345")
+    monkeypatch.delenv(derived_env, raising=False)
+
+    rows = {p["id"]: p for p in client.get("/api/providers/oauth").json()["providers"]}
+    exp = rows[explicit_id]
+    assert exp["name"] == "Explicit Key Card"
+    assert exp["flow"] == "api_key"
+    assert exp["env_key"] == explicit_env
+    assert exp["description"] == "Direct key description"
+    assert exp["subtitle"] == "Using your explicit key"
+    assert exp["after"] == "google-ai-ultra"
+    assert exp["docs_url"] == "https://explicit.example.invalid/keys"
+    assert exp["disconnectable"] is False
+    assert exp["status"]["logged_in"] is True
+    assert exp["status"]["source"] == "env_var"
+    assert not exp["status"].get("inherited")
+
+    drv = rows[derived_id]
+    assert drv["flow"] == "api_key"
+    assert drv["env_key"] == derived_env
+    assert drv["description"] == "Derived card description"
+    assert "after" not in drv
+    assert drv["disconnectable"] is False
+    assert drv["status"]["logged_in"] is False
+
+    start_resp = client.post(f"/api/providers/oauth/{explicit_id}/start")
+    assert start_resp.status_code == 400
+    assert "API key" in start_resp.json()["detail"]
+    delete_resp = client.delete(f"/api/providers/oauth/{explicit_id}")
+    assert delete_resp.status_code == 400

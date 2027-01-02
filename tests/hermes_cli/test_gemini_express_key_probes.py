@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from agent.gemini_urls import VERTEX_EXPRESS_BASE_URL
 
 _STUDIO_MODELS = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -40,7 +42,8 @@ def test_doctor_gemini_probe_keeps_aq_keys_on_the_studio_host(monkeypatch):
     assert headers["x-goog-api-key"] == "AQ.express-key"
 
 
-def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch):
+@pytest.mark.parametrize("env_key", ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch, env_key):
     import hermes_cli.web_routers.config_env as mod
     from hermes_cli.web_models import EnvVarUpdate
 
@@ -62,6 +65,7 @@ def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch
 
         async def get(self, url, **k):
             seen["url"] = url
+            seen["headers"] = k.get("headers") or {}
             return _Resp()
 
     import httpx
@@ -69,8 +73,62 @@ def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
     monkeypatch.setattr(mod, "_require_token", lambda request: None)
 
-    body = EnvVarUpdate(key="GEMINI_API_KEY", value="AQ.studio-key")
+    body = EnvVarUpdate(key=env_key, value="AQ.studio-key")
     out = asyncio.run(mod.validate_provider_credential(body, request=None))  # type: ignore[arg-type]
 
     assert out["ok"] is True
+    assert out["reachable"] is True
     assert seen["url"] == _STUDIO_MODELS
+    assert seen["headers"].get("x-goog-api-key") == "AQ.studio-key"
+
+
+def test_dashboard_credential_probe_uses_provider_profile_hook(monkeypatch):
+    import httpx
+
+    import hermes_cli.web_routers.config_env as mod
+    import providers
+    from hermes_cli.web_models import EnvVarUpdate
+    from providers.base import ProviderProfile
+
+    class _ProbeProfile(ProviderProfile):
+        def credential_probe(self, env_var: str = "") -> dict[str, str] | None:
+            return {"url": "https://probe.example.invalid/v1/models", "auth": "x-custom-key"}
+
+    prof = _ProbeProfile(
+        name="probe-fixture",
+        env_vars=("PROBE_FIXTURE_API_KEY",),
+        base_url="https://probe.example.invalid/v1",
+    )
+    monkeypatch.setattr(providers, "list_providers", lambda: [prof])
+    monkeypatch.setattr(mod, "_require_token", lambda request: None)
+
+    seen = {}
+
+    class _Resp:
+        status_code = 200
+        is_success = True
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, **k):
+            seen["url"] = url
+            seen["headers"] = k.get("headers") or {}
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    out = asyncio.run(
+        mod.validate_provider_credential(
+            EnvVarUpdate(key="PROBE_FIXTURE_API_KEY", value="secret-123"), request=None  # type: ignore[arg-type]
+        )
+    )
+    assert out["ok"] is True and out["reachable"] is True
+    assert seen["url"] == "https://probe.example.invalid/v1/models"
+    assert seen["headers"].get("x-custom-key") == "secret-123"

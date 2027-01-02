@@ -358,6 +358,7 @@ export const zhHantBoot = {
     connecting: '連線中',
     update: '更新',
     flowSubtitles: {
+      api_key: '使用 API 金鑰連線',
       pkce: '開啟瀏覽器登入，然後回到這裡繼續',
       device_code: '在瀏覽器中開啟驗證頁面 — Hermes 會自動連線',
       external: '先在終端機登入一次，然後回來繼續聊天'

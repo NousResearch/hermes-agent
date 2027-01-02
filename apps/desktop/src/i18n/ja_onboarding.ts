@@ -51,6 +51,7 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   connecting: '接続中',
   update: '更新',
   flowSubtitles: {
+    api_key: 'API キーで接続',
     pkce: 'ブラウザーを開いてサインインし、ここに戻ります',
     device_code: 'ブラウザーで確認ページを開きます — Hermes が自動接続します',
     external: 'ターミナルで一度サインインして、チャットに戻ります'

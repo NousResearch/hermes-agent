@@ -321,7 +321,7 @@ meaning says otherwise.
 | `unsupported_response_formats` | `response_format` types auxiliary requests omit | `()` |
 | `default_aux_model` | Cheap model for auxiliary tasks; empty = main model | `""` |
 | `model_capabilities` | Per-model metadata in the `model_overrides` schema | `{}` |
-| `account_card` | Accounts-tab card overrides `{name, flow, cli_command, docs_url}` (Desktop/dashboard) | `{}` |
+| `account_card` | Accounts-tab card overrides `{name, flow, cli_command, docs_url}` (Desktop/dashboard). Set `flow: "api_key"` with optional `{env_key, description, subtitle, docs_url, after}` to list a Keys-tab provider directly on Accounts and Onboarding (clicking it opens/preselects its API key instead of starting OAuth) | `{}` |
 | `account_status` | Live status for that card; subprocess- and network-free | `None` (`auth.get_auth_status(name)`) |
 | `start_device_login` | In-app device-code sign-in: returns `{user_code, verification_url, expires_in, interval, state}` | `None` |
 | `poll_device_login` | One poll of that login: `{status, interval?, credential?, message?}` | `None` |
@@ -331,6 +331,7 @@ meaning says otherwise.
 | `request_timeout_seconds` | Default for `providers.<name>.request_timeout_seconds`; the user's setting wins | `None` |
 | `stale_timeout_seconds` | Default for `providers.<name>.stale_timeout_seconds`; the user's setting wins and a run budget caps it | `None` |
 | `fetch_account_usage()` | `/usage` snapshot when no built-in usage fetcher owns the provider | `None` |
+| `credential_probe(env_var)` | Optional live probe `{"url": "https://.../models", "auth": "bearer" \| "<header-name>"}` for `POST /api/env/validate` | `None` (core table) |
 | `resolve_aux_model()` | Live cheap-model id for auxiliary tasks; cached, never raises | `""` (use `default_aux_model`) |
 | `get_hostname()` | Provider hostname for URL detection | `hostname`, else from `base_url` |
 | `prepare_messages()` | Message preprocessing after codex sanitization, before the developer-role swap | pass-through |

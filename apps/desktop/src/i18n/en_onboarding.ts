@@ -52,6 +52,7 @@ export const enOnboarding: Translations['onboarding'] = {
   connecting: 'Connecting',
   update: 'Update',
   flowSubtitles: {
+    api_key: 'Connect with an API key',
     pkce: 'Opens your browser to sign in, then continues here',
     device_code: 'Opens a verification page in your browser — Hermes connects automatically',
     external: 'Sign in once in your terminal, then come back to chat'

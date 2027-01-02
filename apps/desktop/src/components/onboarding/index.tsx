@@ -56,6 +56,7 @@ import {
   LocalModelsProviderRow,
   OpenRouterProviderRow,
   ProviderRow,
+  providerTitle,
   sortProviders
 } from './providers'
 import { OnboardingSurface } from './surface'
@@ -113,12 +114,6 @@ const API_KEY_OPTIONS: ApiKeyOption[] = [
     docsUrl: 'https://platform.openai.com/api-keys'
   },
   {
-    id: 'gemini',
-    name: 'Google Gemini',
-    envKey: 'GEMINI_API_KEY',
-    docsUrl: 'https://aistudio.google.com/app/apikey'
-  },
-  {
     id: 'xai',
     name: 'xAI Grok',
     envKey: 'XAI_API_KEY',
@@ -140,7 +135,7 @@ const API_KEY_OPTIONS: ApiKeyOption[] = [
 // other api_key provider is appended with a generic "paste {KEY}" affordance.
 // OAuth / external providers are intentionally excluded here — they go through
 // the OAuth picker / sign-in flow, not a pasted key.
-function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
+function useApiKeyCatalog(scope: OnboardingContext['scope'], oauthProviders: readonly OAuthProvider[]): ApiKeyOption[] {
   const [rows, setRows] = useState<ModelOptionProvider[]>([])
 
   useEffect(() => {
@@ -166,9 +161,38 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
   }, [scope])
 
   return useMemo(() => {
-    const curatedByEnv = new Map(API_KEY_OPTIONS.map(o => [o.envKey, o]))
+    const pluginOptions: ApiKeyOption[] = oauthProviders
+      .filter((p): p is OAuthProvider & { env_key: string } => p.flow === 'api_key' && Boolean(p.env_key))
+      .map(p => ({
+        id: p.id,
+        name: providerTitle(p),
+        envKey: p.env_key,
+        description: p.description || `Direct API access to ${providerTitle(p)}.`,
+        docsUrl: p.docs_url || ''
+      }))
+    const localOption = API_KEY_OPTIONS.find(o => o.id === 'local')
+    const curatedBase = API_KEY_OPTIONS.filter(o => o.id !== 'local')
+    const curated: ApiKeyOption[] = []
+    const seenEnv = new Set<string>()
+    const seenIds = new Set<string>()
+
+    for (const option of [...curatedBase, ...pluginOptions, ...(localOption ? [localOption] : [])]) {
+      const id = option.id.trim().toLowerCase()
+
+      if (seenEnv.has(option.envKey) || (id && seenIds.has(id))) {
+        continue
+      }
+
+      seenEnv.add(option.envKey)
+
+      if (id) {
+        seenIds.add(id)
+      }
+
+      curated.push(option)
+    }
+
     const derived: ApiKeyOption[] = []
-    const seenEnv = new Set<string>(API_KEY_OPTIONS.map(o => o.envKey))
 
     for (const row of rows) {
       // Only api_key providers can be activated with a pasted key. Skip OAuth /
@@ -178,12 +202,18 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
       }
 
       const envKey = row.key_env
+      const slug = row.slug.trim().toLowerCase()
 
-      if (!envKey || seenEnv.has(envKey)) {
+      if (!envKey || seenEnv.has(envKey) || (slug && seenIds.has(slug))) {
         continue
       }
 
       seenEnv.add(envKey)
+
+      if (slug) {
+        seenIds.add(slug)
+      }
+
       derived.push({
         id: row.slug,
         name: row.name,
@@ -193,12 +223,12 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
       })
     }
 
-    // Curated first (recommended order), then the rest alphabetically so the
+    // Curated and plugin-promoted first, then the rest alphabetically so the
     // long tail is scannable.
     derived.sort((a, b) => a.name.localeCompare(b.name))
 
-    return [...API_KEY_OPTIONS.filter(o => curatedByEnv.has(o.envKey)), ...derived]
-  }, [rows])
+    return [...curated, ...derived]
+  }, [oauthProviders, rows])
 }
 
 // Exit choreography, mirroring the gateway "connecting" overlay's timing:
@@ -658,8 +688,17 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
 
   const ordered = useMemo(() => (providers ? sortProviders(providers) : []), [providers])
   const hasOauth = ordered.length > 0
-  const apiKeyOptions = useApiKeyCatalog(ctx.scope)
-  const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
+  const apiKeyOptions = useApiKeyCatalog(ctx.scope, ordered)
+
+  const select = (p: OAuthProvider) => {
+    if (p.flow === 'api_key') {
+      openKeyForm(p.env_key)
+
+      return
+    }
+
+    void startProviderOAuth(p, ctx)
+  }
 
   // localEndpoint forces the key form regardless of `mode` (which a manual
   // provider refresh may flip back to 'oauth'); it preselects the local option
@@ -785,8 +824,8 @@ function KeyFormStep({
         canGoBack={hasOauth && !localEndpoint}
         initialEnvKey={localEndpoint ? 'OPENAI_BASE_URL' : initialEnvKey}
         onBack={() => setOnboardingMode('oauth')}
-        onSave={(envKey, value, name, apiKey, modelName) =>
-          saveOnboardingApiKey(envKey, value, name, ctx, apiKey, modelName)
+        onSave={(envKey, value, name, apiKey, modelName, providerId) =>
+          saveOnboardingApiKey(envKey, value, name, ctx, apiKey, modelName, providerId)
         }
         options={apiKeyOptions}
       />
@@ -839,7 +878,8 @@ export function ApiKeyForm({
     value: string,
     name: string,
     apiKey?: string,
-    modelName?: string
+    modelName?: string,
+    providerId?: string
   ) => Promise<{ message?: string; needsModelInput?: boolean; ok: boolean }>
   options?: ApiKeyOption[]
   redactedValue?: (envKey: string) => null | string | undefined
@@ -902,7 +942,7 @@ export function ApiKeyForm({
   // model is still broken from the runtime's POV).
   const canSave = value.trim().length >= 1 && (!isLocal || !showModelInput || modelName.trim().length >= 1)
   const optionCopy = t.onboarding.apiKeyOptions[option.id]
-  const optionDescription = optionCopy?.description ?? option.description
+  const optionDescription = option.description ?? optionCopy?.description
 
   const submit = async () => {
     if (!canSave || saving) {
@@ -917,7 +957,8 @@ export function ApiKeyForm({
       value,
       option.name,
       isLocal ? localKey : undefined,
-      isLocal && showModelInput ? modelName : undefined
+      isLocal && showModelInput ? modelName : undefined,
+      option.id
     )
 
     if (result.ok) {

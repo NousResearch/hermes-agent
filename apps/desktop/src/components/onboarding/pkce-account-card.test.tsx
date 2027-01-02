@@ -6,7 +6,7 @@ import { makeOAuthProvider } from '@/test/oauth-provider'
 import type { OAuthProvider } from '@/types/hermes'
 
 import { FlowPanel } from './flow'
-import { connectedAccountEmail, ProviderRow } from './providers'
+import { connectedAccountEmail, ProviderRow, sortProviders } from './providers'
 
 afterEach(() => {
   cleanup()
@@ -100,5 +100,68 @@ describe('generic PKCE account card', () => {
     expect(screen.getByPlaceholderText('Paste authorization code or callback URL')).toBeTruthy()
     expect(screen.getByText(/full callback URL from the browser's address bar/)).toBeTruthy()
     expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(['Re-open authorization page'])
+  })
+
+  it('orders providers by plugin-declared after anchors and guards against missing targets or cycles', () => {
+    const ordered = sortProviders([
+      pkceProvider({ id: 'nous', name: 'Nous Portal' }),
+      pkceProvider({ id: 'ultra', name: 'Ultra Plan' }),
+      pkceProvider({ after: 'ultra', id: 'studio-api', name: 'Studio API', flow: 'api_key' }),
+      pkceProvider({ after: 'studio-api', id: 'chained', name: 'Chained API', flow: 'api_key' }),
+      pkceProvider({ after: 'missing-anchor', id: 'orphan', name: 'Orphan API', flow: 'api_key' }),
+      pkceProvider({ after: 'cycle-b', id: 'cycle-a', name: 'Cycle A' }),
+      pkceProvider({ after: 'cycle-a', id: 'cycle-b', name: 'Cycle B' })
+    ])
+
+    const ids = ordered.map(p => p.id)
+    expect(ids.indexOf('studio-api')).toBe(ids.indexOf('ultra') + 1)
+    expect(ids.indexOf('chained')).toBe(ids.indexOf('studio-api') + 1)
+    expect(ids).toContain('orphan')
+    expect(ids).toContain('cycle-a')
+    expect(ids).toContain('cycle-b')
+    expect(ids).toHaveLength(7)
+  })
+
+  it('renders description when logged out, fallback flowSubtitles.api_key when blank, and subtitle when logged in', () => {
+    const { unmount } = render(
+      <ProviderRow
+        onSelect={vi.fn()}
+        provider={pkceProvider({
+          description: 'Direct API — use your key',
+          flow: 'api_key',
+          id: 'studio-api',
+          name: 'Studio API',
+          subtitle: 'Using your key'
+        })}
+      />
+    )
+    expect(screen.getByText('Studio API')).toBeTruthy()
+    expect(screen.getByText('Direct API — use your key')).toBeTruthy()
+    unmount()
+
+    const { unmount: unmountFallback } = render(
+      <ProviderRow
+        onSelect={vi.fn()}
+        provider={pkceProvider({ flow: 'api_key', id: 'plain-api', name: 'Plain API' })}
+      />
+    )
+    expect(screen.getByText('Connect with an API key')).toBeTruthy()
+    unmountFallback()
+
+    render(
+      <ProviderRow
+        onSelect={vi.fn()}
+        provider={pkceProvider({
+          description: 'Direct API — use your key',
+          flow: 'api_key',
+          id: 'studio-api',
+          name: 'Studio API',
+          status: { logged_in: true, source: 'env_var' },
+          subtitle: 'Using your key'
+        })}
+      />
+    )
+    expect(screen.getByText('Connected')).toBeTruthy()
+    expect(screen.getByText('Using your key')).toBeTruthy()
   })
 })

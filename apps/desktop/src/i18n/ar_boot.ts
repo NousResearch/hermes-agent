@@ -364,6 +364,7 @@ export const arBoot = {
     connecting: 'جار الاتصال',
     update: 'تحديث',
     flowSubtitles: {
+      api_key: 'اتصل باستخدام مفتاح API',
       pkce: 'يفتح المتصفح لتسجيل الدخول ثم يتابع هنا',
       device_code: 'يفتح صفحة تحقق في المتصفح — يتصل Hermes تلقائياً',
       external: 'سجل الدخول مرة واحدة في الطرفية ثم عد إلى المحادثة'

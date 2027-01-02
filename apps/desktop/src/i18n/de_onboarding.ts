@@ -64,6 +64,7 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   connecting: 'Verbinden',
   update: 'Aktualisieren',
   flowSubtitles: {
+    api_key: 'Mit einem API-Key verbinden',
     pkce: 'Öffnet Ihren Browser zur Anmeldung und fährt dann hier fort',
     device_code: 'Öffnet eine Verifizierungsseite in Ihrem Browser – Hermes verbindet sich automatisch',
     external: 'Melden Sie sich einmal in Ihrem Terminal an und kehren Sie dann zum Chatten zurück'

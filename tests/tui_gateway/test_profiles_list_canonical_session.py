@@ -688,3 +688,47 @@ def test_profiles_list_does_not_wait_out_write_lock(home):
     canonical = row["canonical_session"]
     assert canonical is not None, "WAL readers must still resolve Bot Chat under a live writer"
     assert "hello from bot" in canonical["preview"]
+
+
+def test_roster_shows_steering_text_across_hidden_and_notice_rows(home):
+    from agent.prompt_builder import steer_user_row
+
+    db = _db(home)
+    try:
+        _add_session(db, "bot", title="Bot Chat", ts=1000, text="Earlier turn")
+        seed_messages(db, "bot", steer_user_row("Focus on\n the delivery plan."))
+        seed_messages(db, "bot", *[
+            {"role": "user", "content": "Background task finished", "display_kind": "process_complete"}
+            for _ in range(35)
+        ])
+        seed_messages(db, "bot",
+                      {"role": "assistant", "content": "internal", "display_kind": "hidden"},
+                      {"role": "user", "content": "model only", "display_metadata": {MODEL_ONLY_DISPLAY_METADATA_KEY: True}})
+    finally:
+        db.close()
+    row = _row(_profiles({}), "default")
+    for key in ("canonical_session", "last_session"):
+        assert row[key]["preview"] == "Focus on the delivery plan."
+
+
+def test_roster_does_not_fall_back_to_raw_notice_when_no_dialogue(home):
+    db = _db(home)
+    try:
+        seed_session(db, "quiet", "cli")
+        seed_messages(db, "quiet", {"role": "user", "content": "Background task finished",
+                                    "display_kind": "process_complete"})
+    finally:
+        db.close()
+    assert _row(_profiles({}), "default")["last_session"]["preview"] == ""
+
+
+def test_roster_truncates_after_projecting_steering_text(home):
+    from agent.prompt_builder import steer_user_row
+
+    db = _db(home)
+    try:
+        _add_session(db, "bot", title="Bot Chat", ts=1000, text="Earlier turn")
+        seed_messages(db, "bot", steer_user_row("x" * 81))
+    finally:
+        db.close()
+    assert _row(_profiles({}), "default")["canonical_session"]["preview"] == "x" * 80 + "..."

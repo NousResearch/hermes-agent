@@ -6,9 +6,14 @@ onto server.py, so they must not collide with its globals.
 
 import contextlib
 import logging
+from typing import TYPE_CHECKING
 
 from hermes_cli.profiles_cache import yaml_scalar_to_json as _yaml_scalar_to_json
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Bound to the gateway server namespace by bind_module.
+    def _history_to_messages(history: list[dict], *, image_urls: bool) -> list[dict]: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -97,13 +102,33 @@ def _clean_revisions(raw: dict) -> dict:
 
 
 def _latest_message_preview(persistence, session_id):
-    """≤80-char excerpt of the NEWEST active user/assistant message, or "" (roster semantics)."""
+    """Choose the newest visible dialogue text using the same projection as resume."""
+    from persistence import PersistenceError
+    from persistence.conversation.messages import TranscriptRead
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+
+    cursor = None
     try:
-        content = persistence.messages.latest_dialogue_message(session_id)
-    except Exception:
+        while True:
+            page = persistence.messages.read_transcript_page(session_id, TranscriptRead(
+                latest=True, limit=16, before_cursor=cursor, omit_tool_outputs=True))
+            for row in reversed(page.rows):
+                if row.role not in {"user", "assistant"} or row.display_kind in {
+                    "model_switch", "personality_switch", "auto_continue",
+                    "async_delegation_complete", "process_complete",
+                }:
+                    continue
+                if (row.display_metadata or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY):
+                    continue
+                for message in _history_to_messages([row.as_wire_row()], image_urls=False):
+                    text = " ".join(message["text"].split())
+                    if text:
+                        return text[:80] + "..." if len(text) > 80 else text
+            cursor = page.next_cursor
+            if cursor is None:
+                return ""
+    except PersistenceError:
         return ""
-    text = " ".join(str(content or "").split()).strip()
-    return text[:80] + "..." if len(text) > 80 else text
 
 
 def _resurrect_recoverable_canonical(persistence, profile_path, session_id):
@@ -242,7 +267,7 @@ def _latest_profile_session_rows(persistence):
                               "title": title, "last_active": last_active}
             elif human is None:  # rosters want "where the conversation IS": prefer the newest text
                 human = {"id": s.session_id, "title": title,
-                         "preview": _latest_message_preview(persistence, s.session_id) or entry.preview,
+                         "preview": _latest_message_preview(persistence, s.session_id),
                          "started_at": s.started_at or 0, "last_active": last_active,
                          "message_count": s.message_count or 0,
                          **_display_count_field(persistence, s.session_id)}

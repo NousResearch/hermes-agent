@@ -15,6 +15,7 @@ import json
 import tokenize
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone, UTC
@@ -1196,7 +1197,7 @@ def scan_skill(skill_path: Path, source: str = "community", *, trust_level: str 
                       _build_summary(name, source, trust, verdict, findings))
 
 
-def _content_digest(skill_path: Path) -> str:
+def _content_digest(skill_path: Path, skip: Callable[[str], bool] = lambda rel: False) -> str:
     """Canonical SHA-256 over (POSIX relative path, file bytes) ORDERED by the rel-path STRING — Path sorting is
     case-insensitive on Windows and diverged from ``skills_hub.bundle_content_hash`` (every installed skill then
     reported ``update_available`` forever). String order keeps both sides byte-symmetric.
@@ -1209,15 +1210,18 @@ def _content_digest(skill_path: Path) -> str:
         return hashlib.sha256(skill_path.read_bytes()).hexdigest()
     h = hashlib.sha256()
     for rel, p in sorted((p.relative_to(skill_path).as_posix(), p) for p in skill_path.rglob("*") if p.is_file()):
+        if skip(rel):
+            continue
         h.update(rel.encode("utf-8") + b"\x00")
         h.update(p.read_bytes())
     return h.hexdigest()
 
 
-def content_hash(skill_path: Path) -> str:
+def content_hash(skill_path: Path, skip: Callable[[str], bool] = lambda rel: False) -> str:
     """Short integrity hash (paths mixed in, so swapping two files' contents changes it). MUST stay symmetric
-    with ``tools.skills_hub_install.bundle_content_hash`` — change both at once."""
-    return f"sha256:{_content_digest(skill_path)[:16]}"
+    with ``tools.skills_hub_install.bundle_content_hash`` — change both at once. ``skip`` (POSIX relative path)
+    leaves files out, for comparing an installed skill without what its own tools wrote."""
+    return f"sha256:{_content_digest(skill_path, skip)[:16]}"
 
 
 def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url: str = "",

@@ -1276,19 +1276,6 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
                 "remove the stale entry with: hermes skills uninstall <name>\n")
 
 
-def _has_local_edits(installed: dict) -> bool:
-    """True when the on-disk content no longer matches the install-time hash."""
-    from tools.skills_hub import SKILLS_DIR
-    from tools.skills_guard import content_hash
-    recorded_hash = installed.get("content_hash", "")
-    skill_path = SKILLS_DIR / installed.get("install_path", "")
-    try:
-        return (bool(recorded_hash) and skill_path.is_dir()
-                and content_hash(skill_path) != recorded_hash)
-    except OSError:
-        return False
-
-
 def do_update(name: Optional[str] = None, console: Optional[Console] = None,
               force: bool = False) -> Optional[bool]:
     """Update hub-installed skills. Locally edited ones are skipped unless ``force`` — the
@@ -1303,7 +1290,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     caller choice, never a rerun default).
     """
     from tools.skills_hub import HubLockFile
-    from tools.skills_hub_install import check_for_skill_updates
+    from tools.skills_hub_install import check_for_skill_updates, has_installed_deps, has_local_edits
     c = console or _console
     lock = HubLockFile()
     checked = check_for_skill_updates(name=name)
@@ -1324,12 +1311,13 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         if installed:
             parent = str(Path(installed.get("install_path", "")).parent)
             category = "" if parent == "." else parent
-            if not force and _has_local_edits(installed):
+            if not force and has_local_edits(installed):
                 skipped_local.append(entry["name"])
                 c.print(f"[yellow]Skipping:[/] {entry['name']} — you have local edits "
                         "(update would overwrite them).")
                 continue
         c.print(f"[bold]Updating:[/] {entry['name']}")
+        had_deps = installed and has_installed_deps(installed)
         # Pin to the lockfile's source registry: a bare identifier such as "reddit" would
         # otherwise fuzzy-resolve inside do_install to a same-named skill in a DIFFERENT
         # registry, overwriting the user's files and rewriting the lock's `source`.
@@ -1340,6 +1328,9 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
                       reinstall_existing=True, name_override=entry["name"],
                       source_id=entry.get("source", "") or None) is False:
             failed.append(entry["name"])
+        elif had_deps:
+            c.print(f"[dim]{entry['name']} had installed packages in its folder; the update removed them. "
+                    "Repeat the install step in its SKILL.md.[/]")
 
     updated = len(updates) - len(skipped_local) - len(failed)
     if updated:

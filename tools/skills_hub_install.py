@@ -337,6 +337,46 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     return f"sha256:{h.hexdigest()[:16]}"
 
 
+# Written into a skill's folder by running it (`npm install`, a venv, Python importing a helper), never by the user.
+_VENV_DIRS = frozenset({".venv", "venv"})
+_INSTALLED_DEPS_DIRS = _VENV_DIRS | {"node_modules"}
+_TOOL_WRITTEN_DIRS = _INSTALLED_DEPS_DIRS | {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+_TOOL_WRITTEN_FILES = frozenset({"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock"})
+
+
+def has_local_edits(installed: dict) -> bool:
+    """True when the on-disk content no longer matches the install-time hash, leaving out what the skill's own
+    tools wrote there. A file the skill shipped always counts, whatever its name."""
+    from tools.skills_hub import SKILLS_DIR  # health: allow PLC0415 -- import cycle
+    recorded_hash = installed.get("content_hash", "")
+    skill_path = SKILLS_DIR / installed.get("install_path", "")
+    shipped = {str(rel).replace("\\", "/") for rel in installed.get("files") or ()}
+
+    def tool_written(rel: str) -> bool:
+        *dirs, name = rel.split("/")
+        if rel in shipped:
+            return False
+        # Anyone may name a folder "venv"; only a real one has pyvenv.cfg.
+        return name in _TOOL_WRITTEN_FILES or any(
+            d in _TOOL_WRITTEN_DIRS and (d not in _VENV_DIRS or (skill_path.joinpath(*dirs[:i + 1]) / "pyvenv.cfg").is_file())
+            for i, d in enumerate(dirs))
+
+    if not recorded_hash or not skill_path.is_dir():
+        return False
+    try:
+        # An entry recorded after the skill had run includes its caches, so the plain hash counts too.
+        return recorded_hash not in (content_hash(skill_path, tool_written), content_hash(skill_path))
+    except OSError:
+        return True  # unreadable: never replace what could not be checked
+
+
+def has_installed_deps(installed: dict) -> bool:
+    """True when packages were installed anywhere in the skill's folder; an update removes them."""
+    from tools.skills_hub import SKILLS_DIR  # health: allow PLC0415 -- import cycle
+    return any((d / "pyvenv.cfg").is_file() if d.name in _VENV_DIRS else d.name in _INSTALLED_DEPS_DIRS and d.is_dir()
+               for d in (SKILLS_DIR / installed.get("install_path", "")).rglob("*"))
+
+
 _SOURCE_ID_ALIASES = {"skills.sh": "skills-sh"}
 
 

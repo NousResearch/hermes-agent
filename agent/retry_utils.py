@@ -105,6 +105,9 @@ _RESETS_AT_RE = re.compile(
 # Z.AI's plan limits state their reset in China time without saying so: "Usage limit reached for 5 hour. Your
 # limit will reset at 2026-09-04 19:01:25" (codes 1308/1310, docs.z.ai/api-reference/api-code, #103038).
 _ZAI_PLAN_LIMIT_RE = re.compile(r"limit (?:reached for [^.]{1,40}|exhausted)\.\s*your limit will $", re.IGNORECASE)
+# The same limit from open.bigmodel.cn: "已达到 5 小时的使用上限。您的限额将在 2026-10-29 02:54:39 重置。"
+_ZAI_CHINESE_RESET_RE = re.compile(r"限额将在\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*重置")
+_CHINA_TIME = timezone(timedelta(hours=8))
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
 # Match a whole field, never the magnitude of a negative or the prefix of a malformed value.
@@ -128,7 +131,7 @@ def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
 
 def _unstated_zone(m: re.Match[str]) -> Optional[timezone]:
     """China time for a zoneless reset in Z.AI's own sentence, None for anyone else's."""
-    return timezone(timedelta(hours=8)) if _ZAI_PLAN_LIMIT_RE.search(m.string[:m.start()]) else None
+    return _CHINA_TIME if _ZAI_PLAN_LIMIT_RE.search(m.string[:m.start()]) else None
 
 
 def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
@@ -162,6 +165,14 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
     return (when - local_now).total_seconds()
 
 
+def _zai_chinese_reset_seconds(m: re.Match[str]) -> Optional[float]:
+    try:
+        when = datetime.fromisoformat(m.group(1)).replace(tzinfo=_CHINA_TIME)
+    except ValueError:
+        return None
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
+
 # An explicit "retry after N s" wins over "resets in ..." (the credential pool's precedence):
 # a body carrying both describes a short throttle inside a long quota window, and the
 # shorter explicit wait is the one the provider actually asks for.
@@ -171,6 +182,7 @@ RETRY_DELAY_PATTERNS = (
     (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(2))),
     (_RESETS_IN_RE, _resets_in_seconds),
     (_RESETS_AT_RE, _resets_at_seconds),
+    (_ZAI_CHINESE_RESET_RE, _zai_chinese_reset_seconds),
 )
 
 

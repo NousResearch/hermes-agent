@@ -90,6 +90,7 @@ def test_quota_429_naming_its_reset_waits_until_it_and_is_not_a_billing_wall(mon
         china = f"{reset.astimezone(timezone(timedelta(hours=8))):%Y-%m-%d %H:%M:%S}"
         for message in (f"Usage limit reached for 5 hour. Your limit will reset at {china}",
                         f"Weekly/Monthly Limit Exhausted. Your limit will reset at {china}",
+                        f"已达到 5 小时的使用上限。您的限额将在 {china} 重置。",
                         f"rests until {reset:%Y-%m-%dT%H:%M:%SZ} (quota)",
                         f"Quota used up, resets at {reset.astimezone():%Y-%m-%d %H:%M:%S}"):
             error = Exception(message)

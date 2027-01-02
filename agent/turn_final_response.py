@@ -18,7 +18,7 @@ from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
 from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
-    housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
+    housekeeping_reply_line, needs_empty_response_recovery, recover_empty_response, take_housekeeping_reply_line,
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
@@ -220,8 +220,13 @@ def finish_text_response(
     if _echo == "empty":
         final_response = ""
 
-    # Think-block-only / empty content: recovery path.
-    if not agent._has_content_after_think_block(final_response):
+    # Think-block-only / empty content, or a machinery notice answered with internal-state
+    # sentinel prose ("No user-facing response needed.", a healed interrupt placeholder
+    # echoed whole): recovery path. The sentinel is the empty-reply quiet exit in words and
+    # takes the same verdict as the empty machinery path — ``[SILENT]`` row, empty final,
+    # ``notification_no_reply`` — so it never reaches the chat. A human turn never passes
+    # the sentinel gate and a failure-carrying notice keeps its delivery.
+    if needs_empty_response_recovery(agent, final_response, messages):
         _ev = recover_empty_response(
             agent, assistant_message, response, finish_reason, final_response=final_response,
             messages=messages, api_messages=api_messages, conversation_history=conversation_history,

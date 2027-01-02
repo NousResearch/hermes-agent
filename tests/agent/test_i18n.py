@@ -71,6 +71,14 @@ def test_catalog_placeholders_match_english(lang: str):
 
 
 @pytest.mark.parametrize("lang", list(i18n.SUPPORTED_LANGUAGES))
+def test_busy_loop_rejection_only_suggests_what_always_works(lang: str):
+    """The rejection is also shown when no loop exists, so it must not point at the loop controls (#170103)."""
+    text = i18n.t("gateway.busy.reject_loop", lang=lang)
+    assert "/stop" in text
+    assert "/loop" not in text
+
+
+@pytest.mark.parametrize("lang", list(i18n.SUPPORTED_LANGUAGES))
 def test_catalog_values_have_no_escaped_newlines(lang: str):
     """A double-escaped ``\\\\n`` in YAML loads as a visible backslash-n, so
     pickers render ``\\n`` text instead of line breaks (e.g. /reasoning, /fast)."""

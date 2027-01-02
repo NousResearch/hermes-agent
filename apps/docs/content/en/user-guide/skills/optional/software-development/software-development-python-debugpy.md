@@ -216,10 +216,18 @@ Needs the PID and debugpy preinstalled in the target's environment:
 # debugpy injects itself into the process. Then attach a client as below.
 ```
 
-Some kernels/security configs block the ptrace-based injection (`/proc/sys/kernel/yama/ptrace_scope`). Fix with:
-```bash
-echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
-```
+Some Linux security configurations block this ptrace-based injection through
+`kernel.yama.ptrace_scope`. Setting the scope to `0` weakens ptrace isolation
+for every process owned by the same user. Do not lower this host-wide policy to
+`0` as a debugging workaround: concurrent processes, crashes, or interrupted
+cleanup can leave the weaker policy active after the debugging session.
+
+If you started the process yourself, relaunch it under Pattern B. For any other
+live process, ask the user before stopping or restarting it, unless they already
+approved a restart: it can lose in-flight work and the state being debugged.
+Report that PID attachment is blocked by the host policy and let the user choose
+a controlled restart under Pattern B, a disposable debugging host, or a different
+debugging method.
 
 ### Connecting a client from the terminal
 
@@ -349,7 +357,10 @@ Long-lived. Use `remote-pdb` at a handler, or `debugpy` with `--wait-for-client`
 
 4. **`debugpy.listen` blocks only if you also call `wait_for_client()`.** Without it, execution continues and your first breakpoint may fire before the client is attached.
 
-5. **Attach to PID fails on hardened kernels.** `ptrace_scope=1` (Ubuntu default) allows only same-user ptrace of child processes. Workaround: `echo 0 > /proc/sys/kernel/yama/ptrace_scope` (needs root) or launch under `debugpy` from the start.
+5. **Attach to PID fails on hardened kernels.** `ptrace_scope=1` commonly blocks
+   injection into an unrelated process. Use Pattern B for a process you started;
+   for any other live process ask the user first (see Pattern C). Do not lower
+   the host-wide policy to `0` as a debugging workaround.
 
 6. **Threads.** `pdb` only debugs the current thread. For multithreaded code, use `debugpy` (thread-aware DAP) or set `threading.settrace()` per thread.
 

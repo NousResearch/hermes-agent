@@ -17,6 +17,7 @@ ACTUAL = "optional-skills/devops/actual-setup"
 DARWINIAN = "optional-skills/research/darwinian-evolver"
 OSS_FORENSICS = "optional-skills/security/oss-forensics"
 CLAUDE_CODE = "skills/autonomous-ai-agents/claude-code"
+DEBUGPY = "optional-skills/software-development/python-debugpy"
 
 
 def _document(skill):
@@ -38,6 +39,11 @@ def test_required_references_are_present_and_routed(skill, references):
 
 @pytest.mark.parametrize("skill,required,forbidden", [
     (ACTUAL, ("--provider actual",), ("hermes config set providers.actual.api ", "key_env")),
+    # kernel.yama.ptrace_scope is host-wide: the skill must not hand the agent a command that zeroes it.
+    # A refused attach must not become an unasked restart of the user's process (Pattern C, then Pitfall 5).
+    (DEBUGPY, ("Do not lower this host-wide policy", "ask the user before stopping or restarting it",
+               "for any other live process ask the user first"),
+     (r"echo\s+0[^\n]*ptrace_scope", r"sysctl[^\n]*ptrace_scope\s*=\s*0", r"\btee\s[^\n]*ptrace_scope")),
     # A git worktree isolates file edits, not the filesystem, network or credentials.
     (CLAUDE_CODE, ("it is not a filesystem, network or credential sandbox", "sandbox runtime",
                    "`bypassPermissions` is the same bypass as `--dangerously-skip-permissions`"),

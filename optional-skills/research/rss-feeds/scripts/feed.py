@@ -32,6 +32,7 @@ USER_AGENT = "hermes-agent/1.0 (rss-feeds skill; +https://github.com/NousResearc
 TIMEOUT = 20
 NS = {
     "atom": "http://www.w3.org/2005/Atom",
+    "rss1": "http://purl.org/rss/1.0/",
     "dc": "http://purl.org/dc/elements/1.1/",
     "content": "http://purl.org/rss/1.0/modules/content/",
     "media": "http://search.yahoo.com/mrss/",
@@ -119,7 +120,8 @@ def parse_xml(data: bytes) -> dict:
             "author": strip_html(_text(item, "dc:creator", "author")),
             "summary": strip_html(_text(item, "content:encoded", "description", "{http://purl.org/rss/1.0/}description"))[:2000],
         })
-    return {"format": "rss", "title": strip_html(_text(channel, "title", "{http://purl.org/rss/1.0/}title")), "entries": entries}
+    title = _text(channel, "title", "rss1:channel/rss1:title", "rss1:title")
+    return {"format": "rss", "title": strip_html(title), "entries": entries}
 
 
 def parse_json_feed(data: bytes) -> dict:

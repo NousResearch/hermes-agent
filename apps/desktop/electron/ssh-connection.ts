@@ -343,7 +343,8 @@ const EXEC_OUT_END = '__HERMES_SSH_OUT_END__'
 function posixExecCommand(script: string, { framed = true }: { framed?: boolean } = {}) {
   const body = framed
     ? `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n(\n${script}\n)\n__hrc=$?\nprintf '\\n%s\\n' ${EXEC_OUT_END}\nexit $__hrc`
-    : `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n${script}`
+    : // sprites.dev answers `invalid_command` to this line without the final `exit`.
+      `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n${script}\nexit $?`
 
   // `!` goes as octal too: tcsh/csh run history substitution even inside single quotes.
   const encoded = body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/!/g, '\\0041')

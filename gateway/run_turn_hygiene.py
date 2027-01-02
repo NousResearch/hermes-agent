@@ -336,13 +336,15 @@ class GatewayTurnHygieneMixin:
             pass
         return hs
 
-    def _hygiene_local_tokens(self, hs, history, session_id) -> tuple[int, str]:
-        """``(tokens, source)`` without a provider reading at hand: the anchor persisted on the session row
-        (real count + delta of what was appended since, survives gateway restarts), else the rough estimate
-        (runs 30-50% high, which only fires hygiene early — safe). Do NOT compensate with a threshold multiplier."""
+    def _hygiene_tokens(self, hs, history, session_id, last_prompt_tokens) -> tuple[int, str]:
+        """Price the history hygiene will actually compress, including any appended tail."""
         from agent.compaction.context_accounting import image_cost_context, learned_image_token_cost, persisted_anchor_tokens
         from agent.model_metadata import estimate_messages_tokens_rough
         store = getattr(self, "persistence", None)
+        # Only a persisted anchor can tie a provider reading to a stored history.
+        # A deferred rewrite can commit before an older turn publishes its count.
+        if store is None and last_prompt_tokens > 0:
+            return last_prompt_tokens, "actual"
         # Images in any local delta/estimate are priced at the cost learned from this model's usage.
         with image_cost_context(learned_image_token_cost(hs.model, hs.base_url)):
             anchored = persisted_anchor_tokens(store, session_id, history, persistence=store)
@@ -366,12 +368,9 @@ class GatewayTurnHygieneMixin:
         _warn_token_threshold = int(_hyg_plan.context_window * _HYGIENE_WARN_RATIO)
         _msg_count = len(history)
 
-        # Real usage decides: the API-reported prompt count, else a local figure for the whole history.
-        if session_entry.last_prompt_tokens > 0:
-            _approx_tokens, _token_source = session_entry.last_prompt_tokens, "actual"
-        else:  # a store read, then hashing or counting every message: off the loop
-            _approx_tokens, _token_source = await asyncio.to_thread(
-                self._hygiene_local_tokens, hs, history, session_entry.session_id)
+        # Store reads and fingerprinting or counting the history stay off the event loop.
+        _approx_tokens, _token_source = await asyncio.to_thread(
+            self._hygiene_tokens, hs, history, session_entry.session_id, session_entry.last_prompt_tokens)
 
         # Hard safety valve: force compression at an extreme message count regardless of tokens,
         # breaking the disconnect → no token data → no compression spiral. 5000 clears 1M+ sessions.

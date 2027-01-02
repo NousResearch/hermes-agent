@@ -203,7 +203,7 @@ def test_a_run_keeps_the_approval_limits_of_the_place_that_started_it(
     from agent.swarm.runs import create
     from hermes_constants import get_hermes_home
     config = get_hermes_home() / "config.yaml"
-    config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8")), "delegation": {
+    config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8-sig")), "delegation": {
         "subagent_auto_approve": True}, "platform_toolsets": {"webhook": ["terminal"]}}), encoding="utf-8")
     for name, value in place.items():
         monkeypatch.setenv(name, value)
@@ -289,7 +289,7 @@ def test_a_file_beside_the_script_does_not_replace_a_hermes_module(tmp_path, in_
     run = create(source, [], str(tmp_path))
     worker.work(run)
     assert run.state()["state"] == "done", run.state()
-    assert "mine" in (run.folder / "output.txt").read_text(encoding="utf-8")
+    assert "mine" in (run.folder / "output.txt").read_text(encoding="utf-8-sig")
 
 
 def test_a_stop_during_the_start_survives_it_and_the_script_never_runs(tmp_path, in_this_process, monkeypatch):

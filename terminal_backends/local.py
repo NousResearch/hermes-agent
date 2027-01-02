@@ -329,7 +329,7 @@ def _inject_session_context_env(env: dict) -> None:
     if desktop_answers_turn() and not is_delegated_child_context():
         env["HERMES_SESSION_REPLY_SURFACE"] = "desktop"
     # A `chat -q` turn the gateway runs: nobody waits to approve, which a swarm started here has to know.
-    from gateway.session_finite import finite_turn_required
+    from gateway.session_finite import finite_turn_required  # health: allow PLC0415 -- same lazy seam as session_context above
     env.pop("HERMES_SESSION_SINGLE_QUERY", None)
     if finite_turn_required() is True:
         env["HERMES_SESSION_SINGLE_QUERY"] = "1"

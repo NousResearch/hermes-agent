@@ -673,6 +673,7 @@ it('keeps one execution per unchanged draft and never revives a verified hold un
     set.mockRestore()
     keyAt.mockRestore()
   }
+})
 
 it('surfaces a visible failure when a first send cannot resume its session (#138047)', async () => {
   // The reported vanish: a first prompt clears the composer, no session row

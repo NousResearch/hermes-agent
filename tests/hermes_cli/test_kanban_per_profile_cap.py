@@ -265,3 +265,4 @@ def test_capped_event_written_for_review_lane_when_host_budget_is_spent(
     assert payload["cap"] == 1
 
 
+probe

@@ -666,8 +666,15 @@ def queued_goal_wakes(rows, route, round_key=None):
 
 def restore_origin(event, descriptor):
     """Re-name a restored automation event's producer from its row (``_identity_origin``): any other
-    producer's row restores as ``None``. ``internal``, execution trust, stays as it is."""
+    producer's row restores as ``None``. ``internal``, execution trust, stays as it is. A row of process
+    liveness ticks only expects no reply, on every platform."""
+    from session_rules.display_kinds import USER_PRESENTATION, is_process_heartbeat_identities
     event.set_turn_origin(_identity_origin(descriptor))
+    if descriptor.get('identities'):
+        event.metadata['automation_identities'] = list(descriptor['identities'])
+    if (descriptor.get('presentation') != USER_PRESENTATION
+            and is_process_heartbeat_identities(descriptor.get('identities') or [descriptor.get('identity')])):
+        event.reply_expected = False
     return event
 
 

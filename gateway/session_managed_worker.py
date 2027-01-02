@@ -81,6 +81,11 @@ def _automation_kind(row):
     automation = row['payload'].get('local_automation_v1')
     if not automation:
         return None
+    from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
+    from session_rules.display_kinds import USER_PRESENTATION, is_process_heartbeat_identities
+    identities = automation.get('identities') or ([automation['identity']] if automation.get('identity') else [])
+    if automation.get('presentation') != USER_PRESENTATION and is_process_heartbeat_identities(identities):
+        return HEARTBEAT_DISPLAY_KIND
     from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS
     kind = automation.get('display_kind')
     return kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
@@ -194,10 +199,12 @@ def worker_turn_scope(frame):
     if turn is None:
         yield
         return
+    from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
     from gateway.response_filters import MACHINERY_DISPLAY_KINDS
+    allowed_automation_kinds = MACHINERY_DISPLAY_KINDS | {HEARTBEAT_DISPLAY_KIND}
     flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'automation_kind')} if isinstance(turn, dict) else None
     if (isinstance(turn, dict) and 'automation_kind' in turn
-            and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
+            and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in allowed_automation_kinds)):
         raise ValueError('invalid_managed_worker_bootstrap')
     if (flags is None
             or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved'}

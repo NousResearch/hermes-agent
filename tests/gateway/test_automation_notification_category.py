@@ -307,3 +307,131 @@ async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_no
         assert len(authority.persistence.admissions.match(session_id=ref.session_id)) == before
     finally:
         authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_process_heartbeat_tick_persists_hidden_and_stays_silenceable(tmp_path, monkeypatch):
+    """Gateway-hosted local sessions persist background-process heartbeat ticks as hidden notices
+    (matching CLI and TUI, #178657) on both in-process and managed-worker paths while preserving
+    the CLI receipt card and quiet-turn silence."""
+    import json
+    from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
+    from gateway.reply_delivery import managed_reply_kwargs, settle_managed_reply
+    from gateway.response_filters import (
+        display_kind_for_event, persisted_user_metadata_for_event, silence_allowed)
+    from gateway.run_notifications import _watch_notification_metadata
+    from gateway.session_automation import admission_display, admit_process_notice, restore_local_automation
+    from gateway.session_local import create_local_session
+    from gateway.session_managed_worker import _automation_kind, worker_turn_scope
+    from session_rules.display_kinds import is_process_heartbeat_identities
+    runner, authority = await _authority(tmp_path, monkeypatch)
+    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
+    try:
+        ref = create_local_session(authority, actor, dict(request_id='hb-local', source='gui', model='fixture', toolsets=[]))
+        live = authority.sessions[ref.session_id]
+        evt = {'type': 'heartbeat', 'session_id': 'proc_hb1', 'event_id': 'hb-evt-1', 'session_key': live.route,
+               'parent_session_id': ref.session_id, 'command': 'sleep 300', 'output': 'still working',
+               'heartbeat_count': 1, 'elapsed_seconds': 125, 'heartbeat_interval': 60}
+        metadata = _watch_notification_metadata(evt, live.source)
+        event = MessageEvent(text='[Background process proc_hb1 heartbeat #1]', source=live.source,
+                             internal=True, reply_expected=False, metadata=metadata)
+        event.set_turn_origin('process_notification')
+        adapter = runner._adapter_for_source(live.source)
+        receipt = await admit_process_notice(runner, authority, adapter, event, evt)
+        row = admission_row(authority.persistence.admissions.get(admission_id=receipt.admission_id))
+        # In-process restoration path
+        restored = restore_local_automation(authority, ref, row)
+        assert display_kind_for_event(restored) == HEARTBEAT_DISPLAY_KIND == 'hidden'
+        assert persisted_user_metadata_for_event(restored)['presentation'] == 'notice'
+        assert restored.reply_expected is False
+        assert silence_allowed(display_kind_for_event(restored), restored.reply_expected) is True
+        assert admission_display(row['payload'])['display_text']
+        # The 4-part identity of a scheduled ``/heartbeat`` wake is the user's own reminder: never hidden.
+        assert not is_process_heartbeat_identities([json.dumps(['heartbeat', ref.session_id, 1700000000.0, 1])])
+        # Managed-worker bootstrap and settlement path
+        kind = _automation_kind(row)
+        assert kind == HEARTBEAT_DISPLAY_KIND == 'hidden'
+        frame = {
+            'route': live.route,
+            'scope': {'execution_id': f'admission-worker:{receipt.admission_id}'},
+            'policy': {'request_json': json.dumps({
+                'turn_v1': {'automation_kind': kind, 'finite': False, 'unattended': False, 'yolo': False},
+            })},
+        }
+        with worker_turn_scope(frame):
+            kwargs = managed_reply_kwargs(frame)
+        assert kwargs['persist_user_display_kind'] == 'hidden'
+        assert kwargs['persist_user_display_metadata'] == {'presentation': 'notice', 'reply_expected': False}
+        result = {'final_response': 'NO_REPLY', 'completed': True}
+        assert settle_managed_reply(authority.persistence, result, kind, session_id=ref.session_id) == ''
+        assert result['silenced'] is True
+    finally:
+        authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_heartbeat_in_a_messaging_chat_sends_no_warning(tmp_path, monkeypatch):
+    """A tick answered with silence stays quiet on Discord and Telegram: its stored row still says that
+    nobody waits for a reply, also when it runs together with another tick."""
+    from gateway.response_filters import display_kind_for_event
+    from gateway.session_envelope import restore_native
+    from gateway.session_queue_batch import compile_claim
+    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
+    try:
+        rows = []
+        for n in (1, 2):
+            evt = {'type': 'heartbeat', 'session_id': f'proc_{n}', 'event_id': f'tick-{n}', 'platform': 'discord',
+                   'session_key': metadata['gateway_session_key'], 'chat_id': '42', 'chat_type': 'dm', 'user_id': '42',
+                   'parent_session_id': metadata['gateway_session_id'], 'command': 'sleep 300', 'output': 'working',
+                   'heartbeat_count': 1, 'elapsed_seconds': 65, 'heartbeat_interval': 60}
+            await runner._inject_watch_notification('[still running]', evt, raise_not_accepted=True)
+            owner = authority.logical_owner(metadata['gateway_session_id'])
+            rows.append(admission_row(authority.persistence.admissions.list(session_id=owner)[-1]))
+        for row in (rows[0], compile_claim(dict(rows[0]), rows)):
+            restored = restore_native(row['payload'], runner)
+            assert display_kind_for_event(restored) == 'hidden'
+            assert runner._silence_allowed_for_source(
+                restored.source, 'hidden', restored.reply_expected, {'completed': True}) is True
+    finally:
+        authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_batched_with_completion_does_not_hide_batch(tmp_path, monkeypatch):
+    """If a background-process heartbeat tick is coalesced with a non-heartbeat automation event
+    in a single claim batch, the merged batch must not be hidden as a pure heartbeat wake."""
+    from gateway.response_filters import display_kind_for_event
+    from gateway.run_notifications import _watch_notification_metadata
+    from gateway.session_automation import admit_process_notice, restore_local_automation
+    from gateway.session_local import create_local_session
+    from gateway.session_managed_worker import _automation_kind
+    from gateway.session_queue_batch import compile_claim
+    runner, authority = await _authority(tmp_path, monkeypatch)
+    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
+    try:
+        ref = create_local_session(authority, actor, dict(request_id='hb-batch', source='gui', model='fixture', toolsets=[]))
+        live = authority.sessions[ref.session_id]
+        adapter = runner._adapter_for_source(live.source)
+        hb_evt = {'type': 'heartbeat', 'session_id': 'proc_hb2', 'event_id': 'hb-evt-2', 'session_key': live.route,
+                  'parent_session_id': ref.session_id, 'command': 'sleep 300', 'output': 'still working',
+                  'heartbeat_count': 1, 'elapsed_seconds': 65, 'heartbeat_interval': 60}
+        hb_event = MessageEvent(text='[Background process proc_hb2 heartbeat #1]', source=live.source,
+                                internal=True, reply_expected=False,
+                                metadata=_watch_notification_metadata(hb_evt, live.source))
+        hb_event.set_turn_origin('process_notification')
+        comp_evt = {'type': 'completion', 'session_id': 'proc_done', 'started_at': 12345.0, 'session_key': live.route,
+                    'parent_session_id': ref.session_id, 'command': 'echo ok', 'exit_code': 0, 'output': 'ok'}
+        comp_event = MessageEvent(text='[Background process proc_done finished]', source=live.source,
+                                  internal=True, metadata=_watch_notification_metadata(comp_evt, live.source))
+        comp_event.set_turn_origin('process_notification')
+        r1 = await admit_process_notice(runner, authority, adapter, hb_event, hb_evt)
+        r2 = await admit_process_notice(runner, authority, adapter, comp_event, comp_evt)
+        row1 = admission_row(authority.persistence.admissions.get(admission_id=r1.admission_id))
+        row2 = admission_row(authority.persistence.admissions.get(admission_id=r2.admission_id))
+        merged = compile_claim(row1, [row1, row2])
+        restored = restore_local_automation(authority, ref, merged)
+        assert display_kind_for_event(restored) == 'internal_notification'
+        assert _automation_kind(merged) == 'internal_notification'
+        assert restored.reply_expected is None
+    finally:
+        authority.runner.session_store.close_all_db_handles()

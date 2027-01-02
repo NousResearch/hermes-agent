@@ -52,6 +52,13 @@ DAYBREAK_MODEL_IDS: frozenset[str] = frozenset(
 #: xAI Responses — Grok 4.6+ accepts xhigh; older Grok tops out at high.
 XAI_GROK46_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 XAI_LEGACY_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+#: Grok after 4.7 reaches max (grok-5-beta: documented, and low/xhigh/max accepted live 2027-01-01).
+XAI_GROK5_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+#: Grok 4.7 and later: only a chosen effort is sent. Unset keeps the model's own default (``high`` on 4.7,
+#: ``medium`` on 5), and a rejected level is retried without the field (#121796).
+#: Levels per model: docs.grok.com/developers/model-capabilities/text/reasoning.
+#: One minor digit under 4: grok-4.20 predates grok-4.3 and rejects the field, as non-reasoning variants do.
+_GROK_CHOSEN_EFFORT_RE = re.compile(r"grok-(?:4\.[7-9]|[5-9](?:\.\d+)?)(?:-(?!.*non-?reasoning)|$)")
 
 #: Actual Computer relays (SGLang/vLLM).
 ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")
@@ -227,6 +234,15 @@ def openai_narrow_ladder(model: Optional[str]) -> Optional[tuple[str, ...]]:
     """The live-verified ladder of an older OpenAI model narrower than the legacy set, else None."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
     return next((ladder for pattern, ladder in OPENAI_NARROW_LADDERS if pattern.match(bare)), None)
+
+
+def grok_chosen_efforts(model: Optional[str]) -> tuple[str, ...]:
+    """Levels a Grok 4.7+ or 5+ id (``vendor/`` stripped) takes for a chosen effort; empty for any other model.
+    Kept apart from ``is_grok_46_family``, which also gates Priority Processing."""
+    name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
+    if not _GROK_CHOSEN_EFFORT_RE.match(name):
+        return ()
+    return XAI_GROK46_EFFORTS if name.startswith("grok-4.7") else XAI_GROK5_EFFORTS
 
 
 def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:

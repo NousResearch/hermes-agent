@@ -125,7 +125,7 @@ import {
 } from './bootstrap-platform'
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
 import { bootstrapSnapshot } from './bootstrap-state'
-import { installBrowserNavGestures } from './browser-nav-gestures'
+import { forceReload, installBrowserNavGestures } from './browser-nav-gestures'
 import {
   BROWSER_WINDOW_HEIGHT,
   BROWSER_WINDOW_MIN_HEIGHT,
@@ -135,7 +135,6 @@ import {
 } from './browser-windows'
 import {
   acquirePrimaryOrSecondaryLock,
-  ensureBundledCliLinks,
   runBundleLaunchGuards,
   runSecondaryBundleHandoff
 } from './bundle-launch-handoff'
@@ -392,6 +391,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
+import { assertLocalAgentStartable, localAgentDefaultChosen, localAgentPrimaryChosen, localAgentUsed, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
@@ -471,15 +471,7 @@ import {
 import { requestWithSessionCookieRecovery, type SessionCookieOwner, sessionCookiesIn } from './oauth-session-recovery'
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
-import {
-  bundledPayload,
-  installIdForRoot,
-  type PayloadInfo,
-  payloadPythonPath,
-  payloadTicketRuntime,
-  requireBundledPayload,
-  runnableBundledPayload
-} from './payload-backend'
+import { bundledBackend, bundledPayload, installIdForRoot, type PayloadInfo, payloadPythonPath, requireBundledPayload } from './payload-backend'
 import { petOverlayClickThrough, shouldPopInOnOverlayClosed } from './pet-overlay'
 import { placePetOverlay, registerPetOverlayIpc } from './pet-overlay-ipc'
 import {
@@ -3291,7 +3283,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(), hermesHome: HERMES_HOME, relaunchApp: app,
           feedBaseUrl: resolveDesktopFeedBaseUrl(), appVersion: app.getVersion(),
           log: rememberLog, emitProgress: emitUpdateProgress,
-          beforeInstall: teardownBundledBackend, onInstallFailure: restoreBundledBackend
+          beforeInstall: teardownBundledBackend, onInstallFailure: restoreBundledBackend, prepareCompanion: prepareLocalAgentUpdate
         } satisfies ElectronUpdaterClientDeps,
         target
       )
@@ -4610,23 +4602,11 @@ const BOOT_RUNG_PROBE = { hermesHome: HERMES_HOME, onProbeTimeout: 'accept', log
 
 async function resolveHermesBackend(backendArgs: string[], progress?: typeof advanceBootProgress): Promise<ResolvedHermesBackend> {
   assertLocalBackendAllowed()
-  const payload = await runnableBundledPayload(rememberLog, progress)
+  const payload = await runnablePayload(suppressBundledCliProvision, rememberLog, HERMES_HOME, progress)
 
   if (payload) {
-    await ensureBundledCliLinks(payload, suppressBundledCliProvision, rememberLog, HERMES_HOME)
 
-    return {
-      kind: 'python',
-      label: `bundled payload at ${payload.root}`,
-      command: payload.shim,
-      args: [...backendArgs],
-      env: { ...buildDesktopBackendEnv(), HERMES_RUNTIME_DIR: payload.toolsDir },
-      ...payloadTicketRuntime(payload),
-      root: payload.repoDir,
-      bootstrap: false,
-      shell: false,
-      local: 'bundled'
-    }
+    return bundledBackend(payload, backendArgs, buildDesktopBackendEnv())
   }
 
   // 1. Explicit override -- HERMES_DESKTOP_HERMES_ROOT points at a developer
@@ -4810,6 +4790,7 @@ async function ensureRuntime(
 ): Promise<ResolvedHermesBackend> {
   localBackendLifecycle.assertCanStart()
   assertStillOwned()
+  assertLocalAgentStartable(backend)
 
   if (!backend.bootstrap) {
     rememberLog(`[backend] using ${backend.label}`)
@@ -5863,7 +5844,7 @@ function buildApplicationMenu() {
       // on every platform (this menu exists only on macOS). Declaring it here
       // too would fire the item and the input hook for one keypress.
       { click: () => sendPreviewNavCommand('reload', focusedAppWindow() ?? mainWindow), label: 'Reload' },
-      { role: 'forceReload' },
+      { accelerator: 'Shift+CmdOrCtrl+R', click: () => forceReload(electronWebContents), label: 'Force Reload' },
       {
         label: 'Toggle Developer Tools',
         accelerator: process.platform === 'darwin' ? 'Alt+Cmd+I' : 'Ctrl+Shift+I',
@@ -7657,7 +7638,7 @@ async function publishRegistrySave(change: ConnectionsChange) {
 // Last-used profile and explicit app-wide default share the existing desktop
 // preference file, but only the explicit action changes the default route.
 const desktopProfilePreferences = createDesktopProfilePreferences(DESKTOP_PROFILE_CONFIG_PATH, {
-  validateRoute: validateDesktopProfileRoute,
+  validateRoute: validateDesktopProfileRoute, onLocalDefaultChosen: localAgentDefaultChosen,
   onDefaultChanged: (route, change) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.webContents.isDestroyed()) {
@@ -10819,6 +10800,19 @@ registerLocalGatewayService({ log: rememberLog, resolveBackend: resolveHermesBac
   parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }), routeFor: id => windowConnectionRoutes.get(id),
   remoteRouteFor })
 
+registerLocalAgent({ enabled: isPrimaryInstance, hermesHome: HERMES_HOME, cwd: resolveHermesCwd, log: rememberLog, routing: {
+  readRegistry: readDesktopConnectionsRegistry, writeRegistry: writeDesktopConnectionsRegistry, readConfig: readDesktopConnectionConfig,
+  writeConfig: writeDesktopConnectionConfig, route: registry => remoteRouteFor(null, registry), assertCanChange: assertCanMutateManagedPrimaryRouting,
+  announce: broadcastConnectionsChanged, resumeSetup: () => getFirstRunSetupGate().openAddedAgent(), pool: backendPool,
+  clearFailure: () => { bootstrapFailure = null; backendStartFailure = null; remoteReauthFailure = null },
+  primaryIsRemote: () => { const live = backendConnectionState.getConnection(); return live ? live.mode === 'remote' : null },
+  teardownPrimary: teardownPrimaryBackendAndWait, resetPrimary: resetBootstrapForRetry,
+  applyPrimary: registry => {
+    if (mainWindow && !mainWindow.isDestroyed()) { recordWindowConnectionRoute(mainWindow.webContents, appliedPrimaryWindowRoute(registry, primaryProfileKey())) }
+    sendConnectionApplied()
+  }
+} })
+
 function remoteRouteFor(profile, registry = readDesktopConnectionsRegistry()) {
   return resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
     env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry })
@@ -13171,7 +13165,7 @@ ipcMain.handle('hermes:connections:set-primary', async (_event, id) => {
   assertConnectionAllowed(id)
   assertCanMutateManagedPrimaryRouting()
   const registry = setPrimaryConnection(readDesktopConnectionsRegistry(), String(id || ''))
-  writeDesktopConnectionsRegistry(registry)
+  localAgentPrimaryChosen(registry, done => writeDesktopConnectionsRegistry(registry, undefined, done))
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })
@@ -13185,7 +13179,7 @@ ipcMain.handle('hermes:connections:set-launch-mode', async (_event, mode) => {
 ipcMain.handle('hermes:connections:set-last-used', async (_event, id) => {
   assertConnectionAllowed(id)
   const registry = setLastUsedConnection(readDesktopConnectionsRegistry(), String(id || ''))
-  writeDesktopConnectionsRegistry(registry)
+  writeDesktopConnectionsRegistry(localAgentUsed(registry))
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })
@@ -13232,7 +13226,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
 
   if (entry.kind === 'local') {
     assertLocalBackendAllowed()
-    const local = await startHermes()
+    const local = await (isLightVariant() ? ensureRegistryBackend(entry.id, 'default', '', { thisDeviceOnly: true }) : startHermes())
     baseUrl = local.baseUrl
     token = local.token
     authMode = normAuthMode(local.authMode)

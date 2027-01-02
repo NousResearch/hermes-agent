@@ -361,3 +361,62 @@ async def test_buzz_cursor_write_waiting_on_disk_skips_a_newer_held_burst(monkey
     assert saved[0][0] == 1, saved
     assert await owner.settle(3) == [('held', 0), ('next', 0)]
     assert all(f'e{n}' in rows for last_ts, rows in saved for n in range(1, last_ts + 1)), saved
+
+
+@pytest.mark.parametrize('draining', [False, True], ids=['busy notice', 'restart refusal'])
+@pytest.mark.asyncio
+async def test_a_notice_confirmed_by_the_reader_itself_never_holds_it(monkeypatch, draining):
+    """WeCom and SimpleX confirm a send on the socket the serial reader reads (#167762): the reader must
+    return from a busy voice note before its notice is confirmed, and the answer still follows the notice."""
+    adapter, source = _signal(monkeypatch)
+    owner = await _busy_owner(monkeypatch, adapter, source)
+    owner.runner._session_state(owner.key).turn.agent = SimpleNamespace(
+        interrupt=lambda *_: None, get_activity_summary=dict)
+    confirmed, sent = asyncio.Event(), []
+
+    async def send(chat_id, content, reply_to=None, metadata=None):
+        if content != 'ok':
+            await confirmed.wait()  # only a reader that went on can read the confirmation
+        sent.append(content)
+        return SendResult(success=True, message_id='sent')
+    monkeypatch.setattr(adapter, 'send', send)
+    owner.runner._draining = draining
+    voice = MessageEvent(text='B', message_type=MessageType.VOICE, source=source, message_id='B')
+    reader = asyncio.create_task(adapter.handle_message(voice))
+    try:
+        done, _ = await asyncio.wait({reader}, timeout=5)
+        assert done, 'the reader waits for a confirmation only it can read'
+    finally:
+        confirmed.set()
+    await reader
+    owner.runner._draining = False
+    assert await owner.settle(1 if draining else 2) == ([] if draining else [('B', 0)])
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=5, what='the sends to finish')
+    notices = [text for text in sent if text != 'ok']
+    assert len(notices) == 1 and sent.count('ok') == (1 if draining else 2)
+
+
+@pytest.mark.asyncio
+async def test_the_follow_ups_turn_waits_for_its_notice(monkeypatch):
+    """The running turn ends while the follow-up's notice is still on its way: the answer comes after it."""
+    adapter, source = _signal(monkeypatch)
+    owner = await _busy_owner(monkeypatch, adapter, source)
+    owner.runner._session_state(owner.key).turn.agent = SimpleNamespace(
+        interrupt=lambda *_: None, get_activity_summary=dict)
+    confirmed, sent = asyncio.Event(), []
+
+    async def send(chat_id, content, reply_to=None, metadata=None):
+        if content != 'ok':
+            await confirmed.wait()
+        sent.append(content)
+        return SendResult(success=True, message_id='sent')
+    monkeypatch.setattr(adapter, 'send', send)
+    await asyncio.wait_for(adapter.handle_message(MessageEvent(
+        text='B', message_type=MessageType.VOICE, source=source, message_id='B')), 5)
+    settled = asyncio.create_task(owner.settle(2))
+    done, _ = await asyncio.wait({settled}, timeout=2.0)  # a negative window (>= 2 s)
+    assert not done and sent == ['ok']
+    confirmed.set()
+    assert await settled == [('B', 0)]
+    await async_wait_until(lambda: len(sent) == 3, timeout=5, what='the answer')
+    assert sent[1] != 'ok' and sent[2] == 'ok'

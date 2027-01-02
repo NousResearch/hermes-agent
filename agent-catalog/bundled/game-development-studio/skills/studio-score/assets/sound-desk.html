@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Night ferry • Sound desk</title>
+<style>
+  * {box-sizing:border-box}
+  body {background:#08232d;color:#fff4da;font:17px/1.5 Georgia,serif;min-height:100svh;margin:0;display:grid;place-items:center}
+  main {width:min(92%,680px);padding:24px 0}
+  h1 {font:italic clamp(38px,8vw,58px)/1 Georgia,serif;color:#ffcc76;margin:.3em 0}
+  h2 {font:normal 24px Georgia,serif;margin:0}
+  section {border-top:1px solid #588389;padding:19px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  section div {margin-right:auto}
+  button,a,small {font:600 14px/1.4 system-ui,sans-serif}
+  small,a {color:#91e7ce}
+  small {text-transform:uppercase;letter-spacing:.13em}
+  button,a {padding:12px;min-height:46px;display:inline-flex;align-items:center}
+  button {color:#09232c;background:#ffcc76;cursor:pointer;border:none;border-radius:6px;min-width:100px;justify-content:center}
+  button:hover {background:#ffe4ae}
+  button:focus-visible,a:focus-visible {outline:3px solid #fff;outline-offset:3px}
+  #stop {background:#92e6cd}
+  #status {padding-left:12px}
+  @media(max-width:530px){section div{width:100%}section{gap:6px;padding:12px 0}#status{display:block;padding:8px 0}}
+</style>
+</head>
+<body>
+<main>
+  <small>Bellwake &nbsp; / &nbsp; Sound desk</small>
+  <h1>Night ferry</h1>
+  <p>Play the loop, then try a cue over it. Use the bell instead of the knock on a first visit. Save any part as a mono WAV.</p>
+  <section>
+    <div><h2>Harbor lights</h2>Four bars · 120 BPM · 8 s</div>
+    <audio loop preload="auto"></audio><button id="bed" aria-pressed="false">Play loop</button>
+    <a download="harbor-lights.wav" aria-label="Save Harbor lights WAV">Save WAV</a>
+  </section>
+  <section>
+    <div><h2>Landing</h2>Wooden knock · 0.18 s</div>
+    <audio preload="auto"></audio><button id="knock">Land</button>
+    <a download="landing.wav" aria-label="Save landing WAV">Save WAV</a>
+  </section>
+  <section>
+    <div><h2>First visit</h2>Two-note bell · 0.65 s</div>
+    <audio preload="auto"></audio><button id="ring">Ring bell</button>
+    <a download="first-visit.wav" aria-label="Save first visit WAV">Save WAV</a>
+  </section>
+  <button id="stop">Stop all</button><span id="status" role="status">Ready to play</span>
+  <noscript>Open in a browser with JavaScript enabled.</noscript>
+</main>
+<script>
+'use strict';
+const rate = 24000;
+const samples = seconds => new Float32Array(Math.round(rate*seconds));
+const bed = samples(8), knock = samples(0.18), ring = samples(0.65);
+function note(track, start, hz, length, level, decay, partial=2) {
+  const offset = Math.round(start*rate);
+  const count = Math.min(Math.round(rate*length),track.length-offset);
+  for (let i=0; i<count; i++) {
+    const t = i/rate, phase = Math.PI*2*hz*t;
+    const envelope = Math.min(1,i/96,(count-1-i)/240)*Math.exp(-t*decay);
+    track[offset+i] += level*envelope*(Math.sin(phase) + 0.19*Math.sin(partial*phase));
+  }
+}
+// One bass note per bar. Zero leaves a beat open for the ferry.
+const bass = [146.83,110,130.81,98];
+const melody = [293.66,0,440,392, 329.63,293.66,0,220, 261.63,0,392,493.88, 440,392,329.63,0];
+bass.forEach((hz,i) => note(bed,i*2,hz,1.95,0.16,1.5));
+melody.forEach((hz,i) => {
+  if (!hz) return;
+  note(bed,i*0.5,hz,0.72,0.105,5);
+  note(bed,i*0.5+0.25,hz*2,0.42,0.03,8);
+});
+note(knock,0,187,0.18,0.39,27,2.72);
+note(knock,0,914,0.048,0.14,85);
+note(ring,0,587.33,0.5,0.27,9,2.13);
+note(ring,0.12,880,0.53,0.22,8,2.17);
+
+function wav(track) {
+  const data = new DataView(new ArrayBuffer(44+2*track.length));
+  function text(at, value) {for (let i=0;i<value.length;i++) data.setUint8(at+i,value.charCodeAt(i));}
+  const u32 = (at,n) => data.setUint32(at,n,true);
+  const u16 = (at,n) => data.setUint16(at,n,true);
+  text(0,'RIFF'); u32(4,data.byteLength-8); text(8,'WAVEfmt ');
+  u32(16,16); u16(20,1); u16(22,1); u32(24,rate); u32(28,rate*2);
+  u16(32,2); u16(34,16); text(36,'data'); u32(40,track.length*2);
+  track.forEach((sample,i) => data.setInt16(44+i*2,Math.round(32767*Math.max(-1,Math.min(1,sample))),true));
+  return URL.createObjectURL(new Blob([data],{type:'audio/wav'}));
+}
+const players = [...document.querySelectorAll('audio')];
+const statusLine = document.getElementById('status');
+const loopButton = document.getElementById('bed');
+function updateLoop() {
+  const playing = !players[0].paused;
+  loopButton.textContent = playing ? 'Pause loop' : 'Play loop';
+  loopButton.setAttribute('aria-pressed',String(playing));
+}
+[bed,knock,ring].forEach((track,i) => {
+  const player = players[i];
+  player.src = wav(track);
+  document.querySelectorAll('a')[i].href = player.src;
+  player.nextElementSibling.onclick = async () => {
+    if (player.loop && !player.paused) {
+      player.pause(); updateLoop(); statusLine.textContent='Loop paused'; return;
+    }
+    if (!player.loop) {
+      for (const cue of players.slice(1)) cue.pause();
+      player.currentTime = 0;
+    }
+    try {
+      await player.play();
+      statusLine.textContent = ['Loop playing','Landing knock','Bell rung'][i];
+    } catch (error) {
+      if (error.name !== 'AbortError') statusLine.textContent='Playback unavailable. Try saving the WAV.';
+    }
+    updateLoop();
+  };
+});
+document.getElementById('stop').onclick = () => {
+  players.forEach(p=>{p.pause();p.currentTime=0;});
+  updateLoop();statusLine.textContent='Stopped';
+};
+</script>
+</body>
+</html>

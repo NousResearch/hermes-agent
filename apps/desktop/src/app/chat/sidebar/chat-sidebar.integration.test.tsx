@@ -420,7 +420,7 @@ describe('ChatSidebar project entry', () => {
     const row = (id: string, time: number) =>
       makeSessionInfo({ cwd: project.path, id, last_active: time, profile: 'default', title: id })
     const initial = [row('Old one', 5), row('Old two', 4), row('Old three', 3), row('Old four', 2)]
-    const overview = { ...project, previewSessions: initial.slice(0, 3), sessionCount: initial.length }
+    const overview = { ...project, hasMore: false, previewSessions: initial.slice(0, 3), sessionCount: initial.length }
     const profile = vi.spyOn(projectsStore, 'projectProfile').mockReturnValue('default')
     const fetch = vi.spyOn(projectsStore, 'fetchProjectSessions').mockResolvedValue({
       ...overview,
@@ -450,6 +450,22 @@ describe('ChatSidebar project entry', () => {
     } finally {
       fetch.mockRestore()
       profile.mockRestore()
+    }
+  })
+
+  it('takes a pinned chat off the "Show all" count once', () => {
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      makeSessionInfo({ cwd: project.path, id: `chat-${index}`, last_active: 9 - index, profile: 'default' })
+    )
+    $projectTree.set([{ ...project, hasMore: false, previewSessions: rows, sessionCount: rows.length }])
+    $sessions.set(rows)
+    $pinnedSessionIds.set(['chat-1'])
+
+    try {
+      renderSidebar('/', 'chat')
+      expect(screen.getByRole('button', { name: 'Show all 5 sessions' })).toBeTruthy()
+    } finally {
+      $pinnedSessionIds.set([])
     }
   })
 

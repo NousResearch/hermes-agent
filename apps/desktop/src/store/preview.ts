@@ -31,6 +31,7 @@ import { normalize } from '@/lib/text'
 import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
+import { agentPageOr, keepAgentTab, turnAgent } from './preview-agent-tab'
 import { adoptClosedPages, rememberClosedPages } from './preview-closed-page'
 import { previewCommentOwner, roomInFront, roomOfOpen } from './preview-comment-owner'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
@@ -1482,7 +1483,7 @@ export function openPreview(
 
   const existing =
     target.kind === 'url'
-      ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
+      ? agentPageOr(turnAgent(agentRuntimeId, who), visible, () => browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get()))
       : target.kind === 'file'
         ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1512,6 +1513,7 @@ export function openPreview(
     target: withRenderMode(target, existing?.target)
   }
 
+  keepAgentTab(turnAgent(agentRuntimeId, who), tab)
   forgetReplacedPage(existing, target.url)
 
   // An explicit open in the wide redesign is an intent to SEE the page in the

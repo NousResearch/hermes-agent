@@ -25,6 +25,7 @@ import { finishSaving, hasUnsaved, saveUnsavedLocally } from '@hermes/shared/pro
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import type { TextInputGhostApi } from '../components/textInput.js'
 import { DASHBOARD_TUI_MODE, NATIVE_MODE, STARTUP_RESUME_ID } from '../config/env.js'
 import { WHEEL_SCROLL_STEP } from '../config/limits.js'
 import { RESIZE_COALESCE_MS } from '../config/timing.js'
@@ -299,6 +300,11 @@ function copyMeasuredHeights(
     }
   }
 }
+
+const usePromptGhostRefs = (initial: string) => ({
+  ghostApiRef: useRef<null | TextInputGhostApi>(null),
+  liveInputRef: useRef(initial)
+})
 
 export function useMainApp(gw: GatewayClient) {
   const { exit } = useApp()
@@ -993,7 +999,7 @@ export function useMainApp(gw: GatewayClient) {
 
   useDrainQueueOnSettle(ui, composerActions, composerRefs, sendQueued)
   const promptSuggestion = usePromptSuggestion(ui, composerState, voiceRecording || voiceProcessing)
-  const liveInputRef = useRef(composerState.input)
+  const { ghostApiRef, liveInputRef } = usePromptGhostRefs(composerState.input)
 
   const { pagerPageSize } = useInputHandlers({
     actions: {
@@ -1007,7 +1013,7 @@ export function useMainApp(gw: GatewayClient) {
       openBacktrack: () => slashRef.current('/rewind', undefined, false),
       sys
     },
-    composer: { actions: composerActions, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
+    composer: { actions: composerActions, ghostApiRef, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
     gateway,
     terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
@@ -1543,6 +1549,7 @@ export function useMainApp(gw: GatewayClient) {
       compIdx: composerState.compIdx,
       completions: composerState.completions,
       empty,
+      ghostApiRef,
       handleTextPaste: composerActions.handleTextPaste,
       input: composerState.input,
       inputBuf: composerState.inputBuf,
@@ -1560,7 +1567,7 @@ export function useMainApp(gw: GatewayClient) {
       updateInput,
       voiceRecordKey
     }),
-    [cols, composerActions, composerState, empty, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
+    [cols, composerActions, composerState, empty, ghostApiRef, liveInputRef, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
   )
 
   // Pass current progress through unfrozen — streaming update throttling

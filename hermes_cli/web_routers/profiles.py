@@ -36,8 +36,9 @@ import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers import market_setup
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
@@ -55,7 +56,7 @@ from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import open_persistence_reader, profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
-    ProfileCreate, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
+    ProfileCreate, ProfileCatalogInstall, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
     ProfileSoulUpdate, ProfileDescriptionUpdate, ProfileModelUpdate, ProfileDescribeAuto,
     SessionLocateBody, SessionPrScanBody)
 from hermes_cli.web_server_profiles import _hermes_home_scope
@@ -717,7 +718,7 @@ def _profiles_sessions_payload(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str = "", active_before: float | None = None, max_messages: int | None = None,
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
 
@@ -740,6 +741,8 @@ def _profiles_sessions_payload(
                                 active_before=active_before, max_messages=max_messages,
                                 exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
+    hide_runs = not (source_filter or sources_filter or include_internal or archived == "only" or row_filter.search)
+
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
     errors: list[dict[str, str]] = []
@@ -761,7 +764,7 @@ def _profiles_sessions_payload(
                     f"sess:{db_path}", (managed_fp, profile_fp), limit, offset, min_messages,
                     archived, order, source or "", sources or "", exclude_sources or "",
                     bool(full), active_before, max_messages, bool(exclude_pinned), row_filter.owner,
-                    include_sub, tuple(excl_sub) if excl_sub else (),
+                    include_sub, tuple(excl_sub) if excl_sub else (), hide_runs,
                 )
                 cached_profile = _sidebar_profile_cache_get(cache_key)
                 if cached_profile is not None:
@@ -776,7 +779,10 @@ def _profiles_sessions_payload(
                 else subagent_listing_scope(
                     home, source=source_filter, sources=sources_filter,
                     exclude_sources=exclude_sources_filter))
-            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            if hide_runs:
+                exclude = hide_internal_sources(exclude, chosen=bool(exclude_sources_filter))
+            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
+                      "exclude_oneshot_runs": hide_runs}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",
@@ -824,12 +830,14 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
     projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
     ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+
+    One-shot, kanban and tool runs are left out as in ``/api/sessions``; a ``search`` finds them too.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -842,7 +850,7 @@ def get_profiles_sessions(
         limit=limit, offset=offset, min_messages=min_messages, archived=archived, order=order,
         profile=profile, source=source, sources=sources, exclude_sources=exclude_sources,
         full=full, search=_fold_case((search or "").strip()), active_before=active_before,
-        max_messages=max_messages, exclude_pinned=exclude_pinned,
+        max_messages=max_messages, exclude_pinned=exclude_pinned, include_internal=include_internal,
     )
     if request is None:
         return _profiles_sessions_payload(**kwargs)
@@ -1368,6 +1376,39 @@ async def create_profile_endpoint(body: ProfileCreate):
             "model_error": result.model_error, "mcp_written": result.mcp_written,
             "skills_disabled": result.skills_disabled, "hub_installs": hub_installs,
             "soul_set": body.soul is not None, "warnings": result.warnings}
+
+
+router.include_router(market_setup.router)
+
+
+@router.get("/api/profiles/catalog")
+def list_catalog_profiles(request: Request, include_entries: bool = True):
+    from hermes_cli.agent_catalog import catalog_entries_payload
+    from hermes_cli.marketplace.install import installed_agents, offered_model_key
+
+    market_setup.validate_query(request, "include_entries")
+    installed = installed_agents(live=include_entries)
+    if not include_entries:
+        return {"installed": installed}
+    return {"installed": installed, "entries": catalog_entries_payload(), "model_key": offered_model_key()}
+
+
+@router.post("/api/profiles/catalog")
+def install_catalog_profile(body: ProfileCatalogInstall, request: Request):
+    from hermes_cli.marketplace.install import install_agent
+    from hermes_cli.profiles import normalize_profile_name
+
+    market_setup.validate_query(request)
+    with market_setup.market_errors():
+        name = normalize_profile_name(body.name)
+        if name == "default":
+            raise HTTPException(400, detail="Choose a name other than the default profile.")
+        market_setup.require_writable(name)
+        # Pass review guards to the installer itself: a separate lookup can race a refresh.
+        guards = body.model_dump(include={"expected_version", "expected_sha"}, exclude_none=True)
+        result = install_agent(body.id, name, display_name=body.display_name,
+                               use_model_key=body.use_model_key, **guards)
+    return {"name": result.path.name, "warnings": result.warnings}
 
 
 @router.get("/api/profiles/active")

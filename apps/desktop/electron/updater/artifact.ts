@@ -4,6 +4,8 @@ import { lstat, open, rename, unlink } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 
+import { DOWNLOAD_STALL_MS } from './download-stall'
+
 export interface PinnedArtifact {
   url: string
   sha256: string
@@ -49,17 +51,27 @@ export async function downloadPinnedArtifact(directory: string, artifact: Pinned
       throw error
     }
   })
-  const response: Response = await fetch(artifact.url, { redirect: 'error', signal: AbortSignal.timeout(600_000) })
+  const stalled = new AbortController()
 
-  if (!response.ok || !response.body) {
-    throw new Error(`Pinned artifact download failed (${response.status})`)
-  }
+  const idle = setTimeout(
+    () => stalled.abort(new Error(`Pinned artifact download stopped: nothing arrived for ${DOWNLOAD_STALL_MS / 1000} seconds`)),
+    DOWNLOAD_STALL_MS
+  )
 
-  const handle: FileHandle = await open(temporary, 'wx', 0o600)
+  let handle: FileHandle | undefined
   let size: number = 0
 
   try {
+    const response: Response = await fetch(artifact.url, { redirect: 'error', signal: stalled.signal })
+
+    if (!response.ok || !response.body) {
+      throw new Error(`Pinned artifact download failed (${response.status})`)
+    }
+
+    handle = await open(temporary, 'wx', 0o600)
+
     for await (const chunk of response.body) {
+      idle.refresh()
       size += chunk.byteLength
 
       if (size > artifact.size) {
@@ -71,7 +83,9 @@ export async function downloadPinnedArtifact(directory: string, artifact: Pinned
 
     await handle.sync()
   } finally {
-    await handle.close()
+    clearTimeout(idle)
+    stalled.abort() // a refused response must not keep downloading
+    await handle?.close()
   }
 
   await verifyPinnedArtifact(temporary, artifact)

@@ -362,6 +362,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
+        from gateway.delivery_record import RECORD_VERB, record_delivery_verb
         from gateway.drain_control import RESTART_WAIT_REASON
         from gateway.early_attach import is_open as early_attach_open
         descriptor = runner.session_runtime_descriptor
@@ -515,7 +516,9 @@ async def _start_gateway_start_control_socket(runner):
                            # scheduled jobs never depend on the API server channel.
                            FIRE_VERB: cron_fire_verb(runner, _main_loop),
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
-                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop),
+                           # A notification channel's delivery with no session behind it, from any process.
+                           RECORD_VERB: record_delivery_verb(runner)})
         _control_server.ticket_store = runner.session_ticket_store
         _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         from gateway.room_link_listener import TARGET_VERB, target_verb

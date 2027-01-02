@@ -286,6 +286,9 @@ class _FakeFacts:
     def viewers(self) -> tuple[ClientPresence, ...]:
         return tuple(self._read().viewers)
 
+    def active_clients(self) -> tuple[ClientPresence, ...]:
+        return tuple(self._read().active_clients)
+
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
         platforms = self._read().webhook_delivery_platforms
         return None if platforms is None else tuple(platforms)
@@ -318,6 +321,7 @@ class FakeSession(_Guarded):
         webhook_delivery_platforms: Sequence[str] | None = None,
         delegated_child: bool = False,
         kanban_task_id: str | None = None,
+        active_clients: Sequence[ClientPresence] = (),
     ) -> None:
         super().__init__()
         self.session_id = session_id
@@ -334,6 +338,7 @@ class FakeSession(_Guarded):
         self.webhook_delivery_platforms = webhook_delivery_platforms
         self.delegated_child = delegated_child
         self.kanban_task_id = kanban_task_id
+        self.active_clients = active_clients
         self.posts: dict[str, str] = {}
         """Posted messages by ID, with edits applied."""
         self.injected: list[str] = []
@@ -761,7 +766,7 @@ class _Offline:
     """No network, scheduler, provider or tool access unless a test supplies that port."""
 
     request = call = _offline
-    list = transcript = usage = search = delete = lineage = last_messages = _offline
+    list = transcript = usage = search = delete = lineage = last_messages = record_delivery = _offline
     providers = models = efforts = known = route = account_usage = normalize_provider = service_tier = _offline
     selected = select = section = config = update_config = task_choices = _offline
     create = update = pause = resume = remove = _offline
@@ -892,7 +897,7 @@ class FakeServices:
             mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
             state=self.state, events=self.events,
             _legacy_directory=lambda: self.legacy_data_dir, _curated_memory=get_memory,
-            _cli_prefix=get_cli_prefix,
+            _cli_prefix=get_cli_prefix, _shared_directory=lambda: self.shared_data_dir,
         )
 
     def _check(self) -> None:
@@ -918,6 +923,15 @@ class FakeServices:
         """Temporary stand-in for the plugin's `ctx.state` directory, removed on ``dispose()``. Not created."""
         self._check()
         return self._root / "legacy-data"
+
+    @property
+    def shared_data_dir(self) -> Path:
+        """Temporary stand-in for the folder every profile shares, removed on ``dispose()``. Not created.
+
+        Always available here. Hermes raises `PermissionError` for a plugin that is not a reviewed one.
+        """
+        self._check()
+        return self._root / "shared-data"
 
     @property
     def profile_home(self) -> Path:

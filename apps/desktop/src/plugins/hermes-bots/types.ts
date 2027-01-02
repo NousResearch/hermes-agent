@@ -102,6 +102,8 @@ export interface BotMeta {
   screenAutoOpen?: boolean
   shape?: string
   title?: string
+  /** Only this stale roster value was cleared. Local cache only. */
+  localClearedTitle?: string
   /** Creation timestamp in ms. Deliberately not copied when duplicating a bot. */
   created?: number
 }

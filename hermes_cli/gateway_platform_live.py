@@ -35,9 +35,8 @@ def reconcile_running_plugin_platforms(profile_name: str, home: str | Path, plug
                                 {"plugin": plugin_key}, timeout)
 
 
-def _ask_serving_gateway(profile_name: str, resolved_home: Path, verb: str, params: dict,
-                         timeout: float) -> Optional[dict]:
-    from gateway.control_socket import query_gateway_control
+def serving_gateway_home(profile_name: str, resolved_home: Path) -> Path:
+    """The home whose control socket answers for ``profile_name``; no proof that a gateway runs there."""
     from gateway.host_attach import host_gateway_serving, launched_by_other_tenant
     from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_constants import get_default_hermes_root
@@ -47,11 +46,16 @@ def _ask_serving_gateway(profile_name: str, resolved_home: Path, verb: str, para
         logger.debug("Host gateway probe failed for %r", profile_name, exc_info=True)
         host = None
     if host is not None and getattr(host, "home", None) and not launched_by_other_tenant(host.home, resolved_home):
-        gateway_home = Path(host.home)
-    elif profile_name != "default" and named_profile_served_by_running_multiplexer(profile_name):
-        gateway_home = get_default_hermes_root()
-    else:
-        gateway_home = resolved_home
+        return Path(host.home)
+    if profile_name != "default" and named_profile_served_by_running_multiplexer(profile_name):
+        return get_default_hermes_root()
+    return resolved_home
+
+
+def _ask_serving_gateway(profile_name: str, resolved_home: Path, verb: str, params: dict,
+                         timeout: float) -> Optional[dict]:
+    from gateway.control_socket import query_gateway_control
+    gateway_home = serving_gateway_home(profile_name, resolved_home)
     return query_gateway_control(gateway_home, verb, params={"home": str(resolved_home), **params}, timeout=timeout)
 
 

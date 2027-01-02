@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
 import { SAVED_STATE_REFUSED } from './backend-start-failure'
-import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
+import { namesCatalogCopy, profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
@@ -531,6 +531,8 @@ function shellQuote(file: string): string {
 function scopedProfileOf(url: URL, method?: string): null | string {
   const collection = profileCollectionRoute(url.pathname, method)
 
+  if (namesCatalogCopy(url, method)) {return url.searchParams.get('name')}
+
   if (collection === 'sessions/sidebar') {
     return url.searchParams.get('recents_profile')
   }
@@ -548,14 +550,23 @@ function scopedProfileOf(url: URL, method?: string): null | string {
   return url.searchParams.get('profile')
 }
 
+function ticketProfile(urlOrProfile: string, method?: string): null | string {
+  const url = /^[a-z]+:\/\//.test(urlOrProfile) ? new URL(urlOrProfile) : null
+  const name = (url ? scopedProfileOf(url, method) : urlOrProfile)?.trim()
+
+  if (!name || (name === 'current' && !(url && namesCatalogCopy(url, method)))) {return null}
+
+  return name
+}
+
 /** The endpoint a `?profile=<name>` request is scoped to on a shared host descriptor: the same
  *  daemon, ticket minted for the sibling profile's home (`profiles/<name>` under the launch root).
  *  The gateway refuses a ticket whose profile it does not serve, so a bad name fails closed. */
 export function routedGatewayEndpoint(endpoint: GatewayEndpoint, urlOrProfile: string, _launchHome: string, method?: string): GatewayEndpoint {
   assertLocalGatewayAction(endpoint, 'local profile routing')
-  const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
+  const profile = ticketProfile(urlOrProfile, method)
 
-  if (!profile || profile === 'current') {return endpoint}
+  if (!profile) {return endpoint}
   const own = path.basename(endpoint.profile_id)
   const ownName = path.basename(path.dirname(endpoint.profile_id)) === 'profiles' ? own : 'default'
 
@@ -601,7 +612,7 @@ export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPu
   const verb = method.toUpperCase()
   const pathname = new URL(url).pathname.replace(/\/+$/, '')
 
-  if (verb === 'POST' && (pathname === '/api/profiles' || pathname === '/api/profiles/import')) {return 'native-profile-create'}
+  if (verb === 'POST' && ['/api/profiles', '/api/profiles/import', '/api/profiles/catalog'].includes(pathname)) {return 'native-profile-create'}
   const suffix = profileRouteSuffix(pathname)
 
   // Method-aware: PATCH/DELETE of `/api/profiles/active|import|sessions` is the profile of that name.
@@ -616,7 +627,18 @@ export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPu
  *  JSON body's `profile`. The gateway checks both against the grant, and a session write such as
  *  `PATCH /api/sessions/<id>` names its owner in the body alone. */
 export function nativeGrantRoute(url: string, body?: unknown, method?: string): string {
-  if (scopedProfileOf(new URL(url), method)?.trim()) {return url}
+  const target = new URL(url)
+
+  if (namesCatalogCopy(target, method) && method?.toUpperCase() === 'POST') {
+    const name = body && typeof body === 'object' && 'name' in body ? body.name : null
+
+    // Only the ticket selector uses this URL. Never send a rewritten request or
+    // interpret a body value as an endpoint or as the implicit 'current' alias.
+    if (typeof name !== 'string' || !name.trim()) {throw new Error('Missing agent name')}
+    target.searchParams.set('name', name)
+    return target.href
+  }
+  if (scopedProfileOf(target, method)?.trim()) {return url}
   const profile = body && typeof body === 'object' && !Array.isArray(body) ? (body as { profile?: unknown }).profile : undefined
 
   return typeof profile === 'string' && profile.trim() ? profile : url
@@ -676,9 +698,9 @@ function remoteTicketsOf(descriptor: RemoteGatewayDescriptor): RemoteGatewayTick
  *  else the name, which the host's `tickets --serve` resolves (its own name included: a linked or
  *  custom-root home does not carry its name in its path) and the gateway checks. */
 export function remoteTicketProfile(urlOrProfile: string, method?: string): null | string {
-  const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
+  const profile = ticketProfile(urlOrProfile, method)
 
-  if (!profile || profile === 'current') {return null}
+  if (!profile) {return null}
 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) {throw new Error('Invalid profile route')}
 

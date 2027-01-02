@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import { Codicon } from '@/components/ui/codicon'
 import { $inboxAvailable } from '@/store/inbox'
 import { type InterfaceMode, shownInMode } from '@/store/interface-mode'
+import { $mailAvailable, mailNavShown } from '@/store/mail'
 import { applySidebarNavPrefs } from '@/store/sidebar-nav'
 
 import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, MAIL_ROUTE, MESSAGING_ROUTE } from '../../routes'
@@ -88,14 +89,18 @@ export function useSidebarNavItems(
   navPrefs: Parameters<typeof applySidebarNavPrefs>[1]
 ): SidebarNavItem[] {
   const inboxAvailable = useStore($inboxAvailable)
+  const mailAvailable = useStore($mailAvailable)
 
   return useMemo(
     () =>
       applySidebarNavPrefs(
-        [...SIDEBAR_NAV, ...contributedNav].filter(shownInMode(interfaceMode)).filter(inboxNavShown(inboxAvailable)),
+        [...SIDEBAR_NAV, ...contributedNav]
+          .filter(shownInMode(interfaceMode))
+          .filter(inboxNavShown(inboxAvailable))
+          .filter(mailNavShown(mailAvailable)),
         navPrefs
       ),
-    [contributedNav, inboxAvailable, interfaceMode, navPrefs]
+    [contributedNav, inboxAvailable, interfaceMode, mailAvailable, navPrefs]
   )
 }
 

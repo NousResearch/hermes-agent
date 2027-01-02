@@ -839,10 +839,12 @@ class CLITuiMixin:
         with self._voice_lock:
             self._voice_continuous = True
 
+        call = self._voice_call()  # ty: ignore[missing-attribute]
+
         # play_beep(sd.wait), AudioRecorder.start(lock) and config I/O must never block the loop.
         def _start_recording():
             try:
-                self._voice_start_recording()
+                self._voice_start_recording(call)
                 if hasattr(self, '_app') and self._app:
                     self._app.invalidate()
             except Exception as e:
@@ -1022,10 +1024,11 @@ class CLITuiMixin:
             if completion is None:
                 return
             buf.apply_completion(completion)
-        elif buf.suggestion and buf.suggestion.text:
-            buf.insert_text(buf.suggestion.text)
         elif not prompt_suggestion.accept(self, buf):
-            buf.start_completion()
+            if buf.suggestion and buf.suggestion.text and not prompt_suggestion.is_inline_cached(buf.suggestion):
+                buf.insert_text(buf.suggestion.text)
+            else:
+                buf.start_completion()
 
     def _tui_handle_double_escape(self, event):
         """Double ESC discards the draft and attached images (Claude Code / Gemini CLI gesture).
@@ -1939,8 +1942,7 @@ class CLITuiMixin:
         )
         kb.add('escape', filter=_stash_panel_filter, eager=True)(self._tui_handle_stash_panel_close)
         kb.add('tab', eager=True)(self._tui_handle_tab)
-        # Right on the empty composer takes the painted next-prompt suggestion; otherwise it moves the caret.
-        kb.add('right', filter=Condition(lambda: prompt_suggestion.painted_suggestion(self) is not None))(
+        kb.add('right', filter=Condition(lambda: prompt_suggestion.can_accept(self)))(
             lambda event: prompt_suggestion.accept(self, event.current_buffer))
 
     def _tui_bind_overlay_navigation(self, kb) -> None:
@@ -2177,7 +2179,7 @@ class CLITuiMixin:
             # loop per keystroke (WSL2/slow FS). ThreadedCompleter moves it off the UI event loop.
             completer=ThreadedCompleter(_completer),
             complete_while_typing=True,
-            auto_suggest=SlashCommandAutoSuggest(history_suggest=AutoSuggestFromHistory(), completer=_completer),
+            auto_suggest=SlashCommandAutoSuggest(history_suggest=prompt_suggestion.auto_suggest(self, AutoSuggestFromHistory()), completer=_completer),
         )
         # Keep prompt_toolkit on its simple tempfile path: buffer.tempfile = "prompt.md" takes
         # the complex-tempfile branch that re-mkdir()s the mkdtemp() dir and raises EEXIST.

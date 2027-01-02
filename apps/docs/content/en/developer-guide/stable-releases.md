@@ -651,6 +651,12 @@ adds Hermes Light to the canary downloads page. The Mac arch and the Windows bun
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
+On canaries each Linux build also stages its payload alone as
+`HermesAgent-<version>-linux-<arch>.tar.zst` (`scripts/releases/local_agent.py`).
+Once the Linux feeds are admitted, `publish-linux-updater` writes
+`hermes-agent-linux-<arch>.json` beside it, and Hermes Light downloads the agent
+from there. A failure in either step only warns.
+
 Every gate and every candidate starts straight after `admit`. CI is a gate that
 `acceptance` requires, not a lock the signed builds wait behind, so a slow gate
 cannot delay a bundle; the price is that a broken `main` still pays for signed

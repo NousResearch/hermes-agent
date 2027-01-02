@@ -6,6 +6,7 @@ import {
   EMPTY_PROMPT_SUGGESTION,
   offeredPromptSuggestion,
   PROMPT_SUGGESTION_FRAME_TYPES,
+  promptSuggestionSuffix,
   type PromptSuggestionTrack,
   trackPromptSuggestion
 } from '@hermes/shared/prompt-suggestion'
@@ -42,6 +43,7 @@ export function notePromptSuggestionFrame(ev: AnyGatewayEvent, currentSid: null 
 export interface ComposerSuggestionInputs {
   blocked: boolean
   busy: boolean
+  draft?: string
   hasDraft: boolean
   sid: null | string
 }
@@ -61,18 +63,32 @@ export function dismissPaintedPromptSuggestion(): void {
 }
 
 /**
- * A key over a painted ghost (only ever on an empty, idle composer). Tab / Right arrow make it the
- * draft, never a send, and report true. Esc hides it and reports false, so Esc still does its own
- * job: Esc Esc keeps opening backtrack.
+ * A key over a painted ghost (empty composer or matching prefix). Tab / Right arrow (at end of
+ * draft) make it the draft, never a send, and report true. Esc hides it and reports false, so Esc
+ * still does its own job: Esc Esc keeps opening backtrack.
  */
 export function handlePromptSuggestionKey(
   key: Key,
   suggestion: null | string | undefined,
   menuOpen: boolean,
   setInput: (text: string) => void,
-  liveDraft = ''
+  liveDraft = '',
+  renderedDraft = '',
+  cursorAtEnd = true,
+  canPaintSuffix?: (draft: string, suffix: string) => boolean
 ): boolean {
-  if (!suggestion || liveDraft.length > 0) {
+  if (!suggestion) {
+    return false
+  }
+
+  const suffix = promptSuggestionSuffix(renderedDraft + suggestion, liveDraft)
+
+  if (!suffix) {
+    return false
+  }
+
+  // On a non-empty draft, only act when the inline suffix is actually painted at the live caret.
+  if (liveDraft.length > 0 && canPaintSuffix && !canPaintSuffix(liveDraft, suffix)) {
     return false
   }
 
@@ -85,11 +101,11 @@ export function handlePromptSuggestionKey(
   const name = key.tab ? 'Tab' : key.rightArrow ? 'ArrowRight' : ''
   const keyEvent = { altKey: key.meta, ctrlKey: key.ctrl, key: name, metaKey: key.super, shiftKey: key.shift }
 
-  if (!acceptsPromptSuggestion(keyEvent, { menuOpen })) {
+  if (!acceptsPromptSuggestion(keyEvent, { cursorAtEnd, menuOpen })) {
     return false
   }
 
-  setInput(suggestion)
+  setInput(liveDraft + suffix)
 
   return true
 }

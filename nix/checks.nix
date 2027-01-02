@@ -1456,6 +1456,50 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
+        # Verify the wrapped package can read every bundled Marketplace agent.
+        bundled-agents = pkgs.runCommand "hermes-bundled-agents" { } ''
+          set -e
+          echo "=== Checking bundled agents ==="
+          test -d ${hermes-agent}/share/hermes-agent/agent-catalog/bundled || \
+            (echo "FAIL: agent-catalog directory missing"; exit 1)
+          grep -q "HERMES_BUNDLED_AGENT_CATALOG" ${hermes-agent}/bin/hermes || \
+            (echo "FAIL: HERMES_BUNDLED_AGENT_CATALOG not in wrapper"; exit 1)
+          echo "PASS: HERMES_BUNDLED_AGENT_CATALOG set in wrapper"
+          grep -q "HERMES_BUNDLED_PLUGIN_CATALOG" ${hermes-agent}/bin/hermes || \
+            (echo "FAIL: HERMES_BUNDLED_PLUGIN_CATALOG not in wrapper"; exit 1)
+          echo "PASS: HERMES_BUNDLED_PLUGIN_CATALOG set in wrapper"
+
+          # The catalog root is a symlink into the store, and package paths
+          # refuse symlinks: resolve each package the way Add does.
+          export HOME=$(mktemp -d)
+          (cd "$HOME" && HERMES_BUNDLED_AGENT_CATALOG=${hermes-agent}/share/hermes-agent/agent-catalog \
+            HERMES_BUNDLED_PLUGIN_CATALOG=${hermes-agent}/share/hermes-agent/plugin-catalog \
+            SOURCE_AGENTS=${../agent-catalog}/bundled \
+            ${hermesVenv}/bin/python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          from hermes_cli import agent_catalog as catalog
+
+          names = {path.parent.name for path in catalog.get_catalog_dir().glob("bundled/*/distribution.yaml")}
+          assert names, "no bundled agents in the package"
+          for name in names:
+              root = catalog._inside(catalog.get_catalog_dir(), f"bundled/{name}")
+              assert (root / "SOUL.md").is_file(), name
+          print(f"PASS: {len(names)} bundled agents readable")
+
+          source = {path.parent.name for path in Path(os.environ["SOURCE_AGENTS"]).glob("*/distribution.yaml")}
+          listed = {row["name"] for row in catalog.catalog_entries_payload(live=False)}
+          assert source and source <= listed, f"not listed offline: {sorted(source - listed)}"
+          print(f"PASS: all {len(source)} bundled agents listed offline")
+          PY
+          )
+
+          echo "=== All bundled agents checks passed ==="
+          mkdir -p $out
+          echo "ok" > $out/result
+        '';
+
         # Verify bundled TUI is present and compiled
         bundled-tui = pkgs.runCommand "hermes-bundled-tui" { } ''
           set -e

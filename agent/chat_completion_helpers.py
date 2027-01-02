@@ -58,7 +58,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS, RunawayStreamWatch, is_repetition_dominated
-from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
+from agent.stream_single_writer import carry_shown_text, claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
@@ -2409,6 +2409,7 @@ class _BedrockStream:
         # so on_event stamps every event and the poll loop trips a watchdog on a long gap.
         self.started_at = time.time()
         self.last_event = self.started_at
+        self.ended = False  # stopped or given up on: boto3 cannot be aborted, so the worker reads on
         # Read (not popped): the worker's own pop inside _open_stream must
         # still resolve the same region.
         self.region = api_kwargs.get("__bedrock_region__", "us-east-1")
@@ -2456,12 +2457,9 @@ class _BedrockStream:
             intercepted_events = []
             writer_token = {"value": None}
 
-            def _stream_created(_stream: Any) -> None:
-                writer_token["value"] = claim_stream_writer(agent)
-
             def _accept_event(_event: Any) -> bool:
                 token = writer_token["value"]
-                return token is None or stream_writer_is_current(agent, token)
+                return not self.ended and (token is None or stream_writer_is_current(agent, token))
 
             def _stamp_event() -> None:
                 self.last_event = time.time()
@@ -2477,7 +2475,8 @@ class _BedrockStream:
             stream = relay_llm.stream(dict(self.api_kwargs), self._open_stream,
                 **_relay_stream_identity(agent, "bedrock"),
                 finalizer=lambda: _finalize_bedrock_relay_events(intercepted_events),
-                on_stream_created=_stream_created, on_chunk=intercepted_events.append,
+                on_stream_created=lambda _s: writer_token.update(value=claim_stream_writer(agent, ended=self.ended)),
+                on_chunk=intercepted_events.append,
                 chunk_adapter=lambda chunk: chunk, accept_chunk=_accept_event,
                 completed_response_predicate=lambda response: bool(getattr(response, "choices", None)),
                 metadata=_relay_stream_metadata(agent, "custom"), defer_logical_completion=True)
@@ -2487,7 +2486,7 @@ class _BedrockStream:
                     on_text_delta=self._after_first(agent._fire_stream_delta) if agent.stream_delta_callback or agent._has_stream_consumers() else None,
                     on_tool_start=self._after_first(agent._fire_tool_gen_started),
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
-                    on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event)
+                    on_interrupt_check=lambda: self.ended or agent._interrupt_requested, on_event=_stamp_event)
             except EmptyStreamError:
                 # IAM-denied fallback: no stream events, but converse() already completed.
                 if stream.final_response is None:
@@ -2504,6 +2503,7 @@ class _BedrockStream:
     def _raise_if_interrupted(self, message: str, worker=None) -> None:
         if not self.agent._interrupt_requested:
             return
+        self.ended = True
         _record_interrupted_provider_wait(
             self.agent, time.time() - self.started_at, response_started=self.response_started)
         if worker is not None:
@@ -2515,6 +2515,7 @@ class _BedrockStream:
         """No event past the stale timeout = wedged stream (the worker would
         block in the event loop forever)."""
         agent = self.agent
+        self.ended = True
         logger.warning("Bedrock stream stale for %.0fs (threshold %.0fs) — no events "
             "received. region=%s model=%s. Aborting call.", stale_elapsed, self.stale_timeout, self.region,
             self._model())
@@ -2836,7 +2837,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # #93650: as above — the streaming path carries the same bulk messages/tools payload.
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
         self._check_retry_dispatch_allowed(stream_attempt_id)
-        return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
+        return self._watch_wire(api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs))
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
@@ -2845,7 +2846,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._capture_nous_model_switch(response)
         self.agent._stream_diag_capture_response(self.clients.diag, response)
         self.agent._check_openrouter_cache_status(response)
-        self._writer_token = claim_stream_writer(self.agent)
+        self._writer_token = claim_stream_writer(self.agent, ended=self._stream_ended())
         self._reabort_if_cancelled(response)
 
     def _reabort_if_cancelled(self, response: Any) -> None:
@@ -2854,10 +2855,7 @@ class _StreamingCall(StreamingWaitMonitor):
         the request once it came up and the serve kept generating into a dropped consumer
         (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
         never a cross-thread close) so the worker unwinds as after a stale kill."""
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]
-        if not cancelled:
+        if not self._stream_ended():
             return
         self._shutdown_stale_attempt_socket(response)
         if self._attempt_request_client is not None:
@@ -3280,7 +3278,7 @@ class _StreamingCall(StreamingWaitMonitor):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
             manager = _stream_context["manager"] = request_client.messages.stream(**bypass_anthropic_sdk_request_transform(final_kwargs, request_client))
-            return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
+            return self._watch_wire(normalize_stream_usage(api_timed_open(self.agent, manager.__enter__)))  # sends on __enter__
 
         def _anthropic_stream_created(raw_stream: Any) -> None:
             _stream_context["stream"] = raw_stream
@@ -3289,7 +3287,7 @@ class _StreamingCall(StreamingWaitMonitor):
             response = self._attempt_stream_response = getattr(raw_stream, "response", None)
             # Snapshot response diagnostics now so they survive a stream dying before the first event.
             self._quiet(lambda: self.agent._stream_diag_capture_response(_diag, response))
-            self._writer_token = claim_stream_writer(self.agent)
+            self._writer_token = claim_stream_writer(self.agent, ended=self._stream_ended())
             self._reabort_if_cancelled(response)
 
         stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_anthropic_stream,
@@ -3491,6 +3489,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 return False
             # Marker explains the re-streamed preamble (``_emit_stream_drop`` logs the WARNING);
             # reset the streamed-text buffer so it isn't double-recorded; fresh accumulators.
+            carry_shown_text(self.agent)
             if self.agent._warning_presentation_enabled():
                 from agent.turn_failure_copy import STREAM_RECONNECTING_NOTICE
                 self._quiet(self.agent._fire_stream_delta, f"\n\n{STREAM_RECONNECTING_NOTICE}\n\n")

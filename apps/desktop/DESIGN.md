@@ -400,9 +400,9 @@ Below New chat the sidebar follows the same panel (Centre 16292:15509): sections
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
 Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
-(empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
-the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
-uppercase. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
+(empty for a read chat, open or not; brand for unread news; the status tones while a turn runs or
+waits), their tags, ages and statuses in the mono font, 10px uppercase. A color the user gave a chat is
+a 3x16px bar before that slot in every state, never a dot, so it cannot read as unread. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
 1px inset brand rule (HADESK-834), so it outranks the agent card that contains it. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the

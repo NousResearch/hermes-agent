@@ -308,21 +308,47 @@ def _runner_command(name):
     return ('plugin', registered) if registered else None
 
 
-async def _run_runner_command(runner, live, name, arg, kind, shell):
+_UNKNOWN_FOLDER = ("Hermes does not know this chat's folder, or it is gone, so the command did not run: "
+                   "run it in a new chat started in the right folder.")
+
+
+async def _handed_off_folder(authority, ref, runner_command):
+    """The folder a viewer's ``type: exec`` quick command runs in on a chat started on this machine that a
+    messaging app continues (``/handoff``, ``/resume``), else None. The viewer typed it here, so it runs as in
+    any other chat of theirs: the app's admin list is for people writing in the app, whose commands still meet
+    it (``run_inbound_hooks``). Everything that acts on the conversation stays with the chat that owns it.
+
+    ``''`` when that folder is gone or not known. The take-over retired the policy that named it, and only the
+    Desktop and the TUI record the same folder on the row: the CLI's row names the folder it was launched from
+    (the repo root for ``-w``), or none after ``/new``."""
+    from gateway.session_persistence import authority_persistence
+    from session_rules.surfaces import HOME_SURFACES
+    if runner_command is None or runner_command[0] != 'exec':
+        return None
+    row = await authority_persistence(authority).aio.sessions.get(authority.physical_target(ref))
+    if row is None or row.created_source not in HOME_SURFACES:
+        return None
+    folder = row.cwd if row.created_source != 'cli' and row.cwd and os.path.isabs(row.cwd) else ''
+    return folder if folder and await asyncio.to_thread(os.path.isdir, folder) else ''
+
+
+async def _run_runner_command(runner, live, name, arg, kind, shell, handed_off=None):
     """The messaging gateway's own quick-command / plugin-command dispatch for this session
     (``run_inbound_hooks``): the operator's slash access policy, the 30 s sanitized-env exec with
-    redacted output, the plugin handler under this session's env scope."""
+    redacted output, the plugin handler under this session's env scope. *handed_off*: ``_handed_off_folder``."""
     from agent.i18n import t
     from gateway.platforms.base import MessageEvent
     if kind == 'exec':
         if not shell:
             return t('gateway.quick_command.no_command', command=name)
-        refused = runner._check_slash_access(live.source, name.lower())  # the allowlist is stored lowercase
-        if refused:
-            return refused
-        from gateway.session_policy import policy_for_source
-        policy = policy_for_source(runner, live.source)
-        cwd = getattr(policy, 'cwd', None) or None
+        cwd = handed_off
+        if cwd is None:
+            refused = runner._check_slash_access(live.source, name.lower())  # the allowlist is stored lowercase
+            if refused:
+                return refused
+            from gateway.session_policy import policy_for_source
+            policy = policy_for_source(runner, live.source)
+            cwd = getattr(policy, 'cwd', None) or None
         if cwd is None or not await asyncio.to_thread(os.path.isdir, cwd):
             # Never fall back to the gateway's own folder: a relative command would act there.
             raise AuthorityRefusal('cwd_unavailable')
@@ -569,7 +595,7 @@ def _owning_chat_skill(home, name):
         return _interactive_skill(name)
 
 
-async def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
+async def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command, handed_off):
     """Authorize the session source, then refuse unsupported or nonlocal writes; True for this
     runtime's local session, None for an admitted read on a nonlocal one.
 
@@ -590,6 +616,10 @@ async def _admit_command_source(connection, ref, live, verdict, canonical, arg, 
         return True
     if live.source is None or live.source.platform == Platform.LOCAL:
         raise AuthorityRefusal('permission_denied')
+    if handed_off == '':
+        raise AuthorityRefusal('unsupported_command', field='cwd', detail=_UNKNOWN_FOLDER)
+    if handed_off is not None:
+        return None
     write_form = _read_command_write_form(canonical, arg, verdict)
     chat_owned = (canonical in _OWNING_CHAT_COMMANDS
                   and live.source.platform.value not in PLATFORMS_WITHOUT_MESSAGING_INGRESS)
@@ -713,7 +743,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    local = await _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
+    with _profile_runtime_scope(home):
+        handed_off = await _handed_off_folder(authority, ref, runner_command)
+    local = await _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command, handed_off)
     pinned = await _viewer_route_entry(authority.runner, live) if (
         local is None and canonical in _ROUTE_ENTRY_READS) else None
     if capability != 'session:read':
@@ -727,7 +759,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         from gateway.plugin_command_choice import viewer_choices
         with (_profile_runtime_scope(home), _session_workspace(authority.runner, live.source),
               viewer_choices(live, ref.session_id, _ask_owner(params))):
-            output = await _run_runner_command(authority.runner, live, name, arg, *runner_command)
+            output = await _run_runner_command(
+                authority.runner, live, name, arg, *runner_command, handed_off=None if local else handed_off)
         return {'type': 'exec', 'output': _text(output)}
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them

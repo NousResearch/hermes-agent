@@ -34,6 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.login_files import is_home_secret_file, mask_unfinished_fields
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
@@ -576,6 +577,7 @@ _PYTHON_REPR_SECRET_KEYS = frozenset({
     "raw_secret",
     "secret_input",
     "key_material",
+    "agent_key",
 })
 _PYTHON_REPR_ENV_SUFFIXES = (
     "_API_KEY",
@@ -1633,7 +1635,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     if not keep_phone_numbers and PHONE_GATE_RE.search(text):  # opt-out: agent.redact_phone_policy
         text = _SIGNAL_PHONE_RE.sub(_redact_phone, text)
 
-    return text
+    # Last, so it can only hide more than the passes above did.
+    return mask_unfinished_fields(text, _mask_token_nonreusable, _is_numeric_secret_key) if secret_file else text
 
 
 def _derived_shapes(text: str) -> str:
@@ -1667,7 +1670,7 @@ _HOME_PREFIXES = ("$HOME/", "${HOME}/")
 def _is_secret_file_arg(arg: str) -> bool:
     """``.env``-style, shell rc or credential-store basename (``.netrc``, ``.pgpass``, ...)
     anywhere; ``credentials`` / ``config`` only under ``.aws`` (the bare names are too generic), and
-    ``config.yaml`` only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
+    ``config.yaml`` and the login files only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
     Hermes home (never arbitrary YAML). The resolved-home arm is what covers native Windows,
     where the home directory is ``%LOCALAPPDATA%\\hermes`` and carries no ``.hermes`` segment."""
     path = arg.strip("\"'").replace("\\", "/")
@@ -1690,9 +1693,7 @@ def _is_secret_file_arg(arg: str) -> bool:
         return True
     if parts[-1] in HOME_CREDENTIAL_FILES or parts[-2:] in ([".aws", "credentials"], [".aws", "config"]):
         return True
-    # ``config.yaml`` plus the ``config.yaml.good.<stamp>`` / ``.corrupt.<stamp>`` copies Hermes
-    # writes under ``backups/config/`` — same contents, same secrets.
-    if parts[-1] != "config.yaml" and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
+    if not is_home_secret_file(parts):
         return False
     return hermes_home or ".hermes" in parts[:-1] or _is_under_hermes_home(path)
 
@@ -1770,7 +1771,7 @@ def _redact_bearer_residue(text: str) -> str:
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
-    shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
+    shell rc, a credential store like ``.netrc``, Hermes' ``config.yaml`` and login files); otherwise
     code_file=True avoids false positives on source/config dumps, except whole-line secret-named
     ``NAME=value`` lines, which mask unless ``command`` prints a file (#163227)."""
     if not output:

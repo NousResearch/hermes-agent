@@ -1,16 +1,16 @@
-"""Resolved-home test for agent.redact's ``config.yaml`` secret-file detection (moved out unchanged)."""
+"""Resolved-home test for agent.redact's detection of the credential files in a Hermes home."""
 
 import os
 
 
 def _is_under_hermes_home(path: str) -> bool:
-    """True when an absolute ``config.yaml`` path sits under the active Hermes home or root.
+    """True when an absolute path sits under the active Hermes home or root.
 
     The default home's basename is an installation detail — ``.hermes`` on POSIX, ``hermes``
     under ``AppData/Local`` on Windows — and a resolved path never spells ``$HERMES_HOME``,
     so the literal-segment test in ``_is_secret_file_arg`` cannot see a native Windows path.
-    Compare against the resolved homes instead. Only reached for a ``config.yaml`` basename,
-    so the resolve cost stays off the per-token command scan.
+    Compare against the resolved homes instead. Only reached for the names
+    ``login_files.is_home_secret_file`` accepts, so the resolve cost stays off the per-token command scan.
     """
     from agent.file_safety import _hermes_dirs
     from terminal_backends.hosted_scope import sandbox_lexical_path

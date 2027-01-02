@@ -15,7 +15,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE
 
 _YAML_CFG_NAMES = (
     r"(?:api[ _.\-]?key|token|secret|passwd|password|credential"
-    r"|client[ _.\-]?key[ _.\-]?data|(?:private|signing|encryption|master|hmac)[ _.\-]?key)"
+    r"|client[ _.\-]?key[ _.\-]?data|(?:private|signing|encryption|master|hmac|agent)[ _.\-]?key)"
 )
 
 _LABELLED_FIELD_RE = re.compile(

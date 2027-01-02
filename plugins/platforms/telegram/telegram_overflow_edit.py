@@ -12,6 +12,7 @@ import re
 from typing import Any, Optional
 
 from gateway.platforms.base import SendResult, utf16_len
+from gateway.platforms.helpers import hand_off_split
 from plugins.platforms.telegram.telegram_chat_migration import edit_refusal, sent_message_id
 from plugins.platforms.telegram.telegram_chunking import (
     separate_chunk_indicator_from_fence, split_raw_carrying_emphasis)
@@ -37,6 +38,11 @@ async def edit_overflow_split(
     raw_chunks, chunks = split_raw_carrying_emphasis(
         content, adapter.MAX_MESSAGE_LENGTH, adapter.truncate_message, utf16_len,
         formatted_len=formatted_len if finalize else None)
+    if finalize:
+        # The preview is already visible. Remove it only after the whole reply lands as a file.
+        as_file = await hand_off_split(adapter, chat_id, content, len(chunks) - 1, (message_id,), metadata=metadata)
+        if as_file is not None:
+            return as_file
     if len(chunks) <= 1:
         chunks = [content]  # defensive: a single chunk just edits normally
     first_chunk = chunks[0]

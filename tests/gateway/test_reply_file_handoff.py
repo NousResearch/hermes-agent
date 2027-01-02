@@ -141,3 +141,27 @@ async def test_a_non_streamed_reply_over_the_cap_is_only_the_file():
 
     assert result.success and _kinds(adapter) == ["document"]
     assert adapter._bot.files == [text.encode("utf-8")]
+
+
+@pytest.mark.asyncio
+async def test_over_cap_final_edit_replaces_preview_with_one_file():
+    adapter = _telegram()
+    text = _body(60_000)
+    result = await adapter._edit_overflow_split("4242", "123", text, finalize=True)
+
+    assert result.success and result.raw_response["sent_as_file"]
+    assert adapter._bot.files == [text.encode("utf-8")]
+    assert adapter._bot.deleted == [123]
+    assert _kinds(adapter) == ["document"]
+
+
+@pytest.mark.asyncio
+async def test_refused_final_edit_upload_keeps_preview_and_sends_continuations():
+    adapter = _telegram(refuse_documents=True)
+    text = _body(60_000)
+    result = await adapter._edit_overflow_split("4242", "123", text, finalize=True)
+
+    assert result.success
+    assert adapter._bot.deleted == []
+    assert _kinds(adapter)[0] == "edit"
+    assert _kinds(adapter).count("send") >= adapter.MAX_SPLIT_MESSAGES

@@ -5,15 +5,20 @@ Covers default values, resolve_threshold() priority chain
 and the PINNED_THRESHOLDS escape-hatch for read_file.
 """
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 
+from agent.model_metadata import CHARS_PER_TOKEN
+from agent.tool_executor import _budget_for_agent
 from tools.results import (
     DEFAULT_BUDGET,
     DEFAULT_RESULT_SIZE_CHARS,
     PINNED_THRESHOLDS,
     BudgetConfig,
     budget_for_context_window,
+    enforce_turn_budget,
 )
 
 
@@ -112,6 +117,46 @@ class TestBudgetForContextWindow:
         threshold = cfg.resolve_threshold("mcp_firecrawl_firecrawl_search")
         assert threshold < huge_len
         assert cfg.default_result_size < huge_len
+
+    @pytest.mark.parametrize("window, used", [(200_000, 156_000), (128_000, 90_000), (64_000, 40_000), (1_000_000, 780_000)])
+    def test_full_round_fits_a_filled_context(self, window, used):
+        """Even at 1.5x the estimator's tokens per char, a full round leaves 15% of the window free."""
+        cfg = budget_for_context_window(window, used)
+        assert used + cfg.turn_budget / CHARS_PER_TOKEN * 1.5 <= window * 0.85
+        assert cfg.default_result_size <= cfg.turn_budget
+
+    @pytest.mark.parametrize("window, used", [(200_000, 0), (200_000, -1), (200_000, 60_000), (1_000_000, 700_000)])
+    def test_unknown_usage_or_ample_room_keeps_the_window_budget(self, window, used):
+        assert budget_for_context_window(window, used) == budget_for_context_window(window)
+
+    def test_overfull_context_keeps_a_usable_result(self):
+        cfg = budget_for_context_window(200_000, 199_000)
+        assert cfg.default_result_size > cfg.preview_size
+        assert cfg.turn_budget >= cfg.default_result_size
+
+
+def _agent_with_usage(prompt, completion=0, window=200_000):
+    engine = SimpleNamespace(context_length=window, last_prompt_tokens=prompt, last_completion_tokens=completion)
+    return SimpleNamespace(context_compressor=engine)
+
+
+def test_executor_budget_counts_the_last_prompt_and_reply():
+    assert _budget_for_agent(_agent_with_usage(150_000, 6_000)) == budget_for_context_window(200_000, 156_000)
+    # -1 is the just-compacted sentinel: the reply count beside it belongs to the old transcript.
+    assert _budget_for_agent(_agent_with_usage(-1, 6_000)) == budget_for_context_window(200_000)
+    assert _budget_for_agent(SimpleNamespace(context_compressor=SimpleNamespace(context_length=200_000))) == budget_for_context_window(200_000)
+
+
+def test_nearly_full_chat_spills_a_round_that_an_empty_one_keeps(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    def round_size(prompt):
+        batch = [{"role": "tool", "name": "terminal", "tool_call_id": f"c{i}", "content": "x" * 45_000} for i in range(4)]
+        enforce_turn_budget(batch, config=_budget_for_agent(_agent_with_usage(prompt)))
+        return sum(len(row["content"]) for row in batch)
+
+    assert round_size(20_000) == 180_000
+    assert 156_000 + round_size(156_000) / CHARS_PER_TOKEN * 1.5 <= 170_000
 
 
 # ---------------------------------------------------------------------------

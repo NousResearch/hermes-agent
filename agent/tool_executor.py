@@ -131,18 +131,18 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
 
 
 def _budget_for_agent(agent) -> BudgetConfig:
-    """Tool-result BudgetConfig scaled to the agent's context window. Unknown length goes
-    through ``budget_for_context_window(None)`` (not DEFAULT_BUDGET) so the MCP threshold
-    override still applies.
-
-    Large-context models keep the historical 100K/200K char defaults; small models (e.g. a 65K-token local
-    model switched into mid-session) get a budget proportional to their window so a single large tool result
-    can't push the request past the model's limit (#23767). Falls back to the default budget when the
-    context length isn't resolvable.
+    """Tool-result BudgetConfig scaled to the agent's context window and the room left in it, so tool
+    output can't push the request past the model's limit (#23767). The last call's prompt plus reply is
+    what the results land on top of; without a reading (no usage reported, or just compacted: -1) only
+    the window counts. Unknown length goes through ``budget_for_context_window(None)`` (not
+    DEFAULT_BUDGET) so the MCP threshold override still applies.
     """
     try:
-        ctx = getattr(getattr(agent, "context_compressor", None), "context_length", None)
-        return budget_for_context_window(int(ctx) if ctx else None)
+        engine = getattr(agent, "context_compressor", None)
+        ctx = getattr(engine, "context_length", None)
+        prompt = int(getattr(engine, "last_prompt_tokens", 0) or 0)
+        used = prompt + int(getattr(engine, "last_completion_tokens", 0) or 0) if prompt > 0 else 0
+        return budget_for_context_window(int(ctx) if ctx else None, used)
     except Exception:
         return DEFAULT_BUDGET
 

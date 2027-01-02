@@ -184,7 +184,7 @@ class SQLiteRoutingRepository:
             conn.execute(
                 f"""{_COMPRESSION_LINEAGE_CTE if ancestors else ""}
                    UPDATE sessions
-                   SET session_key = ?, source = ?, user_id = ?, chat_id = ?,
+                   SET session_key = ?, source = ?, user_id = COALESCE(?, user_id), chat_id = ?,
                        chat_type = ?, thread_id = ?,
                        display_name = COALESCE(?, display_name),
                        origin_json = COALESCE(?, origin_json),
@@ -211,6 +211,7 @@ class SQLiteRoutingRepository:
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                            ON CONFLICT(id) DO UPDATE SET
                                session_key = COALESCE(sessions.session_key, excluded.session_key),
+                               user_id = COALESCE(sessions.user_id, excluded.user_id),
                                chat_id = COALESCE(sessions.chat_id, excluded.chat_id),
                                chat_type = COALESCE(sessions.chat_type, excluded.chat_type),
                                thread_id = COALESCE(sessions.thread_id, excluded.thread_id),

@@ -116,6 +116,12 @@ def test_left_arrow_decodes_to_back():
             [27, ord("["), ord("1"), ord("3"), ord(";"), ord("1"), ord(":"), ord("3"), ord("u")],
             NAV_NONE,
         ),
+        # kitty keypad keys: own codepoints, plus a modifier field while NumLock is on (#103875).
+        ([27, *b"[57414u"], NAV_SELECT),
+        ([27, *b"[57414;129u"], NAV_SELECT),
+        ([27, *b"[57417u"], NAV_BACK),
+        ([27, *b"[57419u"], NAV_UP),
+        ([27, *b"[57420u"], NAV_DOWN),
     ],
 )
 def test_enhanced_keyboard_sequences_decode(keys, expected):
@@ -137,18 +143,9 @@ def test_ctrl_d_leaves_a_menu_like_esc(keys):
     assert read_menu_key(FakeStdscr(keys)) == NAV_CANCEL
 
 
-def test_enhanced_enter_selects_filtered_model_while_search_is_active(monkeypatch):
-    fake = ExhaustingStdscr(
-        [
-            ord("/"),
-            ord("g"),
-            27,
-            ord("["),
-            ord("1"),
-            ord("3"),
-            ord("u"),
-        ]
-    )
+@pytest.mark.parametrize("enter", [b"\x1b[13u", b"\x1b[57414u"], ids=["enter", "keypad-enter"])
+def test_enhanced_enter_selects_filtered_model_while_search_is_active(monkeypatch, enter):
+    fake = ExhaustingStdscr([ord("/"), ord("g"), *enter])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(curses, "wrapper", lambda draw: draw(fake))
     monkeypatch.setattr(curses, "curs_set", lambda _value: None)

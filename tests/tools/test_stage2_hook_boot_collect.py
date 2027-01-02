@@ -37,7 +37,7 @@ sys.stdin.readline()
 def _block() -> str:
     text = STAGE2_HOOK.read_text(encoding="utf-8-sig")
     start = text.index("# --- Refresh the dependency generation for this image ---")
-    end = text.index("\n", text.index('Warning: dependency refresh failed; continuing"', start)) + 1
+    end = text.index("# --- Ensure default catalog plugins", start)
     return text[start:end]
 
 
@@ -50,7 +50,6 @@ def _boot(root: Path, env: dict) -> str:
     proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=REPO,
                           stdin=subprocess.DEVNULL, env=env, check=False)
     assert proc.returncode == 0, proc.stderr
-    assert "Warning: dependency refresh failed" not in proc.stdout, proc.stdout + proc.stderr
     return proc.stdout
 
 

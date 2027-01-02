@@ -2,12 +2,45 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
+import stat
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pm.package import InstallError
+
+
+def record_boot_dependency_failure(home: Path, error: Exception, *, fallback: bool = False) -> None:
+    """Persist only a fixed diagnostic category, never untrusted resolver output."""
+    detail = str(error).lower()
+    if "incompatible" in detail or "requires_hermes" in detail:
+        category = "plugin-incompatible"
+    elif "no solution found" in detail or "conflict" in detail or "unsatisfiable" in detail:
+        category = "resolver-conflict"
+    elif "permission denied" in detail or "no space left" in detail or "mb free" in detail:
+        category = "volume-permission-or-space"
+    elif any(word in detail for word in ("connect", "network", "dns", "offline", "index")):
+        category = "index-or-network"
+    else:
+        category = "unclassified"
+    try:
+        logs = home / "logs"
+        logs.mkdir(mode=0o700, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(logs / "dependency-refresh.log", flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            if not stat.S_ISREG(os.fstat(output.fileno()).st_mode):
+                return
+            os.fchmod(output.fileno(), 0o600)
+            timestamp = datetime.now(UTC).isoformat(timespec="seconds")
+            state = "fallback" if fallback else "boot-refused"
+            output.write(f"{timestamp} state={state} category={category}\n")
+    except OSError:
+        # A diagnostic must never turn an optional extras fallback into a hard failure.
+        pass
 
 
 STARTUP_IMPORTS = (
@@ -196,15 +229,51 @@ def _free_a_full_volume() -> None:
         shutil.rmtree(uv_cache_path(), ignore_errors=True)
 
 
+def _default_plugin_names() -> set[str]:
+    """Names of the catalog's default plugins, from the shipped and cached catalogs (no network)."""
+    from hermes_cli.plugin_catalog import DEFAULT_TIERS, load_catalog, load_catalog_cached
+
+    entries = [*load_catalog(), *(load_catalog_cached(float("inf")) or [])]
+    return {entry.name for entry in entries if entry.default and entry.tier in DEFAULT_TIERS}
+
+
+def _selected_plugin_dirs() -> list[Path]:
+    """Enabled plugins of every profile that declare Python dependencies and must be there at boot.
+
+    Unlike update eviction, Docker boot must preserve every profile's active selection, so a
+    malformed secondary config or an incompatible plugin raises rather than shrinking the union.
+    Catalog defaults are installed without the user asking, so they never stop the boot; they
+    still join the rebuild.
+    """
+    from pm.plugin_declarations import read_python_declaration
+    from pm.workspace import enabled_member_dirs, enabled_plugin_entries
+
+    defaults = _default_plugin_names()
+    selected = []
+    for _plugins_dir, name, plugin_dir in enabled_plugin_entries(skip_invalid_secondary=False):
+        declaration = read_python_declaration(plugin_dir)
+        if declaration.installs_packages and name not in defaults:
+            from hermes_cli.plugins_manifest import requires_hermes_error
+            if reason := requires_hermes_error(declaration.manifest):
+                raise InstallError("venv", f"selected plugin {name!r} is incompatible: {reason}")
+            selected.append(plugin_dir)
+    # Validate manifest contracts before an image with no facts is allowed to boot its base venv.
+    enabled_member_dirs()
+    return selected
+
+
 def refresh_dependencies(project_root: Path) -> str:
     """Re-resolve the durable selection against inputs an external update replaced.
 
     A container image swaps the code and lock under a selection recorded on the data volume; a
     generation resolved against the previous lock must never boot the new code. A selection the
-    image environment already is boots that environment. Anything else is rebuilt, or, on
-    failure or without room for the rebuild, the image's own environment boots while the
-    selection stays recorded, so the next boot or install rebuilds it. A recorded selection
-    missing extras the image ships gets them back. Returns what happened.
+    image environment already is boots that environment. Anything else is rebuilt. Pre-generation
+    images also leave selected plugin declarations in the volume without a PM facts file; those are
+    built through the same atomic PM transaction before boot, never into the sealed image venv.
+    With a selected plugin, a failed build or a volume without room for it raises, which stops
+    startup rather than silently booting without the plugin's tools. Extras-only selections fall
+    back to the image's own environment and stay recorded, so the next boot or install rebuilds
+    them. A recorded selection missing extras the image ships gets them back. Returns what happened.
     """
     from hermes_cli.runtime_state import runtime_lock
     from pm.client import sync_venv
@@ -216,7 +285,8 @@ def refresh_dependencies(project_root: Path) -> str:
     root = Path(project_root).resolve()
     if root != repo_root().resolve():
         raise InstallError("venv", "refresh root does not match this PM installation")
-    if not runtime_facts_path(root).is_file():
+    selected_plugins = _selected_plugin_dirs()
+    if not runtime_facts_path(root).is_file() and not selected_plugins:
         return "base"
     missing = _baseline_gaps(root)
     # Everything past the recorded selection's own validity ends in the fallback when it raises
@@ -229,6 +299,8 @@ def refresh_dependencies(project_root: Path) -> str:
             _select_image_environment(root)
             return "image"
         shortfall = _rebuild_shortfall()
+        if shortfall and selected_plugins:
+            raise InstallError("venv", shortfall)
         if shortfall:
             print(f"dependency refresh skipped: {shortfall}", file=sys.stderr)
         else:
@@ -237,7 +309,10 @@ def refresh_dependencies(project_root: Path) -> str:
                 sync_venv(missing or None, explicit=True, automatic=missing)
             return f"restored {', '.join(missing)}" if missing else "rebuilt"
     except Exception as exc:
-        print(f"dependency refresh failed: {exc}", file=sys.stderr)
+        if selected_plugins:
+            raise
+        from hermes_constants import get_hermes_home
+        record_boot_dependency_failure(get_hermes_home(), exc, fallback=True)
     with runtime_lock(root, timeout=None):
         _free_a_full_volume()
         facts = Facts(runtime_facts_path(root), strict=True)

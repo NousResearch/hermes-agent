@@ -759,26 +759,62 @@ fi
 # replaces uv.lock under that durable selection, so re-resolve it here, before
 # any supervised service boots onto a generation built for the previous image.
 # A selection the image's own environment already is boots that environment
-# instead of a rebuilt copy on the volume. On failure (e.g. offline) or when the
-# volume has no room for the rebuild, PM falls back to the image's own
-# environment and keeps the extras recorded for the next boot or install. Then collect the
+# instead of a rebuilt copy on the volume. With extras only, a failed rebuild (e.g.
+# offline) or a volume without room for it falls back to the image's own
+# environment and keeps the extras recorded for the next boot or install. With a
+# selected plugin that has Python dependencies, the same failures stop boot: a
+# gateway without its active provider must not look healthy. Then collect the
 # generations nothing selects any more. Without the usual one-day grace (min_age_seconds=0): that
 # grace covers processes a running install may have started from an old generation without a
 # lease (an agent's background `python` resolved off a generation's bin/ on PATH), and a fresh
 # container has none; every service starts after this, and a lease still held (a `docker exec`
 # racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
 # by the next restart instead of a day later.
-as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+# Keep resolver output and tracebacks out of container logs: uv may echo
+# authenticated index URLs. Only emit the fixed, actionable boot status below.
+if dependency_output=$(as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
 from pm.environments import install_state_dir
-from pm.recovery import refresh_dependencies
+from pm.recovery import refresh_dependencies, record_boot_dependency_failure
 from pm.runtime import collect_runtime_generations
+from hermes_constants import get_hermes_home
 root = Path("'"$INSTALL_DIR"'")
-print("[stage2] dependency environment:", refresh_dependencies(root))
+try:
+    state = refresh_dependencies(root)
+except Exception as exc:
+    record_boot_dependency_failure(get_hermes_home(), exc)
+    raise
+print("[stage2] dependency environment:", state)
 removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
 print("[stage2] collected", len(removed), "unused dependency generations")
-' || echo "[stage2] Warning: dependency refresh failed; continuing"
+' 2>/dev/null); then
+    # The child may have printed arbitrary installer output on stdout. Never
+    # relay it, even on success; only echo one of our known state tokens.
+    case "$dependency_output" in
+        *"[stage2] dependency environment: restored "*) dependency_state=rebuilt ;;
+        *"[stage2] dependency environment: rebuilt"*) dependency_state=rebuilt ;;
+        *"[stage2] dependency environment: current"*) dependency_state=current ;;
+        *"[stage2] dependency environment: fallback"*) dependency_state=fallback ;;
+        *"[stage2] dependency environment: base"*) dependency_state=base ;;
+        *"[stage2] dependency environment: image"*) dependency_state=image ;;
+        *) echo "[stage2] ERROR: dependency refresh returned no valid state; refusing startup" >&2; exit 1 ;;
+    esac
+    echo "[stage2] dependency environment: $dependency_state"
+    # Relay the collection count only, rebuilt from its digits.
+    collected=$(printf '%s\n' "$dependency_output" \
+        | sed -n 's/^\[stage2\] collected \([0-9][0-9]*\) unused dependency generations$/\1/p')
+    if [ -n "$collected" ]; then
+        echo "[stage2] collected $collected unused dependency generations"
+    fi
+    if [ "$dependency_state" = fallback ]; then
+        echo "[stage2] Warning: optional extras could not be refreshed; using image dependencies"
+    fi
+    unset dependency_output dependency_state collected
+else
+    echo "[stage2] ERROR: dependency refresh failed; refusing startup (check network, index access, plugin requirements and volume permissions)" >&2
+    exit 1
+fi
 
 # --- Ensure default catalog plugins are installed before services start ---
 # Runs a bounded foreground pass as the hermes user so default plugins (and

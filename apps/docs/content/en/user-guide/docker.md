@@ -711,19 +711,23 @@ shell earlier images shipped.
 Opt-in backend SDKs (Edge TTS, Firecrawl, Exa, platform adapters, plugin
 dependencies) install on first use into PM dependency generations under
 `/opt/data/installs`, so they survive container recreation and image updates.
-The image's own `/opt/hermes/.venv` is never modified. On each boot the
-container re-resolves the recorded selection against the new image's lock
-before services start. A selection the image already ships boots the image's
-own environment, and its copy on the volume is collected once it is a day old. Otherwise it
-rebuilds, but only when the data volume has room for the rebuild (the image's
-uv cache it merges plus 256 MB). If the rebuild fails (for example offline),
-there is no room, or the check itself fails (for example an unreadable
-`config.yaml` or plugin manifest, even on a restart of the same image), it
-boots the image's own environment and keeps the recorded extras. Extras and
-plugin dependencies the image doesn't ship are then missing until a later boot
-or install rebuilds them; the generation that held them is collected once it
-is a day old. Set `security.allow_lazy_installs: false` to refuse on-demand
-installs. The old `lazy-packages` overlay is not used.
+The image's own `/opt/hermes/.venv` is never modified. On each boot, before
+services start, Hermes checks the recorded selection against the new image's
+lock. A current generation starts without resolving again, and a selection the
+image already ships boots the image's own environment. Otherwise it rebuilds
+the selection, but only when the data volume has room for it (the image's uv
+cache it merges plus 256 MB). A fresh volume with an enabled plugin of your own
+that has Python dependencies builds the whole plugin union the same way.
+
+The catalog's default plugins, which Hermes installs without being asked, join
+the rebuild but never stop the boot. With a plugin of your own enabled, a failed rebuild (for example offline), too little
+space, or a failed check stops the container: it does **not** start a gateway
+without the plugin. Allow network access to the configured package index and
+enough time and disk for that build (potentially minutes). If only optional
+extras are recorded, it boots the image's own environment instead and keeps
+them recorded until a later boot or install rebuilds them. Set
+`security.allow_lazy_installs: false` to refuse on-demand installs. The old
+`lazy-packages` overlay is not used.
 
 Before services start, the container also installs the catalog's default
 plugins (`default: true` entries) that `/opt/data` does not have yet, with a
@@ -742,6 +746,13 @@ inventing a commit. `hermes update` refuses image-owned code changes; replace
 the image to update the application.
 
 The container's `ENTRYPOINT` is a small dispatcher (`docker/entrypoint-dispatch.sh`). When the container owns PID 1 (normal Docker / Podman), it exec's s6-overlay's `/init` and you get the full supervision tree described below. When a platform wraps the image entrypoint under its own PID-1 init (Fly.io Machines, `docker run --init`, some Nomad/Kubernetes setups), `/init` would abort with `s6-overlay-suexec: fatal: can only run as pid 1` — so the dispatcher instead runs the stage2 bootstrap directly and exec's the main wrapper without s6. On that fallback path the requested command still runs, but supervised services (dashboard, per-agent gateways) are unavailable.
+
+Boot is fail-closed for **every unhandled cont-init error**, not only dependency
+resolution: s6 stops before the main program and gateways start. Best-effort
+setup operations (such as ownership changes that can fail under rootless
+containers) explicitly emit warnings and continue. A read-only or
+permission-denied data volume that prevents required directory seeding or
+dependency publication is a boot failure, not a healthy degraded service.
 
 On the PID-1 path, `/init`:
 1. Runs `/etc/cont-init.d/01-hermes-setup` (= `docker/stage2-hook.sh`) as root: optional UID/GID remap, fixes volume ownership, seeds `.env` / `config.yaml` / `SOUL.md` on first boot, runs non-interactive config-schema migrations unless `HERMES_SKIP_CONFIG_MIGRATION=1`, syncs bundled skills.
@@ -836,6 +847,36 @@ docker compose up -d
 
 Set `HERMES_SKIP_CONFIG_MIGRATION=1` only if you need to inspect or migrate the
 persisted config manually before letting the new image rewrite it.
+
+### Dependency boot failure and offline recovery
+
+If the container exits during startup, inspect `docker logs hermes` (or
+`docker compose logs hermes`). The fixed message `[stage2] ERROR: dependency
+refresh failed; refusing startup` means no gateway or dashboard has started.
+Resolver output and Python tracebacks are intentionally not copied to container
+logs: package-index URLs may contain credentials. The volume keeps only a
+fixed, credential-free failure category (`resolver-conflict`, `index-or-network`,
+`volume-permission-or-space`, `plugin-incompatible`, or `unclassified`) in the
+private `$HERMES_HOME/logs/dependency-refresh.log` (mode 0600). It never copies
+raw uv output, URLs, exception messages, or package names. The same log records
+`state=fallback` if optional extras alone fail to refresh; that case still boots.
+PM sync receipts under `$HERMES_HOME/logs/update_receipts/` keep the failure
+reason, redacted (including credentials in URLs) even when ordinary output
+redaction is disabled. Redaction is pattern-based, so treat receipts, which are
+separate from `dependency-refresh.log`, as private state.
+Check network/DNS and
+index access, available space and writable ownership on `/opt/data`, and the enabled
+plugins' Python requirements in the default and profile configs. An enabled
+plugin whose `requires_hermes` excludes the running version also aborts boot;
+update the plugin or use a compatible image, rather than disabling a provider
+merely to conceal the failure. Resolve a
+version conflict or restore index access, then restart the **same** volume;
+the failed build does not publish a partial generation. For planned offline
+operation, first boot the intended image and selected plugins while online,
+confirm `[stage2] dependency environment: rebuilt` (or `current` on a warm
+restart), then go offline without changing the selection or image. An image
+upgrade may need a new resolve even if the previous image ran offline. Do not
+disable an active memory provider just to make the container appear healthy.
 
 ## Skills and credential files
 

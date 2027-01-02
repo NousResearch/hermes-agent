@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from fastmcp import FastMCP
@@ -39,7 +40,9 @@ def health_check() -> dict[str, Any]:
 @mcp.tool
 def get_resource(resource_id: str) -> dict[str, Any]:
     """Fetch one resource by ID from the upstream API."""
-    payload = _request("GET", f"/resources/{resource_id}")
+    if not resource_id or resource_id in {".", ".."}:
+        raise ValueError("resource_id must be a non-empty path segment")
+    payload = _request("GET", f"/resources/{quote(resource_id, safe='')}")
     return {"resource_id": resource_id, "data": payload}
 
 

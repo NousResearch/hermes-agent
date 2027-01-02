@@ -1,21 +1,23 @@
 name: feishu-card2
 repo: https://github.com/HateYouLittle/hermes-feishu-card2
-sha: aab2036b0e244b21f6f430f39aefe2dbab10d697
+sha: 5e65a9361f078fbae15256c05e55bc98e637cf8c
 title: Feishu Card 2.0
-description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, Stop button, on-demand collapsible thinking/tool/subagent timelines, responsive approval/clarify/model-picker/slash-confirm/vault-code/update-prompt cards, native Opus voice and MP4 video bubbles, processing reactions, runtime footer stats, and budget-aware markdown rollover. Disclosure — stays connected to Feishu or Lark (or the https address you set) and sends your agent's replies there, including its reasoning, tool activity and commands awaiting approval when those are shown. The plugin’s allow-all setting opens direct messages. Groups still check chat, user, pairing or gateway permissions. Selected groups and pending clarification replies can work without an @mention. Optional completion notifications mention the requester and may include elapsed time. When a website asks Hermes for a one-time sign-in code, you can type it into a Feishu card, so the code passes through Feishu. Files the agent attaches to a reply are uploaded."
+description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, Stop button, on-demand collapsible thinking/tool/subagent timelines, responsive approval/clarify/model-picker/slash-confirm/vault-code/update-prompt cards, native Opus voice and MP4 video bubbles, processing reactions, runtime footer stats, self-check diagnostics (`doctor`), and budget-aware markdown rollover with continuation navigation. Disclosure — stays connected to Feishu or Lark (or the https address you set) and sends your agent's replies there, including its reasoning, tool activity and commands awaiting approval when those are shown. The plugin’s allow-all setting opens direct messages. Groups still check chat, user, pairing or gateway permissions. Selected groups and pending clarification replies can work without an @mention. Optional completion notifications mention the requester and may include elapsed time. For authorized group chats (never DMs), the plugin can optionally read the group member list (`im:chat.members:read`, never the contact directory) to cache display names for shared-session labels and chat-scoped @mentions. When a website asks Hermes for a one-time sign-in code, you can type it into a Feishu card, so the code passes through Feishu. Files the agent attaches to a reply are uploaded. When opt-in `docx_overflow_enabled` is enabled (off by default), overflowing standalone/Cron reports can export Markdown to a Feishu Docx (`docx:document`) and send a summary card with a link button, falling back to multi-card splitting on error."
 maintainer: HateYouLittle
 tier: community
 category: platform
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/HateYouLittle/hermes-feishu-card2#readme
-version: "0.2.2"
-image: https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aab2036b0e244b21f6f430f39aefe2dbab10d697/docs/media/banner.png
+version: "0.3.0"
+image: https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aab2036b0e244b21f6f430f39aefe2dbab10d697/docs/media/01-tool-timeline.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aab2036b0e244b21f6f430f39aefe2dbab10d697/docs/media/02-approval-card.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aab2036b0e244b21f6f430f39aefe2dbab10d697/docs/media/03-approval-flow.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aab2036b0e244b21f6f430f39aefe2dbab10d697/docs/media/04-model-picker.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aab2036b0e244b21f6f430f39aefe2dbab10d697/docs/media/05-model-switched.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/01-tool-timeline.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/02-approval-card.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/03-approval-flow.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/04-model-picker.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/05-model-switched.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/06-clarify-multi-select.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/5e65a9361f078fbae15256c05e55bc98e637cf8c/docs/media/07-clarify-resolved.png
 readme: true
 platforms: []
 capabilities:

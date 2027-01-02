@@ -223,6 +223,8 @@ describe('isVoiceStatusQuestion', () => {
     ]) {
       expect(isVoiceStatusQuestion(said)).toBe(true)
       expect(isVoiceRequestWords(said)).toBe(false)
+      // Nothing of it is left for Hermes: the empty string is what `notForHermes` reads.
+      expect(withoutStatusQuestions(said)).toBe('')
     }
   })
 })

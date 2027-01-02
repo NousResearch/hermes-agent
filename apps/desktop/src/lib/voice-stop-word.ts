@@ -415,8 +415,15 @@ export function isVoiceRequestWords(transcript: string): boolean {
 /** `transcript` without its sentences that only ask how the task is going: "Actually swap Paris for
  *  Rome. How's it going?" said in one breath is a change for Hermes and a status question for the
  *  voice. What stays keeps the separators it was said with (no character outside the removed
- *  questions is dropped), so a mixed utterance reads as it did. */
+ *  questions is dropped), so a mixed utterance reads as it did.
+ *
+ *  An utterance that is nothing but status questions (and the reaction to them) leaves nothing at
+ *  all: the empty string is how the call tells "nothing here for Hermes" from "these words are". */
 export function withoutStatusQuestions(transcript: string): string {
+  if (isVoiceStatusQuestion(transcript)) {
+    return ''
+  }
+
   return transcript
     .split(SENTENCE_END)
     .filter(sentence => !isVoiceStatusQuestion(sentence))

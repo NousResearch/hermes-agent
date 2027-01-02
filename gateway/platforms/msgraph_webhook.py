@@ -209,6 +209,8 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             # Bad clientState is an auth failure: a fully forged batch gets 403 so the sender stops
             # retrying; legitimate Graph retries carry a valid clientState → accepted/duplicate paths.
             return "auth"
+        # Scrub the verified shared secret before building events, prompts, or forwarding to schedulers.
+        notification.pop("clientState", None)
         receipt_key = f"id:{explicit_id}" if (explicit_id := str(notification.get("id") or "").strip()) else None
         if self._notification_scheduler is not None and receipt_key in self._seen_receipts:
             return "duplicate"
@@ -309,13 +311,15 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             raw_message=notification, message_id=message_id, internal=True)
 
     def _render_prompt(self, notification: dict[str, Any]) -> str:
+        # Defensive scrub for direct callers too (never mutate the caller's dict).
+        safe_notification = {k: v for k, v in notification.items() if k != "clientState"}
         template = self.config.extra.get("prompt", "")
         if template:
             return _render_template(template, {
-                "notification": notification, "resource": notification.get("resource", ""),
-                "change_type": notification.get("changeType", ""),
-                "subscription_id": notification.get("subscriptionId", "")})
-        rendered = elide(json.dumps(notification, indent=2, sort_keys=True), DEFAULT_RESULT_SIZE_CHARS)
+                "notification": safe_notification, "resource": safe_notification.get("resource", ""),
+                "change_type": safe_notification.get("changeType", ""),
+                "subscription_id": safe_notification.get("subscriptionId", "")})
+        rendered = elide(json.dumps(safe_notification, indent=2, sort_keys=True), DEFAULT_RESULT_SIZE_CHARS)
         return f"Microsoft Graph change notification:\n\n```json\n{rendered}\n```"
 
     async def _schedule_notification(self, notification: dict[str, Any], event: MessageEvent) -> None:

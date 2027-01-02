@@ -234,6 +234,19 @@ def _due(spec: IdleTaskSpec, state: dict[str, Any], path: Path, now: datetime) -
                         seed_summary="deferred first run: runs after one interval")
 
 
+def _bound_summary(text: str, limit: int = _SUMMARY_MAX_CHARS) -> str:
+    """Bound an idle-task summary to ``limit`` chars with an explicit truncation notice."""
+    if len(text) <= limit:
+        return text
+    total = len(text)
+    probe = f"\n[truncated: shown {limit}/{total} chars]"
+    keep = max(0, limit - len(probe))
+    if keep <= 0:
+        return f"[truncated: 0/{total} chars]"[:limit]
+    notice = f"\n[truncated: shown {keep}/{total} chars]"
+    return f"{text[:keep]}{notice}"
+
+
 def _execute(spec: IdleTaskSpec, run: IdleTaskRun, path: Path, lock: Path, now: datetime,
              fence: Optional[IdleTaskFence] = None) -> None:
     """The worker body: run ``spec.fn``, then record the run (unless ``fence`` closed meanwhile)
@@ -244,7 +257,7 @@ def _execute(spec: IdleTaskSpec, run: IdleTaskRun, path: Path, lock: Path, now: 
     try:
         result = spec.fn(run)
         if isinstance(result, str) and result.strip():
-            summary = result.strip()[:_SUMMARY_MAX_CHARS]
+            summary = _bound_summary(result.strip())
     except Exception as exc:
         # Boundary: a plugin's job never breaks the host.
         status, error = "error", f"{type(exc).__name__}: {exc}"[:500]

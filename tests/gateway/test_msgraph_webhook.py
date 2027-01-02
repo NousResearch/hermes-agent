@@ -331,3 +331,60 @@ def test_notification_text_is_whole_or_marked_as_cut(prompt):
     assert "LAST_FIELD" in text(6000)
     huge = text(300_000)
     assert "LAST_FIELD" not in huge and "chars omitted" in huge
+
+
+def test_render_prompt_strips_client_state_from_default_and_template():
+    secret = "expected-graph-shared-secret"
+    notif = {
+        "id": "notif-secret-1",
+        "subscriptionId": "sub-1",
+        "changeType": "created",
+        "resource": "teams/123",
+        "clientState": secret,
+    }
+    default_adapter = _make_adapter()
+    rendered_default = default_adapter._render_prompt(notif)
+    assert secret not in rendered_default
+    assert "clientState" not in rendered_default
+    assert "teams/123" in rendered_default
+    # Original dict is not mutated for direct callers.
+    assert notif["clientState"] == secret
+
+    tpl_adapter = _make_adapter(prompt="Event {resource}: {notification} / raw={notification.clientState}")
+    rendered_tpl = tpl_adapter._render_prompt(notif)
+    assert secret not in rendered_tpl
+    assert rendered_tpl.endswith(" / raw={notification.clientState}")
+    prefix = rendered_tpl.removesuffix(" / raw={notification.clientState}")
+    assert "clientState" not in prefix
+    assert "teams/123" in prefix
+
+
+@pytest.mark.anyio
+async def test_ingest_notification_scrubs_client_state_from_raw_message_and_scheduler():
+    secret = "expected-client-state"
+    adapter = _make_adapter()
+    seen: list[tuple[dict, object]] = []
+
+    def _capture(notification, event):
+        seen.append((notification, event))
+
+    adapter.set_notification_scheduler(_capture)
+    incoming = {
+        "id": "notif-ingest-1",
+        "subscriptionId": "sub-1",
+        "changeType": "updated",
+        "resource": "communications/onlineMeetings/m-1",
+        "clientState": secret,
+    }
+    status = await adapter._ingest_notification(incoming)
+    assert status == "accepted"
+    assert len(seen) == 1
+    sched_notif, event = seen[0]
+    assert "clientState" not in sched_notif
+    assert secret not in json.dumps(sched_notif)
+    assert "clientState" not in event.raw_message
+    assert secret not in json.dumps(event.raw_message)
+    assert secret not in event.text
+    # Caller's dict was not mutated.
+    assert incoming["clientState"] == secret
+

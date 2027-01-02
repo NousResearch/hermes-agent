@@ -31,6 +31,7 @@ On the native Claude route, `AWS_BEARER_TOKEN_BEDROCK` takes precedence over IAM
   - IAM instance role (EC2, ECS, Lambda — zero config)
   - `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` environment variables
   - `AWS_PROFILE` for SSO or named profiles
+  - `aws login` profiles (`login_session` in `~/.aws/config`); the `bedrock` extra includes the `awscrt` package botocore needs for them
   - `aws configure` for local development
 - **boto3** — install with `cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['bedrock'], explicit=True)"`
 - **IAM permissions** — at minimum:

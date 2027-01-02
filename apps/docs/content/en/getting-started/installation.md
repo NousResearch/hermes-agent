@@ -68,8 +68,10 @@ Stable has no separate remote-only download. To use Desktop with a Hermes
 backend on another machine, install one of the packages above and connect it
 from **Settings → Machines**; see
 [Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
-Canary also offers **Hermes Light**, a remote-only app that asks for a
-connection on its welcome screen.
+Canary also offers **Hermes Light**, a smaller app that asks for a remote
+connection on its welcome screen. On Linux you can add a local agent to it from
+the welcome screen or **Settings → Machines**. The agent updates with the app,
+and removing it keeps your chats, memory and settings.
 
 :::note[Desktop bundle OS requirements and fallbacks]
 - **macOS Desktop Bundle:** requires **macOS 13 Ventura or later on Apple Silicon (`arm64`)**. Intel (x86_64) Macs and macOS 12 Monterey or earlier are not supported by the desktop bundle — use the [CLI / source installer (`install.sh`)](#linux--macos--wsl2) below.

@@ -1630,7 +1630,9 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
     return command, args
 
 
-_MCP_AVAILABLE = False
+# None means the optional SDK was absent and should be probed again.
+# False remains a definitive disabled/unavailable state.
+_MCP_AVAILABLE: Optional[bool] = None
 _MCP_SAMPLING_TYPES = _MCP_NOTIFICATION_TYPES = _MCP_ELICITATION_TYPES = False
 sse_client: Any = None
 ClientSession: Any = None
@@ -1640,10 +1642,15 @@ streamable_http_client: Any = None
 LATEST_PROTOCOL_VERSION = "2025-03-26"
 LATEST_HANDSHAKE_VERSION = LATEST_PROTOCOL_VERSION
 
-try:
-    _MCP_AVAILABLE = importlib.util.find_spec("mcp") is not None
-except Exception:
-    _MCP_AVAILABLE = False
+def _mcp_sdk_present() -> bool:
+    try:
+        return importlib.util.find_spec("mcp") is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
+
+
+if _mcp_sdk_present():
+    _MCP_AVAILABLE = True
 
 _MCP_SDK_IMPORT_ATTEMPTED = False
 _MCP_SDK_IMPORT_LOCK = threading.Lock()
@@ -1694,20 +1701,27 @@ def _import_with_deadlock_retry(module_name: str):
 
 
 def _ensure_mcp_sdk() -> bool:
-    """Lazily import pinned mcp 2.x SDK on first use (keeps CLI startup import free)."""
+    """Lazily import mcp 2.x, re-probing if absent when the process started."""
     global _MCP_SDK_IMPORT_ATTEMPTED, _MCP_AVAILABLE
     global _MCP_SAMPLING_TYPES, _MCP_NOTIFICATION_TYPES, _MCP_ELICITATION_TYPES
     global ClientSession, StdioServerParameters, stdio_client, streamable_http_client, sse_client
     global LATEST_PROTOCOL_VERSION, LATEST_HANDSHAKE_VERSION, _JSONRPC_METHOD_NOT_FOUND
     global _MCP_SDK_IMPORT_ERROR, _MCP_SDK_PROBED_SESSION
 
-    if not _MCP_AVAILABLE:
+    if _MCP_AVAILABLE is False:
         return False
     if _MCP_SDK_IMPORT_ATTEMPTED:
-        return _MCP_AVAILABLE
+        return _MCP_AVAILABLE is True
     with _MCP_SDK_IMPORT_LOCK:
+        if _MCP_AVAILABLE is False:
+            return False
         if _MCP_SDK_IMPORT_ATTEMPTED:
-            return _MCP_AVAILABLE
+            return _MCP_AVAILABLE is True
+        if _MCP_AVAILABLE is None:
+            importlib.invalidate_caches()
+            if not _mcp_sdk_present():
+                return False
+            _MCP_AVAILABLE = True
         try:
             mcp_mod = _import_with_deadlock_retry("mcp")
             stdio_mod = _import_with_deadlock_retry("mcp.client.stdio")
@@ -1717,7 +1731,10 @@ def _ensure_mcp_sdk() -> bool:
             types_mod = _import_with_deadlock_retry("mcp.types")
         except ModuleNotFoundError as exc:
             _MCP_SDK_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
-            if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
+            if exc.name == "mcp":
+                # The package may have disappeared between probing and import.
+                _MCP_AVAILABLE = None
+            elif (exc.name or "").startswith("mcp."):
                 _MCP_AVAILABLE = False
                 _MCP_SDK_IMPORT_ATTEMPTED = True
             return False

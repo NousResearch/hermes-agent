@@ -804,6 +804,8 @@ def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, 
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
+    """Reconcile configuration; added lists candidates whose discovery was attempted."""
+    from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->runtime cycle
     from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
@@ -863,7 +865,8 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     for key in lazy:
         _discovery._forget_lazy_server(key)
     _registration.reconcile_adopter_utilities(servers, scope)
-    added = _discovery._awaiting_connect(wanted, scope, servers)
+    candidates = _discovery._awaiting_connect(wanted, scope, servers)
+    added = candidates if candidates and _conn._ensure_mcp_sdk() else []
     if added:
         _discovery.discover_mcp_tools()
     elif teardown:

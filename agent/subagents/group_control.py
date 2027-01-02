@@ -72,7 +72,9 @@ def control_group(action: str, target: str, message: Optional[str], parent_agent
     def outcome(sid: str) -> str:
         done = control_child(action, sid, message, parent_agent, by=by)[0]
         return "waiting_to_resume" if action == "steer" and done == "already_finished" and sid in (owed or {}) else done
-    children = [{"subagent_id": sid, "task_index": record.get("task_index"), "outcome": outcome(sid)}
+    # The running ones last: each one that stops frees a slot, which a member still waiting for one would start on.
+    outcomes = {sid: outcome(sid) for sid, _record in sorted(members, key=lambda m: m[1].get("status") == "running")}
+    children = [{"subagent_id": sid, "task_index": record.get("task_index"), "outcome": outcomes[sid]}
                 for sid, record in members]
     counts = Counter(str(child["outcome"]) for child in children)
     return json.dumps({"action": action, "target": target, "count": len(children), "outcomes": dict(counts),

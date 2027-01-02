@@ -42,6 +42,7 @@ from agent.compaction.attempt import (
     _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule, _caller_attempt_is_current,
     _raise_if_stale_attempt,
 )
+from agent.compaction._inflight import exclude_restated_inflight_row
 from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
     BEFORE_SUMMARY_LABEL,
@@ -952,7 +953,8 @@ class SummaryGenerationMixin:
     ) -> str:
         """Deterministic handoff when the LLM summarizer is unavailable: locally extractable anchors (user asks,
         actions, files, errors) in the normal summary structure so downstream prompts recover gracefully."""
-        anchors = self._fallback_anchors(turns_to_summarize)
+        section_turns = self._section_turns(turns_to_summarize)
+        anchors = self._fallback_anchors(section_turns)
         user_asks = anchors["user_asks"]
         completed = anchors["completed"]
         active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
@@ -1006,7 +1008,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, self._lost_skill_names(turns_to_summarize))
-        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize), widen_carried=is_static_fallback_summary(self._previous_summary))
+        return self._augment_summary_lean(summary, section_turns, widen_carried=is_static_fallback_summary(self._previous_summary))
 
     # The in-flight user row compress() restates after this summary, bound only while compress() writes
     # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right
@@ -1014,15 +1016,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     _restated_inflight_row: Optional[Message] = None
 
     def _section_turns(self, turns_to_summarize: list[Message]) -> list[Message]:
-        """*turns_to_summarize* without the row :attr:`_restated_inflight_row` names (its last equal copy)."""
-        restated = self._restated_inflight_row
-        if restated is None:
-            return turns_to_summarize
-        for idx in range(len(turns_to_summarize) - 1, -1, -1):
-            row = turns_to_summarize[idx]
-            if row is restated or (isinstance(row, dict) and row.get("role") == "user" and row == restated):
-                return [*turns_to_summarize[:idx], *turns_to_summarize[idx + 1:]]
-        return turns_to_summarize
+        """*turns_to_summarize* without the row :attr:`_restated_inflight_row` names (its last matching copy)."""
+        return exclude_restated_inflight_row(turns_to_summarize, self._restated_inflight_row)
 
     # Reads the tool names the session's model can call now; the host binds it (``bind_tool_names``). Read at
     # each compaction, not copied: the session's tool list changes after the compressor is built.

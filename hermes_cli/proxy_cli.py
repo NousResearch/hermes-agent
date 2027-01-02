@@ -7,13 +7,14 @@ import os
 import shutil
 import sys
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
 
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
 from agent.proxy_sources import iron_proxy as ip
+from agent.proxy_sources.request_log import read_requests
 from agent.redact import mask_secret
 from hermes_cli._secrets_common import console_safe
 from hermes_cli.config import load_config, load_env, save_config
@@ -26,7 +27,7 @@ def register_cli(parent_parser: argparse.ArgumentParser) -> None:
     sub = parent_parser.add_subparsers(dest="egress_command")
     # (name, help, handler, [(flag, add_argument kwargs), ...]) — declaration order is the
     # ``--help`` order, so keep it stable.
-    commands = [
+    commands: list[tuple[str, str, Callable[[argparse.Namespace], int], list[tuple[str, dict[str, Any]]]]] = [
         ("install", "Install the PM-pinned iron-proxy binary", cmd_install, [
             ("--force", dict(action="store_true", help="Verify and repair the managed copy")),
         ]),
@@ -60,6 +61,11 @@ def register_cli(parent_parser: argparse.ArgumentParser) -> None:
             ("--show-tokens", dict(action="store_true", help=(
                 "Print the proxy tokens (default: redacted prefix only). "
                 "Beware: tokens may persist in your shell history."))),
+        ]),
+        ("log", "Show outbound requests sandboxes made through the proxy "
+                "(method/host/path/status/time; never headers)", cmd_log, [
+            ("--session", dict(default=None, help="Only requests from this session's sandbox")),
+            ("--limit", dict(type=int, default=50, help="Rows to show, newest first (default 50)")),
         ]),
         ("disable", "Turn off the proxy integration", cmd_disable, []),
         ("config", "Print the generated proxy.yaml path", cmd_config, []),
@@ -235,8 +241,8 @@ def _setup_write_config(console: Console, args: argparse.Namespace, mappings, ca
     proxy_cfg["tunnel_port"] = tunnel_port
     extra_hosts = list(proxy_cfg.get("extra_allowed_hosts") or [])
     allowed = list(ip._DEFAULT_ALLOWED_HOSTS) + [h for h in extra_hosts if h not in ip._DEFAULT_ALLOWED_HOSTS]
-    # Pre-create the audit log 0o600. The pinned v0.39 daemon never writes it (reserved for
-    # v0.40+ per-request records), so a pre-create failure is a WARNING, not a setup abort.
+    # Pre-create the audit log 0o600. The pinned v0.50 daemon never writes it (per-request records
+    # go to iron-proxy.log), so a pre-create failure is a WARNING, not a setup abort.
     audit_log_path = ip._proxy_state_dir() / "audit.log"
     audit_log_ok = True
     try:
@@ -246,6 +252,7 @@ def _setup_write_config(console: Console, args: argparse.Namespace, mappings, ca
         console.print(f"  [yellow]⚠ {exc}[/yellow]")
     # ``proxy.upstream_deny_cidrs`` overrides the deny list; None yields the documented safe
     # default-deny set (loopback, IMDS, RFC1918).
+    binary = ip.find_iron_proxy()  # what ``egress start`` will resolve
     iron_cfg = ip.build_proxy_config(
         mappings=mappings,
         ca_cert=ca_crt,
@@ -254,6 +261,7 @@ def _setup_write_config(console: Console, args: argparse.Namespace, mappings, ca
         audit_log=audit_log_path,
         allowed_hosts=allowed,
         upstream_deny_cidrs=proxy_cfg.get("upstream_deny_cidrs"),
+        binary_version=ip.iron_proxy_version(binary) if binary else "",
     )
     cfg_path = ip.write_proxy_config(iron_cfg)
     mappings_path = ip.write_mappings(mappings)
@@ -265,7 +273,7 @@ def _setup_write_config(console: Console, args: argparse.Namespace, mappings, ca
     if audit_log_ok:
         console.print(
             f"  [green]✓[/green] audit log: {audit_log_path} "
-            f"[dim](reserved — not written by iron-proxy v0.39; "
+            f"[dim](reserved — not written by iron-proxy v0.50; "
             f"per-request records land in iron-proxy.log)[/dim]"
         )
     proxy_cfg["enabled"] = True
@@ -512,6 +520,28 @@ def cmd_status(args: argparse.Namespace) -> int:
         console.print("[yellow]Uncovered providers[/yellow] (real credentials still visible inside the sandbox):")
         for name in uncovered:
             console.print(f"  - {name}")
+    return 0
+
+
+def cmd_log(args: argparse.Namespace) -> int:
+    console = Console()
+    if not (load_config().get("proxy") or {}).get("enabled"):
+        console.print("[dim]Egress is disabled — no outbound request log. Enable it with `hermes egress setup`.[/dim]")
+        return 0
+    rows = read_requests(session_id=args.session, limit=args.limit)
+    if not rows:
+        console.print(
+            f"[dim]No logged request could be matched to session {console_safe(args.session)}. It may still have made "
+            "some; `hermes egress log` without --session lists every sandbox's.[/dim]"
+            if args.session else "[dim]No outbound requests recorded.[/dim]")
+        return 0
+    table = Table(box=None, padding=(0, 2))
+    for col in ("Time", "Method", "Host", "Path", "Status", "ms"):
+        table.add_column(col)
+    for row in rows:
+        table.add_row(datetime.fromtimestamp(row.ts).strftime("%H:%M:%S"), console_safe(row.method),
+                      console_safe(row.host), console_safe(row.path), str(row.status), f"{row.ms:.0f}")
+    console.print(table)
     return 0
 
 

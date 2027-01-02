@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -431,13 +432,24 @@ def _detect_docker_bridge_ip() -> Optional[str]:
     return str(addr)
 
 
+def _dns_block(binary_version: str) -> dict:
+    """Sandboxes use explicit HTTP(S)_PROXY settings, so DNS stays off.  ``dns.enabled`` exists since v0.43; older
+    binaries (one on PATH wins over the pinned one) exit on the unknown field and get a loopback-only listener."""
+    found = re.search(r"(\d+)\.(\d+)", binary_version)
+    if found and (int(found[1]), int(found[2])) < (0, 43):
+        return {"listen": "127.0.0.1:0", "proxy_ip": "127.0.0.1"}
+    return {"enabled": False}
+
+
 def build_proxy_config(
     *, mappings: list[TokenMapping], ca_cert: Path, ca_key: Path, tunnel_port: int = _DEFAULT_TUNNEL_PORT, audit_log: Optional[Path] = None,
     allowed_hosts: Optional[list[str]] = None, upstream_deny_cidrs: Optional[list[str]] = None, http_listen: Optional[list[str]] = None,
+    binary_version: str = "",
 ) -> dict:
-    """iron-proxy YAML config dict (v0.39.0 schema).  Real secrets come from iron-proxy's OWN env (``source: {type: env}``);
+    """iron-proxy YAML config dict (v0.50.0 schema).  Real secrets come from iron-proxy's OWN env (``source: {type: env}``);
     the sandbox never sees them.  ``upstream_deny_cidrs=None`` = default SSRF deny list, ``[]`` opts out.
-    ``audit_log`` is forward-compat only (v0.39 rejects ``audit_path``)."""
+    ``audit_log`` is forward-compat only (v0.50 rejects ``audit_path``).  ``binary_version`` is ``iron_proxy_version``
+    of the binary that will run this config; it picks the DNS block."""
     hosts: list[str] = list(allowed_hosts or _DEFAULT_ALLOWED_HOSTS)
     for h in (h for m in mappings for h in m.upstream_hosts):
         if h not in hosts:
@@ -460,8 +472,7 @@ def build_proxy_config(
     primary_listen = (list(http_listen) if http_listen else _default_http_listen(tunnel_port) or [f"127.0.0.1:{tunnel_port}"])[0]
     bind_host = primary_listen.rsplit(":", 1)[0] or "127.0.0.1"
     return {
-        # Required by the parser; tunnel-only mode never binds an exposed DNS port.
-        "dns": {"listen": "127.0.0.1:0", "proxy_ip": "127.0.0.1"},
+        "dns": _dns_block(binary_version),
         "proxy": {
             # Both bind the docker bridge on Linux / loopback on Docker Desktop — NEVER 0.0.0.0.
             "tunnel_listen": primary_listen, "http_listen": f"{bind_host}:{tunnel_port + 1}",
@@ -469,7 +480,7 @@ def build_proxy_config(
             "max_request_body_bytes": 16 * 1024 * 1024, "max_response_body_bytes": 0,
             "upstream_response_header_timeout": "120s", "upstream_deny_cidrs": deny_cidrs,
         },
-        # v0.39 defaults metrics to :9090 (our default tunnel_port) — pin to an ephemeral loopback port.
+        # v0.50 defaults metrics to :9090 (our default tunnel_port) — pin to an ephemeral loopback port.
         "metrics": {"listen": "127.0.0.1:0"},
         # Loopback only: sandboxes must never reach the management surface.
         "management": {"listen": f"127.0.0.1:{tunnel_port + _MGMT_PORT_OFFSET}", "api_key_env": _MGMT_API_KEY_ENV},
@@ -493,7 +504,7 @@ def _open_private_append(path: Path, *, strict_chmod: bool) -> int:
 
 
 def ensure_audit_log(audit_path: Path) -> None:
-    """Pre-create the audit log 0o600 (forward-compat: v0.39 never writes it); RuntimeError on any OSError."""
+    """Pre-create the audit log 0o600 (forward-compat: v0.50 never writes it); RuntimeError on any OSError."""
     try:
         os.close(_open_private_append(audit_path, strict_chmod=True))
     except OSError as exc:

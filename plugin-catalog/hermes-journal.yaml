@@ -1,0 +1,27 @@
+name: hermes-journal
+title: Hermes Journal
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: 323fb7ab0b43a40c860f161b857bd5cfb0450114
+subdir: hermes-journal
+description: >-
+  A daily recap of your Hermes sessions as one Markdown note. The journal_recap tool reads the
+  serving profile's stored sessions for one local day page by page by activity date (read-only,
+  through Hermes's session reader) and writes <journal dir>/YYYY-MM-DD.md — one line per
+  session with its time span, title, source, message count and tool-call count. Existing notes
+  are preserved: only the block between the plugin's markers is refreshed, a file without them
+  is left untouched, and an empty recap never replaces a note with content. Disclosure — reads
+  the profile's session store through the Hermes session reader; writes one Markdown file per
+  day in the plugin's data dir or a configured folder, after the write policy check; no
+  network, no credentials, no environment variables, no background processes.
+maintainer: sandstorm12
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/323fb7ab0b43a40c860f161b857bd5cfb0450114/hermes-journal/README.md
+version: "0.1.1"
+platforms: []
+capabilities:
+  provides_tools: [journal_recap]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

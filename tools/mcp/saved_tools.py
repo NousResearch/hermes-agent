@@ -58,6 +58,7 @@ def write_schema_cache(name: str, server: Any, config: dict, should_register: Ca
         cache_meta = getattr(server, "_list_cache_meta", None) or {}
         _schema.write_cache_entry(
             name, _schema.config_fingerprint(config), tools=tools_payload, utility_tools=utility_payload,
-            ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"))
+            ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"),
+            instructions=getattr(getattr(server, "initialize_result", None), "instructions", None))
     except Exception as exc:  # health: allow BLE001 -- a list that cannot be saved must not fail the connection
         logger.debug("MCP schema cache write failed for '%s': %s", name, exc)

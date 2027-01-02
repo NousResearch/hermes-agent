@@ -1103,9 +1103,10 @@ def mcp_servers_down(selected: Callable[[str], bool]) -> list[dict[str, str]]:
 
 
 def get_mcp_server_instructions() -> list[dict]:
-    """``InitializeResult.instructions`` of every connected server visible in the current scope,
-    as ``{server, instructions, tool_names}`` rows sorted by server name (deterministic prompt
-    bytes regardless of connect order).
+    """``InitializeResult.instructions`` of every server visible in the current scope, as
+    ``{server, instructions, tool_names}`` rows sorted by server name (deterministic prompt bytes
+    regardless of connect order). A server that has not answered yet offers its saved tools
+    (:func:`offer_saved_tools`), so it gives the note saved with them.
 
     The MCP spec lets a server describe how its tools are meant to be used ("call
     resolve-library-id before query-docs") and says clients MAY add it to the system prompt.
@@ -1114,12 +1115,16 @@ def get_mcp_server_instructions() -> list[dict]:
     and the ``mcp.max_description_chars`` cap. Reads cached state; never connects."""
     current_scope = _models._mcp_registry_scope()
     with _store.lock:
-        servers = [(_key_name(k), s) for k, s in _store.servers.items()
-                   if _models._server_visible_in_scope(k, current_scope)]
+        notes = {_key_name(k): (getattr(s.initialize_result, "instructions", None), list(s._registered_tool_names))
+                 for k, s in _store.servers.items() if _models._server_visible_in_scope(k, current_scope)}
+        unanswered = {_key_name(k): list(names) for k, names in _store.lazy_tool_names.items()
+                      if _models._server_visible_in_scope(k, current_scope)}
+    if unanswered:
+        saved = _schema._load_all()
+        notes.update({name: ((saved.get(name) or {}).get("instructions"), names) for name, names in unanswered.items()})
     rows: list[dict] = []
-    for name, server in sorted(servers, key=lambda item: item[0]):
-        raw = getattr(server.initialize_result, "instructions", None)
-        instructions = strip_tool_metadata_text(raw).strip() if isinstance(raw, str) and server.session is not None else ""
+    for name, (raw, tool_names) in sorted(notes.items()):
+        instructions = strip_tool_metadata_text(raw).strip() if isinstance(raw, str) else ""
         if not instructions:
             continue
         findings = scan_for_threats(instructions, scope="context")
@@ -1130,7 +1135,7 @@ def get_mcp_server_instructions() -> list[dict]:
             continue
         rows.append({"server": name,
                      "instructions": truncate_mcp_text(instructions, f"MCP server '{name}' instructions"),
-                     "tool_names": list(server._registered_tool_names)})
+                     "tool_names": tool_names})
     return rows
 
 

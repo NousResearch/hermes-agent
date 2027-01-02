@@ -590,8 +590,11 @@ def write_cache_entry(
     utility_tools: Optional[list[dict]] = None,
     ttl_ms: Optional[float] = None,
     cache_scope: Optional[str] = None,
+    instructions: Optional[str] = None,
 ) -> None:
     entry: dict[str, Any] = {"fingerprint": fingerprint, "tools": tools, "utility_tools": utility_tools or []}
+    if isinstance(instructions, str) and instructions:  # the server's own text: scanned and capped when it is read
+        entry["instructions"] = instructions
     if isinstance(ttl_ms, (int, float)):
         entry["ttl_ms"] = ttl_ms
         entry["written_at"] = time.time()

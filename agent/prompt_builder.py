@@ -1036,7 +1036,7 @@ MCP_INSTRUCTIONS_HEADING = "# MCP Server Instructions"
 
 
 def build_mcp_instructions_prompt(reachable_tool_names: "set[str] | None" = None) -> str:
-    """One ``## Instructions from MCP server "<name>"`` section per connected server that
+    """One ``## Instructions from MCP server "<name>"`` section per server that
     published ``InitializeResult.instructions`` and contributes at least one tool to
     ``reachable_tool_names`` (a server hidden by per-platform toolset filtering has no business
     steering this agent). "" when nothing applies.

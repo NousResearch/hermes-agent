@@ -33,6 +33,7 @@ from ..conversation._store.messages import (
 )
 from ..conversation._store.messages_sql import _parse_tool_calls, _tool_calls_count
 from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN, session_last_active
+from ..conversation._store.reply_clock import recompute as _recompute_reply_clock
 from ..conversation._store.retirement import retired_in
 from ..conversation._store.rules import coerce_epoch
 from ..conversation._store.sessions import get_session, search_sessions
@@ -412,6 +413,8 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
     conn.execute("UPDATE sessions SET message_count = ?, tool_call_count = ? WHERE id = ?",
                  (len(live), sum(_tool_calls_count(_parse_tool_calls(msg.get("tool_calls"))) for msg in live),
                   session_id))
+    # After the archive stamp: the imported rows' own finished replies order the chat from here on.
+    _recompute_reply_clock(conn, session_id)
 
 
 def _attach_import_parents(conn, parent_updates: list[tuple]) -> int:
@@ -551,9 +554,12 @@ class SessionPortability:
                 if parent_id:
                     parent_updates.append((session_id, parent_id))
                 imported_ids.append(SessionId(session_id))
+            detached = _attach_import_parents(conn, parent_updates)
+            for session_id in imported_ids:  # a chain imported together inherits after its edges attach
+                _recompute_reply_clock(conn, str(session_id))
             return ImportResult(
                 ok=True, imported=len(imported_ids), skipped=len(skipped_ids),
-                detached=_attach_import_parents(conn, parent_updates),
+                detached=detached,
                 imported_ids=tuple(imported_ids), skipped_ids=tuple(skipped_ids),
             )
 

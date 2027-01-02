@@ -23,7 +23,7 @@ import {
   preTurnActivity,
   sessionPinId
 } from '@/store/session'
-import { $ownedSessionStatus, $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
+import { $ownedSessionStatus, $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { ownerUnreadId } from '@/store/session-unread'
@@ -32,6 +32,8 @@ import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import { chatActivity, type TurnActivity } from './portal/agent-chat-order'
 import { $runtimeSignals, indexSidebarSessions, runtimeOwnerKey } from './use-agent-sidebar-attention'
 import { sessionAgentKey } from './use-simplified-agents'
+
+type LiveSignal = ReturnType<typeof $runtimeSignals.get>[string]
 
 interface TurnRank {
   activity: number
@@ -100,6 +102,105 @@ function rankForTurn(
   return prior?.activity === activity ? prior : { activity, cached }
 }
 
+/** The runtime's own running turns. A parent can be idle while its children or shell jobs still run. */
+function liveTurns(
+  signals: Readonly<Record<string, LiveSignal>>,
+  owned: Readonly<Record<string, SessionDotState>>
+) {
+  return Object.entries(signals).filter(([id, signal]) => {
+    if (signal.running || signal.needsInput) {
+      return true
+    }
+    const route = runtimeSessionOwner(id)
+    if (!isSessionOwnerRoute(route)) {
+      return false
+    }
+    const key = ownerUnreadId(signal.storedSessionId || id, route.targetProfile || route.profile, route.connectionId)
+    return hasLiveTurn(owned[key] ?? 'idle')
+  })
+}
+
+/** Nothing is running and nothing ran on the previous pass: no rank can be published, so the order already
+ *  follows each row's own reply clock and this tick needn't re-key and re-rank the list. */
+function isIdlePass(
+  live: readonly unknown[],
+  ranLastPass: boolean,
+  rows: readonly SessionInfo[],
+  dots: Readonly<Record<string, SessionDotState>>
+) {
+  return !live.length && !ranLastPass && !Object.values(dots).some(hasLiveTurn) && !rows.some(listedTurnRunning)
+}
+
+/** The chat each live turn is bound to, plus its start clock. A compression can announce a new tip before its
+ *  list entry arrives, so a binding survives on the previous pass's chat while the same turn continues. */
+function bindLiveTurns(
+  live: ReturnType<typeof liveTurns>,
+  index: ReturnType<typeof indexSidebarSessions>,
+  previousChats: ReadonlyMap<string, { owner: string; chat: string }>
+) {
+  const active = new Map<string, number | null>()
+  const chats = new Map<string, { owner: string; chat: string }>()
+  for (const [id, signal] of live) {
+    const storedId = signal.storedSessionId || id
+    const key = runtimeOwnerKey(id, storedId, index)
+    const match = index.rowsByOwnerAndId.get(`${key}\u0000${storedId}`)
+    let binding = previousChats.get(id)
+
+    if (key && match) {
+      binding = { owner: key, chat: `${key}\u0000${sessionPinId(match)}` }
+    } else if (!binding || (key ? key !== binding.owner : index.ownersById.has(storedId))) {
+      // Never infer an owner from a previous turn or break an ambiguous alias tie.
+      continue
+    }
+
+    chats.set(id, binding)
+    active.set(binding.chat, signal.turnStartedAt)
+  }
+  return { active, chats }
+}
+
+/** One rank per listed chat, and the exceptions to publish: a running row keeps the activity it was first
+ *  observed with, so a tool write never reorders the list. */
+function rankRows(
+  rows: readonly SessionInfo[],
+  owner: string | null,
+  active: ReadonlyMap<string, number | null>,
+  listedRunning: ReadonlySet<string>,
+  index: ReturnType<typeof indexSidebarSessions>,
+  dots: Readonly<Record<string, SessionDotState>>,
+  previous: ReadonlyMap<string, TurnRank>
+) {
+  const ranks = new Map<string, TurnRank>()
+  const overrides = new Map<SessionInfo, number>()
+  let ran = false
+  for (const row of rows) {
+    const agent = sessionAgentKey(row, owner)
+    const chat = `${agent}\u0000${sessionPinId(row)}`
+    const running =
+      active.has(chat) ||
+      (row.is_running !== false && listedRunning.has(chat)) ||
+      (index.ownersById.get(row.id)?.size === 1 && hasLiveTurn(dots[row.id]))
+    const rank =
+      ranks.get(chat) ??
+      rankForTurn(
+        row,
+        hasRunningListing(row, running, listedRunning.has(chat)),
+        active.get(chat),
+        running ? previous.get(chat) : undefined
+      )
+    ranks.set(chat, rank)
+    ran = ran || running
+    if (running && rank.activity !== chatActivity(row)) {
+      overrides.set(row, rank.activity)
+    }
+  }
+  return { overrides, ran, ranks }
+}
+
+function sameOverrides(published: TurnActivity, overrides: TurnActivity) {
+  return overrides.size === published.size && [...overrides].every(([row, at]) => published.get(row) === at)
+}
+
 /** Keep the last settled activity through sends, tool writes and job handoffs.
  *  Cold opens use the same completed reply as a warm sidebar, not a tool write. */
 function sidebarTurnActivity(owner: string | null) {
@@ -109,6 +210,10 @@ function sidebarTurnActivity(owner: string | null) {
   let ranks = new Map<string, TurnRank>()
   let runtimeChats = new Map<string, { owner: string; chat: string }>()
   let published = unchanged
+  // A rank is only published for a row that is running, so the pass that settles a turn publishes nothing:
+  // dropping the ranks is how that transition reaches the list. Only a turn that ran on the previous pass
+  // can settle between two ticks, so an idle pass is only worth its row scan once after one did.
+  let ranLastPass = false
 
   return computed(
     [
@@ -126,22 +231,7 @@ function sidebarTurnActivity(owner: string | null) {
       $runtimeSessionOwnersVersion
     ],
     (signals, sessions, messaging, projects, shelves, carried, previews, localProjects, unlisted, dots, owned) => {
-      const live = Object.entries(signals).filter(([id, signal]) => {
-        if (signal.running || signal.needsInput) {
-          return true
-        }
-        // A parent can be idle while its children or shell jobs still run.
-        const route = runtimeSessionOwner(id)
-        if (!isSessionOwnerRoute(route)) {
-          return false
-        }
-        const key = ownerUnreadId(
-          signal.storedSessionId || id,
-          route.targetProfile || route.profile,
-          route.connectionId
-        )
-        return hasLiveTurn(owned[key] ?? 'idle')
-      })
+      const live = liveTurns(signals, owned)
 
       const previous = ranks
       const previousChats = runtimeChats
@@ -160,55 +250,24 @@ function sidebarTurnActivity(owner: string | null) {
         ...Object.values(projects).flatMap(entry => entry.sessions ?? []),
         ...Object.values(localProjects).flatMap(entry => entry.rows.map(({ row }) => row))
       ]
-      // A draft stub can identify an owner, but cannot establish an activity time.
-      const index = indexSidebarSessions([...rows, ...unlisted], owner)
-      const active = new Map<string, number | null>()
-      const overrides = new Map<SessionInfo, number>()
-      for (const [id, signal] of live) {
-        const storedId = signal.storedSessionId || id
-        const key = runtimeOwnerKey(id, storedId, index)
-        const match = index.rowsByOwnerAndId.get(`${key}\u0000${storedId}`)
-        let binding = previousChats.get(id)
-
-        if (key && match) {
-          binding = { owner: key, chat: `${key}\u0000${sessionPinId(match)}` }
-        } else if (!binding || (key ? key !== binding.owner : index.ownersById.has(storedId))) {
-          // Never infer an owner from a previous turn or break an ambiguous alias tie.
-          continue
-        }
-
-        // A compression can announce a new tip before its list entry arrives.
-        runtimeChats.set(id, binding)
-        active.set(binding.chat, signal.turnStartedAt)
-      }
-
-      const listedRunning = runningListings(rows, owner, active, observed)
-      for (const row of rows) {
-        const agent = sessionAgentKey(row, owner)
-        const chat = `${agent}\u0000${sessionPinId(row)}`
-        const running =
-          active.has(chat) ||
-          (row.is_running !== false && listedRunning.has(chat)) ||
-          (index.ownersById.get(row.id)?.size === 1 && hasLiveTurn(dots[row.id]))
-        const rank =
-          ranks.get(chat) ??
-          rankForTurn(
-            row,
-            hasRunningListing(row, running, listedRunning.has(chat)),
-            active.get(chat),
-            running ? previous.get(chat) : undefined
-          )
-        ranks.set(chat, rank)
-        if (running && rank.activity !== chatActivity(row)) {
-          overrides.set(row, rank.activity)
-        }
-      }
-
-      if (overrides.size === published.size && [...overrides].every(([row, at]) => published.get(row) === at)) {
+      if (isIdlePass(live, ranLastPass, rows, dots)) {
         return published
       }
 
-      return (published = overrides)
+      // A draft stub can identify an owner, but cannot establish an activity time.
+      const index = indexSidebarSessions([...rows, ...unlisted], owner)
+      const bound = bindLiveTurns(live, index, previousChats)
+      runtimeChats = bound.chats
+      const listedRunning = runningListings(rows, owner, bound.active, observed)
+      const ranked = rankRows(rows, owner, bound.active, listedRunning, index, dots, previous)
+      ranks = ranked.ranks
+      ranLastPass = ranked.ran
+
+      if (sameOverrides(published, ranked.overrides)) {
+        return published
+      }
+
+      return (published = ranked.overrides)
     }
   )
 }

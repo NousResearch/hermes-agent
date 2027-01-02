@@ -14,15 +14,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from persistence.sqlite.conversation._store.sql_common import _CONTINUATION_EDGE_SQL
 from persistence.sqlite.conversation._store.local import local_conversation_ids
+from persistence.sqlite.conversation._store.reply_clock import recompute, recompute_each
+from persistence.sqlite.conversation._store.sql_common import _ANCESTORS_CTE, _CONTINUATION_EDGE_SQL
 from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
 
-# The compression chain of the seed (``UNION`` ends a damaged cycle). Listing SQL also
-# probes this exact set of segments for a removed copy, never another child of the root.
-_ANCESTORS_CTE = (
-    "WITH RECURSIVE segment(id) AS (SELECT {seed} UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
-    f"JOIN sessions p ON p.id = c.parent_session_id WHERE {_CONTINUATION_EDGE_SQL})")
 _ANCESTORS_SQL = _ANCESTORS_CTE.format(seed="?") + " SELECT id FROM segment"
 _CONTINUATIONS_SQL = (
     "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT c.id FROM segment JOIN sessions p ON p.id = segment.id "
@@ -50,6 +46,7 @@ def sync_turn_clock(conn, session_id: str) -> None:
     ids = _conversation(conn, session_id, _CONTINUATIONS_SQL)
     conn.execute("UPDATE sessions SET turn_started_at = ? WHERE ended_at IS NULL AND id IN "
                  f"({','.join('?' * len(ids))})", (_running_claim_started_at(conn, session_id), *ids))
+    recompute_each(conn, ids)
 
 
 def restore_turn_clock(conn, session_id: str) -> None:
@@ -57,6 +54,7 @@ def restore_turn_clock(conn, session_id: str) -> None:
     running it stays as it is: no clock on a row that had ended, the agent's own on one that was already open."""
     conn.execute("UPDATE sessions SET turn_started_at = COALESCE(?, turn_started_at) WHERE id = ? AND ended_at IS NULL",
                  (_running_claim_started_at(conn, session_id), session_id))
+    recompute(conn, session_id)
 
 
 def stamp_activity(conn, session_id: str, when: float, description: Optional[str], provenance: Optional[str],
@@ -65,17 +63,27 @@ def stamp_activity(conn, session_id: str, when: float, description: Optional[str
     (``turn_started_at`` None: sent outside a turn, the clock stays as it is)."""
     if turn_started_at is not None and (claimed := _running_claim_started_at(conn, session_id)) is not None:
         turn_started_at = claimed
+    # A clock that starts now fences off every reply at or after it: re-derive the row's reply clock.
+    current = (conn.execute("SELECT turn_started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
+               if turn_started_at is not None else None)
+    clock_started = current is not None and current[0] is None
     conn.execute(
         "UPDATE sessions SET last_activity_at = ?, last_activity_description = ?, last_activity_provenance = ?, "
         "turn_started_at = CASE WHEN ended_at IS NULL THEN COALESCE(?, turn_started_at) END "
         "WHERE id = ? AND (last_activity_at IS NULL OR last_activity_at < ?)",
         (when, bound_activity_description(description), normalize_activity_provenance(provenance).value,
          turn_started_at, session_id, when))
+    if clock_started:
+        recompute(conn, session_id)
 
 
 def clear_activity(conn, session_id: str) -> None:
     """The agent's turn is over: drop its labels and its clock. ``last_activity_at`` stays."""
+    row = conn.execute("SELECT turn_started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
     conn.execute(
         "UPDATE sessions SET last_activity_description = '', last_activity_provenance = ?, "
         "turn_started_at = CASE WHEN ended_at IS NULL THEN ? END WHERE id = ?",
         (ActivityProvenance.UNKNOWN.value, _running_claim_started_at(conn, session_id), session_id))
+    # The clock just came off: the replies this turn wrote are no longer fenced out of the reply clock.
+    if row is not None and row[0] is not None:
+        recompute(conn, session_id)

@@ -130,9 +130,11 @@ SCHEMA_VERSION = 35
 
 # Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
 # reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
-# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0;
+# ``last_completed_at`` only orders chats by their newest finished reply, so a reader answers NULL (it never
+# falls back to walking the compression chain).
 READER_OPTIONAL_COLUMNS = {
-    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "sessions": frozenset({"turn_started_at", "compression_count", "last_completed_at"}),
     "session_admissions": frozenset({"started_at"}),
 }
 
@@ -247,6 +249,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_activity_provenance TEXT,
     -- When the running turn started; NULL while idle (conversation/_store/turn_clock.py).
     turn_started_at REAL,
+    -- Stamp of the newest visible finished reply, fenced by the live turn; NULL when none
+    -- (conversation/_store/reply_clock.py). The sidebar orders chats by it.
+    last_completed_at REAL,
     api_call_count INTEGER DEFAULT 0,
     handoff_state TEXT,
     handoff_platform TEXT,

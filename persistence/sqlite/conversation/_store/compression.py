@@ -24,6 +24,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
     _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
 )
+from persistence.sqlite.conversation._store.reply_clock import recompute
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
@@ -631,6 +632,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
         "project_id": None if "_reset_from" in config else parent["project_id"],
     }
     conn.execute(f"INSERT INTO sessions ({', '.join(row)}) VALUES ({_placeholders(row)})", tuple(row.values()))
+    # A continuation keeps the chain's newest finished reply; a branch or a reset starts its own conversation.
+    recompute(conn, child_session_id)
 
 
 # --- failure cooldown -----------------------------------------------------------------------------

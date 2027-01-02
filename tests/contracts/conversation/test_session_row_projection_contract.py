@@ -226,7 +226,8 @@ def test_cron_row_carries_the_job_keys(backend, scope_a):
     row = run.as_cron_row()
     # CONTRACT: the job-runs row has the execution id before last_active and the job id last, and no unread.
     expected = {**_cells(record, source="cron", created_source="cron"), "cron_execution_id": None,
-                "last_active": run.entry.last_active, "preview": "", "cron_job_id": "pj"}
+                "last_completed_at": None, "last_active": run.entry.last_active, "preview": "",
+                "cron_job_id": "pj"}
     assert row == expected and list(row) == list(expected)
 
     reply = NewMessage(role="assistant", content="report ready", timestamp=record.started_at + 1)

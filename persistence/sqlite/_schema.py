@@ -814,9 +814,11 @@ def _parse_schema_columns(schema_sql: str, home: Path) -> dict[str, dict[str, st
     return table_columns
 
 
-def _reconcile_columns(cursor: sqlite3.Cursor, home: Path) -> None:
+def _reconcile_columns(cursor: sqlite3.Cursor, home: Path) -> list[tuple[str, str]]:
     """ADD every SCHEMA_SQL column missing from the live tables (SCHEMA_SQL is the single
-    source of truth; column additions need no version-gated migration)."""
+    source of truth; column additions need no version-gated migration). Returns the ``(table, column)``
+    pairs this open had to add, so a caller can fill a column whose values are derived (the reply clock)."""
+    added: list[tuple[str, str]] = []
     expected = _parse_schema_columns(SCHEMA_SQL, home)
     for table_name, declared_cols in expected.items():
         try:
@@ -832,6 +834,7 @@ def _reconcile_columns(cursor: sqlite3.Cursor, home: Path) -> None:
                 continue
             try:
                 cursor.execute(f'ALTER TABLE "{table_name}" ADD COLUMN {_q(col_name)} {col_type}')
+                added.append((table_name, col_name))
             except sqlite3.OperationalError as exc:
                 message = str(exc).lower()
                 if "duplicate column" in message:
@@ -846,6 +849,7 @@ def _reconcile_columns(cursor: sqlite3.Cursor, home: Path) -> None:
                 logger.warning(
                     "reconcile %s.%s failed; store remains behind SCHEMA_SQL: %s", table_name, col_name, exc,
                 )
+    return added
 
 
 def _live_pk_columns(cursor: sqlite3.Cursor, table: str) -> Optional[list[str]]:
@@ -1057,7 +1061,7 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
         )
 
     # Column reconciliation, then the two table-shape repairs ADD COLUMN cannot express.
-    _reconcile_columns(cursor, holder.db_path.parent)
+    added_columns = _reconcile_columns(cursor, holder.db_path.parent)
     _heal_gateway_routing_pk(holder, cursor)
     # Rebuild session_model_usage if its PRIMARY KEY lacks the ``task`` column (5-column PK on installs
     # already at v22+ when the column landed — the version-gated rebuild is unreachable there, #73823).
@@ -1068,6 +1072,12 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     # Indexes referencing reconciler-added columns must be created AFTER _reconcile_columns
     # (in SCHEMA_SQL the executescript would fail on legacy DBs).
     create_state_meta_value_indexes(cursor)
+    if ("sessions", "last_completed_at") in added_columns:
+        # The reply clock is derived, never written by the previous release: every session that predates the
+        # column reads NULL, which a listing reports as "no finished reply yet". Fill it once, here, from each
+        # session's own compression chain, so a listing never walks a chain to order chats.
+        from persistence.sqlite.conversation._store.reply_clock import backfill_last_completed
+        backfill_last_completed(cursor)
     # Heal NULL ``active`` rows unconditionally on every startup. On real-world DBs the reconciler-added
     # ``active`` column can lack its NOT NULL DEFAULT 1 (older reconciler builds reconstructed the type
     # without the default — see #51646: PRAGMA shows (17,'active','INTEGER',0,None,0) in the wild), so

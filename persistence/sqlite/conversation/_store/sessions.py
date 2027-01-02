@@ -31,6 +31,7 @@ from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE
 from persistence.sqlite.conversation._store.prompt_refs import point_session_at_stored_text
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _listing_session_cols
+from persistence.sqlite.conversation._store.reply_clock import recompute as _recompute_reply_clock
 from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
@@ -472,8 +473,11 @@ def _insert_session_row(
                   parent_session_id=parent_session_id, cwd=cwd, profile_name=profile_name,
                   git_repo_root=git_repo_root, origin_json=origin_json, display_name=display_name,
                   transport_profile=transport_profile)
-    holder._execute_write(lambda conn: insert_session_row_in_transaction(holder, conn, **params),
-                        patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
+    def _insert(conn):
+        insert_session_row_in_transaction(holder, conn, **params)
+        if parent_session_id:  # a compression continuation starts from its chain's newest finished reply
+            _recompute_reply_clock(conn, session_id)
+    holder._execute_write(_insert, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
 def create_session(holder: StoreHolder, session_id: str, source: str, **kwargs) -> str:

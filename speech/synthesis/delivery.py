@@ -248,6 +248,37 @@ def _finalize_wav_output(wav_path: str, output_path: str) -> str:
     return output_path
 
 
+def write_pcm16_wav_f32(
+    wav_path: str,
+    audio: Any,
+    sample_rate: int = 24000,
+    *,
+    mode: str = "scale_32767_rint",
+) -> None:
+    """Write a mono 16-bit PCM WAV from float32 samples without ``soundfile``."""
+    import wave
+
+    pcm_bytes: Optional[bytes] = None
+    if os.environ.get("HERMES_DISABLE_NYTRO") != "1":
+        try:
+            from nytro.stdlib.audio import float32_to_pcm16_bytes
+
+            pcm_bytes = float32_to_pcm16_bytes(audio, mode=mode)
+        except ImportError:
+            pcm_bytes = None
+    if pcm_bytes is None:
+        import numpy as np
+
+        arr = np.clip(np.asarray(audio, dtype=np.float64).reshape(-1), -1.0, 1.0) * 32767.0
+        scaled = np.rint(arr) if mode == "scale_32767_rint" else np.trunc(arr)
+        pcm_bytes = scaled.astype("<i2").tobytes()
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm_bytes)
+
+
 def _wrap_pcm_as_wav(
     pcm_bytes: bytes, sample_rate: int = GEMINI_TTS_SAMPLE_RATE,
     channels: int = GEMINI_TTS_CHANNELS, sample_width: int = GEMINI_TTS_SAMPLE_WIDTH) -> bytes:

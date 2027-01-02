@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from typing import Any, Literal, Optional
-
-import snowballstemmer
 
 from tools.mcp.models import _resolve_server_key, get_runtime_store, mcp_field
 from tools.mcp.schema import mcp_prefixed_tool_name
@@ -59,12 +58,47 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _thread_local = threading.local()
 
 
+_NYTRO_STEM_LOCK = threading.Lock()
+_NYTRO_STEM_LOADED = False
+_NYTRO_STEM_FN = None
+_NYTRO_STEM_BATCH_FN = None
+
+
+def _get_nytro_stemmer():
+    """Lazily load verified ``nytro.stdlib.text`` Porter2 stemmer (thread-safe)."""
+    global _NYTRO_STEM_LOADED, _NYTRO_STEM_FN, _NYTRO_STEM_BATCH_FN
+    if _NYTRO_STEM_LOADED:
+        return _NYTRO_STEM_FN, _NYTRO_STEM_BATCH_FN
+    with _NYTRO_STEM_LOCK:
+        if not _NYTRO_STEM_LOADED:
+            fn = batch_fn = None
+            if os.environ.get("HERMES_DISABLE_NYTRO") != "1":
+                try:
+                    from nytro.stdlib.text import stem_english, stem_english_batch
+
+                    fn, batch_fn = stem_english, stem_english_batch
+                except Exception:
+                    fn = batch_fn = None
+            _NYTRO_STEM_FN = fn
+            _NYTRO_STEM_BATCH_FN = batch_fn
+            _NYTRO_STEM_LOADED = True
+    return _NYTRO_STEM_FN, _NYTRO_STEM_BATCH_FN
+
+
 @functools.lru_cache(maxsize=16384)
 def _stem(token: str) -> str:
-    """Stem one token, memoized across stateless catalog rebuilds. Snowball stemmers carry
-    mutable parsing state and bridge dispatch runs on parallel tool-call threads, so the
-    stemmer is one-per-thread, created lazily."""
+    """Stem one token, memoized across stateless catalog rebuilds. Uses the
+    verified Nytro C11 Porter2 stemmer when available; falls back to per-thread
+    ``snowballstemmer`` (which carries mutable parsing state)."""
+    nytro_stem, _ = _get_nytro_stemmer()
+    if nytro_stem is not None:
+        try:
+            return nytro_stem(token)
+        except Exception:
+            pass
     if getattr(_thread_local, "stemmer", None) is None:
+        import snowballstemmer
+
         _thread_local.stemmer = snowballstemmer.stemmer("english")
     return _thread_local.stemmer.stemWord(token)
 
@@ -74,7 +108,17 @@ def _words(text: str) -> list[str]:
 
 
 def _tokenize(text: str) -> list[str]:
-    return [_stem(word) for word in _words(text)] if text else []
+    if not text:
+        return []
+    words = _words(text)
+    if len(words) >= 4:
+        _, nytro_batch = _get_nytro_stemmer()
+        if nytro_batch is not None:
+            try:
+                return nytro_batch(words)
+            except Exception:
+                pass
+    return [_stem(word) for word in words]
 
 
 def _fn(td: dict[str, Any]) -> dict[str, Any]:

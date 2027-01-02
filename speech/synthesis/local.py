@@ -9,12 +9,13 @@ container. Piper and KittenTTS keep loaded models in small LRU caches registered
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Tuple
 
-from speech.synthesis.delivery import _finalize_wav_output, _origin, _section, _wav_sidecar_path
+from speech.synthesis.delivery import _finalize_wav_output, _origin, _section, _wav_sidecar_path, write_pcm16_wav_f32
 
 logger = logging.getLogger("tools.tts_tool")
 
@@ -189,7 +190,6 @@ def _generate_kittentts(text: str, output_path: str, tts_config: dict[str, Any])
     audio = model.generate(  # numpy array at 24kHz
         text, voice=kt_config.get("voice", DEFAULT_KITTENTTS_VOICE),
         speed=kt_config.get("speed", 1.0), clean_text=kt_config.get("clean_text", True))
-    import soundfile as sf
     wav_path = _wav_sidecar_path(output_path)
-    sf.write(wav_path, audio, 24000)
+    write_pcm16_wav_f32(wav_path, audio, 24000, mode="scale_32767_rint")
     return _finalize_wav_output(wav_path, output_path)

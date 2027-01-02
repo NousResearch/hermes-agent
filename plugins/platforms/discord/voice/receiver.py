@@ -547,8 +547,33 @@ class VoiceReceiver:
 
     @staticmethod
     def pcm_to_wav(pcm_data: bytes, output_path: str, src_rate: int = 48000, src_channels: int = 2):
-        """Convert raw PCM to 16kHz mono WAV via ffmpeg into *output_path* (not stdout: ffmpeg
-        can't seek a pipe, so piped WAV carries placeholder RIFF sizes strict readers misreport)."""
+        """Convert raw PCM to 16kHz mono WAV into *output_path*.
+
+        For Discord-native 48 kHz stereo PCM, uses the in-process Nytro/NumPy
+        3:1 decimation path (``grok_audio.downsample_48k_stereo_to_16k_mono``)
+        and stdlib :mod:`wave` to avoid spawning an ``ffmpeg`` subprocess per
+        utterance. Other sample rates/channel counts fall back to ``ffmpeg``
+        writing directly to *output_path* (not stdout: ffmpeg can't seek a
+        pipe, so piped WAV carries placeholder RIFF sizes strict readers
+        misreport).
+        """
+        if src_rate == 48000 and src_channels == 2:
+            try:
+                import wave
+                from plugins.platforms.discord.voice.grok_audio import (
+                    downsample_48k_stereo_to_16k_mono,
+                )
+
+                mono_16k, _ = downsample_48k_stereo_to_16k_mono(pcm_data)
+                with wave.open(str(output_path), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(16000)
+                    wf.writeframes(mono_16k)
+                return
+            except Exception as exc:
+                logger.debug("In-process 48k->16k WAV conversion failed, falling back to ffmpeg: %s", exc)
+
         from hermes_cli._subprocess_compat import windows_hide_flags
         subprocess.run(
             [

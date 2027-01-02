@@ -27,6 +27,7 @@ import base64
 import contextvars
 import json
 import logging
+import os
 import queue
 import threading
 import time
@@ -52,6 +53,31 @@ _CONNECT_TIMEOUT_S = 10.0
 PartialCallback = Callable[[str], None]
 
 
+_NYTRO_RESAMPLE_LOCK = threading.Lock()
+_NYTRO_RESAMPLE_LOADED = False
+_NYTRO_RESAMPLE_FN = None
+
+
+def _get_nytro_stream_resample():
+    """Lazily load verified ``nytro.stdlib.audio.pcm16_stream_resample_u8`` (thread-safe)."""
+    global _NYTRO_RESAMPLE_LOADED, _NYTRO_RESAMPLE_FN
+    if _NYTRO_RESAMPLE_LOADED:
+        return _NYTRO_RESAMPLE_FN
+    with _NYTRO_RESAMPLE_LOCK:
+        if not _NYTRO_RESAMPLE_LOADED:
+            fn = None
+            if os.environ.get("HERMES_DISABLE_NYTRO") != "1":
+                try:
+                    from nytro.stdlib.audio import pcm16_stream_resample_u8
+
+                    fn = pcm16_stream_resample_u8
+                except Exception:
+                    fn = None
+            _NYTRO_RESAMPLE_FN = fn
+            _NYTRO_RESAMPLE_LOADED = True
+    return _NYTRO_RESAMPLE_FN
+
+
 class Resampler:
     """Stateful s16le mono rate converter (linear; box-average for integer downsampling)."""
 
@@ -63,8 +89,24 @@ class Resampler:
     def __call__(self, pcm: bytes) -> bytes:
         if self.src == self.dst or not pcm:
             return pcm
+        sample_bytes = len(pcm) - (len(pcm) % 2)
+        if sample_bytes >= 128 and isinstance(pcm, (bytes, bytearray, memoryview)):
+            nytro_fn = _get_nytro_stream_resample()
+            if nytro_fn is not None:
+                try:
+                    raw = pcm[:sample_bytes] if sample_bytes != len(pcm) else pcm
+                    carry_b = self._carry.tobytes()
+                    out_b, new_carry_b, new_pos = nytro_fn(raw, carry_b, self.src, self.dst, self._pos)
+                    new_carry = array("h")
+                    if new_carry_b:
+                        new_carry.frombytes(new_carry_b)
+                    self._carry = new_carry
+                    self._pos = new_pos
+                    return out_b
+                except Exception:
+                    pass
         samples = array("h")
-        samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+        samples.frombytes(pcm[:sample_bytes])
         if self.src % self.dst == 0:
             data = self._carry + samples
             step = self.src // self.dst

@@ -8,22 +8,15 @@ Run ``hermes setup tts`` and choose NeuTTS; espeak-ng is also required (apt/brew
 """
 
 import argparse
-import struct
 import sys
 from pathlib import Path
 
+from speech.synthesis.delivery import write_pcm16_wav_f32
+
 
 def _write_wav(path: str, samples, sample_rate: int = 24000) -> None:
-    """Write a WAV file from float32 samples (no soundfile dependency)."""
-    import numpy as np
-    if not isinstance(samples, np.ndarray):
-        samples = np.array(samples, dtype=np.float32)
-    pcm = (np.clip(samples.flatten(), -1.0, 1.0) * 32767).astype(np.int16)
-    data_size = len(pcm) * 2  # 16-bit mono
-    with open(path, "wb") as f:
-        f.write(b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVEfmt ")
-        f.write(struct.pack("<IHHIIHH", 16, 1, 1, sample_rate, sample_rate * 2, 2, 16))
-        f.write(b"data" + struct.pack("<I", data_size) + pcm.tobytes())
+    """Write a mono 16-bit PCM WAV file from float32 samples (no soundfile dependency)."""
+    write_pcm16_wav_f32(path, samples, sample_rate, mode="scale_32767_trunc")
 
 
 def main():
@@ -65,11 +58,7 @@ def main():
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        import soundfile as sf
-        sf.write(str(out_path), wav, 24000)
-    except ImportError:
-        _write_wav(str(out_path), wav, 24000)
+    _write_wav(str(out_path), wav, 24000)
     print(f"OK: {out_path}", file=sys.stderr)
 
 

@@ -23,6 +23,7 @@ import base64
 import json
 import logging
 import math
+import os
 import queue
 import re
 import struct
@@ -391,10 +392,47 @@ def _response_of(event: dict[str, Any]) -> dict[str, Any]:
     return response if isinstance(response, dict) else {}
 
 
+_NYTRO_AUDIO_LOCK = threading.Lock()
+_NYTRO_AUDIO_LOADED = False
+_NYTRO_PCM16_TO_F32 = None
+_NYTRO_RMS_ENERGY_F32 = None
+
+
+def _get_nytro_rms_fns():
+    """Lazily load verified ``nytro.stdlib.audio`` helpers (thread-safe)."""
+    global _NYTRO_AUDIO_LOADED, _NYTRO_PCM16_TO_F32, _NYTRO_RMS_ENERGY_F32
+    if _NYTRO_AUDIO_LOADED:
+        return _NYTRO_PCM16_TO_F32, _NYTRO_RMS_ENERGY_F32
+    with _NYTRO_AUDIO_LOCK:
+        if not _NYTRO_AUDIO_LOADED:
+            p_fn = r_fn = None
+            if os.environ.get("HERMES_DISABLE_NYTRO") != "1":
+                try:
+                    from nytro.stdlib.audio import pcm16_bytes_to_f32, rms_energy_f32
+
+                    p_fn, r_fn = pcm16_bytes_to_f32, rms_energy_f32
+                except Exception:
+                    p_fn = r_fn = None
+            _NYTRO_PCM16_TO_F32 = p_fn
+            _NYTRO_RMS_ENERGY_F32 = r_fn
+            _NYTRO_AUDIO_LOADED = True
+    return _NYTRO_PCM16_TO_F32, _NYTRO_RMS_ENERGY_F32
+
+
 def _rms(frame: bytes) -> int:
+    if isinstance(frame, memoryview):
+        frame = frame.cast("B")
     sample_bytes = len(frame) - (len(frame) % 2)
     if not sample_bytes:
         return 0
+    if isinstance(frame, (bytes, bytearray, memoryview)) and sample_bytes >= 128:
+        pcm_to_f32, rms_f32 = _get_nytro_rms_fns()
+        if pcm_to_f32 is not None and rms_f32 is not None:
+            try:
+                raw = frame[:sample_bytes] if sample_bytes != len(frame) else frame
+                return int(rms_f32(pcm_to_f32(raw)) * 32768.0)
+            except Exception:
+                pass
     try:
         samples = struct.iter_unpack("<h", memoryview(frame)[:sample_bytes])
         return int(math.sqrt(math.fsum(s * s for (s,) in samples) / (sample_bytes // 2)))

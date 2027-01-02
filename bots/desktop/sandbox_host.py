@@ -15,6 +15,7 @@ socat is not). cua-driver runs the same way: ``cua_mcp_argv()`` is the docker/ss
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -140,8 +141,13 @@ def desktop_home(env: Any) -> str:
 
 def browser_profile_dir(env: Any) -> str:
     """The ONE ``--user-data-dir`` the agent's browser and the dock's Browser icon share inside the
-    sandbox (same rule as the host: two profiles would mean the human logs into a jar the bot never sees)."""
-    return f"{desktop_home(env).rstrip('/')}/.hermes/bot-desktop/browser-profile"
+    sandbox (same rule as the host: two profiles would mean the human logs into a jar the bot never sees).
+    SSH backends share one VM: scope the profile dir per local ``HERMES_HOME`` so agents do not contend."""
+    base = f"{desktop_home(env).rstrip('/')}/.hermes/bot-desktop"
+    if type(env).__name__ == "SSHEnvironment":
+        identity = hashlib.sha256(str(get_hermes_home()).encode()).hexdigest()[:24]
+        return f"{base}/browser-profiles/{identity}"
+    return f"{base}/browser-profile"
 
 
 # Playwright's Chromium folder is per arch: chrome-linux64 (x64), chrome-linux-arm64 (arm64), chrome-linux
@@ -301,7 +307,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     proc = streams.run_in(env, ["bash", "-c", seed], user=user, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"could not seed the sandbox desktop dir: {proc.stderr.decode('utf-8', 'replace')[-500:]}")
-    num = 20  # one profile per sandbox; the launcher's stale-lock logic handles a leftover :20
+    num: str | int = "auto" if type(env).__name__ == "SSHEnvironment" else 20
     child_env = {
         "HERMES_BD_PROFILE": profile, "HERMES_BD_DISPLAY_NUM": str(num), "HERMES_BD_SOCKET": f"{rdir}/rfb.sock",
         "HERMES_BD_XAUTH": f"{rdir}/Xauthority", "HERMES_BD_ENV_FILE": f"{rdir}/env",

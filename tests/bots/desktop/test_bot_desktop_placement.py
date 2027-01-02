@@ -371,3 +371,60 @@ def test_sandbox_cdp_endpoint_is_rewritten_to_the_forwarded_local_port(monkeypat
     assert info["cdp_url"] == "ws://127.0.0.1:45004/devtools/browser/abc"
     assert info["features"] == {"local": True, "sandbox": True}
     assert host_launches == []
+
+
+def test_ssh_sandbox_desktop_asks_for_auto_display_but_docker_keeps_twenty(monkeypatch, isolated_home):
+    """Several SSH-backed agents on one VM must not all fight for display :20; Docker sandboxes stay on :20."""
+    from terminal_backends.ssh import SSHEnvironment
+
+    from bots.desktop import sandbox_host
+
+    monkeypatch.setattr(SSHEnvironment, "_establish_connection", lambda self: None)
+    ssh_env = SSHEnvironment(host="sandbox.example", user="pn", probe_only=True)
+
+    docker_env = _FakeDocker()
+    captured: list[dict[str, str]] = []
+    spawned = {"ok": False}
+
+    def _run(env, argv, *a, child_env=None, **kw):
+        if child_env and "HERMES_BD_DISPLAY_NUM" in child_env:
+            captured.append(dict(child_env))
+            spawned["ok"] = True
+        script = argv[-1] if argv and argv[0] == "bash" else ""
+        if (spawned["ok"] and isinstance(script, str) and "test -S" in script and "rfb.sock" in script
+                and "cat " in script):
+            return subprocess.CompletedProcess(argv, 0, b"DISPLAY=:99\nXAUTHORITY=/x\n", b"")
+        if isinstance(script, str) and "kill -0" in script and "rfb.sock" in script:
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(streams, "run_in", _run)
+    monkeypatch.setattr(sandbox_host, "missing_binaries", lambda env: [])
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda env: "pn")
+    monkeypatch.setattr(sandbox_host, "stop", lambda env, profile: False)
+    monkeypatch.setattr(sandbox_host, "_remote_dir", lambda env, profile: f"/tmp/hermes-bot-desktop/{profile}")
+
+    sandbox_host.start(docker_env, "work", geometry="800x600", wait_seconds=0.5)
+    assert captured[-1]["HERMES_BD_DISPLAY_NUM"] == "20"
+    captured.clear()
+    spawned["ok"] = False
+    sandbox_host.start(ssh_env, "work", geometry="800x600", wait_seconds=0.5)
+    assert captured[-1]["HERMES_BD_DISPLAY_NUM"] == "auto"
+
+
+def test_ssh_sandbox_browser_profile_is_scoped_to_hermes_home(monkeypatch, isolated_home):
+    import hashlib
+
+    from hermes_constants import get_hermes_home
+    from terminal_backends.ssh import SSHEnvironment
+
+    from bots.desktop import sandbox_host
+
+    monkeypatch.setattr(sandbox_host, "desktop_home", lambda env: "/home/pn")
+    monkeypatch.setattr(SSHEnvironment, "_establish_connection", lambda self: None)
+    identity = hashlib.sha256(str(get_hermes_home()).encode()).hexdigest()[:24]
+    ssh_env = SSHEnvironment(host="h", user="u", probe_only=True)
+    assert sandbox_host.browser_profile_dir(ssh_env) == (
+        f"/home/pn/.hermes/bot-desktop/browser-profiles/{identity}"
+    )
+    assert sandbox_host.browser_profile_dir(object()) == "/home/pn/.hermes/bot-desktop/browser-profile"

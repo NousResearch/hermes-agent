@@ -433,10 +433,10 @@ def _complete_selected(request: dict) -> bool:
     runtime_safe = False
     prepared: list[bool] = []
 
-    def prepare_gateways() -> None:
+    def prepare_gateways(*, before_build: bool = True) -> None:
         prepared.append(True)
         refresh_launch_files()
-        _resume_paused_before_build(request)
+        _resume_paused_before_build(request, before_build=before_build)
 
     try:
         runtime_safe = complete_source_checkout(
@@ -453,7 +453,7 @@ def _complete_selected(request: dict) -> bool:
         record_followup("completion", reason)
         followups.append(("completion", reason))
     if not prepared:  # the tail ended before its dependency step
-        prepare_gateways()
+        prepare_gateways(before_build=False)
     tail_owed = any(step in TAIL_FOLLOWUPS for step, _ in followups)
     record_build_stage(followups)
     if not tail_owed:
@@ -470,9 +470,10 @@ def _complete_selected(request: dict) -> bool:
         print("→ Gateway restart deferred (--no-gateway-restart); restart gateways separately.")
         return complete
     skip = update_cmd._fleet_restart_skip_reason(plan)
-    if skip and update_cmd._pending_fleet_restart_needed():
+    resume_owed = (request.get("windows_resume") or {}).get("resume_needed") is True
+    if skip and (resume_owed or update_cmd._pending_fleet_restart_needed()):
         # A host already stamped "restarted" for this SHA whose fleet is still off the checkout
-        # (a stale sibling, a failed resume) gets the restart again instead of a dead end.
+        # (a stale sibling, a failed or deferred resume) gets the restart again instead of a dead end.
         print(f"  → Gateway restart not skipped ({skip}): gateways are still off the checkout code.")
         skip = None
     if skip:
@@ -494,17 +495,25 @@ def _complete_selected(request: dict) -> bool:
     return complete
 
 
-def _resume_paused_before_build(request: dict) -> None:
+def _resume_paused_before_build(request: dict, *, before_build: bool = True) -> None:
     """Restart the gateways the POSIX pause stopped: the dependencies are prepared, the launchers
     published and the launch files rewritten; the product builds (minutes) have not started. A
     gateway needs nothing later to boot. A failure stays owed: the post-build resume retries it
     and records the outcome.
+
+    On memory-constrained hosts where a frontend build is actually pending, deferring until after
+    the builds avoids competing with Vite/Rolldown for RAM and swap I/O (#180585).
 
     POSIX only: the fleet restart skips what this restarted (``already_restarted``). A Windows set
     keeps resuming after the fleet restart, which would otherwise drain it a second time."""
     token = request.get("windows_resume")
     if not token or not token.get("resume_needed") or token.get("platform") != "posix":
         return
+    if before_build:
+        from hermes_cli.update_build_headroom import should_defer_pre_build_gateway_resume
+        if should_defer_pre_build_gateway_resume(request):
+            print("  ⏸ Deferring paused gateway restart until frontend builds finish (low memory headroom)")
+            return
     from hermes_cli.update_cmd import _m
     try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
         from hermes_cli.default_plugins import install_and_record

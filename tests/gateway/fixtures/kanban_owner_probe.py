@@ -13,6 +13,56 @@ import time
 from local_recovery_probe import daemon, websocket, rpc
 
 
+HANDOFF_REPLIES = tuple(
+    f"REPLY_{n}_BEGIN — café\n" + "synthetic evidence.\n" * 60 + f"REPLY_{n}_END"
+    for n in range(1, 4)
+)
+FORMAL_SUMMARY = 'Only the explicit completion handoff'
+
+
+def handoff_attempts(peer, clients, conn, tid, kb, dispatch):
+    import re
+    dependent = kb.create_task(conn, title='Dependent acceptance', parents=[tid])
+    attempts = []
+    for n, reply in enumerate(HANDOFF_REPLIES, 1):
+        peer.handoff_attempt = n
+        start = len(peer.requests)
+        launched = dispatch.dispatch_once(conn, board='owned', max_spawn=1)
+        assert [row[0] for row in launched.spawned] == [tid], launched
+        run_id = kb.get_task(conn, tid).current_run_id
+        rc = clients[-1].wait(timeout=55)
+        assert rc == 0, (n, rc)
+        before_sweep = kb.get_task(conn, tid).status
+        dispatch._recent_worker_exits.clear()
+        dispatch.dispatch_once(conn, board='owned', max_spawn=0)
+        task = kb.get_task(conn, tid)
+        run = conn.execute('SELECT outcome, summary, error, metadata FROM task_runs WHERE id=?', (run_id,)).fetchone()
+        events = {row['kind']: kb._json_dict(row['payload']) for row in conn.execute(
+            'SELECT kind, payload FROM task_events WHERE run_id=? AND task_id=?', (run_id, tid))}
+        first_turn = next(req for req in peer.requests[start:] if req.get('tools'))
+        context = '\n'.join(m['content'] for m in first_turn['messages'] if isinstance(m.get('content'), str))
+        prior = re.split(r'(?m)^### Attempt (\d+) — ', context.split('## Prior attempts on this task', 1)[-1])
+        sections = dict(zip(prior[1::2], prior[2::2]))
+        attempts.append(dict(
+            client_pid=clients[-1].pid, run_id=run_id, exit_code=rc,
+            before_sweep=before_sweep, status=task.status, outcome=run['outcome'],
+            violation=kb._json_dict(run['metadata']).get('protocol_violation', False),
+            error_visible='protocol violation' in (run['error'] or ''),
+            explicit_completion='completed' in events, dependent=kb.get_task(conn, dependent).status,
+            task_result=task.result, summary_chars=len(run['summary'] or ''),
+            own_reply=reply in (run['summary'] or ''),
+            other_replies=[i for i in range(1, 4) if i != n and f'REPLY_{i}_' in (run['summary'] or '')],
+            result_has_unfiled_reply='unfiled_reply' in events['worker_result'],
+            formal_summary=run['summary'] == FORMAL_SUMMARY,
+            crashed_sections=[int(i) for i, text in sections.items() if text.startswith('crashed ')],
+            section_replies={i: [j for j, text in enumerate(HANDOFF_REPLIES, 1) if text in section]
+                             for i, section in sections.items()},
+            section_markers={i: [j for j in range(1, 4) if f'REPLY_{j}_' in section]
+                             for i, section in sections.items()},
+        ))
+    return dict(reply_lengths=list(map(len, HANDOFF_REPLIES)), attempts=attempts)
+
+
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -40,6 +90,13 @@ class Model(BaseHTTPRequestHandler):
         finish = 'stop'
         if messages and not body.get('tools'):
             message['content'] = json.dumps({'verdict': 'done', 'reason': 'Owned acceptance satisfied'})
+        elif messages and self.server.mode == 'handoff':
+            n = self.server.handoff_attempt
+            message['content'] = HANDOFF_REPLIES[n - 1]
+            if n == 3 and not has_result:
+                message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'formal-complete',
+                    'type': 'function', 'function': {'name': 'kanban_complete', 'arguments': json.dumps({'summary': FORMAL_SUMMARY})}}]}
+                finish = 'tool_calls'
         elif messages and (not has_result or messages[-1]['role'] == 'user'):
             continuation = has_result
             message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'owned-complete',
@@ -122,6 +179,10 @@ def main():
             subprocess.Popen = spawn
             try:
                 with closing(connect(board='owned')) as conn:
+                    if peer.mode == 'handoff':
+                        peer.release.set()
+                        receipt.update(handoff_attempts(peer, clients, conn, tid, kb, dispatch))
+                        return
                     launched = dispatch.dispatch_once(conn, board='owned', max_spawn=1)
                     assert [s[0] for s in launched.spawned] == [tid], launched
                     task = kb.get_task(conn, tid)

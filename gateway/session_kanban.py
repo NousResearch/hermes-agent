@@ -396,7 +396,7 @@ def _run_worker_turns(agent, frame, history):
                                           **({'task_id': task_id} if task_id else {}),
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    code, last_output, steer = 1, '', None
+    code, output, steer = 1, '', None
     failure_reason, failure_resets_at = None, None
     provider = getattr(agent, 'provider', None)
     model = getattr(agent, 'model', None)
@@ -406,10 +406,9 @@ def _run_worker_turns(agent, frame, history):
         provider = getattr(agent, 'provider', None) or provider
         model = getattr(agent, 'model', None) or model
         if isinstance(result, dict):
-            # Redact before the tail cut: a cut through a PEM header or a token prefix
-            # leaves a body the redactor no longer recognises.
+            # Redact before either output cut; a partial credential may no longer match.
             from hermes_cli import kanban_db as kb
-            last_output = kb.redact_review_value(str(result.get('final_response') or ''))[-500:]
+            output = kb.redact_review_value(str(result.get('final_response') or '')).strip()
             # A steer the closed claim kept from running (``_run_card_turn``) is named on the attempt's
             # own record as well as returned on the result; nothing runs it.
             steer = kb.redact_review_value(str(result.get('pending_steer') or '').strip()) or None
@@ -433,7 +432,7 @@ def _run_worker_turns(agent, frame, history):
             if code == KANBAN_RATE_LIMIT_EXIT_CODE:
                 failure_resets_at, cleared = _quota_reset(agent, provider, model, failure_resets_at)
         _record_worker_result(
-            context, code, last_output, steer,
+            context, code, output, steer,
             failure_reason=failure_reason, failure_resets_at=failure_resets_at,
             failure_resets_at_cleared=cleared, provider=provider, model=model,
         )
@@ -458,8 +457,17 @@ def record_start_failure(frame, exc):
     )
 
 
+def _bounded_unfiled_reply(output):
+    cap = 3500
+    if len(output) <= cap:
+        return output
+    marker = '\n[middle omitted]\n'
+    front = (cap - len(marker)) // 2
+    return output[:front] + marker + output[-(cap - len(marker) - front):]
+
+
 def _record_worker_result(
-    context, code, last_output, pending_steer=None, *,
+    context, code, output, pending_steer=None, *,
     failure_reason=None, failure_resets_at=None, failure_resets_at_cleared=False,
     provider=None, model=None,
 ):
@@ -469,7 +477,7 @@ def _record_worker_result(
     from hermes_cli import kanban_db as kb
     payload = {
         'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
-        'last_output': last_output,
+        'last_output': output[-500:],
     }
     if pending_steer:
         payload['pending_steer'] = pending_steer
@@ -490,6 +498,13 @@ def _record_worker_result(
         if _bound_worker_matches(conn, context):
             # Closing a run clears its claim/PID and replaces metadata; keep the
             # result in the immutable attempt event stream instead.
+            # A formal handoff already has its own summary. Keep a larger reply only for a
+            # successful turn still holding its exact claim and therefore missing that handoff.
+            if code == 0 and len(output) > 500 and conn.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND status='running' AND current_run_id=? AND claim_lock=?",
+                (context['task_id'], context['run_id'], context['claim_lock']),
+            ).fetchone():
+                payload['unfiled_reply'] = _bounded_unfiled_reply(output)
             kb._append_event(conn, context['task_id'], 'worker_result', payload, run_id=context['run_id'])
 
 

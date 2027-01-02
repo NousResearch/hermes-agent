@@ -805,30 +805,38 @@ def _pairing_roots(home: Path) -> list:
     return roots
 
 
-# Newest outbox-envelope mtime EVER seen per served home (monotone): a drain empties the outbox,
-# and falling back to None would fire a spurious pending event after every drain.
-_bot_relay_outbox_seen: dict[Path, int] = {}
-
-
-def _bot_relay_outbox_sig():
-    """Newest mtime across pending bot-relay outbox envelopes (monotone), per served home. Written by the
-    AGENT process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
-    Every served home counts: a Desktop reaches all of a machine's profiles over one connection.
-
-    Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
-    a different process that never touches this gateway's transports — so the files are the only shared
-    signal, exactly like the pairing store. See #92760, #93091.
+def _bot_relay_outbox_sig() -> frozenset[tuple[Path, str, int, int, int]]:
+    """Pending bot-relay outbox envelopes across every served home. Written by the AGENT process
+    (``message_agent`` → ``bots.relay.enqueue_envelope``) — a different process that never touches
+    this gateway's transports — so the files are the only shared signal, exactly like the pairing
+    store. Every served home counts: a Desktop reaches all of a machine's profiles over one
+    connection. See #92760, #93091, #179216.
     """
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
     from bots.relay import OUTBOX_DIR, relay_root
     homes = {_resolve_path_cached(home): home for home in (*_served_skin_roots(), _watcher_home())}
+    pending: set[tuple[Path, str, int, int, int]] = set()
     for resolved, home in homes.items():
-        with contextlib.suppress(OSError):
-            for entry in (relay_root(home) / OUTBOX_DIR).iterdir():
-                if entry.name.endswith(".json") and (mtime := _watcher_mtime_ns(entry)):
-                    _bot_relay_outbox_seen[resolved] = max(_bot_relay_outbox_seen.get(resolved, 0), mtime)
-    return dict(_bot_relay_outbox_seen) or None
+        try:
+            scan = os.scandir(relay_root(home) / OUTBOX_DIR)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        with scan as it:
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    st = entry.stat()
+                except FileNotFoundError:
+                    continue
+                pending.add((resolved, entry.name, st.st_ino, st.st_mtime_ns, st.st_size))
+    return frozenset(pending)
+
+
+def _bot_relay_outbox_payload(before: frozenset, after: frozenset) -> dict | None:
+    """Emit ``{}`` only when ``after`` has an envelope ``before`` lacked; drains stay silent."""
+    return {} if after - before else None
 
 
 def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
@@ -1008,7 +1016,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     # A stale /model open revalidates the manifest off-thread; an open picker re-reads model.options on this.
     "model_catalog.changed": (2.0, _model_catalog_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
-    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
+    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict, _bot_relay_outbox_payload),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
     # Its payload names what moved: an optional 4th slot, ``fn(previous broadcast signature, current one)``.
     "groups.changed": (0.5, _groups_sig, dict, _groups_changed_payload)}

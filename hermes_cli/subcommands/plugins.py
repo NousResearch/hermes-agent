@@ -191,6 +191,13 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     _idle_toggle.add_argument("--pause", metavar="TASK", help="Stop running TASK until resumed")
     _idle_toggle.add_argument("--resume", metavar="TASK", help="Resume a paused TASK")
 
+    plugins_managed = plugins_subparsers.add_parser(
+        "managed", help="Show packages your team makes available or assigns to you by default",
+        description="Read your team's managed package list from Nous Portal: which packages are available, which "
+                    "are assigned to you by default, connectors your team does not allow you, and whether each is "
+                    "installed here. Read-only: nothing is installed or changed.")
+    add_json_flag(plugins_managed, "Print machine-readable JSON")
+
     plugins_doctor = plugins_subparsers.add_parser(
         "doctor", help="Validate a plugin with the real runtime contracts")
     plugins_doctor.add_argument(

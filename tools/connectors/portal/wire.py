@@ -136,3 +136,23 @@ class ConnectorPolicyResponse(_PortalWire):
 class ConnectorPolicyWriteResponse(_PortalWire):
     revision: str
     effective: ConnectorPolicyEffective = Field(discriminator="mode")
+
+
+class ManagedPackageConnector(_PortalWire):
+    slug: str
+    allowed: bool
+
+
+class ManagedPackage(_PortalWire):
+    """One package the caller's team makes visible to them, resolved to their role. ``allowed`` on a
+    connector is the member's effective connector policy, not whether an account is connected."""
+
+    package_id: str = Field(alias="packageId")
+    assignment: Literal["available", "default"]
+    connectors: list[ManagedPackageConnector] = Field(default_factory=list)
+    connectors_allowed: bool = Field(alias="connectorsAllowed")
+
+
+class ManagedPackagesResponse(_PortalWire):
+    object: Literal["list"]
+    data: list[ManagedPackage]

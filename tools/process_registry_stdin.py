@@ -7,8 +7,12 @@ reads again and blocks, so a second EOF is what reports end of input. Whether a 
 depends on the edits and the terminal's own settings (erase/kill characters, ``ICRNL``/``IGNCR``), so
 each write is replayed through the settings in force when it is sent; in raw mode the EOF character
 is plain data and is never doubled.
+
+In canonical mode the kernel keeps only so much of one line and drops the rest without a word, so a write
+that would make a longer line is refused before any of it is sent.
 """
 import importlib.util
+import os
 import sys
 import threading
 import weakref
@@ -105,8 +109,39 @@ def write_pty(pty, raw: bytes) -> None:
     """Write ``raw`` to a POSIX PTY and replay it through the line discipline (see _record_write)."""
     state = _input(pty)
     with state.lock:
+        _refuse_cut_line(state, pty, raw)
         pty.write(raw)
         _record_write(state, pty, raw)
+
+
+def _refuse_cut_line(state: _PtyInput, pty, raw: bytes) -> None:
+    """Raise ValueError when *raw* would make a line longer than the terminal keeps."""
+    attrs = _line_attrs(pty)
+    if termios is None or attrs is None or not attrs[3] & termios.ICANON or state.line is None:
+        return
+    limit = _line_limit(pty.fd)
+    if limit <= 0 or len(state.line) + len(raw) <= limit:
+        return
+    _, longest = _canonical_feed(bytearray(state.line), raw, attrs, state.lnext)
+    if longest > limit:
+        typed = f", with the {len(state.line):,} bytes already typed on it," if state.line else ""
+        raise ValueError(
+            f"Nothing was sent: this input{typed} makes a line of {longest:,} bytes, and the process reads its terminal "
+            f"line by line, where a line holds at most {limit:,} bytes and the rest would be lost. Write the text to a "
+            "file and give the program that file (an argument, or relaunch it without pty as `cmd < file`), or send "
+            "shorter lines.")
+
+
+def _line_limit(fd: int) -> int:
+    """Bytes one canonical-mode line holds besides its newline, 0 or less when the system does not say. Linux and
+    Android answer ``PC_MAX_CANON`` with 255, the POSIX minimum, while n_tty keeps 4,096; macOS answers with its real
+    1,024."""
+    if os_family().startswith(("linux", "android")):
+        return 4095
+    try:
+        return os.fpathconf(fd, "PC_MAX_CANON") - 1
+    except (OSError, ValueError):  # FreeBSD has no answer for a PTY
+        return 0
 
 
 def _record_write(state: _PtyInput, pty, raw: bytes) -> None:
@@ -124,7 +159,7 @@ def _record_write(state: _PtyInput, pty, raw: bytes) -> None:
     elif not attrs[3] & termios.ICANON:
         line, literal = bytearray(), False  # raw mode: every byte is readable at once, nothing pends
     elif line is not None:
-        literal = _canonical_feed(line, raw, attrs, literal)
+        literal, _ = _canonical_feed(line, raw, attrs, literal)
     state.line, state.lnext = line, literal
 
 
@@ -135,12 +170,13 @@ def _cc(cc, index_name: str) -> int | None:
     return value or None  # 0 is _POSIX_VDISABLE
 
 
-def _canonical_feed(line: bytearray, raw: bytes, attrs, literal: bool) -> bool:
+def _canonical_feed(line: bytearray, raw: bytes, attrs, literal: bool) -> tuple[bool, int]:
     """Apply ``raw`` to ``line`` as POSIX canonical input processing would (n_tty's order); returns
-    whether a literal-next is still waiting for its byte."""
+    whether a literal-next is still waiting for its byte, and the longest the line got."""
     t = termios
+    longest = len(line)
     if t is None:
-        return False
+        return False, longest
     iflag, lflag = attrs[0], attrs[3]
     actions = _control_actions(t, iflag, lflag, attrs[6])
     utf8 = bool(iflag & getattr(t, "IUTF8", 0))
@@ -150,6 +186,7 @@ def _canonical_feed(line: bytearray, raw: bytes, attrs, literal: bool) -> bool:
         if literal:  # the byte after LNEXT is data, unmapped
             literal = False
             line.append(c)
+            longest = max(longest, len(line))
             continue
         mapped = _map_cr_nl(t, iflag, c)
         action = "skip" if mapped is None else actions.get(mapped, "add")
@@ -157,7 +194,8 @@ def _canonical_feed(line: bytearray, raw: bytes, attrs, literal: bool) -> bool:
             literal = True
         else:
             _EDITS[action](line, mapped, utf8)
-    return literal
+        longest = max(longest, len(line))
+    return literal, longest
 
 
 def _control_actions(t, iflag: int, lflag: int, cc) -> dict[int, str]:
@@ -224,7 +262,7 @@ _EDITS = {
     "kill": lambda line, _c, _utf8: line.clear(),
     "skip": lambda _line, _c, _utf8: None,
     "erase": _erase_char,
-    "werase": lambda line, c, utf8: (_erase_word_linux if os_family().startswith("linux") else _erase_word_bsd)(
+    "werase": lambda line, c, utf8: (_erase_word_linux if os_family().startswith(("linux", "android")) else _erase_word_bsd)(
         line, c, utf8),
 }
 

@@ -691,6 +691,36 @@ def test_active_same_thread_followup_waits_for_current_task(tmp_path: Path, stor
     assert "User (user): @hermes follow up" in service.rpc.prompts[1][1]
 
 
+@pytest.mark.parametrize(("count", "read_first", "notices"), [(24, False, 0), (25, False, 1), (25, True, 0)])
+def test_checkpoint_prompt_only_marks_omitted_unread_messages(store, count, read_first, notices):
+    service = HostedRoomService(_server(), store=store, placement="profile")
+    service.local_profiles = lambda: ("default", "ops")
+    service.create_room(room_id="room-1", name="Bounded room", members=[
+        {"member_id": name, "profile": name, "handle": name} for name in service.local_profiles()])
+    for index in range(count):
+        event = _append_room_event(
+            store, room_id="room-1", event_id=f"user-{index}", kind="message.user",
+            actor={"kind": "user", "id": "desktop"},
+            payload={"text": f"Message {index}.", "thread_id": "thread-1"})
+        if index == 0 and read_first:
+            room = service._room("room-1")
+            task = discussion.plan_next_task(room, [event], local_profiles=service.local_profiles()).task
+            publication = discussion.plan_publication(
+                room, [event], task, status="settled", result={"text": "(pass)"},
+                local_profiles=service.local_profiles())
+            for receipt in publication.events:
+                _append_room_event(store, **receipt.append_kwargs("room-1"))
+
+    service.prepare_room(service.bindings()[0])
+    queued, = driver.list_tasks(store, placement="profile", room_id="room-1", status="queued")
+    prompt = queued["payload"]["prompt"]
+    assert prompt.count("Earlier content omitted") == notices
+    assert prompt.count("User (user):") == 24
+    assert ("Message 0." in prompt) == (count == 24)
+    assert f"Message {count - 1}." in prompt
+    assert len(queued["payload"]["input_context"]["event_seqs"]) == 24
+
+
 def test_thread_transcript_prunes_committed_message_and_settlement_together(
     tmp_path: Path, store,
 ):

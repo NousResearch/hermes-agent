@@ -931,6 +931,7 @@ class HostedRoomService:
                 (int(event["seq"]) for event in snapshot.events if event.get("kind") == "message.user"), default=None)
             decision = discussion.plan_next_task(
                 room, list(snapshot.events), local_profiles=self.room_profiles(room),
+                omitted_through_seq=snapshot.omitted_through_seq,
                 initial_watermarks=snapshot.watermarks, freeze_input_context=True, limits=self.discussion_limits,
                 room_context=None if source_seq is None else room_context(
                     self.store, placement=self.placement, room_id=binding.room_id, before_seq=source_seq))
@@ -1004,6 +1005,7 @@ class HostedRoomService:
                 snapshot = self._policy_snapshot(room)
                 current = discussion.plan_next_task(
                     room, list(snapshot.events), local_profiles=self.room_profiles(room),
+                    omitted_through_seq=snapshot.omitted_through_seq,
                     initial_watermarks=snapshot.watermarks, freeze_input_context=True, limits=self.discussion_limits,
                     room_context=room_context(self.store, placement=self.placement, room_id=binding.room_id,
                                               before_seq=asked.source_event_seq))

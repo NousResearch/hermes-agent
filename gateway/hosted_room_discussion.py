@@ -643,14 +643,20 @@ def _context_lines(context: Mapping[str, str] | None) -> list[str]:
 
 def _build_prompt(
     *, room: DiscussionRoom, member: DiscussionMember, messages: Sequence[_ValidatedEvent], watermark: int,
+    omitted_through_seq: int = 0,
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
     addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False) -> str:
-    delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
+    delta = [event for event in messages if watermark < event.seq <= seen_through_seq]
     peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
     opening = [
         f'[Discussion: "{room.name}"] You are @{member.handle}, one participant '
         f"with {peers or 'no other members'} and the user.", "", *_context_lines(context),
         "New messages in this thread since your last turn (oldest first):"]
+    omission = "  [Earlier content omitted to fit this turn.]"
+    line_limited = len(delta) > MAX_DISCUSSION_DELTA_LINES or watermark < omitted_through_seq <= seen_through_seq
+    if line_limited:
+        opening.append(omission)
+        delta = delta[-MAX_DISCUSSION_DELTA_LINES:]
     addressed = (f"- The room lead @{assigned_by.handle} gave the user's message to you." if assigned_by
                  else f'- The scheduled job "{addressed_by_job}" addressed you.' if addressed_by_job
                  else "- The room picked you to answer the user's message." if routed
@@ -673,7 +679,8 @@ def _build_prompt(
         if (line_bytes := len(line.encode("utf-8")) + 1) > available:
             if not selected and available > 32:
                 selected.append(_truncate_utf8_text(line, max_bytes=available))
-            selected.append("  [Earlier content omitted to fit this turn.]")
+            if not line_limited:
+                selected.append(omission)
             break
         selected.append(line)
         available -= line_bytes
@@ -855,6 +862,7 @@ def _lead_round(
 def plan_next_task(
     room_value: Any, events: Sequence[Mapping[str, Any]], *, local_profiles: Iterable[str],
     initial_watermarks: Mapping[tuple[str, str], int] | None = None,
+    omitted_through_seq: int = 0,
     freeze_input_context: bool = False,
     limits: DiscussionLimits = DiscussionLimits(),
     room_context: Mapping[str, Any] | None = None,
@@ -915,6 +923,7 @@ def plan_next_task(
             seen_through_seq = delta[-1].seq
             prompt = _build_prompt(
                 room=room, member=member, messages=thread_messages, watermark=watermark,
+                omitted_through_seq=omitted_through_seq,
                 seen_through_seq=seen_through_seq, context=context, addressed_by_job=_scheduled_job(discussion),
                 reply_required=_requires_direct_reply(room, discussion, member, round_index),
                 assigned_by=lead_round.lead if lead_round and round_index == 0 and member != lead_round.lead else None,

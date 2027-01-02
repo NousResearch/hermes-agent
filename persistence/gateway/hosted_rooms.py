@@ -471,6 +471,8 @@ class PolicySnapshot:
     stopped_through_seq: int
     events: tuple[Mapping[str, JsonValue], ...]
     watermarks: Mapping[tuple[str, str], int]
+    # Newest message pruned from this thread's transcript, or zero if it still fits.
+    omitted_through_seq: int = 0
 
 
 @dataclass(frozen=True, slots=True)

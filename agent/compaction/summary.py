@@ -1392,13 +1392,13 @@ This compaction should PRIORITISE preserving all information related to the focu
         """Dated past-tense rule; "" when the date is unknown so the summarizer never sees an empty placeholder."""
         if _today_str := _today_for_prompt():
             return (
-                f"\nTEMPORAL ANCHORING: The current date is {_today_str}. When an "
-                "action has already been carried out, phrase it as a completed, "
-                "dated, past-tense fact rather than an open instruction. For "
-                'example, rewrite "email John about the proposal" as "Sent the '
-                f'proposal email to John on {_today_str}." Never leave a finished '
-                "action worded as if it still needs doing, and never invent a date "
-                "for work that has not happened yet.\n"
+                f"\nTEMPORAL ANCHORING: This compaction ran on {_today_str}. That is NOT the date of the events. When an action has already been carried "
+                "out, phrase it as a completed, dated, past-tense fact rather than an open instruction. Date the action from the turns' own text OR "
+                "from named date fields of tool outputs inside those turns (for example when=, as_of, at=). A tool-output date dates the OPERATION "
+                "(save, pin, measure), not an earlier event narrated inside it. If the turn carries only a relative date (tonight, yesterday), keep it "
+                "relative WITH its anchor (turn position), or write the action undated -- never resolve a relative date against this compaction's date. "
+                "If neither the text nor a tool output carries a date, write the action undated. Never leave a finished action worded as if it still "
+                "needs doing. Never copy this compaction date onto an event, and never invent a date for work that has not happened yet.\n"
             )
         return ""
 

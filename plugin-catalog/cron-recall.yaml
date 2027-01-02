@@ -1,0 +1,18 @@
+name: cron-recall
+title: Cron Recall
+repo: https://github.com/BlackMarine89/hermes-steady
+sha: 1c8917eebd77b74890316c1d36cb5cbff3719af3
+subdir: cron-recall
+description: "Reply to what a cron job just posted in your chat and the agent knows what you mean. Recent cron messages that Hermes recorded as delivered to the same chat and topic are added to your turn, once per session, without changing how cron delivers: no new threads, and it still works after a session reset. Runs whose destination or delivery cannot be verified are skipped, including home-channel, script and no-model jobs. Disclosure — pre_llm_call and post_llm_call hooks read cron/jobs.json, cron/output, the run ledger cron/executions.db (read-only) and config.yaml in the active profile, and the session's chat and topic ids through the read-only storage interface; matching cron text, redacted with ctx.redact_text(force=True), becomes part of your message and goes to your model provider; stores for about three days, in the profile: run ids, job ids and names, platform, chat and topic ids, session ids, timestamps and the names of archive files already shown, no message text. No network calls, shell commands, credentials, background processes or telemetry."
+maintainer: BlackMarine89
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/BlackMarine89/hermes-steady/tree/main/cron-recall#readme
+version: "0.2.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call, post_llm_call]
+  provides_middleware: []
+  requires_env: []

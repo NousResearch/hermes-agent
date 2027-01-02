@@ -174,6 +174,23 @@ def _bridge_tts_turn(audio_path: str) -> list[dict]:
     ]
 
 
+def test_spaced_voice_path_is_appended_once_and_deduped_from_history(tmp_path):
+    from gateway.run_media_append import _collect_auto_append_media_tags, _collect_history_media_paths
+
+    audio = tmp_path / "Voice Notes" / "new recording.ogg"
+    audio.parent.mkdir()
+    audio.write_bytes(b"audio")
+    turn = _bridge_tts_turn(str(audio))
+    assert _collect_auto_append_media_tags(turn) == ([f"MEDIA:{audio}"], True)
+    turn[2]["content"] = json.dumps({"success": True, "media_tag": turn[2]["content"]})
+    tags, voice = _collect_auto_append_media_tags(turn)
+    assert tags == [f"MEDIA:{audio}"]
+    assert voice
+    seen = _collect_history_media_paths(turn)
+    assert str(audio) in seen
+    assert _collect_auto_append_media_tags(turn, history_media_paths=seen)[0] == []
+
+
 def test_bridge_called_tts_suppresses_the_auto_voice_reply():
     """A text_to_speech call made through the tool_call bridge is still the turn's voice reply:
     the runner must not synthesize a second one on top of it."""

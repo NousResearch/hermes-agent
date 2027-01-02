@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from gateway.app_events import AppEvent, AppItem, AppMissed, AppNotice, AppTrigger, NotChecked
-from hermes_constants import get_default_hermes_root
+from hermes_constants import get_default_hermes_root, get_process_hermes_home, profile_layout_root
 from persistence.housekeeping.profile_identity import profile_namespace
 from sqlite_support import open_db, secure_db_files
 from tools.connectors.gateway.wire import SUPPORTED_DATA_USE
@@ -55,7 +55,15 @@ CREATE TABLE IF NOT EXISTS event_ask (one INTEGER PRIMARY KEY CHECK (one = 1), t
 
 
 def inbox_path() -> Path:
-    return get_default_hermes_root() / "event_inbox.db"
+    """One for a root and its profiles. ``get_default_hermes_root`` counts every home below ``~/.hermes`` as part of it,
+    also a separate one such as a test home in its scratch folder: that one keeps its own. Taken from the process, not
+    from the profile a task works for, so that a gateway and its chats always use the same file."""
+    home = get_process_hermes_home()
+    root = get_default_hermes_root(home=home)
+    real, real_root = home.resolve(), root.resolve()
+    if real != real_root and real.parent != real_root / "profiles":
+        root = profile_layout_root(home)
+    return root / "event_inbox.db"
 
 
 @functools.cache
@@ -85,6 +93,15 @@ class EventInbox:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise
+
+    @contextlib.contextmanager
+    def _erase(self) -> Iterator[sqlite3.Connection]:
+        """A write that deletes content. It then is in neither the file (``secure_delete``) nor the write-ahead log,
+        which a gateway otherwise keeps open, and leaves behind, with what people wrote in it."""
+        with self._write() as db:
+            yield db
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
     def cursor(self, agent_id: str) -> tuple[str | None, int]:
         with self._lock:
@@ -153,7 +170,7 @@ class EventInbox:
 
     def taken(self, profile: str, ids: Iterable[str]) -> None:
         """These are done with: delete the content and keep the IDs, so that none is handed over again."""
-        with self._write() as db:
+        with self._erase() as db:
             db.executemany("UPDATE event_inbox SET taken_at = ?, body = NULL WHERE id = ? AND profile = ?",
                            [(time.time(), item_id, profile) for item_id in ids])
 
@@ -164,7 +181,7 @@ class EventInbox:
                            [(time.time(), _MAX_RETRY_SECONDS, item_id, profile) for item_id in ids])
 
     def drop_old(self) -> None:
-        with self._write() as db:
+        with self._erase() as db:
             old = (time.time() - KEEP_SECONDS,)
             untaken = db.execute("SELECT profile, count(*) FROM event_inbox WHERE received_at < ? AND taken_at IS NULL"
                                  " GROUP BY profile", old).fetchall()
@@ -174,7 +191,7 @@ class EventInbox:
 
     def end_agent(self, agent_id: str) -> None:
         """The agent lost its access: forget what waits for it."""
-        with self._write() as db:
+        with self._erase() as db:
             db.execute("DELETE FROM event_inbox WHERE agent_id = ? AND taken_at IS NULL", (agent_id,))
 
     def rename_profile(self, old: str, new: str) -> None:
@@ -187,7 +204,7 @@ class EventInbox:
                        (new, len(old_prefix), old_prefix, new_prefix, len(old_prefix) + 1, old))
 
     def delete_profile(self, profile: str) -> None:
-        with self._write() as db:
+        with self._erase() as db:
             db.execute("DELETE FROM event_inbox WHERE profile = ?", (profile,))
             db.execute("DELETE FROM event_chat WHERE profile = ?", (profile,))
 
@@ -212,6 +229,7 @@ class EventInbox:
 
 def _create(db: sqlite3.Connection) -> None:
     db.isolation_level = None
+    db.execute("PRAGMA secure_delete=ON")
     db.executescript(_SCHEMA)
 
 

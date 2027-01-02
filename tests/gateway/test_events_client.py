@@ -25,10 +25,10 @@ from gateway.relay.redial_backoff import RedialBackoff
 from gateway.run import GatewayRunner
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_identity import migrate_profile_identity, purge_profile_identity
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tests.tools.test_gateway_skills import _sign_in
 from tests.waiting import async_wait_until
-from tools.connectors.event_inbox import EventInbox
+from tools.connectors.event_inbox import EventInbox, inbox_path
 
 MESSAGES = json.loads((Path(__file__).parents[1] / "fixtures/app_events/messages.json").read_text(encoding="utf-8"))
 INCARNATION = MESSAGES["ready"]["incarnation"]
@@ -297,6 +297,36 @@ async def test_as_shipped_events_are_confirmed_and_wait(machine, monkeypatch):
     assert machine.inbox._db.execute("PRAGMA synchronous").fetchone()[0] == 2, "FULL: a power cut loses nothing saved"
     if os.name == "posix":
         assert {file.stat().st_mode & 0o777 for file in machine.home.glob("event_inbox.db*")} == {0o600}
+
+
+@pytest.mark.parametrize("home, root", [
+    ("", ""), ("profiles/work", ""), ("cache/scratch/staging", "cache/scratch/staging"),
+    ("cache/scratch/staging/profiles/work", "cache/scratch/staging")])
+def test_a_home_of_its_own_under_the_real_one_has_its_own_inbox(tmp_path, monkeypatch, home, root):
+    real = tmp_path / ".hermes"
+    (real / home).mkdir(parents=True)
+    monkeypatch.setattr("hermes_constants._get_platform_default_hermes_home", lambda: real)
+    monkeypatch.setenv("HERMES_HOME", str(real / home))
+    assert inbox_path() == real / root / "event_inbox.db"
+    token = set_hermes_home_override(real / "profiles" / "served")  # a turn of a profile this gateway serves
+    try:
+        assert inbox_path() == real / root / "event_inbox.db"
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_what_was_handed_over_leaves_no_text_in_the_files(tmp_path):
+    def text_left():
+        return [name for name in ("event_inbox.db", "event_inbox.db-wal")
+                if (tmp_path / name).exists() and b"Quarterly numbers" in (tmp_path / name).read_bytes()]
+
+    inbox = EventInbox(tmp_path / "event_inbox.db")  # stays open, as in a running gateway
+    for seq, text in ((1, "Quarterly numbers"), (2, "Quarterly numbers " * 2000)):
+        inbox.save("agent_1", INCARNATION, seq, [event(seq, event={"subject": text})])
+    assert text_left()
+    inbox.taken("default", ["dlv_1"])
+    inbox.end_agent("agent_1")
+    assert text_left() == []
 
 
 def test_the_gateway_starts_it_with_the_other_watchers_of_a_machine_that_has_an_owner():

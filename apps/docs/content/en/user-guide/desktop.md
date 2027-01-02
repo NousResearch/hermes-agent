@@ -473,18 +473,19 @@ On macOS, the Dock icon hides only when no ordinary Hermes window remains visibl
 
 A real terminal lives in the right sidebar, next to the file browser:
 
-- **Ctrl+`** shows the terminal (opening one if none exist); **Ctrl+Shift+`** spawns an additional one. Multiple terminals stack in a tab rail — **Ctrl+Shift+↓/↑** walk between them, **Ctrl+Shift+W** closes the active one.
+- **Ctrl+`**, or the **Terminal** button at the top of the chat in Advanced mode, shows the terminal (opening one if none exist); **Ctrl+Shift+`** spawns an additional one. Multiple terminals stack in a tab rail — **Ctrl+Shift+↓/↑** walk between them, **Ctrl+Shift+W** closes the active one.
 - **Shells persist while hidden.** Closing or hiding the panel doesn't kill your shell — every open terminal stays mounted with its scrollback and running processes intact until you explicitly close it.
 - **Add to chat** — select terminal output and send it into the composer as context for your next message.
 
 **Per-machine terminals.** Each terminal tab runs on the machine it was opened on, and keeps running there
 when you pick another machine in Sessions. **New terminal** (**+** on the terminal rail) opens on the
-machine picked in Sessions, in the folder of the chat in front. When an SSH machine is registered, the chevron under **+** (or a
-right-click on **+**) opens one on **This device** or any SSH machine, so several hosts can be open
+machine picked in Sessions, in the folder of the chat in front. When another machine is registered, the chevron under **+** (or a
+right-click on **+**) opens one on **This device** or any other saved machine, so several hosts can be open
 side by side. A tab shows its machine as a small glyph on its rail square and in its tooltip
-(`zsh · NAS`); This device tabs are labeled only once tabs run on more than one host. URL/token and
-cloud machines have no shell access, so a terminal opened while one is picked runs on This device
-and says so. After a relaunch, each tab reopens on its own machine. Editing an SSH machine
+(`zsh · NAS`); This device tabs are labeled only once tabs run on more than one host. On a URL/token
+or cloud machine the shell is that gateway's own host terminal (see
+[Agents across machines](./multi-connection-desktop.md#agents-across-gateways)); a machine whose
+Hermes predates it says so in the tab. After a relaunch, each tab reopens on its own machine. Editing an SSH machine
 disconnects its tabs (press Enter to reconnect). If a tab's machine was removed, the tab says so and
 does not start a shell anywhere else.
 

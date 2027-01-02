@@ -1176,6 +1176,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `sessions.retention_days` | `90` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `sessions.search_slow_ms` | `1000` | `HERMES_SEARCH_SLOW_MS` |  | [Running Many Gateways at Once](../user-guide/multi-profile-gateways.md) |
 | `sessions.show_subagents` | `false` |  |  | [Sessions](../user-guide/sessions.mdx) |
+| `sessions.tool_payload_retention_days` | `0` |  |  | [Sessions](../user-guide/sessions.mdx) |
 | `sessions.vacuum_after_prune` | `true` |  |  | [Sessions](../user-guide/sessions.mdx) |
 
 ## skills [#skills]

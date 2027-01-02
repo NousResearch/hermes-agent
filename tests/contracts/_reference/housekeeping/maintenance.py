@@ -29,6 +29,7 @@ from persistence.housekeeping.maintenance import (
     STALE_OPEN_EMPTY_MIN_AGE,
     STALE_OPEN_EMPTY_SOURCES,
     SESSION_PROJECTION_FIELDS,
+    TOOL_PAYLOAD_TOMBSTONE,
     ForeignImportResult,
     ForeignOrigin,
     ForeignTurn,
@@ -385,6 +386,33 @@ class InMemoryMaintenance:
                 if row["parent_session_id"] in doomed:
                     row["parent_session_id"] = None
         return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
+
+    def elide_tool_payloads(self, *, cutoff: float) -> int:
+        tail = self._pinned_tail()
+        transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        floor = len(TOOL_PAYLOAD_TOMBSTONE.encode())
+        changed = 0
+        table = self._rows()
+
+        def finished(sid, row):
+            ended = _epoch(row["ended_at"])
+            return not (ended is None or ended >= cutoff or row.get("pinned") or sid in tail or self._recency(row) >= cutoff)
+
+        eligible = {sid for sid, row in table.items() if finished(sid, row)}
+        for child in [row for sid, row in table.items() if sid not in eligible]:
+            while (parent := table.get(child.get("parent_session_id") or "")) is not None and self._continues(child, parent):
+                eligible.discard(parent["session_id"])
+                child = parent
+        for sid in eligible:
+            if self._guarded(sid) or sid not in transcripts:
+                continue
+            for stored in transcripts[sid].rows:
+                m = stored.message
+                size = len((m.content if isinstance(m.content, str) else json.dumps(m.content)).encode())
+                if m.role == "tool" and stored.epoch < cutoff and m.content is not None and size > floor:
+                    stored.message = dataclasses.replace(m, content=TOOL_PAYLOAD_TOMBSTONE, api_content=None)
+                    changed += 1
+        return changed
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE

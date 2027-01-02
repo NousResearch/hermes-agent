@@ -26,7 +26,7 @@ from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
-    STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
+    STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES, TOOL_PAYLOAD_TOMBSTONE,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
 )
@@ -52,6 +52,8 @@ _TOKENS_SQL = "(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0))"
 # Ids per ``IN (?,...)`` list: SQLite caps bound parameters at SQLITE_MAX_VARIABLE_NUMBER (999 on builds
 # < 3.32, 32766 after), and a bulk prune of a cron-heavy store binds tens of thousands of ids.
 _SQL_IN_CHUNK = 900
+# Sessions per tool-payload elision write: each write holds the writer lock only for that batch's rows.
+_ELIDE_SESSIONS_PER_WRITE = 50
 
 
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
@@ -446,6 +448,33 @@ class SQLiteSessionMaintenance(SessionPortability):
                     logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
         return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
                            incomplete=incomplete)
+
+    def elide_tool_payloads(self, *, cutoff: float) -> int:
+        # Session-first: the eligible set is a sessions read; each batch is then the
+        # idx_messages_session range of its sessions, so no statement scans all of messages.
+        finished = f"s.ended_at IS NOT NULL AND s.ended_at < ? AND {_not_pinned_sql()} AND {_LAST_ACTIVE_SQL} < ?"
+        with translated():
+            holder = self._store.holder()
+            # An ended segment of a chat that compacted and went on is still that chat's history: keep it whole.
+            eligible = [row[0] for row in holder._read_all(
+                f"SELECT s.id FROM sessions s WHERE {finished}"
+                f" AND s.id NOT IN ({_continued_ancestors_sql(finished)}) ORDER BY s.started_at", (cutoff,) * 4)]
+            total = 0
+            for chunk in _id_chunks(eligible, _ELIDE_SESSIONS_PER_WRITE):
+                def _do(conn, chunk=chunk):
+                    # Guards and the session's own state are re-read under the write lock.
+                    guarded = _guarded_ids(holder, conn, chunk)
+                    sids = [sid for sid in chunk if sid not in guarded]
+                    if not sids:
+                        return 0
+                    return conn.execute(
+                        f"UPDATE messages SET content = ?, api_content = NULL WHERE session_id IN ({_placeholders(sids)})"
+                        " AND role = 'tool' AND timestamp < ? AND length(CAST(content AS BLOB)) > ?"
+                        f" AND session_id IN (SELECT s.id FROM sessions s WHERE s.id IN ({_placeholders(sids)}) AND {finished})",
+                        (TOOL_PAYLOAD_TOMBSTONE, *sids, cutoff, len(TOOL_PAYLOAD_TOMBSTONE.encode()), *sids, cutoff, cutoff),
+                    ).rowcount
+                total += holder._execute_write(_do) or 0
+        return total
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400

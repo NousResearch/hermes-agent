@@ -419,6 +419,20 @@ def test_schedule_until_sets_deadline(kanban_home):
     assert (task.status, task.scheduled_until) == ("scheduled", expected)
 
 
+def test_show_only_prints_wake_time_for_scheduled_deadline(kanban_home, capsys):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="wait", assignee="ops")
+    assert _kanban(["show", tid]) == 0
+    assert "wakes:" not in capsys.readouterr().out
+
+    deadline = datetime.datetime(2035, 6, 1, 12, 30, tzinfo=datetime.UTC)
+    assert _kanban(["schedule", tid, "--until", deadline.isoformat()]) == 0
+    capsys.readouterr()
+    assert _kanban(["show", tid]) == 0
+    output = " ".join(capsys.readouterr().out.split())
+    assert f"wakes: {deadline.astimezone():%Y-%m-%d %H:%M}" in output
+
+
 def test_schedule_bogus_until_exits_nonzero(kanban_home, capsys):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="wait", assignee="ops")

@@ -544,6 +544,10 @@ def _cmd_show(args: argparse.Namespace) -> int:
     def field(label: str, value) -> None:
         print(f"  {label + ':':<11}{value}")
 
+    def timestamp_field(label: str, timestamp) -> None:
+        if timestamp:
+            field(label, _fmt_ts(timestamp))
+
     print(f"Task {task.id}: {task.title}")
     field("status", task.status)
     field("assignee", task.assignee or "-")
@@ -574,10 +578,10 @@ def _cmd_show(args: argparse.Namespace) -> int:
     if diags:
         print(f"\n  Diagnostics ({len(diags)}):")
         _print_diagnostics(diags, "    ", with_kind=False)
-    if task.started_at:
-        field("started", _fmt_ts(task.started_at))
-    if task.completed_at:
-        field("completed", _fmt_ts(task.completed_at))
+    timestamp_field("started", task.started_at)
+    if task.status == "scheduled":
+        timestamp_field("wakes", task.scheduled_until)
+    timestamp_field("completed", task.completed_at)
     if parents:
         field("parents", ", ".join(parents))
     if children:

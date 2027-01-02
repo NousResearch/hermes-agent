@@ -33,6 +33,19 @@ it('carries -s/--checkpoints/--pass-session-id/--accept-hooks (and exported HERM
   expect(canonicalRequest('session.create', { request_id: 'owned', ...options }, contract).params).toMatchObject(options)
 })
 
+it('sends --reasoning on each new session and leaves an unpinned launch to the profile', () => {
+  const contract = { sources: ['tui'], parameters: ['request_id', 'source', 'reasoning'] }
+  const create = (id: string, argv: string[]) => canonicalRequest('session.create', {
+    request_id: id, ...localCreationOptions({} as NodeJS.ProcessEnv, argv)
+  }, contract).params
+  const first = ['--reasoning=medium']
+
+  expect(create('first', first).reasoning).toBe('medium')
+  expect(create('other', ['--reasoning=low']).reasoning).toBe('low')
+  expect(create('default', [])).not.toHaveProperty('reasoning')
+  expect(create('new', first).reasoning).toBe('medium')
+})
+
 it('rebuilds --max-turns from the launcher environment as the integer the session policy requires', () => {
   const options = localCreationOptions({ HERMES_TUI_MAX_TURNS: '5', HERMES_MODEL: 'local-model' } as NodeJS.ProcessEnv)
   expect(options.max_turns).toBe(5)

@@ -344,15 +344,23 @@ def _require_bypass_model(env: dict, model: Optional[str], resume_session_id: Op
 # Launch flags the Ink client cannot carry into session.create yet. Refused (exit 2, as classic
 # chat refuses unsupported flags), never dropped: a dropped --api-key/--base-url would silently
 # run the session on the profile's own endpoint and credentials.
-_TUI_UNFORWARDED = {"api_key": "--api-key", "base_url": "--base-url", "reasoning": "--reasoning"}
+_TUI_UNFORWARDED = {"api_key": "--api-key", "base_url": "--base-url"}
 
 
 def _refuse_unforwarded_tui_flags(args) -> None:
+    from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
+
     flags = [flag for name, flag in _TUI_UNFORWARDED.items() if getattr(args, name, None)]
     if flags:
         print(f"Error: Unsupported --tui options: {', '.join(flags)}. No session was started.\n"
-              f"  Use classic chat for this launch: hermes chat --cli {' '.join(flags)} ...\n"
-              "  Or set model.base_url / agent.reasoning_effort in config.yaml (/reasoning in the TUI).",
+              f"  Use classic chat for this launch: hermes chat --cli {' '.join(flags)} ...",
+              file=sys.stderr)
+        raise SystemExit(2)
+
+    # Ink would repeat a bad level on every session.create, including /new.
+    reasoning = (getattr(args, "reasoning", None) or "").strip()
+    if reasoning and parse_reasoning_effort(reasoning) is None:
+        print(f"Error: Invalid --reasoning level. Choose none or one of {', '.join(VALID_REASONING_EFFORTS)}.",
               file=sys.stderr)
         raise SystemExit(2)
 
@@ -419,7 +427,8 @@ def _launch_tui(
     provider: Optional[str] = None, toolsets: object = None, skills: object = None,
     verbose: Optional[bool] = None, quiet: bool = False, query: Optional[str] = None,
     image: Optional[str] = None, worktree: bool = False, checkpoints: bool = False,
-    pass_session_id: bool = False, max_turns: Optional[int] = None, accept_hooks: bool = False):
+    pass_session_id: bool = False, max_turns: Optional[int] = None, accept_hooks: bool = False,
+    reasoning: Optional[str] = None):
     """Replace current process with the TUI."""
     from hermes_cli.main import PROJECT_ROOT
     tui_dir = PROJECT_ROOT / "ui-tui"
@@ -537,6 +546,13 @@ def _launch_tui(
 
     notices: list[str] = []
     argv, cwd = _make_tui_argv(tui_dir, tui_dev, notices)
+    if reasoning and reasoning.strip():
+        # Only this Ink client should carry the flag into session.create (including /new).
+        argv.append(f"--reasoning={reasoning}")
+        if resume_session_id:
+            notice = "--reasoning applies to new sessions only. The resumed session keeps its saved effort."
+            print(notice, file=sys.stderr)
+            notices.append(notice)
     code: Optional[int] = None
     try:
         code = _run_tui(argv, cwd, env, notices)

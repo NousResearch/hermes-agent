@@ -1,14 +1,18 @@
-/** The `hermes --tui` launcher's environment as `session.create` options and the launch tool-progress
+/** The `hermes --tui` launcher's arguments and environment as `session.create` options and the launch tool-progress
  *  pin: Ink's launch contract, read here and handed to the shared gateway client. */
 import type { GatewayRpc } from './app/interfaces.js'
 import { t } from './i18n/runtime.js'
 
-export function localCreationOptions(env = process.env): Record<string, unknown> {
+export function localCreationOptions(env = process.env, argv = process.argv.slice(2)): Record<string, unknown> {
   const fields: Record<string, string | undefined> = {
     model: env.HERMES_MODEL, provider: env.HERMES_TUI_PROVIDER, cwd: env.HERMES_CWD
   }
 
   const options: Record<string, unknown> = Object.fromEntries(Object.entries(fields).filter(([, value]) => value))
+
+  const reasoning = argv.find(arg => arg.startsWith('--reasoning='))
+
+  if (reasoning) { options.reasoning = reasoning.slice('--reasoning='.length) }
 
   if (env.HERMES_TUI_TOOLSETS) { options.toolsets = env.HERMES_TUI_TOOLSETS.split(',') }
 

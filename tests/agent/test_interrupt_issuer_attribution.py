@@ -10,7 +10,8 @@ import logging
 import threading
 
 from agent.interrupt_compat import request_hard_interrupt
-from agent.interrupt_control import interrupt_issuer, interrupt_skip_wording
+from agent.interrupt_control import (_REASON_SSE_DISCONNECT, _REASON_SSE_TASK_CANCELLED,
+                                     interrupt_issuer, interrupt_skip_wording)
 from tools.context import set_interrupt
 
 
@@ -92,7 +93,8 @@ def test_gateway_lifecycle_producers_name_a_system_issuer():
 
         sse_agent = _bare_agent()
         asyncio.run(_abandon_agent_task(
-            [sse_agent], SimpleNamespace(done=lambda: True), "SSE client disconnected", await_cancel=False))
+            [sse_agent], SimpleNamespace(done=lambda: True), "SSE client disconnected",
+            tool_reason=_REASON_SSE_DISCONNECT, await_cancel=False))
         assert interrupt_issuer(sse_agent) == "sse_client_disconnected"
     finally:
         set_interrupt(False)
@@ -233,5 +235,84 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
         # Rendered verbatim: consumers substitute ``{name}`` with str.replace, never str.format.
         agent._tool_interrupt_reason = "guard {x}"
         assert interrupt_skip_wording(agent) == "Turn aborted — guard {x}"
+    finally:
+        set_interrupt(False)
+
+
+def _drain_session_stream(agent, interrupt_message: str, tool_reason: str) -> None:
+    """Run the session-stream drain against a bare agent, the way the server does."""
+    import asyncio
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from gateway.platforms.api_server import APIServerAdapter
+
+    server = SimpleNamespace(_active_run_agents={"run1": agent})
+    asyncio.run(APIServerAdapter._drain_session_stream_task_on_disconnect(
+        cast(Any, server), "run1", cast(Any, SimpleNamespace(done=lambda: True)),
+        interrupt_message=interrupt_message, tool_reason=tool_reason, shield_wait=False))
+
+
+def test_session_stream_disconnect_names_the_client_as_the_issuer():
+    """A client that drops the SSE stream is not the user: the turn must name the client.
+
+    The session-stream drain interrupts the agent with a MESSAGE, so without an explicit
+    ``tool_reason`` the producer is booked as ``_REASON_NEW_MESSAGE`` and the turn's exit reason
+    says ``interrupted_by_user`` (#84207). The sibling SSE path already names its issuer this way.
+    """
+    agent = _bare_agent()
+    try:
+        _drain_session_stream(agent, "SSE client disconnected", _REASON_SSE_DISCONNECT)
+        assert interrupt_issuer(agent) == "sse_client_disconnected"
+        # The tool-cancel notice must not claim the user asked for it.
+        assert "sse client disconnected" in interrupt_skip_wording(agent)
+    finally:
+        set_interrupt(False)
+
+
+def test_session_stream_task_cancel_is_its_own_issuer():
+    """The drain's two producers are distinct events and must not collapse into one label.
+
+    A dropped connection is the client leaving; a cancelled task is the server stopping the
+    turn. Neither is a user stop, and neither may be reported as the other.
+    """
+    for message, tool_reason, expected in (
+        ("SSE client disconnected", _REASON_SSE_DISCONNECT, "sse_client_disconnected"),
+        ("SSE task cancelled", _REASON_SSE_TASK_CANCELLED, "sse_task_cancelled"),
+    ):
+        agent = _bare_agent()
+        try:
+            _drain_session_stream(agent, message, tool_reason)
+            assert interrupt_issuer(agent) == expected
+        finally:
+            set_interrupt(False)
+
+
+def test_pending_user_stop_wins_over_a_later_system_producer():
+    """An explicit Stop already pending is the turn's cause; a later system producer must not
+    relabel it.
+
+    The API ``/stop`` hard-interrupts with no ``tool_reason`` (the user's Stop). If the SSE
+    client then disconnects, the drain hard-labels the turn ``sse_client_disconnected`` and the
+    user who pressed Stop disappears from the record. The already-requested Stop wins in BOTH
+    orderings: Stop-then-disconnect keeps ``None`` (user), and a disconnect followed by a user
+    Stop also ends as the user's Stop.
+    """
+    agent = _bare_agent()
+    try:
+        # The API Stop shape: hard interrupt carrying a message, no tool_reason.
+        assert request_hard_interrupt(agent, "Stop requested via API")
+        _drain_session_stream(agent, "SSE client disconnected", _REASON_SSE_DISCONNECT)
+        assert interrupt_issuer(agent) is None
+        assert agent._tool_interrupt_reason == "explicit stop requested"
+
+        set_interrupt(False)
+        agent.clear_interrupt()
+        _drain_session_stream(agent, "SSE client disconnected", _REASON_SSE_DISCONNECT)
+        assert interrupt_issuer(agent) == "sse_client_disconnected"
+        # ...and a user Stop requested afterwards still wins: it overwrites the recorded cause
+        # instead of being masked by it. The already-requested Stop wins in BOTH orderings.
+        assert request_hard_interrupt(agent, "Stop requested via API")
+        assert interrupt_issuer(agent) is None
     finally:
         set_interrupt(False)

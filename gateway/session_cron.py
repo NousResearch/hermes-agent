@@ -377,14 +377,18 @@ async def execute(authority, ref, row, policy):
     job = dict(data['cron_job'], execution_id=execution_id)
     token = bind_execution(authority, ref.session_id, job['id'], execution_id)
     try:
-        from cron.cancellation import CancelRequest, _CombinedCancelEvent
+        from cron.cancellation import (SOURCE_TRANSPORT, CancelRequest, _CombinedCancelEvent,
+                                       tag_cancel_source)
 
         from agent.runtime_scope import bind_turn, claim_fence
         with (_profile_runtime_scope(authority_persistence(authority).scope.profile_dir),
               bind_turn(ref.session_id, row['admission_id'], claim_fence(row))):
             # The forwarded ``cron.cancel`` carries no reason, so the operator's marker is read here
             # first: a stopped agent run reports "cancelled on request", not a lost fire claim.
-            stop = _CombinedCancelEvent(CancelRequest(execution_id), cancel)
+            # The gateway's cancel event is the transport source; label it so attribution does not
+            # fall back to the fire-claim wording.
+            stop = _CombinedCancelEvent(
+                CancelRequest(execution_id), tag_cancel_source(cancel, SOURCE_TRANSPORT))
             result = await asyncio.to_thread(_run_identified, run_job, job, execution_id,
                                              extra_prompt=data['extra_prompt'], cancel_event=stop)
         # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the

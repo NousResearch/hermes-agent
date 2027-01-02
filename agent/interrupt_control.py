@@ -24,6 +24,14 @@ _REASON_USER_INTERRUPT = "user interrupt"
 USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REASON_USER_INTERRUPT})
 # ``tool_reason`` the gateway's restart/shutdown stop passes (gateway.run._INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN).
 _REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
+# ``tool_reason`` the session-stream SSE drain passes on a client disconnect / task cancel
+# (gateway/platforms/api_server.py). A system producer behind a LIVE stream, like shutdown.
+_REASON_SSE_DISCONNECT = "sse client disconnected"
+_REASON_SSE_TASK_CANCELLED = "sse task cancelled"
+# System producers that must not relabel a user Stop already pending: the turn records the FIRST
+# cause, so a disconnect that lands after the user pressed Stop is not announced as the cause.
+_SYSTEM_PRODUCERS_THAT_YIELD_TO_USER_STOP = frozenset(
+    {_REASON_GATEWAY_SHUTDOWN, _REASON_SSE_DISCONNECT, _REASON_SSE_TASK_CANCELLED})
 
 
 def _interrupt_reason(agent) -> Optional[str]:
@@ -577,10 +585,13 @@ class InterruptControlMixin:
         )
 
         def _publish_interrupt_state() -> None:
-            # A shutdown stop never relabels a user Stop already pending (the user's Stop wins): the turn
-            # records the first cause, so it is not announced as interrupted by the restart. A pending
-            # redirect (a mid-request correction) is not a Stop: the restart drops it and is the cause.
-            if not (tool_reason == _REASON_GATEWAY_SHUTDOWN and getattr(self, "_interrupt_requested", False)
+            # A system producer behind a live stream never relabels a user Stop already pending
+            # (the user's Stop wins): the turn records the first cause, so a restart — or a client
+            # disconnect that lands after the user pressed Stop — is not announced as the cause.
+            # A pending redirect (a mid-request correction) is not a Stop: the restart drops it
+            # and is the cause.
+            if not (tool_reason in _SYSTEM_PRODUCERS_THAT_YIELD_TO_USER_STOP
+                    and getattr(self, "_interrupt_requested", False)
                     and getattr(self, "_tool_interrupt_reason", None) in USER_INTERRUPT_REASONS):
                 self._interrupt_message = message
                 self._tool_interrupt_reason = tool_interrupt_reason

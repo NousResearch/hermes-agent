@@ -448,7 +448,8 @@ async def test_session_chat_stream_disconnect_keeps_control_refs_until_executor_
             self._stream_delta_callback = stream_delta_callback
             self.session_id = session_id
 
-        def interrupt(self, _message=None):
+        def interrupt(self, _message=None, *, tool_reason=None):
+            del tool_reason
             interrupt_called.set()
 
         def run_conversation(self, user_message, conversation_history, task_id):
@@ -1404,7 +1405,8 @@ async def test_session_stream_records_reply_text_for_post_disconnect_recovery(
             self._stream_delta_callback = stream_delta_callback
             self.session_id = session_id
 
-        def interrupt(self, _message=None):
+        def interrupt(self, _message=None, *, tool_reason=None):
+            del tool_reason
             allow_finish.set()
 
         def run_conversation(self, user_message, conversation_history, task_id):

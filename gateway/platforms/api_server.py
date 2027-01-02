@@ -1,3 +1,6 @@
+# health: allow FILE_LINES -- attribution fix for #84207: the session-stream drain must name the
+# client as the interrupt issuer, so the turn's exit reason stops reading ``interrupted_by_user``;
+# the added lines are a ``tool_reason`` argument and its rationale at that existing chokepoint
 """OpenAI-compatible API server platform adapter (aiohttp).
 
 Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions, /v1/runs, /api/jobs and
@@ -125,6 +128,8 @@ from gateway.platforms.api_server_response_store import ResponseStore
 from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
+from agent.interrupt_control import (_REASON_GATEWAY_SHUTDOWN, _REASON_SSE_DISCONNECT,
+                                     _REASON_SSE_TASK_CANCELLED)
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
@@ -562,14 +567,16 @@ def _responses_usage_payload(usage: dict[str, Any]) -> dict[str, int]:
 
 async def _abandon_agent_task(
     agent_ref, agent_task, reason: str, *,
+    tool_reason: Optional[str] = None,
     reap_source: str = "api_server_sse_disconnect", await_cancel: bool = True) -> None:
     """Interrupt + reap an abandoned SSE agent run, then cancel its task wrapper.
     ``await_cancel=False`` on the CancelledError path, which must not await in the handler."""
     agent = agent_ref[0] if agent_ref else None
     if agent is not None:
         with suppress(Exception):
-            # The abandoning client/server is the issuer, not the user (#112647).
-            request_hard_interrupt(agent, reason, tool_reason=reason.lower())
+            # The abandoning client/server is the issuer, not the user (#112647). ``tool_reason``
+            # is passed explicitly by callers so attribution matches the guard by constant.
+            request_hard_interrupt(agent, reason, tool_reason=tool_reason or reason.lower())
         _reap_disconnected_agent_processes(agent, source=reap_source)
     if not agent_task.done():
         agent_task.cancel()
@@ -1099,7 +1106,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         interrupted = 0
         for agent in agents.values():
             try:
-                if request_hard_interrupt(agent, reason, tool_reason="gateway shutdown"):
+                if request_hard_interrupt(agent, reason, tool_reason=_REASON_GATEWAY_SHUTDOWN):
                     interrupted += 1
             except Exception as exc:
                 logger.debug("[api_server] failed interrupting active agent: %s", exc)
@@ -3085,11 +3092,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 await response.write(_sse_frame(payload, event=name, ensure_ascii=False))
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
             await self._drain_session_stream_task_on_disconnect(
-                run_id, task, interrupt_message="SSE client disconnected", shield_wait=False)
+                run_id, task, interrupt_message="SSE client disconnected",
+                tool_reason=_REASON_SSE_DISCONNECT, shield_wait=False)
             logger.info("Session SSE client disconnected; interrupted live run %s", run_id)
         except asyncio.CancelledError:
             await self._drain_session_stream_task_on_disconnect(
-                run_id, task, interrupt_message="SSE task cancelled", shield_wait=True)
+                run_id, task, interrupt_message="SSE task cancelled",
+                tool_reason=_REASON_SSE_TASK_CANCELLED, shield_wait=True)
             logger.info("Session SSE task cancelled; drained live run %s", run_id)
             raise
         except Exception as exc:
@@ -3109,7 +3118,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return _approval_notify
 
     async def _drain_session_stream_task_on_disconnect(
-        self, run_id: str, task: asyncio.Task, *, interrupt_message: str, shield_wait: bool
+        self, run_id: str, task: asyncio.Task, *, interrupt_message: str, tool_reason: str,
+        shield_wait: bool
     ) -> None:
         """Preserve live run control refs until the executor-backed turn actually exits."""
         agent = self._active_run_agents.get(run_id)
@@ -3120,7 +3130,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     await task
             return
         with suppress(Exception):
-            agent.interrupt(interrupt_message)
+            # The client is the issuer, not the user (#84207); ``tool_reason`` is explicit so the
+            # guard in ``agent/interrupt_control.py`` matches by constant, never by wording.
+            agent.interrupt(interrupt_message, tool_reason=tool_reason)
         if not task.done():
             with suppress(Exception):
                 await (asyncio.shield(task) if shield_wait else task)

@@ -555,8 +555,9 @@ from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.constants import is_recurring
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
-from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
-                               clear_cancel, finish_lost_execution,
+from cron.cancellation import (SOURCE_CLAIM_LOST, SOURCE_TRANSPORT, CancelRequest, _CancelEventLike,
+                               _CombinedCancelEvent, cancel_abort, cancel_reason, clear_cancel,
+                               finish_lost_execution, tag_cancel_source,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
 from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, useless_turn_error
 
@@ -1895,7 +1896,10 @@ def _run_agent_with_watchdog(
             return
         reason = cancel_reason(cancel_event)
         if agent is not None and hasattr(agent, "interrupt"):
-            agent.interrupt(f"Cron run stopped: {reason}")
+            # The firing source is the issuer, not the user: a bare message-only interrupt books
+            # as a user stop. ``cancel_abort`` attributes by source identity, never display text.
+            abort_message, abort_reason = cancel_abort(cancel_event)
+            agent.interrupt(abort_message, tool_reason=abort_reason)
         raise RuntimeError(f"Cron job '{job_name}' was stopped: {reason}")
 
     def _heartbeat_run_claim_if_due():
@@ -2833,9 +2837,13 @@ class _FireOwnership:
         # ``operator_cancel`` (``hermes cron cancel``) is a THIRD source, deliberately not folded
         # into ``transport_cancel``: only a transport cancel counts as claim loss for bookkeeping,
         # while an operator cancel is a real outcome this run records itself.
-        # What ``run_job`` receives as its ``cancel_event``: any source cancels the run.
+        # What ``run_job`` receives as its ``cancel_event``: any source cancels the run. Each source
+        # is tagged by its ROLE here, where the three are known apart, so attribution reads the
+        # identity instead of display text; the operator source already carries its own label.
         self.cancel_event: Optional[_CancelEventLike] = (
-            _CombinedCancelEvent(claim_lost, transport_cancel, operator_cancel)
+            _CombinedCancelEvent(tag_cancel_source(claim_lost, SOURCE_CLAIM_LOST),
+                                 tag_cancel_source(transport_cancel, SOURCE_TRANSPORT),
+                                 operator_cancel)
             if claim_lost is not None or transport_cancel is not None or operator_cancel is not None
             else None)
         claim = job.get("fire_claim")

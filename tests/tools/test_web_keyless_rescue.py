@@ -258,6 +258,45 @@ class TestExtractRescue:
         assert out[0]["metadata"]["rescued_from"] == "keenable"
         assert "HTTP 500" in out[0]["metadata"]["backend_error"]
 
+    @staticmethod
+    def _policy_refusal(url):
+        """What a provider returns for a page whose final URL the website blocklist refuses."""
+        return {"url": url, "title": "", "content": "", "error": "Blocked by website policy: test rule",
+                "blocked_by_policy": {"host": "blocked.test", "rule": "blocked.test", "source": "config"}}
+
+    @staticmethod
+    def _ring(_provider, urls):
+        return [{"url": u, "title": "R", "content": "from the ring", "raw_content": "from the ring", "metadata": {}}
+                for u in urls]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("answers", "refetched"),
+        [
+            pytest.param(["refused"], None, id="only-refusals"),
+            pytest.param(["refused", "failed"], ["https://two.test"], id="refusal-and-failure"),
+            # Fewer results than URLs: nothing says which requested URL the refusal answers.
+            pytest.param(["refused", None], None, id="refusal-with-a-result-missing"),
+            pytest.param(["failed", None], ["https://one.test", "https://two.test"], id="failure-with-a-result-missing"),
+        ],
+    )
+    async def test_policy_refusal_is_never_refetched(self, monkeypatch, answers, refetched):
+        urls = ["https://one.test", "https://two.test"][:len(answers)]
+        entries = {"refused": self._policy_refusal("https://blocked.test/landing"),
+                   "failed": {"url": "https://two.test", "title": "", "content": "", "error": "HTTP 500"}}
+
+        class _Provider(_KeyedBoomProvider):
+            def extract(self, urls, **kwargs):
+                return [dict(entries[a]) for a in answers if a]
+
+        with patch.object(keyless_mcp, "extract_with_failover", side_effect=self._ring) as ring:
+            results = await self._dispatch(monkeypatch, _Provider(), urls)
+
+        assert [call.args[1] for call in ring.call_args_list] == ([refetched] if refetched else [])
+        if "refused" in answers:
+            assert results[0]["error"].startswith("Blocked by website policy")
+            assert not results[0]["content"]
+
     @pytest.mark.asyncio
     async def test_partial_failure_not_rescued(self, monkeypatch):
         class _Partial(_KeyedBoomProvider):

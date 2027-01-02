@@ -149,11 +149,14 @@ def _rescue_extract(provider_name: str, urls: list, results: list) -> list:
 
     Only genuine failures are re-fetched; policy-blocked entries are preserved verbatim. If the provider
     broke url/result order parity, every entry is treated as rescueable and the ring's list replaces the
-    batch wholesale.
+    batch wholesale, unless one is policy-blocked: which URL it answers is unknown (it may name a redirect
+    target), so nothing is re-fetched.
     """
     from plugins.web.keyless_mcp import extract_with_failover
 
     parity = len(results) == len(urls)
+    if not parity and any(_policy_blocked_result(r) for r in results):
+        return results
     rescue_idx = [i for i, r in enumerate(results) if not parity or not _policy_blocked_result(r)]
     if not rescue_idx:
         return results  # every failure is an intentional policy block

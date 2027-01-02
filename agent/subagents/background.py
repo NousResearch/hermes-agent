@@ -59,6 +59,7 @@ _submitted_lock = threading.Lock()
 _submitted = 0
 
 _records_lock = threading.Lock()
+_queue_closed = False  # this process is stopping: no call may wait for a slot anymore (``withdraw_waiting``)
 # delegation_id -> record dict; kept for the run plus a short completed tail.
 _records: dict[str, dict[str, Any]] = {}
 # delegation_id -> None for every completion this process published, pruned records included: a wait
@@ -144,6 +145,7 @@ _monitor_lock = threading.Lock()
 _monitor_thread: Optional[threading.Thread] = None
 _monitor_stop = threading.Event()
 
+_STOPPED_WAITING = "Stopped while it waited for a free background slot; it never started ({})."
 _ACTIVE_STATES = slot_queue.RUNNING_STATES
 _UNFINISHED_STATES = (slot_queue.QUEUED, *_ACTIVE_STATES)
 _LIVE_STATES = {*_UNFINISHED_STATES, "finalizing"}
@@ -1012,7 +1014,7 @@ def active_task_count() -> int:
             for r in _records.values() if r.get("status") in {"running", "finalizing"})
 
 
-def _session_records(statuses, session_key: str, origin_ui_session_id: str, parent_session_id: str) -> list:
+def _session_records(statuses, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> list:
     """Records in ``statuses`` owned by a session: any non-empty selector claims the
     record — ``origin_ui_session_id`` (TUI tab), ``session_key`` (routing key at
     dispatch), or ``parent_session_id`` (spawner's durable id — the right one for
@@ -1116,6 +1118,21 @@ def release_stopped_waiting(child: Any) -> None:
     slot_queue.launch_all(launches)
 
 
+def withdraw_waiting(reason: str, *, shutdown: bool = False, **session: str) -> int:
+    """First step of every stop: end ONE session's calls still waiting for a slot (selectors: ``_session_records``), so
+    none starts on a slot that frees while the stop waits for something else. *shutdown*: every session's, and no later
+    call may wait. Running units are untouched. Returns how many."""
+    global _queue_closed
+    mine = [] if shutdown else _session_records((slot_queue.QUEUED,), **session)
+    with _records_lock:
+        _queue_closed = _queue_closed or shutdown
+        waiting = [r for r in (_records.values() if shutdown else mine)
+                   if r.get("status") == slot_queue.QUEUED and not r.get("_withdrawn")]
+        launches = slot_queue.withdraw(waiting, _STOPPED_WAITING.format(reason))
+    slot_queue.launch_all(launches)
+    return len(waiting)
+
+
 def is_waiting(delegation_id: str) -> bool:
     """Whether a dispatched unit still waits for a pool slot."""
     with _records_lock:
@@ -1126,8 +1143,8 @@ def is_waiting(delegation_id: str) -> bool:
 def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None, may_wait=False):
     """Register every unit passed in, in ONE durable write before any of them starts, then yield
     ``submit(delegation_id, runner)``. With *may_wait* a full pool registers them as waiting for a slot instead of
-    refusing. A refused registration yields a ``submit`` that answers that refusal; on exit every registered unit that was not submitted is withdrawn, and the ID of each withdrawal that
-    failed is appended to ``unwithdrawn``: its row may remain, so registering it again would be refused."""
+    refusing. A refused registration yields a ``submit`` that answers that refusal; on exit every registered unit that
+    was not submitted is withdrawn, and the ID of each withdrawal that failed is appended to ``unwithdrawn``: its row may remain, so registering it again would be refused."""
     with backend_retirement.retirement.work() as admitted:
         if not admitted:
             retiring = {"status": "rejected", "reason": RETIRING, "error": "backend is retiring; reconnect to continue"}
@@ -1183,8 +1200,8 @@ def _register_dispatch(
     """Capacity check + insert of every record happen under ONE lock hold so concurrent dispatches can't both
     pass the check and exceed the cap. At capacity a *may_wait* call waits for a slot (``slot_queue``), a
     bounded number of them so a runaway model can't pile up work; any other is REJECTED. The first record's
-    ``slot_key`` names the pool slot the call occupies; the units of one delegate_task call share it, so splitting a call takes no extra slot while that slot is
-    held. A later registration round of the call (after an inline fallback) needs a slot of its own once the
+    ``slot_key`` names the pool slot the call occupies; the units of one delegate_task call share it, so splitting a
+    call takes no extra slot while that slot is held. A later registration round of the call (after an inline fallback) needs a slot of its own once the
     slot's first unit finished. One durable write then records them all."""
     record = records[0]
     additions = {r["delegation_id"]: r for r in records}
@@ -1198,12 +1215,15 @@ def _register_dispatch(
             if len(additions) != len(records) or any(did in _records for did in additions):
                 logger.warning("Async delegation %s refused: an ID of the call is repeated or already in use in this process", delegation_id)
                 return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
-            launches, admitted = slot_queue.admit(_records, records, max_async_children, may_wait=may_wait)
+            closed = _queue_closed
+            launches, admitted = slot_queue.admit(
+                _records, records, max_async_children, may_wait=may_wait and not closed)
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
         slot_queue.launch_all(launches)
         if not admitted:
-            return 0, (slot_queue.queue_full_refusal(max_async_children) if may_wait
-                       else {"status": "rejected", "error": capacity_error})
+            if not may_wait:
+                return 0, {"status": "rejected", "error": capacity_error}
+            return 0, slot_queue.stopping_refusal() if closed else slot_queue.queue_full_refusal(max_async_children)
         _persist_dispatch(*records)
     except BaseException as exc:
         # A full disk (or any storage failure) after the capacity insert must release the slot:
@@ -1838,8 +1858,7 @@ def _interrupt_records(targets: list[dict[str, Any]], caller: str, reason: str, 
     """Call ``interrupt_fn`` on each record; log ``msg`` once; returns how many succeeded. Units waiting for a slot
     are withdrawn first, so none starts on a slot these stops free."""
     with _records_lock:
-        withdrawn = slot_queue.withdraw(
-            targets, f"Stopped while it waited for a free background slot; it never started ({reason}).")
+        withdrawn = slot_queue.withdraw(targets, _STOPPED_WAITING.format(reason))
     for record in targets:
         lease = record.get("_approval_lease")
         if lease is not None:
@@ -1871,16 +1890,17 @@ def interrupt_for_session(
 ) -> int:
     """Signal running or waiting async delegations owned by ONE ending session to stop (any
     selector matches, see ``_session_records``). Returns how many."""
+    session = dict(session_key=session_key, origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id)
+    withdrawn = withdraw_waiting(reason, shutdown=False, **session)
     # Cancel pending resumes before reading the live runs. A child that starts during cancellation
     # is already registered, so the interrupt can still reach it.
     from agent.subagents.auto_resume import supersede_for_session
     try:
-        supersede_for_session(session_key=session_key, origin_ui_session_id=origin_ui_session_id,
-                              parent_session_id=parent_session_id, reason=reason)
+        supersede_for_session(**session, reason=reason)
     except Exception:  # health: allow BLE001 -- the interrupt itself must still run
         logger.warning("could not cancel automatic resumes for an ending session", exc_info=True)
-    targets = _session_records(_UNFINISHED_STATES, session_key, origin_ui_session_id, parent_session_id)
-    return _interrupt_records(
+    targets = [r for r in _session_records(_UNFINISHED_STATES, **session) if not r.get("_withdrawn")]
+    return withdrawn + _interrupt_records(
         targets, "interrupt_for_session", reason, "Interrupted %d async delegation(s) for ending session (%s)")
 
 
@@ -1919,7 +1939,7 @@ def _unfence(token: Any) -> None:
 
 def _reset_for_tests() -> None:
     """Test-only: clear all state and tear down the executor + monitor."""
-    global _executor, _executor_max_workers, _monitor_thread, _submitted
+    global _executor, _executor_max_workers, _monitor_thread, _submitted, _queue_closed
     with _executor_lock:
         if _executor is not None:
             _executor.shutdown(wait=False)
@@ -1933,6 +1953,7 @@ def _reset_for_tests() -> None:
     if thread is not None and thread.is_alive():
         thread.join(timeout=2)
     with _records_lock:
+        _queue_closed = False
         _records.clear()
         _published_ids.clear()
         _unpersisted_published_ids.clear()

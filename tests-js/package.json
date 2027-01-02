@@ -19,7 +19,7 @@
     "@types/plist": "3.0.5",
     "esbuild": "0.28.2",
     "get-windows": "9.3.0",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "jsdom": "29.1.1",
     "node-pty": "1.2.0-beta.10",
     "plist": "3.1.1",

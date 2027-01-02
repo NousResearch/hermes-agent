@@ -67,6 +67,7 @@ from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
+from tools.results import with_tool_result_notice
 from agent.turn_surface_tools import request_tools
 from utils import base_url_host_matches
 from session_rules.turns import (
@@ -160,7 +161,7 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
                 return False
             existing = msg.get("content", "")
             if isinstance(existing, str):
-                msg["content"] = existing + f"\n\n{RUN_BUDGET_WRAPUP_NOTICE}"
+                msg["content"] = with_tool_result_notice(msg, RUN_BUDGET_WRAPUP_NOTICE)
             else:  # multimodal content blocks — append a text block
                 try:
                     msg["content"] = [*(existing or []), {"type": "text", "text": RUN_BUDGET_WRAPUP_NOTICE}]

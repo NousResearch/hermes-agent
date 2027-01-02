@@ -61,3 +61,32 @@ def test_archive_pages_fit_a_small_read_budget(home):
                 break
             offset = nxt
     assert "".join(seen) == body
+
+
+@pytest.mark.parametrize("prefix", ["", "\u754c" * 6000], ids=["short", "link-past-scan-limit"])
+def test_first_flush_keeps_spilled_output_reachable_after_cleanup(home, prefix):
+    from pathlib import Path
+
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tools.results import archive_pruned_originals, cleanup_spillover_cache, extract_persisted_path, maybe_persist_tool_result
+
+    source = "line\n" * 22000 + "RECORDS=381"
+    preview = maybe_persist_tool_result(source, "terminal", "c0", threshold=1000)
+    spill = Path(extract_persisted_path(preview))
+    call = {"id": "c0", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    assistant = {"role": "assistant", "content": "", "tool_calls": [call]}
+    tool = {"role": "tool", "tool_call_id": "c0", "content": prefix + preview}
+    rows, written, _ = archive_pruned_originals([assistant, tool], [assistant, {**tool, "content": "[output]"}], "s1")
+    # Only the post-prune rows reach the first flush. No older row holds the preview.
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "s1", "cli")
+        seed_messages(db, "s1", *rows)
+    orphan = spill.with_name("orphan.txt")
+    orphan.write_text("unreferenced", encoding="utf-8")
+    for path in (spill, orphan):
+        os.utime(path, (1, 1))
+    cleanup_spillover_cache(max_age_hours=1)
+    assert not orphan.exists()
+    assert spill.read_bytes() == source.encode()
+    assert bool(written) == (not prefix)

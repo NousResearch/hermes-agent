@@ -1365,7 +1365,7 @@ class CompactionWindowMixin:
                 changed += 1
         if not changed:
             return plan, 0, [], 0
-        rows, written, kept = archive_pruned_originals(plan, demoted, self._session_id or "")
+        rows, written, kept = archive_pruned_originals(plan, demoted, self._session_id or "", summarized=True)
         return rows, changed - kept, written, kept
 
     def _take_prepared_summary(

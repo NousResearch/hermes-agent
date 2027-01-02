@@ -454,6 +454,96 @@ def test_g1_a_home_with_spaces_archives_only_originals_and_keeps_each_one_named(
             msgs = msgs + _g1_next_batch(rnd + 1, 10, 12_000)
 
 
+@pytest.mark.parametrize(("backend", "quote"), [
+    ("ssh", "old"), ("daytona", "suffix"), ("ssh", "current"), ("docker", "old"), ("docker", "drive"),
+])
+def test_g1_summary_names_the_archive_on_the_current_backend(llm, backend, quote):
+    from tools.results import write_pruned_original
+
+    # A previous local path can end with the entire Docker mount path.
+    with _g1_home(llm, folder="root/.hermes") as home:
+        with _g1_env(TERMINAL_ENV="local" if backend == "docker" else "docker"):
+            host, old = write_pruned_original("original body", "s1", "terminal", "call")
+        ref = Path(host).relative_to(home).as_posix()
+        current = ("/root/.hermes/" if backend == "docker" else "~/.hermes/") + ref
+        quoted = {"old": old, "suffix": ref, "current": current, "drive": "C:" + current}[quote]
+        c = _g1_compressor()
+        rows = [{"role": "user", "content": "read it"}, {"role": "assistant", "content": old},
+                {"role": "user", "content": "continue"}]
+        scan = _HandoffScan(turns_to_summarize=[], summary_indices=set(), tail_start=2,
+                            previous_summary_before=None, has_user_turn_before=True)
+        with _g1_env(TERMINAL_ENV=backend):
+            out = c._assemble_with_archive_list(rows, 1, 2, scan, c._with_summary_prefix(f"See {quoted}"))
+        summary, = _g1_summary_rows(out)
+        assert f"See {quoted}" in summary["content"]
+        assert summary["content"].splitlines().count(f"- {current}") == (0 if quote == "current" else 1)
+
+
+@pytest.mark.parametrize("long_excerpt", [False, True])
+def test_g1_budget_notices_preserve_the_original_across_the_next_window(llm, long_excerpt):
+    from types import SimpleNamespace
+
+    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.message_metadata import mark_unread_excerpt
+    from agent.turn_iteration_prep import _maybe_inject_iteration_budget_warning
+    from tools.results import archive_list_for_summary, archive_pruned_originals
+
+    with _g1_home(llm, folder="Agent Home"):
+        messages = _g1_tool_transcript(1, 12_000)[:4]
+        stub = {**messages[-1], "content": "[read_file]"}
+        if long_excerpt:
+            stub["content"] += messages[-1]["content"][:2500]
+            mark_unread_excerpt(stub)
+        rows, written, _ = archive_pruned_originals(messages, [*messages[:-1], stub], "s1")
+        original, = map(Path, written)
+        assert original.read_bytes() == messages[-1]["content"].encode()
+
+        agent = SimpleNamespace(run_budget_seconds=60, _run_budget_started_at=time.time() - 55,
+                                budget_warning_ratio=0.8, iteration_budget=SimpleNamespace(used=9, max_total=10))
+        assert _maybe_inject_run_budget_wrapup(agent, rows)
+        assert _maybe_inject_iteration_budget_warning(agent, rows)
+        assert rows[-1]["content"].count("[SYSTEM NOTICE") == 2
+
+        again, _, copies, _ = _g1_compressor()._offload_window_results(rows, 2, 4)
+        assert not copies
+        ref = f"cache/pruned/{original.name}"
+        assert pruned_archive_refs(again) == {ref}
+        # A summary can retain only the last word of the directory. The recovery list needs the full path.
+        partial = [{"role": "assistant", "content": f"Home/{ref}"}]
+        listing = archive_list_for_summary([ref], partial)
+        assert Path(listing.splitlines()[-1].removeprefix("- ")).expanduser() == original
+        assert not archive_list_for_summary([ref], [{"role": "assistant", "content": listing}])
+
+
+@pytest.mark.parametrize("read_back", [False, True], ids=["late-spill-link", "read-back"])
+def test_g1_summary_keeps_an_unstored_preview_when_the_row_leaves_the_window(llm, read_back, caplog):
+    from tools.results import maybe_persist_tool_result, write_pruned_original
+
+    with _g1_home(llm, aux=_g1_aux_summary(_g1_NO_POINTER_SUMMARY)) as home:
+        msgs = _g1_tool_transcript(12, 12_000)
+        preview = maybe_persist_tool_result("line\n" * 22000, "terminal", "c0", threshold=1000)
+        assistant, result = msgs[10:12]  # inside the summarized window, outside the protected head and tail
+        call = assistant["tool_calls"][0]["function"]
+        if read_back:
+            host, stub = write_pruned_original(preview, "s1", "terminal", "earlier")
+            call["arguments"] = json.dumps({"path": host})
+            result["content"] = preview
+        else:
+            call.update(name="terminal", arguments="{}")
+            result["content"] = "\u754c" * 6000 + preview  # spill link beyond the 16 KiB scan
+
+        c = _g1_compressor()
+        compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
+        summary, = [m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
+        assert all(m.get("tool_call_id") != result["tool_call_id"] for m in compressed)
+        if read_back:
+            assert stub in summary
+        else:
+            saved, = [f for f in _g1_archived(home) if f.read_bytes() == result["content"].encode()]
+            assert f"cache/pruned/{saved.name}" in summary
+        assert "could not be archived" not in caplog.text
+
+
 _g1_NAME = st.lists(st.sampled_from(("a", "b7", "x_", "out", ".txt", "-2", "json", "9")), min_size=1, max_size=4).map(
     "".join)
 _g1_SEGMENT = st.lists(_g1_WORD, min_size=1, max_size=3).map(" ".join)

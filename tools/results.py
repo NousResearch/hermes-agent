@@ -45,6 +45,7 @@ from collections.abc import Iterable
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
+from agent.message_metadata import is_unread_excerpt
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
@@ -54,6 +55,7 @@ from session_rules.media import (
     _ARCHIVE_NAME_RES, PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text,
 )
 from session_rules.tool_result_pairing import calls_for_rows
+from session_rules.turns import _DB_PERSISTED_MARKER
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -359,6 +361,10 @@ def spills_linked_from(original) -> set:
             head = fh.read(_LINK_HEAD_BYTES).decode("utf-8", errors="replace")
     except FileNotFoundError:
         return set()
+    return _spill_links_in_head(head)
+
+
+def _spill_links_in_head(head: str) -> set[str]:
     return spillover_names_in_text(head) if PERSISTED_OUTPUT_TAG in head else set()
 
 
@@ -732,13 +738,27 @@ _ARCHIVE_POINTER_RE = re.compile(
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
 
 
-def has_archive_pointer(content: str) -> bool:
-    """True for a prune stub that names its archived original: already shortened, never re-summarized
-    (the pointer is the only way back to the body)."""
-    if len(content) >= 2_000 or ARCHIVE_POINTER_SEP not in content:
-        return False
+def _archive_pointer(content: str, *, excerpt: bool = False) -> str | None:
+    # Only a marked unread excerpt may exceed the stub limit. Long tool output can quote a pointer.
+    if (not excerpt and len(content) >= 2_000) or ARCHIVE_POINTER_SEP not in content:
+        return None
     from agent.compaction.attempt import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
-    return _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content)) is not None
+    match = _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content))
+    return match[0][len(ARCHIVE_POINTER_SEP):] if match else None
+
+
+def has_archive_pointer(content: str) -> bool:
+    """True for a short prune stub that names its archived original."""
+    return _archive_pointer(content) is not None
+
+
+def with_tool_result_notice(message: dict[str, Any], notice: str) -> str:
+    """Leave the pointer at the end so a later compaction still recognizes the archive."""
+    content = message.get("content", "")
+    if _archive_pointer(content, excerpt=is_unread_excerpt(message)):
+        stub, sep, pointer = content.rpartition(ARCHIVE_POINTER_SEP)
+        return f"{stub}\n\n{notice}{sep}{pointer}"
+    return f"{content}\n\n{notice}"
 
 
 def _with_pointer(content: Any, display_path: str) -> Any:
@@ -783,13 +803,15 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
 
 
 def archive_pruned_originals(
-    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str,
+    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str, *, summarized: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """Write the original of every tool row *pruned* changed; returns ``(rows, written host paths, reverted)``.
 
     A changed row whose archive write fails is put back to its original (``reverted`` counts them),
     so the caller re-checks its reclaim gate and never commits a stub without a file behind it. A row
     that already names its archive is left as the prune made it: its original is on disk.
+    With ``summarized=True`` the summary replaces the changed rows, so putting back a preview
+    cannot preserve it. Save it or reuse its read-back path even before the first flush.
     """
     # One pairing rule with compaction: a repeated id must not hand an older result a later call's arguments
     # (a read-back would then skip saving that result's own original).
@@ -800,12 +822,27 @@ def archive_pruned_originals(
                 or not isinstance(replacement, dict) or replacement.get("content") == original.get("content")):
             continue
         body = original.get("content")
-        if isinstance(body, str) and has_archive_pointer(body):
-            continue
+        if isinstance(body, str) and ARCHIVE_POINTER_SEP in body:
+            excerpt = is_unread_excerpt(original)
+            if path := _archive_pointer(body, excerpt=excerpt):
+                if excerpt:
+                    rows[i] = {**replacement, "content": _with_pointer(replacement.get("content"), path)}
+                continue
         text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         call_id = str(original.get("tool_call_id") or "")
         tool_name, tool_args = call_at[i]
-        if (read_back := _readback_archive_path(tool_name, tool_args)) is not None:
+        read_back = _readback_archive_path(tool_name, tool_args)
+        # Before the first flush, the sweep can find a spill only through the replacement
+        # or the head of its new archive. A reused read-back file may not hold this preview.
+        if not summarized and not original.get(_DB_PERSISTED_MARKER) and PERSISTED_OUTPUT_TAG in text:
+            linked = spillover_names_in_text(_row_text(replacement))
+            if read_back is None:
+                head = text.encode("utf-8")[:_LINK_HEAD_BYTES].decode("utf-8", errors="replace")
+                linked.update(_spill_links_in_head(head))
+            if spillover_names_in_text(text) - linked:
+                rows[i], reverted = dict(original), reverted + 1
+                continue
+        if read_back is not None:
             rows[i] = {**replacement, "content": _with_pointer(replacement.get("content"), read_back)}
             continue
         archived = write_pruned_original(text, session_id or "session", tool_name, call_id)
@@ -925,16 +962,22 @@ def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -
     oldest first (``ordered_pruned_archive_refs``); an unordered set is listed sorted."""
 
     ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
-    present = pruned_archive_refs(kept)
-    missing = [ref for ref in ordered if ref not in present]
-    if not missing:
+    if not ordered:
         return ""
     home = hermes_constants.get_hermes_home()
-    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
+    if _backend_reads_host_files():
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
-        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in ordered]
     else:
-        paths = _sandbox_archive_paths(home, missing)
+        paths = _sandbox_archive_paths(home, ordered)
+    if paths and kept:
+        # A suffix or a previous backend's path keeps the file from expiring, but read_file
+        # needs the current path. Match the translated folders in one pass over the kept rows.
+        folders = {path.removesuffix(os.path.basename(path)) for path in paths}
+        roots = "|".join(map(re.escape, folders))
+        pointer = re.compile(r"(?<![\w./\\~-])(?<!\b[A-Za-z]:)(?:" + roots + ")" + _ARCHIVE_NAME_RE.pattern)
+        present = {path for row in kept for path in pointer.findall(_row_text(row))}
+        paths = [path for path in paths if path not in present]
     return bounded_archive_list(paths)
 
 

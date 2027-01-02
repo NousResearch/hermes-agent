@@ -26,6 +26,7 @@ from agent.iteration_budget import take_back_iteration
 from agent.route_verdicts import route_visit
 from agent.compaction.turn.preflight_flow import _reanchor
 from agent.turn_truncation import boosted_output_cap
+from tools.results import with_tool_result_notice
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -100,7 +101,7 @@ def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
     message = messages[-1]
     content = message.get("content", "")
     if isinstance(content, str):
-        message["content"] = content + f"\n\n{notice}"
+        message["content"] = with_tool_result_notice(message, notice)
     elif isinstance(content, list) or content is None:
         message["content"] = [*(content or []), {"type": "text", "text": notice}]
     else:

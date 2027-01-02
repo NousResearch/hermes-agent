@@ -44,7 +44,7 @@ export function GpuCard({ gpu, labels }: { gpu: LocalGpu; labels: { gpuMemory: s
   const noMemory = gpu.vram_used_bytes == null && gpu.vram_total_bytes == null
 
   return (
-    <div className="grid min-w-0 gap-1.5" data-slot="system-resources-gpu">
+    <div className="grid min-w-0 gap-2 border-t border-(--ui-stroke-tertiary) pt-2.5" data-slot="system-resources-gpu">
       <p className="truncate text-foreground">{`GPU ${gpu.index} · ${gpu.name}`}</p>
       <MeterRow
         label={labels.gpuUtilization}
@@ -60,10 +60,9 @@ export function GpuCard({ gpu, labels }: { gpu: LocalGpu; labels: { gpuMemory: s
   )
 }
 
-/** "2× GPU 61% · 21G/48G": the busiest card's load, all cards' memory. The menu has each card. */
+/** "GPU 34% | 91% · 29G/40G": every card's load, all cards' memory. The menu has each card. */
 function multiGpuLabel(gpus: LocalGpu[]): string {
-  const loads = gpus.flatMap(gpu => gpu.util_percent ?? [])
-  const load = loads.length ? ` ${Math.max(...loads)}%` : ''
+  const load = gpus.map(gpu => (gpu.util_percent == null ? '—' : `${gpu.util_percent}%`)).join(' | ')
 
   // A card that leaves a figure out makes that sum unknown, not smaller.
   const sum = (key: 'vram_total_bytes' | 'vram_used_bytes') =>
@@ -74,7 +73,7 @@ function multiGpuLabel(gpus: LocalGpu[]): string {
   const reported = gpus.some(gpu => gpu.vram_used_bytes != null || gpu.vram_total_bytes != null)
   const memory = reported ? ` · ${sum('vram_used_bytes')}/${sum('vram_total_bytes')}` : ''
 
-  return `${gpus.length}× GPU${load}${memory}`
+  return `GPU ${load}${memory}`
 }
 
 /** Whether GPU and system share one pool. `uma` is also set when the first card's reading was incomplete and
@@ -83,7 +82,7 @@ export const sharesMemory = (hardware: LocalHardware | null, gpus: LocalGpu[] | 
   Boolean(hardware?.uma) && (Boolean(hardware?.gpu_name) || !gpus?.some(gpu => gpu.vram_total_bytes != null))
 
 /** Compact bar label: the numbers a local-inference user glances at.
- *  "GPU 34% · 18G/32G" with a GPU, "2× GPU …" with several; "RAM 41G/256G" without. */
+ *  "GPU 34% · 18G/32G" with a GPU, "GPU 34% | 91% · 29G/40G" with several; "RAM 41G/256G" without. */
 export function resourcesLabel(hardware: LocalHardware, gpus: LocalGpu[] | undefined): string {
   if (gpus) {
     return multiGpuLabel(gpus)

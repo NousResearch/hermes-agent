@@ -143,11 +143,15 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
           />
         )}
 
-        <MeterRow
-          label={copy.ram}
-          percent={ramPercent}
-          value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
-        />
+        {/* RAM gets the same top-border section idiom as each card, so the
+            groups read as separate blocks rather than one long list. */}
+        <div className="border-t border-(--ui-stroke-tertiary) pt-2.5">
+          <MeterRow
+            label={copy.ram}
+            percent={ramPercent}
+            value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
+          />
+        </div>
 
         {sharesMemory(hardware, gpus) && (
           <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>

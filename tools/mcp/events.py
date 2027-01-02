@@ -430,9 +430,6 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
         def _handler(args: dict, **kwargs) -> str:
             from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid events<->manager cycle
             from tools.mcp import handlers as _handlers
-            server = _discovery._get_connected_server_for_call(server_name)
-            if not server or not server.session:
-                return tool_error(f"MCP server '{server_name}' is not connected")
             if needs_name and not isinstance(args.get("name"), str):
                 return tool_error("Missing required parameter 'name'")
             if args.get("arguments") is not None and not isinstance(args["arguments"], dict):
@@ -442,6 +439,9 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
                     return tool_error(invalid)
                 if error := _consent_error(server_name, args):
                     return error
+            server = _discovery._get_connected_server_for_call(server_name)
+            if not server or not server.session:
+                return tool_error(f"MCP server '{server_name}' is not connected")
 
             async def _call():
                 async with server._rpc_lock:

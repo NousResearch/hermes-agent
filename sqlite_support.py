@@ -165,12 +165,14 @@ def _database_has_content(conn: sqlite3.Connection) -> bool:
 def resolve_journal_mode() -> str:
     """The configured ``database.journal_mode`` (``wal`` default; ``delete`` for filesystems without WAL-safe
     durability: macOS virtiofs, NFS, SMB). Invalid values fail safe to ``wal``."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
     try:
         from hermes_cli.config import load_config_readonly
         from hermes_cli.config_schema import DatabaseSection
 
         return DatabaseSection.from_config(load_config_readonly()).journal_mode
-    except Exception:  # health: allow BLE001 -- an unreadable config means the WAL default
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable config means the WAL default (the outage is a SystemExit)
         return "wal"
 
 
@@ -236,11 +238,13 @@ def _journal_mode_explicitly_configured() -> bool:
     """Whether the operator's own config.yaml sets ``database.journal_mode`` (the merged config always carries
     the ``wal`` default, so it cannot tell "chose WAL" from "never chose"). An unreadable config counts as
     configured, so the caller keeps the long-standing WAL default rather than guessing."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
     try:
         from hermes_cli.config import read_raw_config_readonly
         from hermes_cli.config_read_errors import FailedConfigRead
         raw = read_raw_config_readonly()
-    except Exception:  # health: allow BLE001 -- import/read failure keeps the WAL default (same as resolve_journal_mode)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- import/read failure keeps the WAL default (the outage is a SystemExit)
         return True
     if isinstance(raw, FailedConfigRead):
         return True

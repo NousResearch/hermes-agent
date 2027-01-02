@@ -12,13 +12,13 @@ from typing import Callable, Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable
 from hermes_cli.web_deps import late
 from hermes_cli.config import cfg_get
 from hermes_cli.web_routers._common import config_scoped_to_thread, config_write_allowed_or_409
 from hermes_cli.web_server_dashboard import (
-    _BUILTIN_DASHBOARD_THEMES, _discover_user_themes, _invalidate_plugins_hub_cache, _merged_plugins_hub,
-    _plugin_consent_withheld,
+    _BUILTIN_DASHBOARD_THEMES, _config_backend_unavailable_response, _discover_user_themes,
+    _invalidate_plugins_hub_cache, _merged_plugins_hub, _plugin_consent_withheld,
 )
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
@@ -138,6 +138,9 @@ async def get_plugins_hub(request: Request, profile: Optional[str] = None):
         return await config_scoped_to_thread(profile, _merged_plugins_hub)
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a hub failure
+    except ConfigBackendUnavailable:  # a SystemExit: `except Exception` misses it
+        _log.warning("Config backend unavailable during plugins/hub", exc_info=True)
+        return _config_backend_unavailable_response()
     except Exception as exc:
         _log.warning("plugins/hub failed: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to build plugins hub.") from exc

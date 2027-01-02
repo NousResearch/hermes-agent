@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -1062,13 +1062,29 @@ def _launch_profile_scope():
         reset_hermes_home_override(token)
 
 
+_CONFIG_BACKEND_UNAVAILABLE_CODE = "config_backend_unavailable"
+_CONFIG_BACKEND_UNAVAILABLE_DETAIL = "Configuration backend unavailable"
+
+
+def _config_backend_unavailable_response() -> JSONResponse:
+    """Sanitized 503 for config-backend outages; never leaks backend details."""
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": _CONFIG_BACKEND_UNAVAILABLE_DETAIL,
+            "code": _CONFIG_BACKEND_UNAVAILABLE_CODE,
+        },
+    )
+
+
 def _plugin_enable_sets_here() -> tuple[set, set]:
     """``(plugins.enabled, plugins.disabled)`` of the active profile scope from one cached read-only
     config read: the gates run on the event loop for every plugin request and upgrade."""
     from hermes_cli.config import load_config_readonly
+
     try:
         config = load_config_readonly()
-    except Exception:  # health: allow BLE001 -- an unreadable config grants no consent (empty sets), as plugins_cmd reads it
+    except Exception:  # health: allow BLE001 -- an unreadable config grants no consent (empty sets); ConfigBackendUnavailable (SystemExit) propagates to the 503/WS-close gates so disabled bundled plugins are not allowed
         config = {}
     enabled, disabled = (cfg_get(config, "plugins", key, default=[]) for key in ("enabled", "disabled"))
     return (set(enabled) if isinstance(enabled, list) else set(),
@@ -1180,11 +1196,22 @@ class PluginApiWebSocketGate:
             scope = await self._signed_in_scope(scope, send, ws)
             if scope is None:
                 return
-        with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
-            if admitted and not await _plugin_api_request_refused(name):
-                if not await refuse_secondary_plugin_socket(scope, receive, send, name):
-                    await self.app(scope, receive, send)
-                return
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+        try:
+            with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
+                if admitted and not await _plugin_api_request_refused(name):
+                    if not await refuse_secondary_plugin_socket(scope, receive, send, name):
+                        await self.app(scope, receive, send)
+                    return
+        except ConfigBackendUnavailable:
+            _log.warning("Config backend unavailable during plugin WebSocket gate for %s", name, exc_info=True)
+            with suppress(RuntimeError, OSError):
+                await send({
+                    "type": "websocket.close",
+                    "code": status.WS_1011_INTERNAL_ERROR,
+                    "reason": _CONFIG_BACKEND_UNAVAILABLE_CODE,
+                })
+            return
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
     @staticmethod
@@ -1231,11 +1258,22 @@ class PluginApiWebSocketGate:
             track(tracked, admitted)
         profile_home = info.get("profile_home")
         home_ctx = _hermes_home_scope(profile_home) if profile_home else nullcontext()
-        with home_ctx, _config_profile_scope(None):
-            if not await _plugin_api_request_refused(name):
-                if not await refuse_secondary_plugin_socket(wrapped_scope, receive, wrapped_send, name):
-                    await self.app(wrapped_scope, receive, wrapped_send)
-                return
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+        try:
+            with home_ctx, _config_profile_scope(None):
+                if not await _plugin_api_request_refused(name):
+                    if not await refuse_secondary_plugin_socket(wrapped_scope, receive, wrapped_send, name):
+                        await self.app(wrapped_scope, receive, wrapped_send)
+                    return
+        except ConfigBackendUnavailable:
+            _log.warning("Config backend unavailable during plugin ticket WebSocket gate for %s", name, exc_info=True)
+            with suppress(RuntimeError, OSError):
+                await wrapped_send({
+                    "type": "websocket.close",
+                    "code": status.WS_1011_INTERNAL_ERROR,
+                    "reason": _CONFIG_BACKEND_UNAVAILABLE_CODE,
+                })
+            return
         await wrapped_send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
 
@@ -1277,19 +1315,35 @@ async def _plugin_route_secret_scope(conn: HTTPConnection, profile: Optional[str
     a sync yield-dependency's setup and teardown run on different threadpool threads, so the
     scope token would be reset in a foreign context; sync handlers still see the scope because
     ``run_in_threadpool`` copies the request context into the worker."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.web_server_plugin_profiles import in_process_router_refused
     from hermes_cli.web_server_profiles import _config_profile_scope, _is_current_profile
     name = _plugin_api_name(conn.scope)
     ticket_bound = getattr(conn.state, "plugin_ws_ticket_principal", None) is not None
     effective_profile = None if ticket_bound else profile
-    with _config_profile_scope(effective_profile):
-        # The plugin must not run on a profile that disabled it (#134889), and this router is the
-        # launch profile's copy: a secondary profile reaches it only for bundled plugins (PLG-3).
-        if ((ticket_bound or not _is_current_profile(effective_profile)) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
-            if conn.scope["type"] == "websocket":
-                raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
-            raise HTTPException(status_code=404, detail="Plugin not found")
-        yield
+    try:
+        with _config_profile_scope(effective_profile):
+            # The plugin must not run on a profile that disabled it (#134889), and this router is the
+            # launch profile's copy: a secondary profile reaches it only for bundled plugins (PLG-3).
+            if ((ticket_bound or not _is_current_profile(effective_profile)) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
+                if conn.scope["type"] == "websocket":
+                    raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
+                raise HTTPException(status_code=404, detail="Plugin not found")
+            yield
+    except ConfigBackendUnavailable:
+        _log.warning("Config backend unavailable for plugin route %s", name, exc_info=True)
+        if conn.scope["type"] == "websocket":
+            raise WebSocketException(
+                code=status.WS_1011_INTERNAL_ERROR,
+                reason=_CONFIG_BACKEND_UNAVAILABLE_CODE,
+            ) from None
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": _CONFIG_BACKEND_UNAVAILABLE_CODE,
+                "message": _CONFIG_BACKEND_UNAVAILABLE_DETAIL,
+            },
+        ) from None
 
 
 def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
@@ -1448,11 +1502,17 @@ class _PluginApiHotMount:
     """
 
     async def __call__(self, scope, receive, send) -> None:
+        from hermes_cli.config_backend import ConfigBackendUnavailable
         from hermes_cli.web_server import app
         from hermes_cli.web_server_plugin_profiles import plugin_request_scope
         name = str(scope.get("path_params", {}).get("name", ""))
-        with plugin_request_scope(scope):  # a ``?profile=`` selection decides its own cold mount (PLG-3)
-            mounted = await asyncio.to_thread(_try_hot_mount_plugin_api, name)
+        try:
+            with plugin_request_scope(scope):  # a ``?profile=`` selection decides its own cold mount (PLG-3)
+                mounted = await asyncio.to_thread(_try_hot_mount_plugin_api, name)
+        except ConfigBackendUnavailable:
+            _log.warning("Config backend unavailable during plugin hot-mount for %s", name, exc_info=True)
+            await _config_backend_unavailable_response()(scope, receive, send)
+            return
         if mounted:
             _log.info("Hot-mounted plugin API routes on first request: /api/plugins/%s/", name)
             await app.router(dict(scope, path_params={}), receive, send)

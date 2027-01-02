@@ -523,7 +523,7 @@ async def host_header_middleware(request: Request, call_next):
 # functions, so the position is not load-bearing. What is load-bearing is the middleware
 # registration order below (the HTTP gate before the auth middlewares, so it runs after them).
 from hermes_cli.web_server_dashboard import (
-    PluginApiWebSocketGate, _plugin_api_name, _plugin_api_request_refused,
+    PluginApiWebSocketGate, _config_backend_unavailable_response, _plugin_api_name, _plugin_api_request_refused,
 )
 from hermes_cli.web_server_plugin_profiles import forward_secondary_plugin_request, plugin_request_scope
 
@@ -549,10 +549,15 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
         or _has_valid_session_token(request)
         or _has_valid_query_token(request, path)
     ):
-        with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
-            if await _plugin_api_request_refused(plugin_name):
-                return JSONResponse(status_code=404, content={"detail": "Plugin not found"})
-            hosted = await forward_secondary_plugin_request(request, plugin_name)
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+        try:
+            with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
+                if await _plugin_api_request_refused(plugin_name):
+                    return JSONResponse(status_code=404, content={"detail": "Plugin not found"})
+                hosted = await forward_secondary_plugin_request(request, plugin_name)
+        except ConfigBackendUnavailable:
+            _log.warning("Config backend unavailable during plugin API gate for %s", plugin_name, exc_info=True)
+            return _config_backend_unavailable_response()
         if hosted is not None:
             return hosted
     return await call_next(request)

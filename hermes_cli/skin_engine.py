@@ -2,7 +2,8 @@
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
+from functools import lru_cache
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
@@ -366,6 +367,18 @@ def _skins_dir() -> Path:
     return get_hermes_home() / "skins"
 
 
+@lru_cache(maxsize=64)  # so a watcher that reads the setting twice a second warns once
+def _stays_in_skins_dir(name: str) -> bool:
+    """Whether ``skins/<name>.yaml`` is spelled inside ``skins/``: no absolute path, ``..``, Windows drive
+    or network share (looking one up already signs in to its host). ``display.skin`` may come from an
+    imported agent. Judged on the spelling only: a skin file linked in from a dotfiles folder still loads."""
+    parts = name.replace("\\", "/").split("/")
+    if (len(parts) > 1 and not parts[0]) or ".." in parts or any(PureWindowsPath(part).drive for part in parts):
+        logger.warning("Skin '%s' is not a name in the skins folder, ignoring it", name)
+        return False
+    return True
+
+
 def _load_skin_from_yaml(path: Path) -> Optional[dict[str, Any]]:
     """Load a skin definition from a YAML file; None on any failure."""
     try:
@@ -424,7 +437,7 @@ def list_skins() -> list[dict[str, str]]:
 def load_skin(name: str) -> SkinConfig:
     """Load a skin by name: user skins first, then built-in, then default."""
     user_file = _skins_dir() / f"{name}.yaml"
-    data = _load_skin_from_yaml(user_file) if user_file.is_file() else None
+    data = _load_skin_from_yaml(user_file) if _stays_in_skins_dir(name) and user_file.is_file() else None
     if not data and name not in _BUILTIN_SKINS:
         logger.warning("Skin '%s' not found, using default", name)
     return _build_skin_config(data or _BUILTIN_SKINS.get(name) or _BUILTIN_SKINS["default"])
@@ -468,10 +481,12 @@ def get_active_skin_name() -> str:
 
 
 def configured_skin_name(config: object) -> str:
-    """Normalized ``display.skin`` setting (``"default"`` when config, display, or skin is malformed)."""
+    """Normalized ``display.skin`` setting (``"default"`` when config, display, or skin is malformed,
+    or the name leaves the skins folder: the change watcher and ``hermes skin set`` build a path from it)."""
     display = config.get("display") if isinstance(config, dict) else None
     skin_name = display.get("skin", "default") if isinstance(display, dict) else "default"
-    return skin_name.strip() if isinstance(skin_name, str) and skin_name.strip() else "default"
+    name = skin_name.strip() if isinstance(skin_name, str) else ""
+    return name if name and _stays_in_skins_dir(name) else "default"
 
 
 def init_skin_from_config(config: dict) -> None:

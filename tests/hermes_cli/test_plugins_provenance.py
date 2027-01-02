@@ -71,6 +71,13 @@ def test_drift_row_without_git(tmp_path):
     assert prov[0].row["source"] == "https://example/g/r"
 
 
+def test_subdirectory_row_without_receipt_still_reports_drift(tmp_path):
+    _write_sidecar(tmp_path, {"ghost": {"pinned": False, "revision": "b" * 40,
+                                        "source": "https://example/g/r.git#plugins/ghost"}})
+    _manual_dir(tmp_path / "plugins" / "ghost")
+    assert plugins_provenance(tmp_path / "plugins")[0].klass is ProvenanceClass.DRIFT
+
+
 def test_missing_sidecar_is_all_manual_or_selfcloned(tmp_path):
     # no sidecar at all: everything classifies from the dir alone
     _fake_git_dir(tmp_path / "plugins" / "cloned")

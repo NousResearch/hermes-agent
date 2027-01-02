@@ -71,6 +71,26 @@ def test_saved_answer_for_one_rule_never_covers_another_in_the_same_command(appr
     assert result["approved"] is False and prompts == ["matches your approvals.ask rule 'scp *'"]
 
 
+def test_a_saved_ask_answer_never_covers_a_disk_wipe_in_the_same_command(approvals_config, monkeypatch):
+    """An ask rule may waive nothing that is asked every time: under mode=off a wipe is still named and asked once."""
+    approvals_config(mode="off", ask=["ssh *"])
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    session = mod.get_current_session_key()
+    mod.approve_session(session, "ask_rule:ssh *")
+    prompts = []
+
+    def human(command, description, **kwargs):
+        prompts.append((description, kwargs.get("allow_session")))
+        return "deny"
+
+    try:
+        result = mod.check_all_command_guards("ssh a uptime; wipefs -a /dev/sdb", "local", approval_callback=human)
+    finally:
+        mod.clear_session(session)
+    assert result["approved"] is False and len(prompts) == 1
+    assert "ask rule" not in prompts[0][0] and prompts[0][1] is False
+
+
 def test_ask_rule_blocks_where_no_human_can_answer(approvals_config, monkeypatch):
     """cron_mode: approve waives the heuristic prompt, never an explicit ask rule; the same rule in
     an isolated container prompts (deny-style intent about what the agent may DO, not reach)."""

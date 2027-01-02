@@ -4,6 +4,7 @@ import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/s
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { frontPane } from '@/store/fronted-chat'
+import { $newSessionTitle } from '@/store/new-session-title'
 import { draftProjectChanging } from '@/store/portal-project-draft'
 import {
   $activeGatewayProfile,
@@ -19,6 +20,7 @@ import {
   $activeSessionId,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   getSessionOwnerHints,
   sessionMatchesStoredId
 } from '@/store/session'
@@ -137,9 +139,14 @@ const projectOf = (cwd: string): null | string => (cwd.trim() ? projectIdForCwd(
 const inNewChatProject = (cwd: string, profile?: string): boolean =>
   projectOf(cwd) === projectOf(resolveNewSessionCwd(profile))
 
+/** The list shows the chat, or it got a name (Rename, `/new <name>`) before its first message. */
+const isListedOrNamed = (storedSessionId: string): boolean =>
+  $sessions.get().some(row => sessionMatchesStoredId(row, storedSessionId)) ||
+  $unlistedSessionOwnerRows.get().some(row => row.title && sessionMatchesStoredId(row, storedSessionId))
+
 /**
- * A Sessions tab nobody has used: no listed row, a bound runtime whose state
- * reads zero messages and idle, nothing typed, nothing queued. A tab whose
+ * A Sessions tab nobody has used: no listed row, no name given, a bound runtime
+ * whose state reads zero messages and idle, nothing typed, nothing queued. A tab whose
  * state is not known yet (restored, still resuming, failed) is NOT untouched:
  * unknown never reads as empty. With `target`, it must also be the tab that
  * exact "+" would open.
@@ -167,18 +174,20 @@ export function isUntouchedDraftTile(tile: SessionTile, target: DraftTabTarget =
       ? ownedBy(hints, legacyProfile, owner) && inTargetPlace(tile, folder, target, owner.profile)
       : ownedByDefault(hints, legacyProfile) &&
         inNewChatProject(folder, tile.ownerRoute?.profile || tile.ownerProfile)) &&
-    !$sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)) &&
+    !isListedOrNamed(tile.storedSessionId) &&
     draftIsEmpty(`tile:${tile.storedSessionId}`, tile.storedSessionId) &&
     !hasQueued(tile.storedSessionId, tile.runtimeId)
   )
 }
 
-/** Main holds a blank new chat in the new-chat project: no session yet, no page over it, nothing typed. */
-function mainIsUntouchedDraft(): boolean {
+/** Main holds a blank new chat in the new-chat project: no session yet, no name waiting for it
+ *  (`/new <name>`), no page over it, nothing typed. */
+export function mainIsUntouchedDraft(): boolean {
   const owner = resolveNewChatOwnerRoute()
 
   return (
     !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()) &&
+    !$newSessionTitle.get() &&
     !$workspaceIsPage.get() &&
     ownedByDefault(owner ? [owner] : [], $newChatProfile.get() || $activeGatewayProfile.get()) &&
     inNewChatProject(resolveFreshDraftCwd()) &&

@@ -9,7 +9,7 @@ import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { mainChatOccupied } from '../open-session'
 
 import type { NewSessionSplitHandler } from './new-session-drag'
-import { frontUntouchedDraftTab } from './reuse-draft-tab'
+import { frontUntouchedDraftTab, mainIsUntouchedDraft } from './reuse-draft-tab'
 
 type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
 type TabTarget = Parameters<NewSessionSplitHandler>[1]
@@ -123,7 +123,8 @@ export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, tar
   const create = () => openNewSessionTile('center', { ...target, listed: false })
   const claim = target.claimPendingProject ? $pendingPortalProjectForNewChat.get() : null
 
-  if (target.claimPendingProject && !claim) {
+  // A named chat is never an existing blank one.
+  if (target.title || (target.claimPendingProject && !claim)) {
     void create()
 
     return
@@ -143,4 +144,15 @@ export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, tar
   if (claim) {
     void Promise.resolve(pending).finally(() => clearPendingPortalProjectNewChat(claim.id))
   }
+}
+
+/** `/new` typed in a tab. A blank first tab takes the new chat itself, so nothing opens. */
+export function openNewChatTab(openNewSessionTile: OpenNewSessionTile, target: TabTarget): boolean {
+  if (mainIsUntouchedDraft()) {
+    return false
+  }
+
+  openNewSessionTabFor(openNewSessionTile, target)
+
+  return true
 }

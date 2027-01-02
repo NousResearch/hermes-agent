@@ -70,7 +70,7 @@ function mountPlus() {
 }
 
 /** An agent card's "+" while main holds a chat (`onNewSessionSplit('center', target)`). */
-function mountAgentPlus(target: { cwd?: string; profile: string; route: typeof OLD }) {
+function mountAgentPlus(target: { cwd?: string; profile: string; route: typeof OLD; title?: string }) {
   const openNewSessionTile = mountPlusActions()
 
   return () => openNewSessionTabFor(openNewSessionTile, target)
@@ -336,6 +336,48 @@ describe('an agent card "+" that stacks a tab', () => {
 
     expect(creates()).toHaveLength(1)
     expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-1'])
+  })
+
+  it('a named chat (`/new <name>`) never lands in a blank tab', async () => {
+    let n = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
+      n += 1
+
+      return { session_id: `rt-${n}`, stored_session_id: `draft-${n}`, info: {} }
+    })
+    const plus = mountAgentPlus({ profile: NEW.profile, route: NEW })
+    const named = mountAgentPlus({ profile: NEW.profile, route: NEW, title: 'Quarterly planning' })
+
+    plus()
+    await flush()
+    named()
+    await flush()
+
+    expect(creates()).toHaveLength(2)
+  })
+
+  it('a named chat with no message yet is not a blank tab for the next "+"', async () => {
+    let n = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async (_connectionId, _profile, method) => {
+      if (method === 'session.title') {
+        return { title: 'Quarterly planning' }
+      }
+
+      n += 1
+
+      return { session_id: `rt-${n}`, stored_session_id: `draft-${n}`, info: {} }
+    })
+    const named = mountAgentPlus({ profile: NEW.profile, route: NEW, title: 'Quarterly planning' })
+    const plus = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    named()
+    await flush()
+    plus()
+    await flush()
+    plus()
+    await flush()
+
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId).sort()).toEqual(['draft-1', 'draft-2'])
   })
 
   it('goes back only to the blank tab of the same agent and the same folder', async () => {

@@ -10,6 +10,7 @@ import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { clearSessionDraft, freshDraftScope, onComposerDraftSyncRequest, stashSessionDraft } from '@/store/composer'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { setNewSessionTitle } from '@/store/new-session-title'
 import { $projectTree } from '@/store/project-tree'
 import * as session from '@/store/session'
 import * as states from '@/store/session-states'
@@ -82,6 +83,7 @@ function reset() {
   session.setCurrentCwd('')
   $projectTree.set([])
   clearSessionDraft(freshDraftScope())
+  setNewSessionTitle(null)
   $workspaceIsPage.set(false)
   window.localStorage.clear()
 }
@@ -145,11 +147,15 @@ describe('the tab-strip "+" reuses an untouched New session draft (#145594)', ()
     }
   })
 
-  it('does not treat a typed main draft or a page as blank', () => {
+  it('does not treat a typed or named main draft, or a page, as blank', () => {
     stashSessionDraft(freshDraftScope(), 'draft text', [])
     expect(frontUntouchedDraftTab()).toBe(false)
 
     clearSessionDraft(freshDraftScope())
+    setNewSessionTitle('Quarterly planning')
+    expect(frontUntouchedDraftTab()).toBe(false)
+
+    setNewSessionTitle(null)
     $workspaceIsPage.set(true)
     expect(frontUntouchedDraftTab()).toBe(false)
   })

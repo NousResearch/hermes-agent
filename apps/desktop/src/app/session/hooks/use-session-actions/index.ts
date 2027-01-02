@@ -882,6 +882,7 @@ export function useSessionActions({
         listed?: boolean
         profile?: string
         route?: AgentProfileRoute | null
+        title?: string
         workspaceScope?: SessionTileWorkspaceScope
       }
     ) => {
@@ -1070,6 +1071,10 @@ export function useSessionActions({
           }
 
           focusOpenSession(stored, workspaceScope)
+        })
+
+        await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway, undefined, {
+          title: options?.title
         })
 
         if (listed) {

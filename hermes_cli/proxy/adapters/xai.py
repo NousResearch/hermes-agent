@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
+import time
 from typing import FrozenSet, Optional
 
-from agent.credential_pool import CredentialPool, PooledCredential, load_pool
+from agent.credential_pool import (
+    STATUS_EXHAUSTED,
+    CredentialPool,
+    PooledCredential,
+    load_pool,
+)
+from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON
 from hermes_cli.auth import DEFAULT_XAI_OAUTH_BASE_URL, xai_grok_proxy_headers_for
-from hermes_cli.proxy.adapters.base import UpstreamAdapter, UpstreamCredential
+from hermes_cli.proxy.adapters.base import (
+    UpstreamAdapter,
+    UpstreamCredential,
+    UpstreamCredentialsCoolingDown,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +31,14 @@ _POOL_PROVIDER = "xai-oauth"
 _ALLOWED_PATHS: frozenset[str] = frozenset(
     {"/responses", "/chat/completions", "/completions", "/embeddings", "/models"}
 )
+
+
+def _retryable(entry: PooledCredential) -> bool:
+    return entry.last_status == STATUS_EXHAUSTED and (
+        entry.last_error_reason == REFRESH_UNAVAILABLE_REASON
+        or entry.last_error_code in {429, 500, 502, 503, 504}
+        or (entry.last_error_code == 403 and entry.failure_reason in {"rate_limit", "overloaded"})
+    )
 
 
 class XAIGrokAdapter(UpstreamAdapter):
@@ -45,6 +66,10 @@ class XAIGrokAdapter(UpstreamAdapter):
         pool = self._load_pool()
         return bool(pool and pool.has_available())
 
+    def is_configured(self) -> bool:
+        pool = self._load_pool()
+        return bool(pool and pool.has_credentials())
+
     def get_credential(self) -> UpstreamCredential:
         with self._lock:
             pool = self._load_pool()
@@ -54,9 +79,15 @@ class XAIGrokAdapter(UpstreamAdapter):
                 )
             entry = pool.select()
             if entry is None:
-                raise RuntimeError(
-                    "No available xAI OAuth credentials found. Run "
-                    "`hermes auth reset xai-oauth` or re-authenticate with `hermes auth add xai-oauth --type oauth`."
+                available_at, _ = pool.next_available_deadline(eligible=_retryable)
+                if available_at is None:
+                    raise RuntimeError(
+                        "No available xAI OAuth credentials found. Run "
+                        "`hermes auth reset xai-oauth` or re-authenticate with `hermes auth add xai-oauth --type oauth`."
+                    )
+                retry_after = max(1, math.ceil(available_at - time.time()))
+                raise UpstreamCredentialsCoolingDown(
+                    f"xAI OAuth credentials are cooling down; retry after {retry_after} s", retry_after,
                 )
             self._pool = pool
             return self._credential_from_entry(entry)

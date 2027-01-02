@@ -7,10 +7,12 @@ is exercised in the E2E test embedded in PR validation, not here.
 from __future__ import annotations
 
 import json
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 
 from hermes_cli import security_audit as sa
 
@@ -212,3 +214,64 @@ class TestExitCodes:
         assert data["finding_count"] == 1
         assert data["findings"][0]["severity"] == "HIGH"
         assert data["findings"][0]["fixed_versions"] == ["1.1"]
+
+
+# ─── Detail-lookup failure handling ───────────────────────────────────────────
+
+
+def _http_error(code: int, vid: str = "GHSA-xxxx-yyyy-zzzz") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        sa.OSV_VULN_URL.format(vid=vid), code, "simulated", None, None
+    )
+
+
+class TestDetailLookupFailureIsLoud:
+    """A failed OSV *detail* lookup must fail the audit, not silently downgrade the finding."""
+
+    def test_detail_http_error_raises_instead_of_returning_unknown(self):
+        with patch.object(sa, "_http_json", side_effect=urllib.error.URLError("simulated OSV 503")):
+            with pytest.raises(RuntimeError) as excinfo:
+                sa._osv_fetch_details(["GHSA-xxxx-yyyy-zzzz"])
+        assert "OSV detail query failed for GHSA-xxxx-yyyy-zzzz" in str(excinfo.value)
+
+    def test_detail_timeout_raises_instead_of_returning_unknown(self):
+        with patch.object(sa, "_http_json", side_effect=TimeoutError("timed out")):
+            with pytest.raises(RuntimeError):
+                sa._osv_fetch_details(["GHSA-xxxx-yyyy-zzzz"])
+
+    def test_detail_http_500_still_raises(self):
+        with patch.object(sa, "_http_json", side_effect=_http_error(500)):
+            with pytest.raises(RuntimeError):
+                sa._osv_fetch_details(["GHSA-xxxx-yyyy-zzzz"])
+
+    def test_detail_http_404_degrades_to_unknown(self):
+        with patch.object(sa, "_http_json", side_effect=_http_error(404)):
+            details = sa._osv_fetch_details(["GHSA-xxxx-yyyy-zzzz"])
+        vuln = details["GHSA-xxxx-yyyy-zzzz"]
+        assert vuln.severity == "UNKNOWN"
+        assert vuln.fixed_versions == []
+
+    def test_detail_http_404_does_not_abort_the_audit(self):
+        def fake_http_json(url, payload=None):
+            if url.endswith("GHSA-gone-0000-0000"):
+                raise _http_error(404, vid="GHSA-gone-0000-0000")
+            return {"database_specific": {"severity": "HIGH"}, "summary": "bad"}
+
+        with patch.object(sa, "_http_json", side_effect=fake_http_json):
+            details = sa._osv_fetch_details(["GHSA-gone-0000-0000", "GHSA-live-1111-2222"])
+        assert details["GHSA-gone-0000-0000"].severity == "UNKNOWN"
+        assert details["GHSA-live-1111-2222"].severity == "HIGH"
+
+    def test_cmd_exits_two_when_detail_lookup_fails(self, tmp_path: Path, monkeypatch, capsys):
+        monkeypatch.setattr(sa, "get_hermes_home", lambda: str(tmp_path))
+        fake_comp = sa.Component(name="pillow", version="9.0.0", ecosystem="PyPI", source="venv")
+        monkeypatch.setattr(sa, "_discover_components", lambda **kwargs: [fake_comp])
+        monkeypatch.setattr(sa, "_osv_query_batch", lambda comps: {fake_comp: ["GHSA-high-1"]})
+        with patch.object(sa, "_http_json", side_effect=urllib.error.URLError("simulated OSV 503")):
+            code = sa.cmd_security_audit(
+                sa.argparse.Namespace(
+                    skip_venv=False, skip_plugins=True, skip_mcp=True, json=False, fail_on="high"
+                )
+            )
+        assert code == 2
+        assert "audit failed" in capsys.readouterr().err

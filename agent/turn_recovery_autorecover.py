@@ -155,6 +155,17 @@ def _hop_for_url(base_url: str) -> Optional[tuple[str, int]]:
     return (parts.hostname, port) if parts.hostname else None
 
 
+def _local_backup_urls() -> list[str]:
+    """Where the Local backup answers, asked on this machine only, so an outage does not matter. Empty (unknown: only
+    the switch can tell) while Hermes can still start the server itself. Else the address a server started later gets."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.local_runtime import detect, endpoint
+    config = load_config_readonly() or {}
+    if running := endpoint.resolve_llamacpp_endpoint(config, wait_for_boot_s=0):
+        return [running["base_url"]]
+    return [] if endpoint._boot_in_flight(config) else [f"http://127.0.0.1:{detect.DEFAULT_PROBE_PORTS[-1]}/v1"]
+
+
 def _backup_urls(entry: dict[str, Any]) -> list[str]:
     """Every endpoint the client of a ``fallback_providers`` entry might use, from config and stored logins alone
     (never the network: this runs while the machine may be offline). Which one it takes differs per provider, so
@@ -165,11 +176,14 @@ def _backup_urls(entry: dict[str, Any]) -> list[str]:
     from hermes_cli.auth_codex import _codex_base_url
     from hermes_cli.auth_declared_providers import provider_env_base_url
     from hermes_cli.auth_nous import _nous_inference_env_override
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
     from hermes_cli.runtime_provider_backends import pickable_login_urls
     from hermes_constants import OPENROUTER_BASE_URL
     name = str(entry.get("provider") or "").strip().lower()
     provider, model_cfg = _normalize_aux_provider(name), rp._get_model_config()
     named = rp._get_named_custom_provider(name, resolve_credentials=False) or {}
+    if name in LLAMACPP_ALIASES and not (entry.get("base_url") or named):
+        return _local_backup_urls()  # the server on this machine, not the main ``custom`` endpoint
     urls = [entry.get("base_url"), named.get("base_url")]
     urls += pickable_login_urls(rp, provider, str(entry.get("model") or ""), model_cfg)
     if provider == _normalize_aux_provider(str(model_cfg.get("provider") or "")):

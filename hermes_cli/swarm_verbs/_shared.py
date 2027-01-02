@@ -95,7 +95,7 @@ def wait_for(run: Any) -> int:
     if state["state"] == "crashed":
         print(t("swarm.crashed", id=run.id))
     elif report.is_file():
-        print(report.read_text(encoding="utf-8"), end="")
+        print(report.read_text(encoding="utf-8-sig"), end="")
     else:  # it did not end in time and was killed
         print(t("swarm.stopped", id=run.id, command=f"hermes swarm resume {run.id}"))
     return 0 if state["state"] == "done" else 1

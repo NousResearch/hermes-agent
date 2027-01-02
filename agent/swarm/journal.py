@@ -44,7 +44,7 @@ class Journal:
         torn = self._load(path)
         self.cut_off = [r["label"] for r in self.records.values() if r["e"] == "start"]  # running when it died
         if write:
-            self._out = open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+            self._out = open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")  # windows-footgun: ok — append
             if torn:
                 self._out.write("\n")
 

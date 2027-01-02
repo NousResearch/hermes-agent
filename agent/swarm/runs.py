@@ -41,7 +41,7 @@ class Run:
         return self.folder / "results"
 
     def _read(self, name: str) -> dict[str, Any]:
-        return json.loads((self.folder / name).read_text(encoding="utf-8"))
+        return json.loads((self.folder / name).read_text(encoding="utf-8-sig"))
 
     def _write(self, name: str, value: dict[str, Any]) -> None:
         from utils.files import atomic_json_write

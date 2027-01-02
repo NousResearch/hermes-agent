@@ -125,5 +125,5 @@ def resume_notes(facts: dict[str, Any]) -> list[str]:
 
 
 def _tail(path: Path) -> str:
-    text = path.read_text(encoding="utf-8", errors="replace").strip()
+    text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
     return text if len(text) <= _OUTPUT_TAIL else "…" + text[-_OUTPUT_TAIL:]

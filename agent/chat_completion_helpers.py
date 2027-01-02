@@ -452,24 +452,57 @@ def _validated_openrouter_provider_sort(raw_sort: Any) -> Optional[str]:
     return None
 
 
+def _validated_zdr(raw_zdr: Any) -> Optional[bool]:
+    """Return a validated OpenRouter ``provider.zdr`` boolean, or None when unset.
+
+    ``zdr`` is a privacy control, so the value is validated, never coerced by truthiness
+    (``bool("false")`` is True). Accepted: a real boolean, or the strings "true"/"false".
+    Any other value is ignored with a warning: the request goes out without the pin."""
+    if raw_zdr is None:
+        return None
+    if isinstance(raw_zdr, bool):
+        return raw_zdr
+    if isinstance(raw_zdr, str):
+        lowered = raw_zdr.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    logger.warning("Ignoring invalid OpenRouter provider.zdr value %r (expected true or false)", raw_zdr)
+    return None
+
+
 def _provider_preferences_for_agent(agent) -> dict[str, Any]:
     """Build the validated provider-routing object shared by request paths.
 
-    ``provider_routing.models.<id>`` overlays the flat constructor values for the CURRENT
-    ``agent.model`` (so ``/model`` switches, fallbacks, and delegated children on another
-    model each get their own pins without any surface re-plumbing the kwargs)."""
+    ``provider_routing.models.<id>`` overlays the flat values for the CURRENT ``agent.model``
+    (so ``/model`` switches, fallbacks, and delegated children on another model each get their
+    own pins without any surface re-plumbing the kwargs). ``provider_routing.zdr`` is read from
+    the same configuration snapshot as ``models`` — one read per call.
+
+    If the configuration cannot be read, the routing overrides are omitted and the failure is
+    logged: ``zdr`` is a privacy control, so its loss is never silent, and a config read error
+    does not block the request."""
+    provider_routing: dict[str, Any] = {}
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        raw_pr = load_config_readonly().get("provider_routing")
+        if isinstance(raw_pr, dict):
+            provider_routing = raw_pr
+    except Exception as exc:
+        logger.warning("provider_routing not applied: configuration read failed: %s", exc)
     flat = {"only": agent.providers_allowed, "ignore": agent.providers_ignored, "order": agent.providers_order,
         "sort": agent.provider_sort, "require_parameters": agent.provider_require_parameters,
-        "data_collection": agent.provider_data_collection}
+        "data_collection": agent.provider_data_collection, "zdr": provider_routing.get("zdr")}
     per_model = {}
     with contextlib.suppress(Exception):
-        from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_per_model_provider_routing
-        _pr = load_config_readonly().get("provider_routing")
-        per_model = resolve_per_model_provider_routing(agent.model, (_pr or {}).get("models") if isinstance(_pr, dict) else None)
+        per_model = resolve_per_model_provider_routing(agent.model, provider_routing.get("models"))
     merged = {**flat, **{k: v for k, v in per_model.items() if k in flat}}
     merged["sort"] = _validated_openrouter_provider_sort(merged["sort"])
     merged["require_parameters"] = True if merged["require_parameters"] else None
+    merged["zdr"] = _validated_zdr(merged["zdr"])
     return {key: value for key, value in merged.items() if value}
 
 

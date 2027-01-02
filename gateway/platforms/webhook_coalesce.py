@@ -79,12 +79,13 @@ class WebhookCoalescer:
 
     def group_key(self, route_name: str, key_template: str, payload: dict, event_type: str) -> Optional[str]:
         """``"{route}|{rendered key}"`` for a bare dotted field or a brace template; ``None`` when a field did
-        not resolve — unrelated entities must not collapse into one shared group (review finding on #92066)."""
+        not resolve or is null/empty — unrelated entities must not collapse into one shared group (#92066)."""
         template = key_template.strip()
         if "{" not in template:
             template = "{" + template + "}"
+        fields = [self._render(field, payload, event_type, route_name) for field in _PLACEHOLDER_RE.findall(template)]
         rendered = self._render(template, payload, event_type, route_name)
-        if _PLACEHOLDER_RE.search(rendered):
+        if _PLACEHOLDER_RE.search(rendered) or any(value.strip() in ("", "None", "null") for value in fields):
             return None
         return f"{route_name}|{rendered}"
 

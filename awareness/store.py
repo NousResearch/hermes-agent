@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS items_state ON items (state);
 CREATE TABLE IF NOT EXISTS accounts (
     account TEXT PRIMARY KEY, app TEXT, cursor TEXT, last_ok_at REAL, last_check_at REAL, error TEXT,
-    sign_in INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, told_on TEXT, told_by TEXT);
+    sign_in INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, told_on TEXT, told_by TEXT,
+    item_failures INTEGER NOT NULL DEFAULT 0, item_failed_at REAL);
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, at REAL NOT NULL,
     PRIMARY KEY (id, kind));
@@ -88,17 +89,22 @@ def commit_check(account: str, page: Any, day: str) -> None:
             "INSERT INTO accounts (account, app, cursor, last_ok_at, last_check_at) VALUES (?,?,?,?,?)"
             " ON CONFLICT(account) DO UPDATE SET app=excluded.app, cursor=excluded.cursor,"
             " last_ok_at=excluded.last_ok_at, last_check_at=excluded.last_check_at, error=NULL, sign_in=0, failures=0,"
+            " item_failures=0, item_failed_at=NULL,"
             " told_on=CASE told_on WHEN ? THEN told_on END",
             (account, page.app, page.cursor, now, now, day))
 
 
-def record_failure(account: str, error: str, sign_in: bool) -> None:
+def record_failure(account: str, error: str, sign_in: bool, item: bool) -> None:
+    """*item*: only the item the cursor stands at failed. A good read moves the cursor and starts its count again."""
+    now = time.time()
     with _write() as conn:
         conn.execute(
-            "INSERT INTO accounts (account, last_check_at, error, sign_in, failures) VALUES (?,?,?,?,1)"
-            " ON CONFLICT(account) DO UPDATE SET last_check_at=excluded.last_check_at, error=excluded.error,"
-            " sign_in=excluded.sign_in, failures=failures+1",
-            (account, time.time(), error, sign_in))
+            "INSERT INTO accounts (account, last_check_at, error, sign_in, failures, item_failures, item_failed_at)"
+            " VALUES (?,?,?,?,1,?,?) ON CONFLICT(account) DO UPDATE SET last_check_at=excluded.last_check_at,"
+            " error=excluded.error, sign_in=excluded.sign_in, failures=failures+1,"
+            " item_failures=item_failures+excluded.item_failures,"
+            " item_failed_at=COALESCE(item_failed_at, excluded.item_failed_at)",
+            (account, now, error, sign_in, item, now if item else None))
 
 
 def note_cut_short(account: str) -> None:

@@ -70,7 +70,9 @@ def limits() -> Limits:
 
 
 def _gives_up(row: Mapping[str, Any]) -> bool:
-    return (row.get("failures") or 0) >= _GIVE_UP_FAILURES and time.time() - (row.get("last_ok_at") or 0) >= _GIVE_UP_SECONDS
+    """Counts only reads of the item itself: after an outage of the whole account it gets all its tries."""
+    return ((row.get("item_failures") or 0) >= _GIVE_UP_FAILURES
+            and time.time() - row["item_failed_at"] >= _GIVE_UP_SECONDS)
 
 
 def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], cancelled: Callable[[], bool],
@@ -85,9 +87,9 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
         row = rows[account.key]
         page = error = None
         sign_in = False
+        reader = Reader(account.app or account.key, account.connection_id, stop, _gives_up(row))
         try:
-            page = poll(Reader(account.app or account.key, account.connection_id, stop, _gives_up(row)),
-                        account.app or row.get("app"), row.get("cursor"), row.get("last_ok_at") or time.time())
+            page = poll(reader, account.app or row.get("app"), row.get("cursor"), row.get("last_ok_at") or time.time())
         except ConnectorReadError as exc:
             error, sign_in = str(exc), exc.sign_in
         except Exception as exc:  # health: allow BLE001 -- one account's odd answer must not stop the others
@@ -104,7 +106,7 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
             elif stop():
                 store.note_cut_short(account.key)
             else:
-                store.record_failure(account.key, error or "", sign_in)
+                store.record_failure(account.key, error or "", sign_in, reader.item_failed)
 
 
 def _sort_new(now: datetime, day: str) -> None:

@@ -115,13 +115,19 @@ def test_a_mail_that_cannot_be_read_is_tried_for_an_hour_then_named_in_the_summa
     """It is never taken for deleted, and the mail behind it is not held back for good."""
     consent.set_watching("mcp:mail", True)
     fire()
+    apps.down.add("mcp:mail")  # an outage of the account does not use up the tries of a mail
+    for _ in range(check._GIVE_UP_FAILURES):
+        fire()
+    with store._write() as conn:
+        conn.execute("UPDATE accounts SET last_ok_at = last_ok_at - 7200")
+    apps.down.clear()
     apps.add("broken", broken=True)
     apps.add("sign today")
     for _ in range(check._GIVE_UP_FAILURES):
         fire()
     assert store.account_row("mcp:mail")["cursor"] == "0" and store.count("done") == store.count("digest") == 0
     with store._write() as conn:
-        conn.execute("UPDATE accounts SET last_ok_at = last_ok_at - 3600")
+        conn.execute("UPDATE accounts SET item_failed_at = item_failed_at - 3600")
     assert _subjects(fire()) == ["sign today"]
     [unread] = store.items("digest", 5)
     assert unread["item_id"] == "broken" and "could not read" in unread["summary"]["subject"]

@@ -148,12 +148,12 @@ def test_a_cancelled_occurrence_names_its_meeting_and_the_users_own_is_dropped()
 
 def test_a_cancelled_meeting_is_not_dropped_because_its_series_could_not_be_read_just_then():
     begins = (datetime.now(UTC) + timedelta(days=1)).isoformat()
-    down = [True]
+    down = [ConnectorReadError("PROVIDER_ERROR", "503 The service is currently unavailable.")]
 
     def answer(tool, _args):
         if tool == "GOOGLECALENDAR_EVENTS_GET":
             if down:
-                raise ConnectorReadError("PROVIDER_ERROR", "503 The service is currently unavailable.")
+                raise down[0]
             return {"id": "dana", "summary": "Budget review", "organizer": {"email": "dana@acme.example"}}
         return {"items": [{"id": "dana_1", "status": "cancelled", "recurringEventId": "dana",
                            "originalStartTime": {"dateTime": begins}}]}
@@ -161,6 +161,8 @@ def test_a_cancelled_meeting_is_not_dropped_because_its_series_could_not_be_read
     cursor = json.dumps({"floor": begins, "since": begins})
     with pytest.raises(ConnectorReadError):  # the cursor stays, so the next check reads it again
         feeds.googlecalendar(_reader(answer), cursor, 0.0)
+    down[0] = ConnectorReadError("NOT_READ_ONLY", "not marked as read-only")  # no later try can help: do not hold back the rest
+    assert _kept(feeds.googlecalendar(_reader(answer), cursor, 0.0)) == []
     down.clear()
     assert [item.summary["subject"] for item in feeds.googlecalendar(_reader(answer), cursor, 0.0).items] == ["Budget review"]
 

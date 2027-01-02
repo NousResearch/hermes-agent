@@ -63,11 +63,12 @@ def _payload(data: Any) -> dict[str, Any]:
 
 
 class Reader:
-    """Calls one account's read tools until *stop* says the check is over. *give_up*: the account has failed for long,
-    so one item that still cannot be read is passed over, or nothing after it is ever read."""
+    """Calls one account's read tools until *stop* says the check is over. *give_up*: the item the cursor stands at has
+    failed for long, so it is passed over if it still cannot be read, or nothing after it is ever read."""
 
     def __init__(self, source: str, connection_id: Optional[str], stop: Callable[[], bool], give_up: bool = False) -> None:
         self.source, self.connection_id, self.stop, self.give_up = source, connection_id, stop, give_up
+        self.item_failed = False  # the app answers, but not for one item
         self.data_use: set[str] = set()
 
     def __call__(self, tool: str, **arguments: Any) -> dict[str, Any]:
@@ -79,10 +80,9 @@ class Reader:
         return _payload(result["data"])
 
     def passes_over(self, exc: ConnectorReadError) -> bool:
-        """Whether the item that failed with *exc* is given up; only one in each read, as the next may just be down."""
-        given_up = self.give_up and not exc.sign_in and not self.stop()
-        self.give_up = self.give_up and not given_up
-        return given_up
+        """Whether the item that failed with *exc* is given up."""
+        self.item_failed = not exc.sign_in and not self.stop()
+        return self.give_up and self.item_failed
 
 
 def _list(value: Any) -> list[dict[str, Any]]:
@@ -248,6 +248,7 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
                 raise
             return Page(list(items.values()), done)
         done = str(record.get("id") or done)
+        read.give_up = False  # the next one has not failed for long yet
         if len(items) >= _MAX_MESSAGES and record is not records[-1]:
             return Page(list(items.values()), done)
     return Page(list(items.values()), done if token else latest)
@@ -255,6 +256,7 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
 
 # --- Google Calendar -----------------------------------------------------------------------------
 
+_REFUSED = {"TOOL_NOT_FOUND", "NOT_READ_ONLY", "PAID_TOOL"}  # asking again changes nothing
 _CLOCK_SLACK = timedelta(minutes=5)  # this computer's clock against Google's; repeats are dropped by item id
 
 
@@ -294,7 +296,7 @@ def _with_series(read: Reader, event: dict[str, Any], known: dict[str, dict[str,
         try:
             known[series_id] = read("GOOGLECALENDAR_EVENTS_GET", calendar_id="primary", event_id=series_id)
         except ConnectorReadError as exc:
-            if exc.code != "TOOL_NOT_FOUND" and not _GONE.search(str(exc)) and not read.passes_over(exc):
+            if exc.code not in _REFUSED and not _GONE.search(str(exc)) and not read.passes_over(exc):
                 raise  # without its series the cancellation would be dropped: read it again next time
             known[series_id] = {}
     return {**{key: known[series_id].get(key) for key in ("summary", "organizer", "creator", "location")}, **event}

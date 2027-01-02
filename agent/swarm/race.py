@@ -12,6 +12,7 @@ import contextvars
 import logging
 import threading
 import uuid
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -19,10 +20,12 @@ from agent.swarm import race_board as rb
 from agent.swarm.race_board import Attempt, Board
 from agent.swarm.race_score import PASS, Judge, ScoreFileChanged
 from agent.swarm.race_tree import AttemptTree, Commit, RaceError, Repo
+from agent.swarm.runtime import AgentRun, HermesPaused
 
 logger = logging.getLogger(__name__)
 
-RunAgent = Callable[..., object]
+RunAgent = Callable[..., AgentRun]
+_WIND_DOWN_SECONDS = 15.0  # for stopped agents to let go of their worktrees
 
 
 @dataclass(frozen=True)
@@ -40,9 +43,12 @@ class RaceSpec:
 
 
 class Race:
+    """One race. *run_agent* and *stop_agents* are :mod:`agent.swarm.runtime`'s; *report* gets a line per event."""
+
     def __init__(self, spec: RaceSpec, cwd: str, *, run_agent: RunAgent,
+                 stop_agents: Callable[[str], None] = lambda _reason: None,
                  report: Callable[[str], None] = lambda _line: None) -> None:
-        self.spec, self._run_agent, self._report = spec, run_agent, report
+        self.spec, self._run_agent, self._stop_agents, self._report = spec, run_agent, stop_agents, report
         self.repo = Repo.open(cwd)
         inside, outside = self.repo.protected_paths(spec.command, spec.protect, spec.editable)
         self.judge = Judge(self.repo, spec.command, spec.direction, spec.score_timeout,
@@ -57,6 +63,7 @@ class Race:
         self._trees: dict[str, int] = {self.repo.start.tree: 0}
         self._since_best = 0
         self._stop = ""
+        self._threads: list[threading.Thread] = []
 
     # -- the user's view -------------------------------------------------------------------------
 
@@ -65,16 +72,21 @@ class Race:
         self._measure_start()
         try:
             if not self._stop:
-                self._run_lanes()
+                self._start_lanes()
+                self._wait_for_lanes()
         except KeyboardInterrupt:
-            self.stop("you stopped it")
+            self.stop("you stopped it", now=True)
+            self._wait_for_lanes(time.monotonic() + _WIND_DOWN_SECONDS)
         finally:
             self._finish()
         return self.board
 
-    def stop(self, reason: str) -> None:
+    def stop(self, reason: str, *, now: bool = False) -> None:
+        """Start no further attempt. *now* also stops the agents at work; else they finish and are judged."""
         with self._lock:
             self._stop = self._stop or reason
+        if now:
+            self._stop_agents(reason)
 
     def _finish(self) -> None:
         board = self.board
@@ -85,7 +97,7 @@ class Race:
             if board.best:
                 self.repo.set_branch(board.best_branch, self._commits[board.best])
             total = board.lanes * board.rounds
-            board.stopped = self._stop or f"all {total} attempts used ({board.lanes} lanes, {board.rounds} rounds)"
+            board.stopped = self._stop or f"all {total} attempts used (lanes: {board.lanes}, rounds: {board.rounds})"
             board.save()
 
     # -- lanes -------------------------------------------------------------------------------------
@@ -102,14 +114,16 @@ class Race:
         if self.judge.reaches_target(self.board.start_readings):
             self.stop("your starting point already reaches the target")
 
-    def _run_lanes(self) -> None:
-        threads = [threading.Thread(target=contextvars.copy_context().run, args=(self._lane, lane),
-                                    name=f"race-{self.board.id}-{lane}", daemon=True)
-                   for lane in range(1, self.spec.lanes + 1)]
-        for thread in threads:
+    def _start_lanes(self) -> None:
+        self._threads = [threading.Thread(target=contextvars.copy_context().run, args=(self._lane, lane),
+                                          name=f"race-{self.board.id}-{lane}", daemon=True)
+                         for lane in range(1, self.spec.lanes + 1)]
+        for thread in self._threads:
             thread.start()
-        for thread in threads:
-            while thread.is_alive():
+
+    def _wait_for_lanes(self, deadline: float = float("inf")) -> None:
+        for thread in self._threads:
+            while thread.is_alive() and time.monotonic() < deadline:
                 thread.join(0.5)  # short waits keep Ctrl-C prompt on every platform
 
     def _lane(self, lane: int) -> None:
@@ -125,7 +139,7 @@ class Race:
             except Exception as exc:  # one broken attempt must not take the lane or its siblings down
                 logger.warning("race %s attempt %s failed", self.board.id, attempt.n, exc_info=True)
                 attempt.status, attempt.reason = rb.CRASHED, str(exc)[:200]
-                if isinstance(exc, ScoreFileChanged):
+                if isinstance(exc, (ScoreFileChanged, HermesPaused)):
                     self.stop(str(exc))
             self._settle(attempt)
 
@@ -133,7 +147,7 @@ class Race:
         with self._lock:
             self._since_best = 0 if attempt.status == rb.NEW_BEST else self._since_best + 1
             if attempt.status == rb.NEW_BEST and self.judge.reaches_target(attempt.readings):
-                self.stop("the target is reached" if self.spec.direction != PASS else "the check passes")
+                self.stop("the target is reached" if self.spec.direction != PASS else "the check passes", now=True)
             elif self._since_best >= self.spec.patience * self.spec.lanes:
                 self.stop(f"{self.spec.patience} rounds in a row without a better result")
             self.board.save()
@@ -150,16 +164,19 @@ class Race:
             self.board.save()
             run = self._run_agent(self._prompt(attempt, tree), label=f"race {self.board.id} #{attempt.n}",
                                   cwd=tree.workdir)
-            attempt.child_id, attempt.note = run.child_id or "", rb.one_line(run.text or "")
+            attempt.child_id = run.child_id
+            attempt.note = rb.one_line(run.text) if run.status == "completed" else ""
             result = tree.commit(f"race {self.board.id} attempt {attempt.n}: {attempt.note or 'no summary'}")
             attempt.commit = result.sha
-            self._judge(attempt, run.status, result, tree)
+            self._judge(attempt, run, result, tree)
         finally:
-            tree.close()
+            attempt.branch = tree.close()
 
-    def _judge(self, attempt: Attempt, agent_status: str, result: Commit, tree: AttemptTree) -> None:
-        if agent_status != "completed":
-            attempt.status, attempt.reason = rb.CRASHED, f"the agent ended with: {agent_status}"
+    def _judge(self, attempt: Attempt, run: AgentRun, result: Commit, tree: AttemptTree) -> None:
+        if run.status != "completed":
+            cut = run.status == "interrupted" and self._stop
+            attempt.status = rb.CUT_OFF if cut else rb.CRASHED
+            attempt.reason = "the race ended first" if cut else f"{run.status}: {rb.one_line(run.error)}".rstrip(": ")
             return
         if touched := tree.changed(self.judge.protected, result):
             attempt.status, attempt.reason = rb.REJECTED, f"changed protected files: {', '.join(touched[:5])}"

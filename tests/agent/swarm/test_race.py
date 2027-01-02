@@ -8,7 +8,6 @@ from __future__ import annotations
 import subprocess
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +16,7 @@ from agent.swarm.race import Race, RaceSpec
 from agent.swarm.race_board import Board
 from agent.swarm.race_score import read_number
 from agent.swarm.race_tree import RaceError
+from agent.swarm.runtime import AgentRun
 
 SCORE = "cat value.txt"
 
@@ -51,8 +51,7 @@ def scripted(*steps):
             raise step
         for name, text in step.items():
             (Path(cwd) / name).write_text(text)
-        return SimpleNamespace(text=f"done\nTRIED: wrote {sorted(step)}", data=None, status="completed",
-                               checks=[], child_id="c1")
+        return AgentRun(f"done\nTRIED: wrote {sorted(step)}", None, "completed", [], "c1")
 
     run_agent.prompts = prompts
     return run_agent
@@ -127,7 +126,7 @@ def test_a_lane_does_not_wait_for_a_slower_one(repo):
         if n == 1:
             assert fast_done.wait(60)
         (Path(cwd) / "value.txt").write_text(f"{10 + n}\n")
-        return SimpleNamespace(text="", data=None, status="completed", checks=[], child_id="")
+        return AgentRun("", None, "completed", [], "")
 
     live = Race(RaceSpec("raise it", SCORE, "higher", lanes=2, rounds=2, editable=["value.txt"]), str(repo), run_agent=run_agent,
                 report=lambda line: fast_done.set() if line.startswith("#3") else None)

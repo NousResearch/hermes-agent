@@ -561,9 +561,9 @@ def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_i
         with _quiet(None):
             from tools.terminal_tool import tool_session_cwd
             _parent_cwd = tool_session_cwd(parent_task_id)
-        return subagent_worktree.create_subagent_worktree(
-            _parent_cwd or _resolve_workspace_hint(parent_agent), subagent_id=subagent_id,
-        )
+        cwd = _parent_cwd or _resolve_workspace_hint(parent_agent)
+        from agent.swarm.race_tree import in_attempt_tree
+        return None if in_attempt_tree(cwd) else subagent_worktree.create_subagent_worktree(cwd, subagent_id=subagent_id)
     return None
 
 def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = None) -> None:

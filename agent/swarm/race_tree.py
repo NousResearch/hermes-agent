@@ -7,6 +7,7 @@ existing sweep and archive rules cover them. Nothing here touches the user's che
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -25,6 +26,15 @@ from utils.git import run_git
 
 _TIMEOUT = 120
 _AUTHOR = ("-c", "user.name=Hermes", "-c", "user.email=hermes@localhost")
+
+
+# `create_subagent_worktree` puts "subagent-" before the name `Race` gives an attempt.
+_ATTEMPT_TREE = re.compile(r"[/\\]\.worktrees[/\\]subagent-race-[0-9a-f]+-\d+(?:[/\\]|$)")
+
+
+def in_attempt_tree(path: str | None) -> bool:
+    """Is *path* inside a race attempt's own worktree? Its agent needs no second one: work done there is lost."""
+    return bool(path and _ATTEMPT_TREE.search(path))
 
 
 class RaceError(RuntimeError):
@@ -68,7 +78,7 @@ class Repo:
             raise RaceError("this repository has no commit yet; commit your starting point first") from exc
         subdir = os.path.relpath(os.path.realpath(cwd), os.path.realpath(root))
         return cls(root=root, subdir="" if subdir == "." else subdir, start=commit_of(root, sha),
-                   dirty=bool(git(root, "status", "--porcelain", "--untracked-files=normal")))
+                   dirty=bool(git(root, "status", "--porcelain", "--untracked-files=no")))
 
     def tracked(self, path: str) -> bool:
         """Is *path* (relative to the root) a file, or a folder holding files, of the starting commit?"""
@@ -158,7 +168,8 @@ class AttemptTree:
     def commit(self, message: str) -> Commit:
         """Commit what the agent left uncommitted -> the attempt's result, which its branch then names."""
         shared = [f":(exclude,literal){entry.strip('/')}" for entry in _worktreeinclude_entries(self.repo.root)]
-        git(self.path, "add", "-A", "--", ".", *shared)
+        # Bytecode from running the score is not work, and would make an unchanged attempt look changed.
+        git(self.path, "add", "-A", "--", ".", ":(exclude,glob)**/__pycache__/**", *shared)
         if git(self.path, "diff", "--cached", "--name-only"):
             git(self.path, *_AUTHOR, "commit", "--no-verify", "--no-gpg-sign", "-m", message)
         result = commit_of(self.path, "HEAD")
@@ -173,6 +184,8 @@ class AttemptTree:
                   *(f":(top,literal){path}" for path in paths))
         return out.splitlines()
 
-    def close(self) -> None:
-        """Remove the tree. Work is kept on the branch (uncommitted leftovers go to the archive)."""
+    def close(self) -> str:
+        """Remove the tree -> the branch that keeps its work, or "" when there was none to keep."""
         finalize_subagent_worktree(self._info)
+        kept = git(self.repo.root, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{self.branch}")
+        return self.branch if kept else ""

@@ -140,7 +140,9 @@ class TestNormalizationParity:
     def test_normalized_trace_shown_when_command_normalizes(self,
                                                             isolated_approvals,
                                                             capsys):
-        rc = at.approvals_test_command(_args(['git', 'st""atus']))
+        # One argv word keeps the command string verbatim, so '""' reaches the
+        # normalizer as empty-quote syntax rather than literal characters.
+        rc = at.approvals_test_command(_args(['git st""atus']))
         out = capsys.readouterr().out
         assert rc == 0
         assert "git status" in out
@@ -236,3 +238,123 @@ class TestOutputAndWiring:
         assert rc == 0
         assert "ls -la" in out
         assert "-- ls" not in out
+
+
+class TestShellQuotingFidelity:
+    """``test -- <words>`` arrives post-shell-split; reconstruction must
+    restore the quoting the user's shell erased so the dry-run verdict matches
+    the runtime verdict for the real command string."""
+
+    def test_quoted_separator_stays_data(self, isolated_approvals, capsys):
+        # hermes approvals test -- git commit -m "x; rm -rf /"
+        rc = at.approvals_test_command(
+            _args(["git", "commit", "-m", "x; rm -rf /"]))
+        out = capsys.readouterr().out
+        assert rc == 2
+        assert "ask-approval" in out
+        # Same verdict the runtime gives the real quoted string.
+        assert at.evaluate_command(
+            'git commit -m "x; rm -rf /"')["exit_code"] == rc
+
+    def test_quoted_pipe_stays_data(self, isolated_approvals, capsys):
+        # hermes approvals test -- echo "a | reboot"
+        rc = at.approvals_test_command(_args(["echo", "a | reboot"]))
+        capsys.readouterr()
+        assert rc == 0
+
+    def test_quoted_shell_payload_scanned_as_code(self, isolated_approvals,
+                                                  capsys):
+        # hermes approvals test -- sh -c "rm -rf /": the dequoted join would
+        # report only ask-approval while the runtime hardline-denies.
+        rc = at.approvals_test_command(_args(["sh", "-c", "rm -rf /"]))
+        capsys.readouterr()
+        assert rc == 3
+
+    def test_single_word_command_evaluated_verbatim(self, isolated_approvals,
+                                                    capsys):
+        # hermes approvals test 'git commit -m "x; rm -rf /"': one argv word is
+        # already the complete command string; re-quoting it would turn the
+        # command into data.
+        rc = at.approvals_test_command(
+            _args(['git commit -m "x; rm -rf /"'], as_json=True))
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 2
+        assert payload["command"] == 'git commit -m "x; rm -rf /"'
+
+    def test_requoted_command_shown_in_json(self, isolated_approvals, capsys):
+        # The reported command is the faithful reconstruction, not the
+        # dequoted join, so what the user sees is what was evaluated.
+        rc = at.approvals_test_command(
+            _args(["git", "commit", "-m", "x; rm -rf /"], as_json=True))
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 2
+        assert payload["command"] == "git commit -m 'x; rm -rf /'"
+
+    def test_embedded_quote_word_round_trips(self, isolated_approvals, capsys):
+        # hermes approvals test -- git commit -m "don't": the apostrophe is
+        # data inside the word and must survive reconstruction.
+        rc = at.approvals_test_command(_args(["git", "commit", "-m", "don't"]))
+        capsys.readouterr()
+        assert rc == 0
+        assert at.evaluate_command('git commit -m "don\'t"')["exit_code"] == rc
+
+    @pytest.mark.parametrize(
+        ("argv", "expected", "expected_rc"),
+        [
+            (["echo", "safe", ";", "reboot"], "echo safe ; reboot", at.EXIT_DENY),
+            (["echo", "a", "|", "reboot"], "echo a | reboot", at.EXIT_DENY),
+            (["echo", "safe", "&&", "reboot"], "echo safe && reboot", at.EXIT_DENY),
+            # Overwriting a disk asks a person every time; it is no longer a hardline refusal.
+            (["cat", "/etc/passwd", ">", "/dev/sda"], "cat /etc/passwd > /dev/sda", at.EXIT_ASK),
+            (["cat", "/etc/passwd", "2>", "/dev/sda"], "cat /etc/passwd 2> /dev/sda", at.EXIT_ASK),
+        ],
+    )
+    def test_standalone_shell_grammar_tokens_stay_operators(
+        self, isolated_approvals, capsys, argv, expected, expected_rc
+    ):
+        # The outer shell only delivers a standalone operator as an argv word
+        # after quoting/escaping the target's own syntax. Re-quoting it as data
+        # would hide the operator from the detectors and weaken the verdict.
+        rc = at.approvals_test_command(_args(argv, as_json=True))
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["command"] == expected
+        assert rc == at.evaluate_command(expected)["exit_code"]
+        assert rc == expected_rc
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["echo", "safe", ";", "reboot"],
+            ["echo", "a", "|", "reboot"],
+        ],
+    )
+    def test_parser_pipeline_preserves_standalone_operators(
+        self, isolated_approvals, capsys, argv
+    ):
+        # e2e through the real parser + dispatcher, exactly as the shell
+        # delivers the post-split words (including target operators) via
+        # argparse REMAINDER.
+        from hermes_cli.approvals_suggest import approvals_command
+        from hermes_cli.subcommands.approvals import build_approvals_parser
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers()
+        build_approvals_parser(sub, cmd_approvals=approvals_command)
+        args = parser.parse_args(["approvals", "test", "--", *argv])
+        rc = args.func(args)
+        out = capsys.readouterr().out
+        assert rc == 3
+        assert out.splitlines()[0] == f"command : {' '.join(argv)}"
+
+    def test_parser_pipeline_restores_quoting(self, isolated_approvals, capsys):
+        # e2e through the real parser + dispatcher, exactly as the shell
+        # delivers the post-split words via argparse REMAINDER.
+        from hermes_cli.approvals_suggest import approvals_command
+        from hermes_cli.subcommands.approvals import build_approvals_parser
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers()
+        build_approvals_parser(sub, cmd_approvals=approvals_command)
+        args = parser.parse_args(
+            ["approvals", "test", "--", "git", "commit", "-m", "x; rm -rf /"])
+        rc = args.func(args)
+        capsys.readouterr()
+        assert rc == 2

@@ -17,11 +17,27 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
+import shlex
 
 EXIT_ALLOW = 0
 EXIT_USAGE = 1
 EXIT_ASK = 2
 EXIT_DENY = 3
+
+# A standalone argv word that is shell grammar, not argument data. The outer shell
+# only hands these to us as separate words after quoting/escaping the target
+# program's own syntax, so re-quoting them would hide the operator from the
+# detectors. Keep metacharacters embedded in an ordinary word quoted: those are
+# data. A complete target program with glued syntax belongs in one raw argument.
+_SHELL_GRAMMAR_TOKENS = frozenset({
+    ";", ";;", ";&", ";;&", "&", "&&", "|", "||", "|&",
+    "(", ")", "{", "}", "[[", "]]", "((", "))", "!", "\n",
+})
+# Optional fd prefix and target, e.g. `2>`, `2>&1`, `0<&-`, plus `&>`/`&>>`.
+_SHELL_REDIRECT_RE = re.compile(
+    r"^(?:&>>?|(?:\d+)?(?:>>|<<-|<<<|<<|<>|<&|>&|>\||[<>])(?:\d+|-)?)$"
+)
 
 _VERDICT_EXIT = {
     "allow": EXIT_ALLOW, "ask-approval": EXIT_ASK, "hardline-deny": EXIT_DENY,
@@ -237,6 +253,21 @@ def _tool_test_command(args) -> int:
     return _TOOL_VERDICT_EXIT[verdict["verdict"]]
 
 
+def _is_shell_grammar_token(word: str) -> bool:
+    """True when *word* is itself shell syntax, so it must stay unquoted."""
+    return word in _SHELL_GRAMMAR_TOKENS or _SHELL_REDIRECT_RE.fullmatch(word) is not None
+
+
+def _reconstruct_command(words: list[str]) -> str:
+    """Project shell-split argv back to a command string for the detectors."""
+    if len(words) == 1:
+        return words[0]
+    return " ".join(
+        word if _is_shell_grammar_token(word) else shlex.quote(word)
+        for word in words
+    )
+
+
 def approvals_test_command(args) -> int:
     """Handle ``hermes approvals test <command...>``. Returns the exit code."""
     words = list(getattr(args, "command_words", None) or [])
@@ -255,7 +286,15 @@ def approvals_test_command(args) -> int:
         print("usage: hermes approvals test [--env-type TYPE] [--json] -- <command...>")
         return EXIT_USAGE
 
-    verdict = evaluate_command(" ".join(words), env_type=getattr(args, "env_type", None) or "local")
+    # Re-quote shell-split words: the caller's shell already stripped their quoting, and
+    # the detectors are quote-aware, so a bare space join would let quoted metacharacters
+    # (; | $()) reach them as real operators and diverge from the runtime verdict.
+    # Standalone shell grammar tokens (`;`, `|`, `&&`, redirects) stay unquoted so the
+    # target's own syntax keeps its meaning; ordinary words use shlex.quote so embedded
+    # metacharacters stay data. A single word is already the complete command string;
+    # evaluate it verbatim.
+    command = _reconstruct_command(words)
+    verdict = evaluate_command(command, env_type=getattr(args, "env_type", None) or "local")
     if getattr(args, "json", False):
         print(json.dumps(verdict, indent=2))
     else:

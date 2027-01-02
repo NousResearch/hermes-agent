@@ -7,19 +7,21 @@ from hermes_cli.auth_constants import OAUTH_BASE_URL_ENV_VARS as _RUNTIME_BASE_U
 logger = logging.getLogger(__name__)
 
 
-def task_model(task, config) -> tuple[str, bool]:
-    """``(model, unresolved)`` the card runs: its ``--model`` (a card's ``--provider`` never comes
-    without one); else the profile's own (``model.default``, the claimed welcome trial), the named
-    endpoint's model, then the provider's catalog default. ``auto`` and a self-hosted (loopback, LAN)
-    server stay ``''`` for the turn to resolve, as the gateway does, before any catalog default, and a
-    fallback chain answers an empty primary: nothing here probes a credential or a server."""
+def task_model(task, config, *, is_review: bool = False) -> tuple[str, bool]:
+    """``(model, unresolved)`` the card runs: its ``--model`` on implementation runs (a card's
+    ``--provider`` never comes without one; review runs ignore card-level overrides and use the
+    reviewer profile's own config, #149355); else the profile's own (``model.default``, the claimed
+    welcome trial), the named endpoint's model, then the provider's catalog default. ``auto`` and a
+    self-hosted (loopback, LAN) server stay ``''`` for the turn to resolve, as the gateway does,
+    before any catalog default, and a fallback chain answers an empty primary: nothing here probes
+    a credential or a server."""
     from gateway.session_route_identity import profile_route_identity
     from hermes_cli.anon_auth import trial_model
     from hermes_cli.fallback_config import get_fallback_chain
     from hermes_cli.models import get_default_model_for_provider
     from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 
-    if task.model_override:
+    if not is_review and task.model_override:
         return task.model_override, False
     block = config.get('model')
     if isinstance(block, str) and block.strip():
@@ -106,7 +108,26 @@ class ProfileConfigUnavailable(RuntimeError):
     """The assignee's config backend could not serve it: an infrastructure spawn failure, never "no model"."""
 
 
-def refuse_unresolved_model(task, workspace: str, board: str | None) -> None:
+def _is_review_run(task, board: str | None) -> bool:
+    """True when ``task``'s active claim came from the review lane."""
+    if getattr(task, 'status', None) == 'review':
+        return True
+    run_id = getattr(task, 'current_run_id', None)
+    if run_id is None:
+        return False
+    from contextlib import closing
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    try:
+        with closing(kbc.connect(kb.kanban_db_path(board=board))) as conn:
+            return kb._retry_status_for_run(conn, task.id, run_id) == 'review'
+    except Exception:  # health: allow BLE001 -- fail open to implementer semantics if board unreadable
+        return False
+
+
+def refuse_unresolved_model(
+    task, workspace: str, board: str | None, *, is_review: bool | None = None,
+) -> None:
     """Raise (the caller records ``spawn_failed``) when the owner would refuse the card for a missing
     model, with the reason in the task's worker log. Reads the assignee's effective config only (no
     launch policy, credential or provider probe). A config backend outage (``ConfigBackendUnavailable``,
@@ -123,11 +144,19 @@ def refuse_unresolved_model(task, workspace: str, board: str | None) -> None:
         home = resolve_profile_env(profile)
     except FileNotFoundError:
         return  # no profile dir: the worker client resolves it (and refuses) itself
+    review_run = is_review if is_review is not None else None
     try:
         with dispatch._worker_profile_scope(home):  # the spawn binds it too: an outage defers even a pinned card
-            if task.model_override:  # a pinned card runs its own model: no config read
-                return
-            _, unresolved = task_model(task, load_user_config_effective(Path(home) / 'config.yaml', fail_closed=True))
+            if task.model_override:
+                if review_run is None:
+                    review_run = _is_review_run(task, board)
+                if not review_run:  # a pinned implementer card runs its own model: no config read
+                    return
+            _, unresolved = task_model(
+                task,
+                load_user_config_effective(Path(home) / 'config.yaml', fail_closed=True),
+                is_review=bool(review_run),
+            )
     except ConfigBackendUnavailable as exc:
         raise ProfileConfigUnavailable(f"config backend unavailable for profile {profile}: {exc}") from exc
     except Exception:  # health: allow BLE001 -- unreadable config included: the owner decides; logged
@@ -135,19 +164,26 @@ def refuse_unresolved_model(task, workspace: str, board: str | None) -> None:
         return
     if not unresolved:
         return
+    if review_run is None:
+        review_run = _is_review_run(task, board)
     # A refusal spends the retry budget; once it blocks the card, set-model alone does not re-run it.
     unblock = f"hermes kanban{f' --board {board}' if board else ''} unblock {task.id}"  # from any current board
-    message = f"{missing_model_detail(profile, home)}; then `{unblock}` if it was blocked"
+    message = f"{missing_model_detail(profile, home, is_review=review_run)}; then `{unblock}` if it was blocked"
     with open_task_worker_log(task, board) as log:
         log.write(f"Kanban worker refused: {message}\n".encode())
     raise RuntimeError(message)
 
 
-def missing_model_detail(profile, home):
-    """The refusal text: the card's own remedy first (the owner clips ``detail`` at 160 characters),
-    then the profile's, with the assignee's root spelled out rather than in one shell's syntax."""
+def missing_model_detail(profile, home, *, is_review: bool = False):
+    """The refusal text: the card's own remedy first on implementation runs (the owner clips
+    ``detail`` at 160 characters), then the profile's, with the assignee's root spelled out rather
+    than in one shell's syntax. Review runs ignore card pins, so they point directly to the
+    reviewer profile's model config."""
     from hermes_cli.profiles import profile_root_for_env_home
     from pathlib import Path
     root = profile_root_for_env_home(str(home), Path(home))
+    if is_review:
+        return (f"No model configured for reviewer profile {profile}; "
+                f"run `hermes -p {profile} model` with HERMES_HOME={root}")
     return (f"No model configured for profile {profile}; pin one on this card with `hermes kanban set-model`, "
             f"or run `hermes -p {profile} model` with HERMES_HOME={root}")

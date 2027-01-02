@@ -754,10 +754,12 @@ def finalize_turn(
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
 
     _cleanup_errors: list[str] = []
-    # The model has answered (or the loop gave up): a title upgrade held back because it shares a
-    # self-hosted endpoint with the main request (#117296) may go out now.
+    # Only a settled main request may give the local slot to the title worker (#117296).
     from agent.turn_context import start_deferred_title_upgrade
-    _guarded_cleanup("start_deferred_title_upgrade", lambda: start_deferred_title_upgrade(agent), _cleanup_errors, logger)
+    _guarded_cleanup(
+        "start_deferred_title_upgrade", lambda: start_deferred_title_upgrade(agent, stopped=interrupted or failed or vetoed),
+        _cleanup_errors, logger,
+    )
     # ``user_message`` may be a multimodal list of parts; the trajectory format wants a string.
     _guarded_cleanup(
         "save_trajectory",

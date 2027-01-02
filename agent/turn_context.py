@@ -258,6 +258,7 @@ def append_notes_to_multimodal_content(content: Any, notes: Optional[str]) -> bo
 # Cron sessions are never auto-titled: cron names its own session and its opener is a delivery hint.
 # Subagent runs get a cheap ``Subagent: <goal>`` title instead of a model call (apply_subagent_title).
 _UNTITLED_PLATFORMS = frozenset({"cron"})
+_deferred_title_lock = threading.Lock()
 
 
 def _maybe_title_session_at_turn_start(
@@ -333,21 +334,40 @@ def _maybe_title_session_at_turn_start(
         # Unstarted = the title call would share a self-hosted endpoint with this turn's request
         # (#117296); ``finalize_turn`` starts it once the model has answered.
         if upgrade is not None and upgrade.ident is None:
-            agent._deferred_title_upgrade = upgrade
+            with _deferred_title_lock:
+                agent._deferred_title_upgrade = upgrade
     except Exception:
         logger.debug("Turn-start auto-title dispatch failed", exc_info=True)
 
 
-def start_deferred_title_upgrade(agent: Any) -> None:
-    """Fire the title upgrade ``_maybe_title_session_at_turn_start`` held back; no-op when none."""
-    upgrade = getattr(agent, "_deferred_title_upgrade", None)
-    if upgrade is None:
+def _take_deferred_title_upgrade(agent: Any) -> threading.Thread | None:
+    # close() can race finalization. Only the winner may start the thread or release its store.
+    with _deferred_title_lock:
+        upgrade = getattr(agent, "_deferred_title_upgrade", None)
+        if upgrade is not None:
+            agent._deferred_title_upgrade = None
+        return upgrade
+
+
+def cancel_deferred_title_upgrade(agent: Any) -> None:
+    """Discard the turn's unclaimed title request without running inference."""
+    if (upgrade := _take_deferred_title_upgrade(agent)) is not None:
+        from agent.title_generator import cancel_title_upgrade
+        cancel_title_upgrade(upgrade)
+
+
+def start_deferred_title_upgrade(agent: Any, *, stopped: bool = False) -> None:
+    """Leave a failed or interrupted turn's deferred work for turn-exit cancellation."""
+    if stopped or (upgrade := _take_deferred_title_upgrade(agent)) is None:
         return
-    agent._deferred_title_upgrade = None
-    followup = getattr(agent, "_title_followup", None)
-    if followup is not None:
-        followup.follow(agent)  # the turn may have failed over to another model since
-    from agent.title_generator import start_title_upgrade
+    from agent.title_generator import cancel_title_upgrade, start_title_upgrade
+    try:
+        followup = getattr(agent, "_title_followup", None)
+        if followup is not None:
+            followup.follow(agent)  # the turn may have failed over to another model since
+    except BaseException:
+        cancel_title_upgrade(upgrade)
+        raise
     start_title_upgrade(upgrade)
 
 

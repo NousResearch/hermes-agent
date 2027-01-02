@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 # so a process that reads the ledger right before exit (``-z --usage-file``) must be able to join
 # them (bounded) instead of racing the write (#112848).
 _UPGRADE_THREADS: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
+# Until start, the worker cannot run its own finally. None marks a cancelled worker so even
+# a caller still holding the thread cannot dispatch it after its store has been released.
+_PENDING_UPGRADES: weakref.WeakKeyDictionary[threading.Thread, Optional[Callable[[], None]]] = weakref.WeakKeyDictionary()
+_UPGRADE_LOCK = threading.Lock()
 # (profile home, session id) -> the newest title worker of that chat. The next turn's worker waits for it, so
 # an answer names the chat before a quick second message can, whichever agent instance runs either turn.
 _CHAT_WORKERS: weakref.WeakValueDictionary[tuple[str, str], threading.Thread] = weakref.WeakValueDictionary()
@@ -42,7 +46,9 @@ _CHAT_WORKERS: weakref.WeakValueDictionary[tuple[str, str], threading.Thread] = 
 def wait_for_title_upgrades(timeout: float = 10.0) -> None:
     """Bounded join of the auto-title threads still running; never raises."""
     deadline = time.monotonic() + timeout
-    for thread in list(_UPGRADE_THREADS):
+    with _UPGRADE_LOCK:
+        threads = list(_UPGRADE_THREADS)
+    for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
 
 # (task_name, exception) -> None; surfaces auxiliary failures so silent drops don't pile up as NULL titles.
@@ -288,10 +294,32 @@ def _title_pin_may_share_endpoint(pinned_provider: str, main_provider: str, main
 
 def start_title_upgrade(upgrade: Optional[threading.Thread]) -> None:
     """Start a (deferred) title upgrade thread; joinable via ``wait_for_title_upgrades`` only once started."""
-    if upgrade is None or upgrade.ident is not None:
+    if upgrade is None:
         return
-    _UPGRADE_THREADS.add(upgrade)
-    upgrade.start()
+    try:
+        with _UPGRADE_LOCK:
+            if upgrade.ident is not None or (upgrade in _PENDING_UPGRADES and _PENDING_UPGRADES[upgrade] is None):
+                return
+            upgrade.start()
+            _PENDING_UPGRADES.pop(upgrade, None)
+            _UPGRADE_THREADS.add(upgrade)
+    except BaseException:
+        cancel_title_upgrade(upgrade)
+        raise
+
+
+def cancel_title_upgrade(upgrade: threading.Thread) -> None:
+    """Release a never-started worker's own reference, even if the thread stays reachable."""
+    with _UPGRADE_LOCK:
+        if upgrade.ident is not None:
+            return
+        release = _PENDING_UPGRADES.get(upgrade)
+        _PENDING_UPGRADES[upgrade] = None
+    if release is not None:
+        try:
+            release()
+        except Exception:  # health: allow BLE001 -- auxiliary title cleanup must not replace the main turn's result
+            logger.debug("Releasing a cancelled title store handle failed", exc_info=True)
 
 
 def strip_control_wrappers(text: str) -> str:
@@ -983,14 +1011,19 @@ def _title_thread(target: Callable, *args: Any, persistence=None, **kwargs: Any)
     if persistence is None:
         return spawn_context_thread(target, name="auto-title", args=args, kwargs=kwargs)
     # The caller may close its handle while the model is still answering: the thread writes through its own
-    # reference, which keeps the profile's store open until the title is written (released when the thread ends,
-    # or when a thread that never started is collected).
+    # reference. Release it on completion or explicit cancellation, with collection as a last resort.
     from persistence_assembly import close_when_collected, open_persistence
     hold = open_persistence(persistence.scope)
-    thread = spawn_context_thread(
-        _run_holding_store, name="auto-title", args=(hold, target, *args), kwargs={**kwargs, "persistence": hold})
-    close_when_collected(thread, hold)
-    return thread
+    try:
+        thread = spawn_context_thread(
+            _run_holding_store, name="auto-title", args=(hold, target, *args), kwargs={**kwargs, "persistence": hold})
+        close_when_collected(thread, hold)
+        with _UPGRADE_LOCK:
+            _PENDING_UPGRADES[thread] = hold.close
+        return thread
+    except BaseException:
+        hold.close()
+        raise
 
 
 def title_runtime(agent: Any) -> dict[str, Any]:

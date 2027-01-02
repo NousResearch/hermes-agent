@@ -600,10 +600,10 @@ def test_custom_provider_context_length_suppresses_a_false_shrink_warning(words,
 @example(last=0, lifetime=16_282_033, short=0)
 def test_a_lifetime_prompt_counter_is_never_a_size_estimate(last, lifetime, short):
     """Without a history the guard's size is the last measured prompt, and with none measured it has no size at
-    all: ``session_prompt_tokens`` sums every call and is never read as one. Even a short exchange has
-    its own request estimate, independent of the counters."""
-    from hermes_cli.context_switch_guard import _estimate_tokens
+    all: ``session_prompt_tokens`` sums every call and is never read as one. Once an exchange is present,
+    its size depends on the messages, independent of either counter."""
     from agent.model_metadata import estimate_request_tokens_rough
+    from hermes_cli.context_switch_guard import _estimate_tokens
 
     compressor = _compressor(200_000)
     compressor.last_prompt_tokens = last
@@ -627,7 +627,7 @@ def test_short_history_warning_depends_on_tool_result_size():
                 {"role": "tool", "tool_call_id": "sample", "content": "word " * words},
                 {"role": "assistant", "content": "Done."},
             ]
-            result = _switch("small-model", "openrouter")
+            result = _switch("small-model", "openrouter", model_info=None)
             merge_preflight_compression_warning(
                 result, agent=agent, messages=messages, config_context_length=32_000,
                 configured_model="small-model", configured_provider="openrouter", configured_base_url=_LOOPBACK)

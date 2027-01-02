@@ -2,11 +2,11 @@ import { fileUrlToNativePath, LOCAL_CONNECTION_ID, withoutLineReference } from '
 
 import {
   ambientOwnerConnectionId,
-  capabilityScoped,
   hermesApi,
   type OwnerScope,
   sessionFileOwnerScope
 } from '@/api/client'
+import { pluginRequestScope } from '@/api/plugins'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { resolveAgentHostPath } from '@/lib/agent-path'
@@ -791,13 +791,15 @@ export async function downloadGatewayFileWithFeedback(path: string, origin?: Gat
 
 /** Capture a gateway file download alongside a REST read, never at click time:
  *  a cached resource belongs to the connection/profile that returned it, not
- *  to whichever backend is focused when the user clicks. The path stays on the
- *  gateway; only Electron's authenticated save bridge sees it. */
+ *  to whichever backend is focused when the user clicks. Plugins only: that
+ *  owner is the agent `ctx.rest` asks in the same moment, which is the chat in
+ *  front's, not the window's. The path stays on the gateway; only Electron's
+ *  authenticated save bridge sees it. */
 export function captureGatewayFileDownload() {
-  const { connectionId, profile } = capabilityScoped()
+  const owner = pluginRequestScope()
 
   return (path: string, suggestedName: string) =>
-    downloadGatewayFileWithFeedback(path, { owner: { connectionId, profile }, suggestedName })
+    downloadGatewayFileWithFeedback(path, { owner, suggestedName })
 }
 
 export function mediaDisplayLabel(path: string): string {

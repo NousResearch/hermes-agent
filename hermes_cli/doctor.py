@@ -120,7 +120,7 @@ DOCTOR_CHECKS = (
     ('Configuration Files', _check_env_file),
     (None, _check_config_file), (None, _check_config_drift),
     ('Retired Model', _check_retired_primary_model),
-    ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
+    ('xAI Model Retirements', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
     ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),

@@ -127,13 +127,13 @@ hermes-agent/
 │
 ├── plugins/platforms/        # 随包平台插件：telegram、discord、slack、
 │                             #   whatsapp、matrix、mattermost、email、
-│                             #   irc、line、teams、google_chat、a2a、
+│                             #   line、teams、google_chat、a2a、
 │                             #   buzz、ntfy、photon、whatsapp_cloud、
 │                             #   signal、bluebubbles
 │                             #   （需单独安装的目录插件：
 │                             #    官方：feishu、weixin、homeassistant，以及
 │                             #    qqbot（默认安装）；
-│                             #    Hermes Labs：sms、simplex、yuanbao、dingtalk、wecom、raft）
+│                             #    Hermes Labs：sms、irc、simplex、yuanbao、dingtalk、wecom、raft）
 │
 ├── acp_adapter/              # ACP 服务器（VS Code / Zed / JetBrains）
 ├── cron/                     # 调度器（jobs.py、scheduler.py）

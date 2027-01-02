@@ -308,6 +308,7 @@ FROM runtime_base AS frontend_build
 RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_package; ensure("pnpm", explicit=True); Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' && \
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY apps/desktop/scripts/novnc-1.7.0.patch apps/desktop/scripts/
 COPY web/package.json web/
 COPY ui-tui/package.json ui-tui/
 COPY ui-tui/packages/hermes-ink/ ui-tui/packages/hermes-ink/
@@ -336,6 +337,7 @@ FROM runtime_base AS webapp_build
 RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_package; ensure("pnpm", explicit=True); Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' && \
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY apps/desktop/scripts/novnc-1.7.0.patch apps/desktop/scripts/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/desktop/scripts/build-webapp.mjs apps/desktop/scripts/
 COPY apps/shared/package.json apps/shared/
@@ -344,6 +346,8 @@ COPY scripts/build/*.mjs scripts/build/
 # change reuses this layer and the build below reuses its install.
 RUN node apps/desktop/scripts/build-webapp.mjs --deps-only
 COPY apps/ apps/
+# Agents Marketplace imports each bundled agent's picture; without them its cards show a letter.
+COPY agent-catalog/bundled/ agent-catalog/bundled/
 RUN node apps/desktop/scripts/build-webapp.mjs
 
 FROM python_deps AS runtime

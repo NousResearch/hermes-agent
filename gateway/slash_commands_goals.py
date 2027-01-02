@@ -304,7 +304,8 @@ class GatewayGoalCommandsMixin:
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""
         try:
-            from hermes_cli.loops import LoopManager, dispatch_loop_command, goal_blocks_loop_tick
+            from hermes_cli.loops import (
+                LoopManager, dispatch_loop_command, goal_blocks_loop_tick, loop_takes_files)
         except Exception as exc:
             logger.debug("loops module unavailable: %s", exc)
             return t("gateway.loop.unavailable")
@@ -341,14 +342,31 @@ class GatewayGoalCommandsMixin:
         except Exception:
             route = {}
         from hermes_cli.heartbeat import HeartbeatManager
+        # Copied off the event loop (dispatch passes retained paths through): a chat's download is cleaned up
+        # within a day, and the loop may run for longer.
+        types = getattr(event, "media_types", None) or []
+        files: list[tuple[str, str]] = [(url, types[i] if i < len(types) else "")
+                                        for i, url in enumerate(getattr(event, "media_urls", None) or ())
+                                        if event.media_origin.get(url) != "quoted"]  # not the replied-to photo
+        in_executor = self._run_in_executor_with_context  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if files and await in_executor(loop_takes_files, args):
+            try:
+                kept = await in_executor(mgr.keep_files, files)
+                files = [(item["path"], item["mime"]) for item in kept]
+            except (OSError, ValueError):
+                logger.warning("/loop attachments could not be kept for %s", sid, exc_info=True)
+                return "/loop: the attached files could not be read, so no loop was set. Send them again to retry."
         result = dispatch_loop_command(mgr, args, route=route,
-                                       heartbeat=HeartbeatManager(session_id=sid))
+                                       heartbeat=HeartbeatManager(session_id=sid), files=files)
+        self._mark_attachments_used(bool(result.get("files_used")))
         quick_key = self._session_key_for_source(event.source) if event.source else None
         if quick_key and result.get("heartbeat") == "resume":
             self._register_heartbeat_watch(quick_key, event.source, sid)
         elif quick_key and result.get("heartbeat") in {"stop", "clear", "cancel", "off"}:
             self._unregister_heartbeat_watch(quick_key)
         output = result.get("output") or ""
-        if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id)):
+        # Read-only: creating a /loop must not settle a due parked wait just to show this note — that
+        # barrier is the goal's own wake to run.
+        if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id, settle=False)):
             output += t("gateway.loop.goal_defers_note")
         return output

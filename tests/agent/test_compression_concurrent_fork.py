@@ -2,7 +2,7 @@
 
 The tests that lived here are replaced by
 ``tests/agent/compaction/test_compaction_r1_agent_properties/test_concurrent_fork_and_fences_properties.py``.
-``_build_agent_with_db`` stays because ``tests/agent/test_idle_compaction_lock_and_guards.py`` imports it; rehome it
+``_build_agent_with_db`` stays because ``tests/agent/test_idle_compaction_reference.py`` imports it; rehome it
 and delete this module once nothing does.
 """
 

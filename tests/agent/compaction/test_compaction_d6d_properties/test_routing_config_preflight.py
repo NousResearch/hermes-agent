@@ -148,6 +148,7 @@ def test_fallback_activation_rebinds_the_compressor_to_the_fallback_route(
     agent = _c2_agent(fake_llm, model="primary-model", fallback_model={
         "provider": "custom", "model": MODEL_ID, "base_url": c2_second_llm.base_url, "api_key": fb_key})
     before = agent.context_compressor
+    before.provider = "openrouter"  # Distinguish a stale compressor route from the custom fallback.
     assert (before.model, before.context_length) == ("primary-model", primary_window)
 
     assert agent._try_activate_fallback() is True

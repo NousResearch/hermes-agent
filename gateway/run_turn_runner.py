@@ -109,7 +109,7 @@ def _clarify_expired_notice() -> str:
 # `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS) reads what the in-process path did.
 _LEDGER_PASSTHROUGH_KEYS = (
     "estimated_cost_usd", "cost_status", "cost_source", "cache_read_tokens", "cache_write_tokens",
-    "reasoning_tokens", "total_tokens", "provider", "turn_exit_reason", "service_tier",
+    "reasoning_tokens", "total_tokens", "provider", "turn_exit_reason", "service_tier", "output_capped",
 )
 # Beside ``failure_reason`` and ``error``: what ``agent.error_surface.build_error_surface_from_result`` reads,
 # so the authority's ``message.complete`` carries the same error card the TUI path builds;
@@ -232,6 +232,11 @@ def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, An
     can classify OAuth vs API-key recovery instead of defaulting to "Update API key"."""
     from hermes_cli.auth import AuthError
 
+    waiting = getattr(exc, "waiting_model", None)
+    if waiting is not None:
+        # Named with the model the chat still has, clients read the failure as one of a route already left.
+        from hermes_cli.providers import LLAMACPP_PROVIDER_ID
+        return {"held_for_local": True, "provider": LLAMACPP_PROVIDER_ID, **({"model": waiting} if waiting else {})}
     auth_links = [link for link in _cause_chain(exc) if isinstance(link, AuthError)]
     if any(link.code == "no_provider_configured" for link in auth_links):
         return {"provider_missing": True}
@@ -398,6 +403,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     # Live history before replay cleanup, for the restart-resume note; None = read the transcript instead.
     _live_resume_history: list[dict] | None = None
+
+    # This turn's must-deliver notes, as staged while it was prepared.
+    _turn_notes: list[str] | tuple = ()
 
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
         note_agent_building()  # the agent's callbacks will close a cycle through this turn and *ctx*
@@ -753,7 +761,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_surface import arm_surface_turn
         # auxiliary.voice_chat route (a voice note, or an admission committed as a voice turn) and
         # this turn's must-deliver notes; a managed worker arms its agent through the same helper.
-        arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn,
+        self._turn_notes = runner._consume_pending_turn_sidecar_notes(ctx.session_key)
+        arm_surface_turn(agent, self._turn_notes, voice_turn=ctx.voice_turn,
                          spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the
@@ -1093,10 +1102,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if fut is not None:
                 res = _settled_result(fut, outcome)
                 # Text-lane receipt (#138133): a card failure lands here, and a failed fallback was silent too.
-                logger.log(logging.INFO if outcome == "sent" else logging.WARNING,
-                           "Exec approval text prompt send (success=%s, outcome=%s, message_id=%s, error=%s, request_id=%s, session=%s)",
-                           getattr(res, "success", None), outcome, getattr(res, "message_id", None), getattr(res, "error", None),
-                           approval_data.get("request_id"), ctx.session_key)
+                # A local chat's adapter sends nothing, so its acknowledgement is not a receipt.
+                if not getattr(type(adapter), "ACKS_WITHOUT_DELIVERY", False):
+                    logger.log(logging.INFO if outcome == "sent" else logging.WARNING,
+                               "Exec approval text prompt send (success=%s, outcome=%s, message_id=%s, error=%s, request_id=%s, session=%s)",
+                               getattr(res, "success", None), outcome, getattr(res, "message_id", None), getattr(res, "error", None),
+                               approval_data.get("request_id"), ctx.session_key)
                 # No card to edit on the text path: the prompt has no buttons to drop and carries
                 # the /approve instructions, so the timeout notice is posted as a new message.
                 register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
@@ -1588,6 +1599,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         result["auto_media_suffix"] = "\n" + "\n".join(unique_tags)
         return final_response + result["auto_media_suffix"]
 
+    def _store_auto_media(self, session_id: str, persisted_turn: dict | None, media_meta: dict) -> None:
+        """Keep the added tags on the reply's own row, so whoever reads the stored reply gets these files too."""
+        row_id = (persisted_turn or {}).get("final_assistant_row_id")
+        if media_meta and row_id is not None:
+            self._runner.session_store.set_reply_display(session_id, row_id, media_meta)
+
     def run_sync(self):
         from contextlib import ExitStack
         from gateway.session_policy import (bind_turn_workspace, policy_for_source, policy_scope,
@@ -1792,7 +1809,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.session_secret_prompt import secret_prompt_scope
             from gateway.session_sudo_prompt import sudo_prompt_scope
             from gateway.session_vault_prompt import vault_prompt_scope
-            with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
+            from gateway.reaction_notes import marking_seen
+            with (sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent),
+                  marking_seen(self._runner, ctx.session_key, ctx.session_id, agent, self._turn_notes)):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
@@ -1858,6 +1877,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **({"runtime_reply": True} if result.get("answer_kept") is False else {}),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
+            # What a person's model switch is judged by (gateway/model_switch_mark.py); a fallback was nobody's switch.
+            **({"exhausted_route": [getattr(agent, key, None) for key in ("model", "provider", "base_url")]}
+               if result.get("compression_exhausted") and not any(
+                   getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")) else {}),
             "compression_deferred": result.get("compression_deferred", False),
             "tools": ctx.tools_holder[0] or [],
             "history_offset": history_offset, "compacted_in_place": compacted_in_place, "session_id": effective_session_id,
@@ -1906,6 +1929,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
         media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}
+        self._store_auto_media(effective_session_id, persisted_turn, media_meta)
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {

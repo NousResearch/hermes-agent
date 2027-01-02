@@ -35,12 +35,13 @@ import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
-import { trackPendingSubmission } from '@/store/pending-submissions'
+import { toSentAttachments, trackPendingSubmission } from '@/store/pending-submissions'
 import { draftProjectSettled } from '@/store/portal-project-draft'
 import { flushPresenceForSubmit } from '@/store/presence'
 import { queuedChatOffline } from '@/store/queued-chat-route'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
+import { noteSentSubmission } from '@/store/sent-submissions'
 import {
   $activeSessionId,
   $sessions,
@@ -475,6 +476,13 @@ function attachmentsAlreadyStaged(
   }
 
   return attachments.length ? null : { sessionId, attachments }
+}
+
+/** Journal a send this window is about to submit, and note it as this window's own: only the window
+ *  that typed a reply follows it into the chat it continues in (message-stream.ts). */
+function journalOwnSend(session: string, pending: { id: string; text: string; displayText?: string }) {
+  trackPendingSubmission(session, pending)
+  noteSentSubmission(pending.id)
 }
 
 // Only an explicit retry (the caller names the uncertain send's identity) reuses a retained entry; a
@@ -1633,10 +1641,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // No pre-send stale-transcript guard (removed on main, fcfc5c66ede):
         // windows on one backend share the live session and turns are
         // serialized, so a send from a window behind its chat cannot fork it.
-        const pending = { id: submissionId, text, displayText: options?.displayText }
+        const pending = { id: submissionId, text, displayText: options?.displayText, sentAttachments: toSentAttachments(syncedAttachments) }
         const journalSession = targetStoredSessionId ?? liveSessionId
 
-        trackPendingSubmission(journalSession, pending)
+        journalOwnSend(journalSession, pending)
 
         const imageAttachments = syncedAttachments
           .filter(attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime)

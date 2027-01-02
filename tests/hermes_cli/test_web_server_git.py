@@ -453,13 +453,64 @@ def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(clien
     assert Path(added.json()["path"]).is_dir()
 
 
+def test_worktree_low_disk_refusal_comes_before_git_init(client, tmp_path):
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text("worktree_min_free_gb: 1000000\n", encoding="utf-8")
+    folder = tmp_path / "plain-low-disk"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("mine\n", encoding="utf-8")
+
+    # Desktop sends the consent-aware route; cancelling the low-disk prompt must leave no repo.
+    refused = client.post("/api/git/worktree/create", json={"path": str(folder), "name": "wt", "initGit": True})
+    assert refused.status_code == 507
+    assert refused.json()["detail"]["code"] == "worktree_low_disk"
+    assert not (folder / ".git").exists()
+
+
+def test_worktree_create_keeps_gits_real_error_instead_of_asking_to_init(client, tmp_path, monkeypatch):
+    missing = client.post("/api/git/worktree/create", json={"path": str(tmp_path / "deleted"), "name": "wt"})
+    assert missing.status_code != 409
+
+    orphan = tmp_path / "orphan"  # a linked checkout whose main repository was moved away
+    orphan.mkdir()
+    (orphan / ".git").write_text(f"gitdir: {tmp_path}/moved/.git/worktrees/orphan\n", encoding="utf-8")
+    broken = client.post("/api/git/worktree/create", json={"path": str(orphan), "name": "wt"})
+    assert broken.status_code == 400 and "not a git repository: " in broken.json()["detail"]
+
+    repo = tmp_path / "someone-elses"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, stdin=subprocess.DEVNULL)
+    # Git's own switch for a foreign owner; a machine config that trusts every folder
+    # (safe.directory=*) would turn it off.
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-such-config"))
+    refused = client.post("/api/git/worktree/create", json={"path": str(repo), "name": "wt"})
+    assert refused.status_code == 400
+    assert "dubious ownership" in refused.json()["detail"]
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()
     (folder / "notes.txt").write_text("not committed\n", encoding="utf-8")
 
-    added = client.post(
+    invalid = client.post(
+        "/api/git/worktree/add", json={"path": str(folder), "branch": "feature/plain", "initGit": "true"}
+    )
+    assert invalid.status_code == 422
+    assert not (folder / ".git").exists()
+    # A folder that already holds files becomes a repo only once the user agrees.
+    refused = client.post(
         "/api/git/worktree/add", json={"path": str(folder), "branch": "feature/plain"}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "worktree_needs_git_init"
+    assert not (folder / ".git").exists()
+
+    added = client.post(
+        "/api/git/worktree/add",
+        json={"path": str(folder), "branch": "feature/plain", "initGit": True},
     ).json()
 
     assert added["branch"] == "feature/plain"

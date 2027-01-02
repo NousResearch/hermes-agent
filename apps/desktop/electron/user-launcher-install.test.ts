@@ -163,3 +163,43 @@ test.skipIf(process.platform === 'win32')(
   },
   15_000
 )
+
+test.skipIf(process.platform !== 'linux')(
+  'Hermes Light does not take a bundled payload behind a CLI link for a source install',
+  async (): Promise<void> => {
+    const base: string = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'user-launcher-')))
+    vi.stubGlobal('__HERMES_INSTALL_STAMP__', { payload: 'light', tag: 'canary.20270101T000000Z-v1.0.0' })
+    vi.resetModules()
+
+    try {
+      const light = await import('./backend-resolution')
+      const home: string = path.join(base, 'home')
+      const hermesHome: string = path.join(home, '.hermes')
+      const payload: string = path.join(base, 'bundles', 'k1', 'agent-payload')
+      const bundled: string = path.join(payload, 'hermes-agent')
+      const clone: string = path.join(base, 'clone')
+      sourceTree(bundled)
+      sourceTree(clone)
+      fs.writeFileSync(path.join(bundled, 'install-stamp.json'), JSON.stringify({ payload: 'bundled' }))
+      fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true })
+      fs.symlinkSync(publishLauncher(path.join(payload, 'bin'), bundled), path.join(home, '.local', 'bin', 'hermes'))
+      vi.stubEnv('HOME', home)
+      const find = (rung: Pick<typeof light, 'createInstalledRuntimeGate' | 'resolvePublishedLauncherInstall'>) =>
+        rung.resolvePublishedLauncherInstall(rung.createInstalledRuntimeGate({}, () => {}), [], {
+          activeRoot: path.join(hermesHome, 'hermes-agent'),
+          hermesHome,
+          isWindows: false,
+          log: () => {}
+        })
+
+      assert.equal((await find({ createInstalledRuntimeGate, resolvePublishedLauncherInstall }))?.root, bundled)
+      assert.equal(await find(light), null)
+      publishLauncher(path.join(hermesHome, 'bin'), clone)
+      assert.equal((await find(light))?.root, clone)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.resetModules()
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  }
+)

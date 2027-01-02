@@ -30,6 +30,7 @@ from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
 )
+from session_rules.typed_ask import JOB_PROMPT
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
@@ -41,7 +42,7 @@ from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
-    PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
+    PERSISTENCE_ONLY_MESSAGE_FIELDS, _set_display_metadata_key, append_message, begin_turn_token, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
     data_use_requirement, MERGED_TURN_PREFIX,
 )
@@ -607,15 +608,23 @@ def _compression_warrants_another_preflight_pass(
 
 
 def _should_run_preflight_estimate(
-    messages: list[dict[str, Any]], protect_first_n: int, protect_last_n: int, threshold_tokens: int
+    messages: list[dict[str, Any]], protect_first_n: int, protect_last_n: int, threshold_tokens: int,
+    real_prompt_tokens: int = 0,
 ) -> bool:
     """Cheap gate for the (expensive) full preflight estimate: message count exceeds the
-    protected ranges OR a rough char-based estimate crosses the threshold (few-but-huge
-    case). The estimator undercounts by design (omits system/tools) so one large base64
-    image is not mistaken for ~250K tokens."""
+    protected ranges, OR a rough char-based estimate crosses the threshold (few-but-huge
+    case), OR the provider's own count for the last request already crossed it. The
+    estimator undercounts by design (omits system/tools) so one large base64 image is not
+    mistaken for ~250K tokens, which leaves a short transcript whose system prompt and tool
+    schemas carry the request over the threshold invisible to both other arms (#181570).
+    ``real_prompt_tokens`` is ``ContextCompressor.last_real_prompt_tokens``: a non-int
+    (a mock, a stub engine's ``None``) is no reading, and the arm can only open the gate."""
+    is_count = isinstance(real_prompt_tokens, int) and not isinstance(real_prompt_tokens, bool)
+    measured = real_prompt_tokens if is_count else 0
     return (
         len(messages) > protect_first_n + protect_last_n + 1
         or estimate_messages_tokens_rough(messages) >= threshold_tokens
+        or measured >= threshold_tokens
     )
 
 
@@ -749,7 +758,9 @@ def _bind_turn_identity(
     agent._compaction_put_off = False  # set when a pass met rows this turn may not have read
     agent._request_context_row = None  # the wire-only context row of a turn no row proves (build_api_messages)
     begin_turn_token(agent)  # rows this turn appends carry it; only those count as its output
-    agent._persist_user_message_override = persist_user_message
+    agent._persist_user_message_override = (  # own copy: caller may pass the live list, which gains parts
+        list(persist_user_message) if isinstance(persist_user_message, list) else persist_user_message)
+    agent._persist_user_message_live_parts = None  # staged live list length (session_persistence.turn_override)
     agent._persist_user_message_timestamp = persist_user_timestamp
     agent._persist_user_message_platform_id = persist_user_platform_id
     # Unique task_id when not provided isolates VMs between tasks.
@@ -841,7 +852,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         time.time() if getattr(agent, "run_budget_seconds", None) else None
     )
     # Reset the streaming context / think scrubbers at the top of each turn.
-    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_handoff_hold"):
+    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_dsml_scrubber", "_stream_handoff_hold"):
         scrubber = getattr(agent, name, None)
         if scrubber is not None:
             scrubber.reset()
@@ -883,10 +894,14 @@ def _stage_turn_user_message(
     if supplied_turn_uid:
         user_msg["message_uid"] = persist_user_message_uid
     # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
-    # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
+    # retry after a lost turn-start acknowledgement from inserting the prompt a second time. A CLI prompt that
+    # was withdrawn and is re-staged keeps the ownership its first staging recorded.
+    from agent.session_persistence import issued_turn_user_uid
+    restaged = (user_msg is pending_cli_message
+                and issued_turn_user_uid(agent) == (agent.session_id, message_uid_or_none(user_msg)))
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg))
-        if supplied_turn_uid or message_uid_or_none(user_msg) is None else None)
+        if supplied_turn_uid or message_uid_or_none(user_msg) is None or restaged else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
     agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
     agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset
@@ -903,6 +918,9 @@ def _stage_turn_user_message(
     from session_rules.display_kinds import declare_user_presentation
     if metadata := declare_user_presentation(user_msg.get("display_kind"), user_msg.get("display_metadata")):
         user_msg["display_metadata"] = metadata
+    # A scheduled job's own prompt: transcripts and previews show it instead of the frame around it.
+    if job_prompt := _pop_turn_note(agent, "_job_prompt"):
+        _set_display_metadata_key(user_msg, JOB_PROMPT, job_prompt)
     # The platform message id survives the turn-start flush; restart drain-window
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:
@@ -1432,7 +1450,7 @@ def _append_multimodal_context(
     appended = append_notes_to_multimodal_content(turn_user_msg.get("content"), _mm_ctx)
     if not appended and typed_ask_text(turn_user_msg) is None:
         return
-    from agent.session_persistence import _persist_lock
+    from agent.session_persistence import _persist_lock, durable_user_row_content
     from session_rules.turns import _durable_content
 
     with _persist_lock(agent):
@@ -1444,7 +1462,9 @@ def _append_multimodal_context(
         _store = agent_interface(agent)
         _db = _store.messages if _store is not None else _db
         _in_place_compacted = preflight_compressed and bool(getattr(agent, "_last_compaction_in_place", False))
-        content = turn_user_msg["content"] if _in_place_compacted else _durable_content(turn_user_msg["content"])
+        # The row holds the persist override's parts (never an API-only reply note) plus what the turn gained.
+        content = durable_user_row_content(agent, turn_user_msg, turn_user_msg["content"], None)[0]
+        content = content if _in_place_compacted else _durable_content(content)
         try:
             _origin = memory_context.recall_origin_digests(turn_user_msg)
             _db.set_user_message_content(agent.session_id, _row_id, content, typed_ask_fields(turn_user_msg) if not _origin
@@ -1658,6 +1678,8 @@ def build_turn_context(
     append_message(messages, user_msg)
     current_turn_user_idx = len(messages) - 1
     agent._persist_user_message_idx = current_turn_user_idx
+    _staged = user_msg.get("content") if isinstance(user_msg, dict) else None
+    agent._persist_user_message_live_parts = len(_staged) if isinstance(_staged, list) else None
 
     agent._user_turn_count += 1
     # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.

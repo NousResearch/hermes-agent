@@ -212,17 +212,24 @@ def save_provider_env_credential(env_var: str, value: str) -> dict[str, Any]:
     return {"ok": True, "key": env_var, "config_updates": config_updates}
 
 
-def remove_provider_env_credential(env_var: str) -> dict[str, Any]:
+def remove_provider_env_credential(env_var: str, *, only_if_stored: bool = False) -> dict[str, Any]:
     """Remove a credential from EVERY store: ``.env`` (and process env), env-seeded
-    ``credential_pool`` entries, model-cache rows, config.yaml mirrors of the same value."""
-    from hermes_cli.config import load_env, remove_env_value, require_env_writable
+    ``credential_pool`` entries, model-cache rows, config.yaml mirrors of the same value.
+
+    ``only_if_stored``: an ``.env`` that never held *env_var* keeps its process-only value, so a caller
+    that answers "not found" has not evicted it on the way (#181656)."""
+    from hermes_cli.config import _publish_env_value, load_env, remove_env_value, require_env_writable
 
     # Before the pool prune and mirror scrub: a refused remove must not strip the other stores.
     require_env_writable(env_var, "remove")
     old_value = load_env().get(env_var)
-    removed_from_env = remove_env_value(env_var)
+    removed_from_env = remove_env_value(env_var, only_if_stored=only_if_stored)
     refs = purge_env_credential_references(env_var)
     config_scrubbed = _scrub_config_yaml_mirrors(old_value, None) if old_value else []
+    if only_if_stored and not removed_from_env and (refs["pool_pruned"] or config_scrubbed):
+        # The line was already gone, but a pool entry or mirror proves this credential is still live: a
+        # 200 delete clears it too, where a genuine "not found" keeps a process-only value (#181656).
+        _publish_env_value(env_var, None)
 
     return {
         "ok": True,

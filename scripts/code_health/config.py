@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
-from hermes_agent.compat.paths import original_path
+from hermes_agent.compat.paths import current_path, original_path
 
 # Master switch, honoured everywhere the ratchet runs (CI, `scripts/check`, the git hooks). It is
 # read from main, never from the branch under test, so a PR cannot relax its own check: CI reads
@@ -26,6 +26,13 @@ TARGETS = {
     "FUNC_LINES": 300,
     "NESTING": 6,  # nested control-flow blocks inside one function
     "FILE_LINES": 2000,
+}
+
+# Packages held to tighter targets than the rest of the tree: directory -> targets for every Python file
+# under it. The ratchet is unchanged: a unit already over its strict target keeps its base value as its cap,
+# and code moved in from elsewhere keeps the cap it had.
+STRICT_TARGETS: dict[str, dict[str, int]] = {
+    "agent/compaction": {"CC": 10, "FUNC_LINES": 80, "NESTING": 4, "FILE_LINES": 500},
 }
 
 METRIC_FIX = {
@@ -201,6 +208,22 @@ ALLOW_SYNTAX = "# health: allow <RULE> -- <why>"
 def _matches(path: str, globs: tuple[str, ...]) -> bool:
     path = original_path(path)
     return any(fnmatch(path, glob) for glob in globs)
+
+
+def strict_package(path: str) -> str | None:
+    """The ``STRICT_TARGETS`` package that holds ``path``, or None when the repo-wide targets apply.
+
+    Judged by where the file lives now, not by ``_matches``: most of ``agent/compaction/`` was moved there, and
+    ``original_path`` would name those files by the flat ``agent/`` path they had before."""
+    if in_scope(path) != "py":
+        return None
+    return next((package for package in STRICT_TARGETS if path.startswith(current_path(package) + "/")), None)
+
+
+def targets_for(path: str) -> dict[str, int]:
+    """The per-unit targets that judge ``path``."""
+    package = strict_package(path)
+    return TARGETS if package is None else STRICT_TARGETS[package]
 
 
 def rule_applies(rule: Rule, path: str) -> bool:

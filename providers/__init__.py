@@ -65,6 +65,7 @@ _ALIASES: dict[str, str] = {}
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
 _BUNDLED: dict[str, ProviderProfile] = {}
+_BUNDLED_FOLDERS: dict[str, str] = {}  # bundled profile name -> the folder of the package that registered it
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
 # Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
 _REGISTRY_GENERATION = 0
@@ -119,6 +120,9 @@ class _HomeLayer:
     trees: dict[str, tuple[str, str]] = field(default_factory=dict)
     owner: dict[str, str] = field(default_factory=dict)
     publications: dict[str, _HomeLayer] = field(default_factory=dict)
+    # versioned module name -> every provider name and alias that tree registered when it was loaded, also once a
+    # folder of the same label replaced it (``user_provider_package``)
+    published_names: dict[str, frozenset[str]] = field(default_factory=dict)
     # plugin module base name -> the package directory last loaded under it: a scan that no longer loads it
     # (removed, disabled, recalled, or its parent plugin is off) disposes of it
     packages: dict[str, Path] = field(default_factory=dict)
@@ -230,6 +234,70 @@ def provider_source(name: str) -> str | None:
     if canonical in layer.registry:
         return "user"
     return _SOURCES.get(canonical)
+
+
+def user_provider_package(name: str) -> Path | None:
+    """The ``$HERMES_HOME`` package that alone publishes *name* in the bound home, else None.
+
+    None too while anything else Hermes loaded uses *name* as a provider's name or alias, whichever of them is
+    live: the saved logins under it may be the other one's. Raises ``PermissionError`` when a folder that shares the
+    package's label has code Hermes did not load as it is now: nobody knows whether that publishes *name*."""
+    from providers.plugin_reload import tree_fingerprint
+
+    layer = _home_layer()
+    with _HOME_LAYERS_LOCK:
+        owner = layer.owner.get(name, "")
+        package = layer.packages.get(owner)
+        contested = name in _REGISTRY or name in _ALIASES or any(
+            name in staged.registry or name in staged.aliases
+            for base, staged in layer.publications.items() if base != owner)
+    if package is None or contested:
+        return None
+    twin = _same_label_folder(package) if owner == _user_module_name(package.name, _bound_home_layer()[2]) else None
+    if twin is None:
+        return package
+    # One of the two replaced the other's publication, so go by what the twin registered when it was loaded.
+    names = layer.published_names.get(f"{owner}_{tree_fingerprint(twin)}")
+    if names is None:
+        raise PermissionError(
+            f"The folder {'/'.join(twin.parts[-2:])} has the same name as this package and its code is not loaded, so "
+            f"Hermes cannot tell whether it also publishes {name!r}. Remove that folder, or fix it and restart Hermes")
+    return None if name in names else package
+
+
+def _same_label_folder(package: Path) -> Path | None:
+    """The other folder that loads under the label of *package*, a folder of its own in ``plugins/`` or
+    ``plugins/model-providers/``. None when Hermes would load no provider code from it."""
+    if package.parent.name == "model-providers":
+        twin = package.parent.parent / package.name
+        return twin if (twin / "__init__.py").exists() and _declares_model_provider_kind(twin) else None
+    twin = package.parent / "model-providers" / package.name
+    return twin if (twin / "__init__.py").exists() else None
+
+
+def package_folder(directory: Path, *, companion: bool) -> str:
+    """The name saved logins keep for the package in *directory*, a resolved path, so a linked folder counts by its
+    target: the folder, or ``<plugin>/<folder>`` for a *companion*, a package inside a plugin."""
+    return f"{directory.parent.name}/{directory.name}" if companion else directory.name
+
+
+def publisher_folder(name: str) -> str | None:
+    """The ``package_folder`` of the package whose profile Hermes runs for *name* in the bound home.
+
+    When several packages publish *name*, it is the one that is live. Empty for a publisher without a plugin folder
+    (a pip entry point); None when nothing publishes *name*."""
+    if not _discovered:
+        _discover_providers()
+    layer, _, key = _bound_home_layer()
+    if not _discovery_active():
+        _home_layer()
+    canonical = layer.aliases.get(name) or _ALIASES.get(name, name)  # as ``get_provider_profile`` resolves it
+    base = layer.owner.get(canonical, "")
+    if (package := layer.packages.get(base)) is not None:
+        return package_folder(package.resolve(), companion=base != _user_module_name(package.name, key))
+    if _SOURCES.get(canonical) == "bundled" and canonical not in layer.registry:
+        return _BUNDLED_FOLDERS.get(canonical, "")
+    return "" if canonical in layer.registry or canonical in _REGISTRY else None
 
 
 # ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →
@@ -1145,6 +1213,7 @@ def _discover_bundled_providers() -> None:
     try:
         for child in _bundled_plugin_dirs():
             _import_plugin_dir(child, "bundled")
+            _BUNDLED_FOLDERS.update({name: child.name for name in _BUNDLED.keys() - _BUNDLED_FOLDERS.keys()})
     finally:
         _BUNDLED_IMPORT.reset(token)
 

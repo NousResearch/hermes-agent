@@ -16,6 +16,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
   string by string when the result is JSON.
 - ``url``: decides whether a URL a tool is about to open (web_extract, browser_exec) carries a key.
 - ``review_copy``: the flagged command as the smart-approval reviewer reads it.
+- ``shell_assignment``: whether a matched ``NAME=value`` in a command is the shell's own assignment.
 
 Import the topic module directly; this package re-exports nothing.
 """

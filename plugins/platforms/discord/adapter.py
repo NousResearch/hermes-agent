@@ -3291,6 +3291,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     # UDP keepalive interval; Discord drops the UDP route after ~60s of silence.
     _KEEPALIVE_INTERVAL = 15
+    _VOICE_INPUT_CONCURRENCY = 3  # utterances of one call transcribed at the same time
+    _VOICE_INPUT_MAX_PENDING = 12  # from here on speech stays in the receiver until one is delivered
 
     def discard_pending_voice_input(self, guild_id: int) -> None:
         """Drop speech the receiver holds but has not emitted, before the text binding moves: audio
@@ -3305,6 +3307,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not receiver:
             return
         last_keepalive = time.monotonic()
+        slots = asyncio.Semaphore(self._VOICE_INPUT_CONCURRENCY)
+        pending: list[asyncio.Task] = []  # utterances not delivered yet, in the order they were spoken
         try:
             while receiver._running:
                 calls = getattr(self, "_voice_live_calls", None)
@@ -3331,38 +3335,62 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     self.voice_call_transport.feed(guild_id, receiver)
                     continue
 
+                pending = [task for task in pending if not task.done()]
+                if len(pending) >= self._VOICE_INPUT_MAX_PENDING:
+                    # Nobody is unheard: speech goes on being recorded, its sentences just run together.
+                    # People are waiting for an answer, so this is not inactivity either.
+                    self._reset_voice_timeout(guild_id)
+                    continue
                 completed = receiver.check_silence()
                 # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
                 captured_for = self._voice_text_channels.get(guild_id)
                 # Pass guild so role checks stay guild-scoped.
                 _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
+                # Somebody still talking is activity too: a long speech completes no utterance for minutes.
+                # Not another bot: music never pauses and would hold this one in the channel.
+                if not completed and self._voice_timeout_limit() > 0 and any(
+                        self._is_allowed_user(str(uid), guild=_vc_guild, is_dm=False)
+                        and not getattr(_vc_guild and _vc_guild.get_member(uid), "bot", False)
+                        for uid in receiver.speaking_users()):
+                    self._reset_voice_timeout(guild_id)
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+                    pending.append(asyncio.create_task(self._process_voice_input(
+                        guild_id, user_id, pcm_data, captured_for, slots, tuple(pending))))
+            if pending:
+                await asyncio.wait(pending)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error("Voice listen loop error: %s", e, exc_info=True)
+        finally:
+            for task in pending:
+                task.cancel()
 
-    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
-        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
+    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None,
+                                   slots: asyncio.Semaphore | None = None, earlier: tuple[asyncio.Task, ...] = ()):
+        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT.
+        *slots* limits parallel transcription; *earlier* utterances reach the callback first."""
         from speech.voice_mode_transcript import is_whisper_hallucination
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()
         try:
-            await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
             from speech.transcription.transcriber import transcribe_audio
-            result = await asyncio.to_thread(transcribe_audio, wav_path)
+            async with slots or nullcontext():
+                await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
+                result = await asyncio.to_thread(transcribe_audio, wav_path, hands_free=True)
             if not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()
             if not transcript or is_whisper_hallucination(transcript, result.get("model")):
                 return
             logger.info("Voice input from user %d (%d chars)", user_id, len(transcript))
+            if earlier:
+                await asyncio.wait(earlier)
             if getattr(self, "_voice_text_channels", {}).get(guild_id) != captured_for:
                 logger.info("Dropping voice input from user %d: binding moved during transcription", user_id)
                 return

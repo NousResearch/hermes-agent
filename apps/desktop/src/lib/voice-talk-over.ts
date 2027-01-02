@@ -145,10 +145,12 @@ const UNCANCELLED: MediaTrackConstraints = {
   noiseSuppression: true
 }
 
-/** A second capture with cancellation off, or null when the browser cannot give one. */
-export async function openUncancelled(): Promise<MediaStream | null> {
+/** A second capture with cancellation off, or null when the browser cannot give one. After a switch it is
+ *  opened on the very device `beside` is on. */
+export async function openUncancelled(beside?: MediaStream): Promise<MediaStream | null> {
   try {
-    const stream = await openVoiceMicrophone(UNCANCELLED)
+    const device = beside?.getAudioTracks?.()[0]?.getSettings?.().deviceId
+    const stream = await openVoiceMicrophone(UNCANCELLED, device === 'default' ? undefined : device)
 
     if (stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === false) {
       return stream
@@ -283,7 +285,7 @@ export async function openTalkOverTap(stream: MediaStream, io: TalkOverTapIO): P
     return null
   }
 
-  const twin = await openUncancelled()
+  const twin = await openUncancelled(stream)
 
   if (!twin) {
     return null

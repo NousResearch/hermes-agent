@@ -14,6 +14,7 @@ import {
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
+  keepNoticesOfUnchangedTurns,
   rearmRunningToolTail,
   toChatMessages
 } from '@/lib/chat-messages'
@@ -31,6 +32,7 @@ import {
 } from '@/store/read-only-transcript'
 import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
+import { noteSnapshotShown } from '@/store/session-catch-up'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
   profileScopeForSessionOwner,
@@ -203,7 +205,16 @@ function isWarmTileState(
   return cached?.storedSessionId === storedSessionId && (cached.busy || cached.messages.length > 0)
 }
 
+/** The stored history over what the tile holds, with the command and review lines only the tile has. */
 function mergeTileTranscript(
+  previous: ChatMessage[],
+  prefetched: ChatMessage[],
+  streamId?: null | string
+): ChatMessage[] {
+  return keepNoticesOfUnchangedTurns(mergeTileHistory(previous, prefetched, streamId), previous)
+}
+
+function mergeTileHistory(
   previous: ChatMessage[],
   prefetched: ChatMessage[],
   streamId?: null | string
@@ -798,7 +809,7 @@ export function useSessionTileDelegate({
                   cols: 96,
                   omit_messages: true,
                   ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
-                }),
+                }).then(noteSnapshotShown),
               { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
             )
             settleWatermark = resumeFlight.settleWatermark

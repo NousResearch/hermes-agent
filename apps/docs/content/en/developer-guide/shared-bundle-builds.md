@@ -260,14 +260,20 @@ The `tools` store ships a user install's pinned PM tools, except:
   (~1.04 GiB on Windows x64, ~498 MiB on Windows ARM64, ~996 MiB on Linux x64,
   ~799 MiB on Linux ARM64). Local Models downloads only the host's matching
   engine into the writable store on demand, matching CLI/source installs.
-- **Chromium on macOS and Linux:** those desktop bundles leave it out so the
-  browser tool installs it into the writable store on first use (~200 MiB per
-  architecture, keeping the macOS update ZIP below Squirrel.Mac's pre-Electron
-  44.7 1 GiB limit). Windows bundles keep Chromium: Smart App Control blocks an
-  unsigned executable unless Microsoft's cloud already trusts its exact hash,
-  which a new Chrome for Testing pin may not have yet. In the payload, the
-  bundle's signing pass (`batch-sign-binaries.mjs`) signs every `.exe` and
-  `.dll` with the app's certificate.
+- **Chromium:** desktop bundles leave it out so the browser tool installs it
+  into the writable store on first use (~200 MiB per architecture, keeping the
+  macOS update ZIP below Squirrel.Mac's pre-Electron 44.7 1 GiB limit). On
+  Windows, Smart App Control blocks an unsigned executable unless Microsoft's
+  cloud already trusts its exact hash, so `sign-pm-inputs.yml` signs the pinned
+  archive and PM downloads that copy. A Windows bundle built before
+  `pm/signed-artifacts.json` maps the current pin keeps Chromium in the payload,
+  where the bundle's signing pass (`batch-sign-binaries.mjs`) signs every `.exe`
+  and `.dll` with the app's certificate. Preparation refuses a `--ref` whose
+  mapping for that pin differs from the builder's, as it does for a different
+  `pm/lock.json`.
+- **Whisper on Windows ARM64 (`whispercpp-cpu`):** left out of the bundle. Only
+  users who keep Whisper or set a language TinyASR lacks download it, and
+  `sign-pm-inputs.yml` signs that archive too.
 
 Docker keeps its existing TUI product at `/opt/hermes/ui-tui` and web output
 at `/opt/hermes/hermes_cli/web_dist`. The assembler also plants its shared TUI

@@ -55,6 +55,7 @@ import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { installAppQuestionInputGate } from './store/app-question'
 import { $desktopBoot } from './store/boot'
 import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
@@ -75,6 +76,8 @@ listenForCloudSignIn(refused => void redialAfterNousSignIn(refused))
 // Before any component mounts its own keydown listener: an IME's Escape cancels
 // the conversion and must not also close the dialog or menu being typed into.
 installImeEscapeGuard()
+// Before every shortcut: none of them acts behind the question whether to quit.
+installAppQuestionInputGate()
 
 // A ⌘ shortcut pressed with a Korean/Vietnamese syllable half-typed runs on the first press.
 if (IS_MAC) {

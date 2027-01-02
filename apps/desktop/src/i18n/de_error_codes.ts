@@ -25,6 +25,14 @@ export const deErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Der API-Schlüssel dieses Chats hat sich geändert',
     body: 'Dieser Chat wurde mit einem API-Schlüssel gestartet, der inzwischen geändert oder entfernt wurde, daher wurde Ihre Nachricht nicht gesendet. Ein offener Chat wechselt nie von selbst zu einem anderen Schlüssel. Wählen Sie „Neue Session starten“, um Ihren aktuellen Schlüssel zu verwenden.'
   },
+  local_model_not_found: {
+    title: (_provider, model) => `${model || 'Dieses lokale Modell'} wurde auf diesem Computer nicht gefunden`,
+    body: 'Es wurde möglicherweise gelöscht, oder der Name ist falsch geschrieben. Ihre Nachricht wurde an kein Modell gesendet. Wählen Sie ein anderes Modell.'
+  },
+  local_pick_pending: {
+    title: 'Der Wechsel zum lokalen Modell ist nicht abgeschlossen',
+    body: 'Ihre Nachricht wurde an kein Modell gesendet. Versuchen Sie es erneut, um den Wechsel abzuschließen, und bestätigen Sie ihn bei Nachfrage, oder wählen Sie ein anderes Modell.'
+  },
   local_runtime_unavailable: {
     title: 'Lokaler Modellserver nicht erreichbar',
     body: 'Der lokale Modellserver läuft noch nicht: Er startet möglicherweise noch. Versuchen Sie es gleich noch einmal oder wechseln Sie zu einem anderen Modell.',

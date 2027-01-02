@@ -868,6 +868,7 @@ this Hermes understands still loads with a warning.
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
 | `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
 | `legacy_config_key` | str | A top-level `config.yaml` section your plugin's settings used to live in. It must equal the plugin's `name` and cannot be a section Hermes or a bundled plugin owns; anything else makes the manifest invalid. `get_config` falls back to it after `plugins.entries.<id>` and `plugins.<id>`; `set_config` never writes there. |
+| `owner_secret_opt_out` | str | A `bool` key of your `config_schema` that keeps the launch profile's values from other profiles. A model provider needs it to call `ModelServices.owner_secret`, which returns nothing while an install owner has the setting on. |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
@@ -2625,7 +2626,8 @@ def canvas_tool(args, *, session_id=None, **_):
 
 - It returns the JSON value the handler returned, or raises `PluginClientRequestError`:
   `reason == "unanswered"` when no window answered (none attached, every attached one declined or has
-  the desktop half off, the turn was stopped, or `timeout` passed; once every viewer declined it raises
+  the desktop half off, the window that took it moved to another agent, the turn was stopped, or
+  `timeout` passed; once every viewer declined it raises
   at once) and `reason == "failed"` when the handler threw (the message is its error). There is no
   fallback value. Under `plugins.isolation: host` the same class and `reason` reach your code.
 - It blocks the calling thread; call it from a tool handler or a worker thread, never from the gateway
@@ -3167,7 +3169,7 @@ optional_env:
     password: false
 ```
 
-**Full guide:** [Adding Platform Adapters](../adding-platform-adapters.md) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/irc/` for a stdlib-only working example.
+**Full guide:** [Adding Platform Adapters](../adding-platform-adapters.md) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/ntfy/` for a small working example.
 
 ### Memory provider plugins — add a cross-session knowledge backend
 

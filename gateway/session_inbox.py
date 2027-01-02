@@ -25,9 +25,10 @@ from functools import partial
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import AuthorityRefusal
 
-from cron.inbox import INBOX_MARKER
+from cron.inbox import INBOX_MARKER, PREVIEW_CHARS
 from cron.scheduler_failure_copy import is_failure_notice
 from gateway.session_persistence import authority_persistence
+from gateway.text_preview import plain_preview
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 
 # Creation labels whose clients may continue an inbox item (``SURFACES`` key -> continues).
@@ -95,11 +96,15 @@ def _item_from_record(record, *, unread_when_active: bool, live: frozenset[str])
     # run that is over on a chat the user is working in: ``_fill_replies`` puts the thread's outcome there.
     if continued and is_failure_notice(preview):
         preview = None
+    elif not marker.get('preview_plain') and not is_failure_notice(preview):
+        # Filed by an older version: raw Markdown, whitespace-collapsed and then cut.
+        preview = plain_preview(preview, collapsed=True, cut=len(preview) >= PREVIEW_CHARS)
     return {'session_id': str(record.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': preview,
             'unread': unread,
-            'running': record.ended_at is None and not continued and str(record.session_id) in live}
+            'running': record.ended_at is None and not continued and str(record.session_id) in live,
+            **({'failed': True} if marker.get('failed') is True and not continued else {})}
 
 
 def _item(store, session_id):
@@ -119,14 +124,17 @@ def _fill_replies(store, items):
     if waiting:
         outcomes = store.sessions.latest_outcomes([item['session_id'] for item in waiting])
         for item in waiting:
-            item['preview'] = outcomes.get(item['session_id'], '')
+            text = outcomes.get(item['session_id'], '')
+            shown = text.removesuffix('...')
+            item['preview'] = plain_preview(shown, collapsed=True, cut=shown != text) + text[len(shown):]
     return items
 
 
 def _list(store, limit):
     # One bounded query returns the newest LIST_MAX live marked ids (the partial index
     # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
-    # session, and a compressed root never appears: its continuation child carries the marker). A single
+    # session, and a compressed root never appears: its continuation child carries the marker). A run the
+    # user archived is left out there, before the limit; one the idle sweep hid stays listed. A single
     # batched summary query then loads metadata and unread state for those ids (skipping system_prompt
     # and message previews, since the inbox item carries its own marker preview). The unread badge
     # counts the LIST_MAX window; the page is its newest *limit* by delivery time.
@@ -150,7 +158,8 @@ async def list_items(connection, ref, params):
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
-    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    listed = await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    return {**listed, 'archive': True}
 
 
 def _mark(store, session_id, read):

@@ -274,7 +274,7 @@ _ABSENT = "absent"
 def _file_version(name: str, file: str) -> tuple[Optional[Path], str]:
     """``(path, version)`` of what a staged op would replace, found the way the write finds it."""
     from tools import skill_manager_tool as _smt  # health: allow PLC0415 -- it imports this module
-    if not (found := _smt._find_skill(name)):
+    if not (found := _smt._find_skill(name) or _smt._orphan_to_restore(name, "write_file", "SKILL.md")):
         return None, _ABSENT
     skill_dir = Path(found["path"])
     if not file:  # running a script leaves __pycache__ behind: not an edit

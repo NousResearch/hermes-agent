@@ -61,6 +61,7 @@ import {
 import { getServers } from '@/lib/mcp-servers'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
   $commandPaletteOpen,
@@ -638,7 +639,7 @@ function themeSupportsMode(name: string, target: 'light' | 'dark'): boolean {
  * search/sub-page state reset without a close effect.
  */
 export function CommandPalette() {
-  const open = useStore($commandPaletteOpen)
+  const open = useOpenAfterAppQuestion(useStore($commandPaletteOpen))
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
   const [wasOpen, setWasOpen] = useState(open)
@@ -981,16 +982,18 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           label: cc.openFolder,
           run: () => void openFolderAsProject()
         },
-        ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
-          comboHint: 'mod+enter',
-          icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
-          id: `project-${project.id}`,
-          keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
-          label: project.label,
-          modLabel: cc.newSessionInProject(project.label),
-          runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
-            runProjectRow(portal, project, event)
-        }))
+        ...filterVisibleProjects(projectTree, dismissedAutoProjects)
+          .filter(project => !project.inArchivedProject)
+          .map(project => ({
+            comboHint: 'mod+enter',
+            icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
+            id: `project-${project.id}`,
+            keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
+            label: project.label,
+            modLabel: cc.newSessionInProject(project.label),
+            runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
+              runProjectRow(portal, project, event)
+          }))
       ]
     }
 

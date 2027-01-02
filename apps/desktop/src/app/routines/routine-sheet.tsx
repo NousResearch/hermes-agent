@@ -445,7 +445,13 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
-      <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} scope={job ? source.scopeFor(job) : source.createScope(draft.profile)} value={draft.deliver} />
+      <DeliveryField
+        onChange={deliver => set({ deliver })}
+        profile={draft.profile}
+        scope={job ? source.scopeFor(job) : source.createScope(draft.profile)}
+        scriptOnly={scriptOnly}
+        value={draft.deliver}
+      />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>
   )

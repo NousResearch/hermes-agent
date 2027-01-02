@@ -30,7 +30,7 @@ import {
 import { shortVersion } from '@/lib/version-label'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import { $updateCanStopWork, $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
 import { sourceUpdateChannel } from '@/store/updates-channel'
 
 import { ActiveWorkNotice, BackendUpdatePreflightNotice } from './backend-update-wait-panel'
@@ -148,12 +148,26 @@ function UpdateChangeList({
   )
 }
 
+/** What a source update can do about the running work that stopped this install; null when none did. */
+function useSourceWork(): 'stop' | 'wait' | null {
+  const items = useStore($updateRunningWork)
+  const canStop = useStore($updateCanStopWork)
+
+  if (items.length === 0 || canStop === undefined) {
+    return null
+  }
+
+  return canStop ? 'stop' : 'wait'
+}
+
 const THIS_MACHINE = { connectionId: 'local', profile: null }
 
-/** Work on this machine that keeps Hermes closed while Windows waits to install. */
-function RunningWorkNotice({ rows }: { rows?: readonly string[] }) {
+/** Work on this machine that keeps Hermes closed until it ends, or until the user stops it where the update can. */
+function RunningWorkNotice({ onStop, rows }: { onStop?: () => void; rows?: readonly string[] }) {
   const { t } = useI18n()
+  const w = t.updates.wait
   const items = useStore($updateRunningWork)
+  const isSourceUpdate = useStore($updateCanStopWork) !== undefined
   const notice = useRef<HTMLDivElement>(null)
   const shown = items.length > 0
 
@@ -167,7 +181,24 @@ function RunningWorkNotice({ rows }: { rows?: readonly string[] }) {
 
   return shown ? (
     <div ref={notice}>
-      <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+      {onStop ? (
+        <BackendUpdatePreflightNotice
+          body={`${w.sourceAppBody} ${w.sourceStopNote}`}
+          confirmBody={w.sourceConfirmBody}
+          forcing={false}
+          items={items}
+          onForceUpdate={onStop}
+          owner={THIS_MACHINE}
+          ownerMode="local"
+        />
+      ) : (
+        <ActiveWorkNotice
+          body={isSourceUpdate ? w.sourceAppBody : w.windowsAppBody}
+          items={items}
+          owner={THIS_MACHINE}
+          ownerMode="local"
+        />
+      )}
     </div>
   ) : null
 }
@@ -177,13 +208,18 @@ function buildPreflightPitch(
   backendWait: BackendUpdateWaitState,
   onForceInstall: (() => void) | undefined,
   updateWhenIdleLabel: string,
-  rows: readonly string[] | undefined
+  rows: readonly string[] | undefined,
+  sourceWork: 'stop' | 'wait' | null
 ): { installDisabled: boolean; installLabelOverride?: string; notice: React.ReactNode } {
   const hasError = Boolean(backendWait.preflightError)
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
   if (target !== 'backend') {
-    return { installDisabled, notice: <RunningWorkNotice rows={rows} /> }
+    return {
+      installDisabled,
+      installLabelOverride: sourceWork ? updateWhenIdleLabel : undefined,
+      notice: <RunningWorkNotice onStop={sourceWork === 'stop' ? onForceInstall : undefined} rows={rows} />
+    }
   }
 
   if ((!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
@@ -372,6 +408,7 @@ export function UpdatesOverlayIdleView({
   const portal = usePortalShell()
   const machine = useWindowMachineLabel()
   const machineCopy = useMachineVersionCopy()
+  const sourceWork = useSourceWork()
 
   if (!status && checking) {
     return (
@@ -517,7 +554,7 @@ export function UpdatesOverlayIdleView({
   )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items)
+  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items, sourceWork)
 
   if (portal) {
     return (

@@ -17,6 +17,8 @@ from functools import partial
 from itertools import groupby, zip_longest
 from typing import Callable, Iterable, NamedTuple, Optional
 
+from utils.line_diff import unified_diff
+
 logger = logging.getLogger(__name__)
 
 HIDDEN_VALUE_PREFIX = "The text to find contains "
@@ -231,7 +233,7 @@ def shown_diff(old: list[str], new: list[str], fromfile: str, tofile: str, path:
     """The unified diff of two files' lines (with their ends), its secrets hidden. The real lines are compared,
     so a changed secret still shows as a change. When hiding fails every line is hidden: the edit has landed,
     and an empty diff would have the display build its own from the raw files."""
-    rows = list(difflib.unified_diff(old, new, fromfile=fromfile, tofile=tofile))
+    rows = unified_diff(old, new, fromfile, tofile)
     if not rows:
         return ""
     try:

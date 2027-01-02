@@ -781,10 +781,19 @@ CaptureResult(
     image_mime_type: Optional[str] = None,
     note: str = '',
     ax_max_elements: int = 0,
+    ax_truncated: bool = False,
 )
 ```
 
 See [`UIElement`](./providers.md#uielement).
+
+### CaptureResult.walk_note [#capture-result-walk-note]
+
+Why `elements` may not be every control; empty when the walk finished.
+
+```python
+CaptureResult.walk_note: str
+```
 
 ## ComputerUseBackend [#computer-use-backend]
 

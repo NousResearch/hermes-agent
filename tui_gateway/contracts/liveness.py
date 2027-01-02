@@ -134,6 +134,12 @@ class ClientCapabilitiesParams(Params):
     #: it (the setting went Off). Sent as its own call, and only to a backend whose answer said
     #: ``device_bridge``: an older one refuses the unknown key.
     device: UserDeviceDescriptor | UserDeviceOff | None = None
+    #: This client does not adopt the ``execution_generation`` a refused turn control names. A Desktop
+    #: built before its ``session.mutate``-only adoption (``canonical-protocol.failure``) adopted it
+    #: from ANY refusal, moving the cache ahead of the turn's own ``message.start``; an unpatched build
+    #: never declares this, so it is refused without the generation. Declared only to an owner whose
+    #: answer said ``control_refusal_generation``.
+    control_refusal_generation: bool = False
 
 
 class ClientCapabilitiesResult(Result):
@@ -174,6 +180,10 @@ class ClientCapabilitiesResult(Result):
     device_bridge_allowlist: bool = False
     #: This backend reads a device declaration's ``hardware``.
     device_bridge_hardware: bool = False
+    #: This backend withholds the ``execution_generation`` of a refused turn control from a
+    #: Desktop/Webapp peer that has not declared ``control_refusal_generation`` (older builds adopt it
+    #: from any refusal). Clients that never adopt it (CLI, TUI, API, mobile) keep receiving it.
+    control_refusal_generation: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

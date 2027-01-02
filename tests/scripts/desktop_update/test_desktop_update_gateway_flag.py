@@ -94,6 +94,17 @@ def test_default_handoff_asks_for_the_local_gateway(tmp_path):
     update_calls = [c for c in calls if " update " in f" {c} "]
     assert update_calls, "hand-off never ran hermes update"
     assert "--gateway" in update_calls[0].split()
+    assert "--force" not in update_calls[0].split()  # running work is stopped only when asked
+
+@pytest.mark.platforms("posix")
+@requires_posix_handoff
+def test_force_reaches_the_update_when_the_desktop_asks_to_stop_work(tmp_path):
+    calls = _run_handoff(tmp_path, ["--force"])
+
+    update_calls = [c for c in calls if " update " in f" {c} "]
+    assert update_calls, "hand-off never ran hermes update"
+    assert all("--force" in c.split() for c in update_calls)
+
 
 @requires_posix_handoff
 def test_no_gateway_flag_omits_gateway_from_update(tmp_path):

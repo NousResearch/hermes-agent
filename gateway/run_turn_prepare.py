@@ -17,6 +17,7 @@ from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.reaction_notes import pending_reaction_note
 from gateway.run_topics import telegram_dm_io
 from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -77,6 +78,14 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
     kwargs = _runtime_agent_kwargs(runtime)
     return _default_model_if_unset(model, kwargs), kwargs
+
+
+def _refuse_unapplied_local_pick(runner, source):
+    from gateway.session_authorities import active_authority
+    live = getattr(active_authority(runner), 'sessions', {}).get(getattr(source, 'chat_id', None))
+    held = getattr(live, 'local_pick', None)
+    if held is not None:
+        raise held[1]
 
 
 def _default_model_if_unset(model, runtime_kwargs: dict):
@@ -257,15 +266,18 @@ def _channel_override(runner, source):
     ) if cfg else None
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
-    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False, resolve=None) -> tuple[str, dict]:
+    """The channel override laid over the default route. ``resolve`` looks up the override's provider: a turn
+    resolves its credentials, a bare /model reads its route from config (``configured_route``)."""
+    if resolve is None:
+        from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
 
     ch = _channel_override(runner, source)
     if ch:
         if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
             model = ch.model
         if ch.provider:
-            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
+            runtime_kwargs = resolve(ch.provider, target_model=model or None)
             ch_runtime_model = runtime_kwargs.pop("model", None)
             # Adopt the provider's bundled model only when the override named none.
             if ch_runtime_model and not ch.model:
@@ -313,6 +325,8 @@ class GatewayTurnPrepareMixin:
         set_pending_primary_auth_failure(None)
         policy = policy_for_source(self, source) if source is not None else None
         if policy is not None:
+            if fallback:  # not a session control asking which route the chat still has
+                _refuse_unapplied_local_pick(self, source)
             return _resolve_policy_agent_runtime(self, policy, fallback=fallback, record_notice=record_notice)
         skey = self._resolve_session_key_or_none(source, session_key)
         model = _resolve_gateway_model(user_config)
@@ -346,6 +360,10 @@ class GatewayTurnPrepareMixin:
             try:
                 runtime_kwargs = _resolve_session_override_runtime(override, managed_oauth=managed_oauth)
             except Exception as exc:
+                from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+                if isinstance(exc.__cause__, LocalRuntimeUnavailableError):
+                    # The chat was put on the local model: its messages never go out on the default route.
+                    raise exc.__cause__
                 if managed_oauth and override_runtime.get("api_key"):
                     # The auth store cannot vouch for a newer bearer: keep the session's last-known one
                     # (pre-refresh behaviour) rather than silently moving the session off its route.
@@ -416,7 +434,7 @@ class GatewayTurnPrepareMixin:
         runtime = {
             k: runtime_kwargs.get(k) for k in (
                 "api_key", "base_url", "provider", "requested_provider", "api_mode", "command", "args",
-                "credential_pool", "max_tokens", "capabilities",
+                "credential_pool", "credential_source", "max_tokens", "capabilities",
             )
         }
         runtime["args"] = list(runtime["args"] or [])
@@ -1007,6 +1025,10 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+
+        if persist_user_display_kind is None and not event.internal:
+            if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
+                turn_sidecar_notes.append(_reaction_note)
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

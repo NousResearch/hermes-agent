@@ -30,6 +30,7 @@ import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
   AlertCircle,
+  BarChart3,
   Clock,
   Command,
   Globe,
@@ -798,6 +799,7 @@ export function useStatusbarItems({
             usage={gaugeUsage}
           />
         ),
+        rowIcon: <BarChart3 className="size-3" />,
         toggleLabel: copy.toggleContextUsage,
         variant: 'menu'
       },
@@ -825,6 +827,7 @@ export function useStatusbarItems({
         hidden: !sessionStartedAt,
         id: 'session-timer',
         label: copy.focusedSince,
+        rowIcon: <Clock className="size-3" />,
         title: copy.focusedSinceTitle,
         toggleLabel: copy.toggleSessionTimer,
         variant: 'text'

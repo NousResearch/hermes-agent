@@ -61,7 +61,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
-                           project_id, compression_count
+                           project_id, compression_count, runtime_generation
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -73,7 +73,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
                            :api_call_count, :archived, :auto_archived, :pinned, :hidden,
-                           :project_id, :compression_count
+                           :project_id, :compression_count, :runtime_generation
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -378,6 +378,9 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
         "id": session_id, "source": str(raw.get("source") or "import"),
         "system_prompt_hash": holder._store_system_prompt(conn, raw.get("system_prompt")),
         "started_at": time.time() if started_at is None else started_at, "project_id": project_id,
+        # A one-shot run's turns: the lists tell a continued run from a bare one by this count (_NOT_A_BARE_ONESHOT_SQL).
+        "runtime_generation": sum(msg.get("role") == "user" and not msg.get("display_kind") for msg in messages)
+        if raw.get("source") == "oneshot" else 0,
         **{col: 1 if _coerce_or(raw.get(col), int, 0) else 0 for col in _IMPORT_FLAG_COLS},
         **{col: raw.get(col) for col in _IMPORT_PASSTHROUGH_COLS},
         **{col: _import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},

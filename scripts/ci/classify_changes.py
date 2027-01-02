@@ -51,15 +51,18 @@ Lanes:
 * ``rust``        — ``cargo test`` for the Tauri bootstrap installer. ``.rs``
   lives under ``apps/``, so without this lane a Rust change matched ``frontend``
   and only the TypeScript matrix ran.
-* ``catalog``     — the plugin-catalog tests (catalog-tests.yml). A diff made
-  only of catalog entry data (``plugin-catalog/*.yaml``, ``contributors/emails/``)
+* ``catalog``     — the plugin and agent catalog tests (catalog-tests.yml). A diff made
+  only of catalog entry data (``plugin-catalog/*.yaml``, ``agent-catalog/*.yaml``, ``contributors/emails/``)
   runs this lane INSTEAD of the Python suite: those files are data that a known
   set of tests reads, so a one-entry PR need not run 23k tests on three OSes.
-  ``plugin-catalog/README.md`` is not entry data (a docs page mirrors it), and
+  Each catalog's ``README.md`` is not entry data (a docs page mirrors it), and
   any other file in the diff brings the full Python suite back.
 * ``plugin_catalog`` — the admission checks for catalog entries
   (plugin-catalog-ci.yml). Any file under ``plugin-catalog/`` starts them; an
   email map alone does not.
+* ``agent_catalog`` — the same for agents (agent-catalog-ci.yml). Any file under
+  ``agent-catalog/`` starts them, bundled packages included, and so does any file under
+  ``plugin-catalog/``: a listed agent may need the plugin that changed.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
@@ -187,6 +190,7 @@ _SDK_DOC_SOURCES = frozenset({
     "cron/blueprint_catalog.py",
     "cron/execution_identity.py",
     "gateway/platform_adapter.py",
+    "gateway/platforms/access_policy_mixin.py",
     "gateway/platforms/base.py",
     "gateway/platforms/plugin.py",
     "gateway/platforms/session_model.py",
@@ -246,14 +250,16 @@ _PY_RELEVANT_CONTRACT_FILES = {
     "apps/desktop/src/lib/tool-render-class.ts",
     # tests/docs_site/test_catalog_rules_mirror.py (docs page mirrors the canonical rules)
     "plugin-catalog/README.md",
+    "agent-catalog/README.md",
     # tests/hermes_cli/test_plugin_docs_public_imports.py (its examples import only the plugin API)
     "plugins/AGENTS.md",
 }
 
 _PLUGIN_CATALOG = "plugin-catalog/"
-# Catalog entry data: read by the catalog tests and the Plugin Catalog CI
-# admission gate, executed by nothing. Same set that gate allows in an entry PR.
-_CATALOG_DATA = (_PLUGIN_CATALOG, "contributors/emails/")
+_AGENT_CATALOG = "agent-catalog/"
+# Catalog entry data: read by the catalog tests and the Plugin and Agent Catalog CI
+# admission gates, executed by nothing. Same set that gate allows in an entry PR.
+_CATALOG_DATA = (_PLUGIN_CATALOG, _AGENT_CATALOG, "contributors/emails/")
 
 # Supply-chain scan: files that can execute code at install/import time.
 _SCAN_EXTS = (".py", ".pth")
@@ -423,6 +429,7 @@ _UPDATE_PIPELINE = (
     "hermes_cli/dashboard_procs.py",
     "hermes_cli/desktop_update",  # desktop_update_verify
     "hermes_cli/desktop_parked_update.py",  # a rebuilt app that waits for the running one to quit
+    "hermes_cli/macos_app_swap/",  # replaces the installed macOS app
     "hermes_cli/gateway.py",  # fleet restart / verify
     "hermes_cli/gateway_systemd_unit_text.py",  # the unit text gateway.py generates
     "hermes_cli/gateway_windows",  # Windows pause / resume
@@ -501,6 +508,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/config_backups.py",  # post_update secures and restores its migration backups through it
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
+    "hermes_cli/web_routers/update_wait.py",  # source_active_work lists local work before the handoff
     "hermes_cli/desktop_console.py",
     "hermes_cli/bundled_app.py",
     "hermes_cli/gui_uninstall.py",
@@ -693,6 +701,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/update_",
         "hermes_cli/main_desktop",  # the entry point and the main_desktop_* siblings it imports
         "hermes_cli/desktop_parked_update.py",
+        "hermes_cli/macos_app_swap/",
         *_DESKTOP_BUILD_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,
         # Pipeline modules the Desktop build entry points import directly.
@@ -763,6 +772,9 @@ def _py_irrelevant(p: str) -> bool:
 
 
 def _is_catalog_data(p: str) -> bool:
+    # A bundled package can ship scripts; those are code, not entry data.
+    if p.startswith("agent-catalog/bundled/") and p.endswith((*_SCAN_EXTS, ".sh")):
+        return False
     return p.startswith(_CATALOG_DATA) and p not in _PY_RELEVANT_CONTRACT_FILES
 
 
@@ -854,6 +866,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
         "plugin_catalog": any(f.startswith(_PLUGIN_CATALOG) for f in files),
+        "agent_catalog": any(f.startswith((_AGENT_CATALOG, _PLUGIN_CATALOG)) for f in files),
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
     }
     consumers = [c for f in files for c in _SHARED_FIXTURE_CONSUMERS.get(f, ())]
@@ -878,6 +891,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["remote_backends"] = True
         ret["catalog"] = True
         ret["plugin_catalog"] = True
+        ret["agent_catalog"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))
     return ret
 
@@ -901,22 +915,41 @@ def _pull_request_number() -> str | None:
     return str(number) if number else None
 
 
-def _gh_lines(*args: str) -> list[str] | None:
-    """Run ``gh`` and return its stdout lines, or ``None`` when it fails."""
+def _stdout(*command: str) -> str | None:
     try:
         completed = subprocess.run(
-            ["gh", *args],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
+            command, check=False, capture_output=True, encoding="utf-8", errors="surrogateescape",
+            stdin=subprocess.DEVNULL, timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if completed.returncode != 0:
-        return None
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def _gh_lines(*args: str) -> list[str] | None:
+    """Run ``gh`` and return its stdout lines, or ``None`` when it fails."""
+    out = _stdout("gh", *args)
     # TSV paths can contain spaces and Unicode line separators. Only LF ends a row.
-    return [line for line in completed.stdout.split("\n") if line.strip()]
+    return None if out is None else [line for line in out.split("\n") if line.strip()]
+
+
+def _merge_commit_changed_files() -> list[str] | None:
+    """The PR's files from the merge commit CI checked out, for when the API gives no answer: its hourly
+    quota is shared by every run in the repo. A rename is a removal plus an addition here, which names both
+    paths without fetching file contents."""
+    # ``cat-file``, not ``rev-list``: a depth-1 checkout hides the parents from history walks.
+    commit = _stdout("git", "cat-file", "-p", "HEAD") or ""
+    parents = [line.split()[1] for line in commit.split("\n\n")[0].split("\n") if line.startswith("parent ")]
+    if len(parents) != 2 or parents[1] != os.environ.get("HEAD_SHA"):
+        return None
+    if _stdout("git", "fetch", "--no-tags", "--filter=blob:none", "--depth=1", "origin", parents[0]) is None:
+        return None
+    out = _stdout("git", "diff-tree", "-r", "-z", "--no-renames", "--name-status", parents[0], "HEAD")
+    if out is None:
+        return None
+    fields = out.split("\0")
+    statuses = {"A": "added", "D": "removed"}
+    return [f"{path}\t\t{statuses.get(status, 'modified')}" for status, path in zip(fields[::2], fields[1::2])]
 
 
 def pull_request_changed_files() -> list[str] | None:
@@ -929,7 +962,8 @@ def pull_request_changed_files() -> list[str] | None:
 
     The pull-request files endpoint already knows the PR's files (it is how
     this action used to classify), so use it as a fallback on pull_request
-    events only. Push/dispatch keep the empty-diff fail-open.
+    events only, and the checkout itself when that fails too. Push/dispatch
+    keep the empty-diff fail-open.
     """
     if os.environ.get("EVENT_NAME") != "pull_request":
         return []
@@ -937,8 +971,9 @@ def pull_request_changed_files() -> list[str] | None:
     pr = _pull_request_number()
     if not repo or not pr:
         return None
-    return _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
-                     '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')
+    listed = _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
+                       '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')
+    return _merge_commit_changed_files() if listed is None else listed
 
 
 def pull_request_labels() -> list[str]:
@@ -987,7 +1022,7 @@ def main() -> int:
         if recovered:
             print(
                 f"compare API returned no files; recovered {len(recovered)} "
-                "path(s) from the pull request files endpoint",
+                "path(s) from the pull request files endpoint or the checkout",
                 file=sys.stderr,
             )
             lines = recovered

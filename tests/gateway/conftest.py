@@ -715,6 +715,11 @@ def api(owner, tmp_path, monkeypatch):
     adapter._run_idempotency_store.close()
 
 
+def _refuse_admission(ref, row):
+    from persistence.core.errors import AuthorityRefusal
+    raise AuthorityRefusal('permission_denied')
+
+
 @pytest.fixture
 def hosted_owner(tmp_path, monkeypatch):
     """A hosted-room source authority on its own loop thread: ``(authority, loop, principal, agent)``."""
@@ -748,6 +753,8 @@ def hosted_owner(tmp_path, monkeypatch):
     thread.start()
     authority = asyncio.run_coroutine_threadsafe(initialize_session_authority(runner, profile_id='owned', instance_id='first'), loop).result()
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    # A gateway whose groups are ready; a test of the service itself sets its own.
+    authority.hosted_room_service = SimpleNamespace(settle_seats=lambda: False, check_admission=_refuse_admission)
     principal = SessionActor('durable-room-owner', 'owned', frozenset({'session:create', 'session:read', 'session:submit', 'session:control', 'session:approve'}), 'room-worker')
     yield authority, loop, principal, agent
     loop.call_soon_threadsafe(loop.stop)

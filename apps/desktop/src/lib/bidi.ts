@@ -80,6 +80,13 @@ function isIsolatedElement(type: unknown, props: Record<string, unknown>): boole
   return typeof props.href === 'string' && props.href.startsWith('#session/')
 }
 
+/** A line break, or a picture or media file, which stands on a line of its own. */
+function startsLine(type: unknown, props: Record<string, unknown>): boolean {
+  const tag = typeof type === 'string' ? type : (props.node as { tagName?: unknown } | undefined)?.tagName
+
+  return tag === 'br' || tag === 'img' || (typeof props.href === 'string' && props.href.startsWith('#media:'))
+}
+
 /**
  * Direction of a prose block's *own* text: the first strong character of its
  * React subtree, skipping code and reference chips (isolated runs).
@@ -92,12 +99,18 @@ function isIsolatedElement(type: unknown, props: Record<string, unknown>): boole
  * inherit its container's direction.
  */
 export function firstStrongDirection(node: ReactNode): FirstStrongDirection | undefined {
+  return visitProse(node, firstStrongDirectionOfText)
+}
+
+/** Hand each string of a React subtree's prose to `visit`, in order, until it answers. Code and
+ *  reference chips are skipped (isolated runs); what starts a new line on screen reads as one. */
+export function visitProse<T>(node: ReactNode, visit: (text: string) => T | undefined): T | undefined {
   if (node === null || node === undefined || typeof node === 'boolean') {
     return undefined
   }
 
   if (typeof node === 'string') {
-    return firstStrongDirectionOfText(node)
+    return visit(node)
   }
 
   if (typeof node === 'number' || typeof node === 'bigint') {
@@ -106,10 +119,10 @@ export function firstStrongDirection(node: ReactNode): FirstStrongDirection | un
 
   if (Array.isArray(node)) {
     for (const child of node) {
-      const direction = firstStrongDirection(child)
+      const answer = visitProse(child, visit)
 
-      if (direction) {
-        return direction
+      if (answer !== undefined) {
+        return answer
       }
     }
 
@@ -126,5 +139,13 @@ export function firstStrongDirection(node: ReactNode): FirstStrongDirection | un
     return undefined
   }
 
-  return firstStrongDirection(props.children as ReactNode)
+  if (!startsLine(node.type, props)) {
+    return visitProse(props.children as ReactNode, visit)
+  }
+
+  visit('\n')
+  const answer = visitProse(props.children as ReactNode, visit)
+  visit('\n')
+
+  return answer
 }

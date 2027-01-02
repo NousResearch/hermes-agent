@@ -70,10 +70,14 @@ vi.mock('./use-mic-recorder', async () => ({
   useMicRecorder: () => ({ handle: micHandle, levelStore: { get: () => 0, listen: () => () => undefined } })
 }))
 
+/** Longer than the loop waits for a stopped turn to settle. */
+const INTERRUPT_SETTLES_MS = 5_500
+
 /** A chained turn running Hermes' research ("busy"), with its mid-turn speech monitor armed (and, given
  *  `voicePrompts`, their card read aloud). */
-async function runningTurn(said: string, voicePrompts?: VoicePrompts, onStopWord?: () => void) {
+async function runningTurn(said: string, voicePrompts?: VoicePrompts, onStopWord?: () => void, transcribed = async () => {}) {
   const heard = ['Find the top three stories on Hacker News.', said]
+  const parkText = vi.fn()
   const onAside = vi.fn(async (_text: string) => true)
   const onInterrupt = vi.fn()
   const onSubmit = vi.fn(async () => hook.rerender({ busy: true }))
@@ -88,7 +92,14 @@ async function runningTurn(said: string, voicePrompts?: VoicePrompts, onStopWord
         onInterrupt,
         onStopWord,
         onSubmit,
-        onTranscribeAudio: async () => heard.shift() ?? '',
+        onTranscribeAudio: async () => {
+          if (heard.length === 1) {
+            await transcribed()
+          }
+
+          return heard.shift() ?? ''
+        },
+        parkText,
         pendingResponse: () => null,
         voicePrompts
       }),
@@ -118,7 +129,7 @@ async function runningTurn(said: string, voicePrompts?: VoicePrompts, onStopWord
     mocks.barge[0].onUtterance(new Blob(['a']))
   })
 
-  return { acks, hook, onAside, onInterrupt, onSubmit }
+  return { acks, hook, onAside, onInterrupt, onSubmit, parkText }
 }
 
 beforeEach(() => {
@@ -152,11 +163,41 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     expect(said).toEqual(['Got it.'])
   })
 
-  it('"cancel that" still interrupts the running turn', async () => {
-    const { onAside, onInterrupt } = await runningTurn('Cancel that.')
+  it.each(['Cancel that.', 'Abbrechen!', '取消。'])('"%s" stops the running turn and is no request of its own', async said => {
+    const { hook, onAside, onInterrupt, onSubmit, parkText } = await runningTurn(said)
 
     await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
+    hook.rerender({ busy: false })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    expect(onInterrupt).toHaveBeenCalledOnce()
     expect(onAside).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(parkText).not.toHaveBeenCalled()
+  })
+
+  it.each(['Cancel that.', 'Abbrechen!'])('"%s" is not left in the message box when the turn is slow to stop', async said => {
+    const { hook, onInterrupt, onSubmit, parkText } = await runningTurn(said)
+
+    await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, INTERRUPT_SETTLES_MS))
+    })
+    expect(parkText).not.toHaveBeenCalled()
+    hook.rerender({ busy: false })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    expect(onSubmit).toHaveBeenCalledOnce()
+  }, 15_000)
+
+  it.each(['Cancel that.', 'Abbrechen!'])('"%s" transcribed after the turn ended: the call just listens again', async said => {
+    let transcribed: () => void = () => undefined
+    const slow = () => new Promise<void>(resolve => (transcribed = resolve))
+    const { hook, onInterrupt, onSubmit } = await runningTurn(said, undefined, undefined, slow)
+
+    hook.rerender({ busy: false })
+    await act(async () => transcribed())
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 
   it('hanging up mid-task leaves the turn running: it finishes in the chat', async () => {

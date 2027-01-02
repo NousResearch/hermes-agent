@@ -6,6 +6,7 @@ session driven this way is skipped by the gateway's own post-turn goal hook (nev
 """
 import json
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -103,6 +104,23 @@ async def test_loop_and_heartbeat_ticks_are_claimed_on_the_owner(owner):
     assert json.loads(reply['state'])['interval_seconds'] == 60
     assert (await owner.call('heartbeat', 'clear'))['value'] is True
     assert json.loads(owner.db.state_meta.get('heartbeat:' + owner.target))['status'] == 'cleared'
+
+
+@pytest.mark.asyncio
+async def test_a_cli_loop_keeps_its_uploads_and_names_no_path_itself(owner):
+    # A chat's uploads are staged in its own profile, not the one the gateway started in.
+    shot = Path(owner.authority.profile_id) / 'cache' / 'images' / 'upload.png'
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(b'\x89PNG\r\n\x1a\nmockup')
+    await owner.call('loop', 'set', 'compare', interval_seconds=60,
+                     attachments=[{'path': str(shot), 'mime': 'image/png'}])
+    shot.unlink()
+    [kept] = json.loads(owner.db.state_meta.get('loop:' + owner.target))['files']
+    assert Path(kept['path']).is_relative_to(owner.authority.profile_id)
+    assert Path(kept['path']).read_bytes().endswith(b'mockup')
+    assert kept['path'] in (await owner.call('loop', 'fire_tick'))['value']
+    refused = await owner.call('loop', 'set', 'compare', files=[{'path': '/etc/passwd', 'mime': 'text/plain'}])
+    assert refused['message'] == 'invalid_params'
 
 
 @pytest.mark.asyncio

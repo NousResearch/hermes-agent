@@ -486,7 +486,13 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Full choice text goes in the body so long options aren't lost to the
         # 20-char label cap; labels are just the option number.
         choices_list = [str(c).strip() for c in choices[:10] if str(c).strip()]
-        body_text = self._truncate_body(f"❓ {question}\n\n" + "\n".join(f"{i + 1}. {c}" for i, c in enumerate(choices_list)))
+        body_text = f"❓ {question}\n\n" + "\n".join(f"{i + 1}. {c}" for i, c in enumerate(choices_list))
+        if len(body_text) > 1024:
+            # Too long for a card body: the whole prompt goes first as a message, so no option is cut off.
+            sent = await self.send(chat_id, body_text, reply_to=_reply_to_from(metadata))
+            if not sent.success:
+                return sent
+            body_text = self._truncate_body(body_text)
         if len(choices_list) <= 3:
             interactive = self._button_interactive(
                 body_text, *((f"cl:{clarify_id}:{idx}", self._truncate_button_label(str(idx + 1))) for idx in range(len(choices_list)))

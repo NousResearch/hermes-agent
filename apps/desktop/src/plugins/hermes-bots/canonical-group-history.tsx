@@ -6,6 +6,7 @@ import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonica
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { ASSIGNMENT_EVENT_KIND, CanonicalGroupAssignmentRow } from './canonical-group-lead'
 import { isWholeLog } from './canonical-group-log'
+import { type ShownRoomMember, useShownMembers } from './canonical-group-names'
 import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow, type CanonicalGroupPausedRowProps, CanonicalGroupRoutedRow, CONTINUED_EVENT_KIND, isBoundedActivity, pausedDiscussions, ROUTED_EVENT_KIND } from './canonical-group-routed'
 import type { CanonicalGroupBinding, CanonicalRoomMember } from './canonical-groups'
 import { groupMentionText } from './group-mention-text'
@@ -55,6 +56,8 @@ export interface CanonicalGroupEvent {
   actor?: { kind?: string; id?: string; display_name?: string }
   created_at?: number
 }
+
+const NO_MEMBERS: CanonicalRoomMember[] = []
 
 interface CanonicalGroupHistoryProps {
   binding: CanonicalGroupBinding
@@ -210,7 +213,7 @@ function useHistoryWindow(events: CanonicalGroupEvent[], hidden: boolean, scroll
 const isOwnDesktopMessage = (event: CanonicalGroupEvent) =>
   event.kind === 'message.user' && event.actor?.kind === 'user' && event.actor.id === 'desktop' && !event.actor.display_name
 
-function eventAuthor(event: CanonicalGroupEvent, roster: Map<string, CanonicalRoomMember>, isMessage: boolean, you: string) {
+function eventAuthor(event: CanonicalGroupEvent, roster: Map<string, ShownRoomMember>, isMessage: boolean, you: string) {
   if (isOwnDesktopMessage(event)) {return you}
 
   const memberId = isMessage
@@ -219,8 +222,9 @@ function eventAuthor(event: CanonicalGroupEvent, roster: Map<string, CanonicalRo
 
   const member = roster.get(memberId ?? '')
 
-  // The log's label preserves who spoke even if the roster has since changed.
-  return (isMessage ? event.actor?.display_name : undefined) || member?.display_name || member?.handle ||
+  // An agent this window knows goes by its name now. For any other, the log's label preserves who spoke
+  // even if the roster has since changed.
+  return member?.agent_name || (isMessage ? event.actor?.display_name : undefined) || member?.display_name || member?.handle ||
     (isMessage ? event.actor?.id : memberId)
 }
 
@@ -341,7 +345,7 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
-export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause, scroller }: CanonicalGroupHistoryProps) {
+export function CanonicalGroupHistory({ avatarFor, binding, events, members = NO_MEMBERS, disabled = false, downloads = true, onReply, pause, scroller }: CanonicalGroupHistoryProps) {
   // Every drawn event, mounted or not, feeds attribution, handoffs and tool records.
   const { drawn, showEarlier, start, waiting } = useHistoryWindow(events, disabled, scroller)
   const labels = useCanonicalGroupLabels()
@@ -349,16 +353,20 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
   const historical = drawn.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
     ? event.payload.previous_members as CanonicalRoomMember[] : [])
 
-  const roster = new Map([...historical, ...members].map(member => [member.member_id, member]))
-  const attributedMembers = [...roster.values()]
+  const seats = new Map([...historical, ...members].map(member => [member.member_id, member]))
+  const attributedMembers = useShownMembers(binding.connectionId, [...seats.values()])
+  const roster = new Map(attributedMembers.map(member => [member.member_id, member]))
+  const shownMembers = useShownMembers(binding.connectionId, members)
   const mentionText = useMemo(() => {
     if (!members.length) {return undefined}
 
     return groupMentionText(
       members.map(member => ({ name: member.handle || member.profile || member.member_id })),
-      { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you }
+      { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you },
+      // A name that fits two members would read as the other one's address: those keep the handle.
+      new Map(shownMembers.flatMap(member => member.agent_name && !member.ambiguous && member.handle ? [[member.handle.toLowerCase(), member.agent_name]] : []))
     )
-  }, [b.group.mentionBot, b.group.mentionEveryone, labels.you, members])
+  }, [b.group.mentionBot, b.group.mentionEveryone, labels.you, members, shownMembers])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(drawn, maxContinues) : undefined, [drawn, maxContinues])
   const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(drawn) : undefined, [drawn])
@@ -405,7 +413,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
   </Fragment>)}</>
 }
 
-function OutageRow({ event, roster }: { event: CanonicalGroupEvent; roster: Map<string, CanonicalRoomMember> }) {
+function OutageRow({ event, roster }: { event: CanonicalGroupEvent; roster: Map<string, ShownRoomMember> }) {
   const labels = useCanonicalGroupLabels()
   const seat = roster.get(event.payload.member_id ?? '')
 
@@ -419,7 +427,7 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   decorateText?: (children: ReactNode) => ReactNode
   disabled: boolean
   event: CanonicalGroupEvent
-  roster: Map<string, CanonicalRoomMember>
+  roster: Map<string, ShownRoomMember>
   /** The reply's finished tool calls (``turn.tools``). */
   tools?: RecordedTools
 }
@@ -433,15 +441,19 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, onReply
     if (!Array.isArray(previous) || !Array.isArray(next)) {return null}
     const before = new Map((previous as CanonicalRoomMember[]).map(member => [member.member_id, member]))
     const after = new Map((next as CanonicalRoomMember[]).map(member => [member.member_id, member]))
+
+    const nameOf = (member: CanonicalRoomMember) =>
+      roster.get(member.member_id)?.agent_name || member.display_name || member.handle || member.member_id
+
     const removed = [...before.values()].filter(member => !after.has(member.member_id))
     const added = [...after.values()].filter(member => !before.has(member.member_id))
 
     return <>
       {removed.map(member => <RoomActivityRow icon="sign-out" key={member.member_id}>
-        {fill(labels.memberRemoved, { name: member.display_name || member.handle || member.member_id })}
+        {fill(labels.memberRemoved, { name: nameOf(member) })}
       </RoomActivityRow>)}
       {added.map(member => <RoomActivityRow icon="person-add" key={member.member_id}>
-        {fill(labels.memberAdded, { name: member.display_name || member.handle || member.member_id })}
+        {fill(labels.memberAdded, { name: nameOf(member) })}
       </RoomActivityRow>)}
     </>
   }

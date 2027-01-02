@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
+import { cronCreatedJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
@@ -25,6 +25,7 @@ import {
   toolServiceSubject
 } from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import { $portalShell } from '@/store/shell-variant'
 import { $subagentsBySession } from '@/store/subagents'
 
 /**
@@ -782,14 +783,14 @@ export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
     // The thread's last bubble carries the turn's own footer (its changed files) even when its work folds.
     const hasWork = beforeLastWork || (content.length > 0 && s.thread.messages.at(-1)?.id !== id)
 
-    // A job Hermes saved without a card keeps its bubble: the Undo under it must stay in sight.
+    // A job the reply created keeps its bubble: the link and the Undo under it must stay in sight.
     return (
       onlyWork &&
       hasWork &&
       status?.type !== 'incomplete' &&
       !metadata?.custom?.interrupted &&
       !metadata?.custom?.resolvedError &&
-      cronUndoJobs(content).length === 0
+      !cronCreatedJobs(content).some(job => job.undo || $portalShell.get())
     )
   })
 

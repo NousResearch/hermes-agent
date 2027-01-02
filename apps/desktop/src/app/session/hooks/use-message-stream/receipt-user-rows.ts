@@ -102,6 +102,35 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
   })
 }
 
+/**
+ * Missed events are read back after the fact, so a turn can be replayed into a transcript that already shows
+ * it from stored history. Its receipt names the stored reply: when a row at or above the turn's start
+ * (*turnAnchorId*) carries it, what the replay drew below is a second copy. A failure card
+ * stays: the stored row may not carry the error.
+ */
+export function withoutRedrawnReply(
+  messages: ChatMessage[],
+  turnAnchorId: null | string | undefined,
+  receipt: PersistedTurn | null | undefined
+): ChatMessage[] {
+  const finalRow = receipt?.final_assistant_row_id
+  const anchor = turnAnchorId && isRowId(finalRow) ? messages.findIndex(message => message.id === turnAnchorId) : -1
+
+  const stored = messages
+    .slice(0, anchor + 1)
+    .some(message => message.role === 'assistant' && !message.hidden && transcriptRowIds(message).includes(finalRow!))
+
+  return stored
+    ? messages.filter(
+        (message, index) =>
+          index <= anchor ||
+          message.role !== 'assistant' ||
+          Boolean(message.error) ||
+          (message.rowId !== undefined && message.rowId !== finalRow)
+      )
+    : messages
+}
+
 /** Whether a completion receipt names stored user rows (e.g. a peer mid-turn steer
  *  or a legacy gateway turn without `user_text` on `message.start`) that have no
  *  corresponding bound user bubble on screen. Zero allocations on the 1-row hit path. */

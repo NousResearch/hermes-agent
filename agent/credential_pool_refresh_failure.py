@@ -86,6 +86,7 @@ def refresh_unavailable_error(provider: str) -> Optional[AuthError]:
     Reads the persisted pool (no seeding, no refresh, no writes), like ``pool_cooldown_message``.
     """
     from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
+    from agent.credential_pool_selection import rows_for_publisher
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.auth_constants import TEMPORARILY_UNAVAILABLE_CODE
 
@@ -94,7 +95,7 @@ def refresh_unavailable_error(provider: str) -> Optional[AuthError]:
         entries = [PooledCredential.from_dict(provider, e)
                    for e in read_credential_pool(provider) if isinstance(e, dict)]
     now = time.time()
-    live = [e for e in entries if e.last_status != STATUS_DEAD]
+    live = [e for e in rows_for_publisher(provider, entries) if e.last_status != STATUS_DEAD]
     benched = [e for e in live if (_exhausted_until(e, sole_credential=len(live) == 1) or 0) > now]
     flaky = [e for e in benched if e.last_error_reason == REFRESH_UNAVAILABLE_REASON]
     if not flaky or len(benched) != len(live):

@@ -290,6 +290,7 @@ describe('routing', () => {
   it('matches self on the gateway install_id when Desktops label the connection differently', async () => {
     const room = await loadRoom({ turn: () => 'Central here.' })
     const { formatGroupChatLine } = await import('./group-round-prompt')
+    const { $lastRoster } = await import('./data')
 
     const local: GroupMember = {
       connectionId: 'central',
@@ -299,6 +300,8 @@ describe('routing', () => {
       title: ''
     }
 
+    // Its machine confirms the saved id: without that it gets no turn.
+    $lastRoster.set([local])
     room.rounds.sendToGroupChat('Core', [local], '@hermes status?')
     await settle(room, 'Core')
 

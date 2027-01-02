@@ -139,3 +139,18 @@ it.each([true, false])('Settings keeps a saved token only while the gateway take
   expect(setup.credentials.authMode).toBe(accepts ? 'token' : 'oauth')
   expect(screen.queryByRole('button', { name: USE_SIGN_IN }) !== null).toBe(accepts)
 })
+
+it('typing the address keeps one checking row instead of dropping it on every key', async () => {
+  renderForm('first-run', true)
+  const field = screen.getByRole('textbox')
+  fireEvent.change(field, { target: { value: 'http://box' } })
+  const row = screen.getByText('Detecting gateway authentication...')
+
+  for (const value of ['http://box:', 'http://box:9', 'http://box:91']) {
+    fireEvent.change(field, { target: { value } })
+    expect(screen.getByText('Detecting gateway authentication...')).toBe(row)
+  }
+
+  fireEvent.change(field, { target: { value: '' } })
+  expect(row.isConnected).toBe(false)
+})

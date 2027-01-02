@@ -4,7 +4,7 @@ import types
 
 import pytest
 
-from agent.review_evidence import learnable_evidence
+from agent.review_evidence import learnable_evidence, user_lines
 from agent.review_signals import memory_joins_skill_review, skill_review_due
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 from session_rules.turns import SUMMARY_PREFIX
@@ -61,10 +61,14 @@ def test_signs_are_read_from_what_the_last_turn_did(messages, signs):
     assert learnable_evidence(messages) == signs
 
 
+def _need(iterations, messages):
+    return skill_review_due(types.SimpleNamespace(
+        _skill_nudge_interval=10, _iters_since_skill=iterations, valid_tool_names={"skill_manage"}), messages)
+
+
 def test_short_chats_are_reviewed_early_and_long_ones_only_for_a_reason():
     def due(iterations, messages):
-        return skill_review_due(types.SimpleNamespace(
-            _skill_nudge_interval=10, _iters_since_skill=iterations, valid_tool_names={"skill_manage"}), messages)
+        return _need(iterations, messages)[0]
 
     redo, filler = [_user(), *WRITE, _user(), *WRITE], [_user(), {"role": "assistant", "content": "ok"}] * 50
     one_request, answered = [_user(), *WRITE], [_user(), *WRITE, _user("in the shed it is 40"), *FAILED]
@@ -74,6 +78,31 @@ def test_short_chats_are_reviewed_early_and_long_ones_only_for_a_reason():
     assert not due(5, [_user(), *WRITE, _user(GOAL_STEP), *FAILED])  # nobody answered
     assert not due(9, filler + redo) and due(10, filler + redo)
     assert not due(39, filler + one_request) and due(40, filler + one_request)
+
+
+def test_only_a_reply_without_a_sign_in_a_short_chat_asks_a_model_before_the_review():
+    redo, filler = [_user(), *WRITE, _user(), *WRITE], [_user(), {"role": "assistant", "content": "ok"}] * 50
+    answered, recovered = [_user(), *WRITE, _user("thanks")], [*FAILED, *FAILED, *_call("terminal", command="push b")]
+    assert _need(5, answered) == (True, True)
+    assert _need(1, redo) == (True, False)
+    assert _need(10, redo) == _need(10, answered) == _need(10, filler + redo) == (True, False)
+    assert _need(5, answered + recovered) == _need(1, redo + recovered) == (True, False)
+    assert _need(1, answered) == (False, False)
+
+
+def test_the_question_is_only_asked_about_everything_the_user_said():
+    chat = [_user("write it"), *WRITE, _user("thanks")]
+    skill = _user("[Tue 2026-12-29 14:00:00 PST] write it")
+    assert user_lines(chat) == user_lines([skill, *chat[1:]]) == "- write it\n- thanks"
+    hidden = {
+        "answered a question": _call("clarify", questions=[{"question": "Which order?"}]),
+        "refused, and why": [{"role": "tool", "tool_call_id": "x", "content": 'Denied. Reason given by the user: "never on Sundays".'}],
+        "after a long paste": [_user("log line\n" * 200 + "always skip the header")],
+        "in a picture": [{"role": "user", "content": [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "x"}}]}],
+        "before a compaction": [{"role": "user", "content": SUMMARY_PREFIX + "\nEarlier work."}],
+        "too many": [_user("next")] * 20,
+    }
+    assert {why: user_lines([*rows, *chat]) for why, rows in hidden.items()} == dict.fromkeys(hidden, "")
 
 
 def test_only_a_short_chat_takes_memory_along_in_its_skill_review():

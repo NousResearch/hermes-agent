@@ -172,13 +172,15 @@ interface DeliveryFieldProps {
   profile: string
   /** The agent on its machine whose channels are offered. */
   scope: CronOwnerScope
+  /** A script-only routine writes no run session, so the Inbox (which files one) is not offered. */
+  scriptOnly?: boolean
   value: string
   onChange: (deliver: string) => void
 }
 
 /** Send results to: the agent's own chat and the messaging channels its machine has connected,
  *  as checkboxes. Nothing checked keeps today's save-only behaviour: every run is kept in Runs. */
-export function DeliveryField({ onChange, profile, scope, value }: DeliveryFieldProps) {
+export function DeliveryField({ onChange, profile, scope, scriptOnly = false, value }: DeliveryFieldProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
@@ -195,7 +197,11 @@ export function DeliveryField({ onChange, profile, scope, value }: DeliveryField
   const offered = (targets.data ?? []).filter(target => {
     const chat = agentChatTarget(target.id)
 
-    return target.id !== 'local' && (chat === null || chat === '' || chat === profile)
+    if (target.id === 'local' || (scriptOnly && target.id === 'inbox')) {
+      return false
+    }
+
+    return chat === null || chat === '' || chat === profile
   })
 
   const options = [
@@ -204,6 +210,9 @@ export function DeliveryField({ onChange, profile, scope, value }: DeliveryField
       .filter(id => !offered.some(target => target.id === id))
       .map(id => ({ home_env_var: null, home_target_set: true, id, name: id }))
   ]
+
+  // The Inbox is part of the app, so it does not count as a connected channel.
+  const hasChannel = options.some(target => target.id !== 'inbox' && agentChatTarget(target.id) === null)
 
   const label = (id: string, name: string) => {
     const chat = agentChatTarget(id)
@@ -235,7 +244,7 @@ export function DeliveryField({ onChange, profile, scope, value }: DeliveryField
             </label>
           )
         })}
-        {!targets.isPending && !options.some(target => agentChatTarget(target.id) === null) && (
+        {!targets.isPending && !hasChannel && (
           <p className="routines-field-note">{copy.noChannels}</p>
         )}
         <p className="routines-field-note">{copy.nothingSelected}</p>

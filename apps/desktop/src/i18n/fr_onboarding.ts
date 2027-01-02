@@ -15,6 +15,11 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'Vous avez une clé API ?',
   chooseLater: 'Je choisirai un fournisseur plus tard',
   recommended: 'Recommandé',
+  otherProvider: {
+    title: provider => `${provider} est inutilisable pour le moment`,
+    message: other => `${other} est toujours connecté. Choisissez l’un de ses modèles pour continuer à discuter.`,
+    chooseModel: 'Choisir un modèle'
+  },
   connected: 'Connecté',
   featuredPitch: 'Un abonnement, 300+ modèles de pointe — la méthode recommandée pour exécuter Hermes',
   fireworksPitch: 'API de modèles directe — modèles de pointe hébergés par Fireworks',

@@ -161,6 +161,45 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     client.close()
   })
 
+  it('declares the control-refusal fence once the owner advertises it', async () => {
+    const client = makeClient()
+    const socket = await reconnectWithWatermarks(client)
+
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+    socket.answer(socket.requestFor('client.hello')!, {
+      capabilities_result: { server_requests: [], declines_not_shown: true, control_refusal_generation: true },
+      skin_etag: 'etag-1',
+      open_requests: [],
+      per_session_replay: []
+    })
+
+    // A call of its own, so an older owner that refuses the key loses only this frame.
+    await client.waitForCapabilities()
+    expect(socket.requests().filter(request =>
+      request.method === 'client.capabilities' && request.params.control_refusal_generation === true
+    )).toHaveLength(1)
+    client.close()
+  })
+
+  it('declares no control-refusal fence to an owner that does not advertise it', async () => {
+    const client = makeClient()
+    const socket = await reconnectWithWatermarks(client)
+
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+    socket.answer(socket.requestFor('client.hello')!, {
+      capabilities_result: { server_requests: [], declines_not_shown: true },
+      skin_etag: 'etag-1',
+      open_requests: [],
+      per_session_replay: []
+    })
+
+    await client.waitForCapabilities()
+    expect(socket.requests().some(request => 'control_refusal_generation' in request.params)).toBe(false)
+    client.close()
+  })
+
   it('falls back to the legacy sequence on the SAME socket when the backend answers -32601', async () => {
     const client = makeClient()
     const socket = await reconnectWithWatermarks(client)

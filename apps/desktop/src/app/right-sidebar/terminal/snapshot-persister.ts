@@ -18,6 +18,8 @@ interface SnapshotPersisterOptions {
   /** The revive buffer replayed at mount; cleared on an idle session when it holds only prompts. */
   reviveBuffer: string
   serialize: SerializeAddon
+  /** Rows of the screen that hold nothing because the shell's start cleared it. */
+  unusedRows: () => number
 }
 
 // Capture the buffer on a leading-edge throttle and persist synchronously via
@@ -25,7 +27,15 @@ interface SnapshotPersisterOptions {
 // already on disk (the prior beforeunload-based attempt lost the last output).
 export function createSnapshotPersister(
   id: string,
-  { hasSessionActivity, isDisposed, isPersistent, probeCwd, reviveBuffer, serialize }: SnapshotPersisterOptions
+  {
+    hasSessionActivity,
+    isDisposed,
+    isPersistent,
+    probeCwd,
+    reviveBuffer,
+    serialize,
+    unusedRows
+  }: SnapshotPersisterOptions
 ): { cancel: () => void; schedule: () => void } {
   let snapshotTimer = 0
   let lastSnapshotAt = 0
@@ -54,7 +64,10 @@ export function createSnapshotPersister(
     }
 
     try {
-      const snapshot = serialize.serialize(REVIVE_SERIALIZE_OPTIONS)
+      const snapshot = serialize.serialize({
+        ...REVIVE_SERIALIZE_OPTIONS,
+        scrollback: REVIVE_SERIALIZE_OPTIONS.scrollback + unusedRows()
+      })
       updateTerminalReviveBuffer(id, cleanReviveSnapshot(snapshot))
     } catch {
       // Best-effort restore: never let serialization break a live terminal.

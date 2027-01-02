@@ -573,17 +573,18 @@ class SessionTranscriptMixin(SessionStoreHost):
             raise TranscriptReadError(session_id)
         return store.messages.tool_attempt_counts(tip, message_uid)
 
-    def set_reply_footer(self, session_id: str, row_id: int, footer: str) -> bool:
-        """Keep the runtime footer on the reply's stored row (display metadata, never replayed to the
-        model). False when that row is not a live row of the session or the store refused."""
+    def set_reply_display(self, session_id: str, row_id: int, metadata: dict[str, Any]) -> bool:
+        """Keep what a reply is shown with (runtime footer, added media lines) on its stored row: display
+        metadata, never replayed to the model. False when that row is not a live row of the session or
+        the store refused."""
         store = self._persistence_for_session_id(session_id)
         if not store:
             return False
         try:
             return store.messages.merge_message_display_metadata(
-                session_id, row_id, display_kind=None, display_metadata={"runtime_footer": footer})
+                session_id, row_id, display_kind=None, display_metadata=metadata)
         except Exception:
-            logger.debug("Could not store the runtime footer of row %s", row_id, exc_info=True)
+            logger.debug("Could not store %s of row %s", ", ".join(metadata), row_id, exc_info=True)
             return False
 
     def transcript_tail_role(self, session_id: str) -> Optional[str]:

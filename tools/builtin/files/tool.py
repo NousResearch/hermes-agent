@@ -33,7 +33,7 @@ from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.search import PreviewMatch
 from tools.builtin.files.models import (
-    DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
+    DEFAULT_READ_LIMIT, SEARCH_INTERRUPTED, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
 from tools.builtin.files.remote_listing import remote_directory_listing
@@ -1359,6 +1359,14 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         return tool_error(str(e))
 
 
+def _partial_search_hint(limit_reason: str | None, next_offset: int) -> str:
+    if limit_reason == SEARCH_INTERRUPTED:  # there is no next page to ask for
+        return ("The search was interrupted before it finished: these results are partial, and a missing "
+                "match proves nothing. Run it again if you still need the full answer.")
+    return (f"Results truncated. Use offset={next_offset} to see more, "
+            "or narrow with a more specific pattern or file_glob.")
+
+
 def search_tool(pattern: str, target: str = "content", path: str = ".",
                 file_glob: str | None = None, limit: int = 50, offset: int = 0,
                 output_mode: str = "content", context: int = 0,
@@ -1453,10 +1461,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         # breaks every json.loads consumer (execute_code RPC, strict tool-message
         # providers) — #90322.
         if result_dict.get("truncated"):
-            result_dict["_hint"] = (
-                f"Results truncated. Use offset={offset + limit} to see more, "
-                "or narrow with a more specific pattern or file_glob."
-            )
+            result_dict["_hint"] = _partial_search_hint(result_dict.get("limit_reason"), offset + limit)
         elif target == "content" and offset == 0 and not is_programmatic_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,

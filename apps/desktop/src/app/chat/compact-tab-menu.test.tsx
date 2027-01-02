@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { ConfirmHost } from '@/components/confirm-host'
 import { group } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
-import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $confirmRequest } from '@/store/confirm'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
@@ -97,6 +97,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $confirmRequest.set(null)
+  $hiddenTreePanes.set(new Set())
   $shellChoice.set(null)
   disposeWorkspace()
   $layoutTree.set(null)
@@ -158,4 +159,40 @@ it('hands focus back to the picker when a tab menu closes without a dialog', asy
   fireEvent.keyDown((await screen.findByRole('menuitem', { name: 'Archive' })).closest('[role=menu]')!, { key: 'Escape' })
 
   await waitFor(() => expect(globalThis.document.activeElement).toBe(screen.getByRole('button', { name: /^3 tabs/ })))
+})
+
+it('gates Hide tab bar on the phone picker for Portal, Classic lone-shown, and Classic multi-pane', async () => {
+  $selectedStoredSessionId.set('s1')
+  $layoutTree.set({ ...group(panes), active: 'workspace' })
+
+  render(<Host />)
+
+  // Classic + 3 shown panes: offered and sets tabStrip: 'never'.
+  openTabMenu('Main chat')
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide tab bar' }))
+  expect($layoutTree.get()).toMatchObject({ tabStrip: 'never' })
+
+  // Classic + only workspace shown (siblings hidden): omitted.
+  act(() => {
+    $layoutTree.set({ ...group(panes), active: 'workspace' })
+    $hiddenTreePanes.set(new Set(['session-tile:s2', 'session-tile:s3']))
+  })
+  fireEvent.pointerDown(screen.getByRole('button', { name: /^1 tab/ }), { button: 0, ctrlKey: false })
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Actions for Main chat' }))
+  await screen.findByRole('menu')
+  expect(screen.queryByRole('menuitem', { name: 'Hide tab bar' })).toBeNull()
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+  // Portal + 3 shown chat tabs (active workspace): omitted.
+  // Flipping $shellChoice swaps modeLayout's persisted tree slot and syncs $narrowViewport.
+  act(() => {
+    $hiddenTreePanes.set(new Set())
+    $shellChoice.set(true)
+    $narrowViewport.set(true)
+    $layoutTree.set({ ...group(panes), active: 'workspace' })
+  })
+  openTabMenu('Main chat')
+  await screen.findByRole('menu')
+  expect(screen.queryByRole('menuitem', { name: 'Hide tab bar' })).toBeNull()
+  expect($layoutTree.get()).toMatchObject({ tabStrip: undefined })
 })

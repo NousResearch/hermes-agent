@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlparse
 
 from acp.schema import (
     AudioContentBlock, BlobResourceContents, EmbeddedResourceContentBlock, ImageContentBlock,
-    ResourceContentBlock, TextContentBlock, TextResourceContents,
+    ResourceContentBlock, Role, TextContentBlock, TextResourceContents,
 )
 
 logger = logging.getLogger(__name__)
@@ -283,6 +283,15 @@ def _embedded_resource_to_parts(block: EmbeddedResourceContentBlock) -> list[dic
     if text:
         return _text_parts(uri=uri, body=str(text))
     return []
+
+
+def _blocks_for_model(prompt: list[PromptBlock]) -> list[PromptBlock]:
+    """``prompt`` without the blocks whose ``annotations.audience`` names readers but not the assistant."""
+    return [
+        block for block in prompt
+        if not (audience := getattr(getattr(block, "annotations", None), "audience", None))
+        or Role.assistant in audience
+    ]
 
 
 def _extract_text(prompt: list[PromptBlock]) -> str:

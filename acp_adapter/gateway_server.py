@@ -983,12 +983,16 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         held_id, session_id = session_id, self._aliases.get(session_id, session_id)
         if session_id not in self._snapshots:
             raise GatewayClientError("not_found")
+        from acp_adapter.content import _blocks_for_model, _content_blocks_to_openai_user_content
+        blocks, prompt = prompt, _blocks_for_model(prompt)
+        if blocks and not prompt:
+            # Every block is for the user only: nothing to ask the model, so no empty turn is submitted.
+            return PromptResponse(stop_reason='end_turn')
         if self._has_unknown(session_id) and await self._refresh_unknown_for_prompt(session_id):
             return PromptResponse(stop_reason='cancelled')
         if self._has_unknown(session_id):
             # Only a text-only /discard passes a lost turn, recognised BEFORE staging: a refused
             # prompt must not write its media or retire the editor's retained retry identity.
-            from acp_adapter.content import _content_blocks_to_openai_user_content
             content = _content_blocks_to_openai_user_content(prompt)
             if not isinstance(content, str) or _slash_command(content) != 'discard':
                 raise GatewayClientError(self._unknown_recovery(session_id, submitted=False))

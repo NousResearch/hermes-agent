@@ -4,7 +4,10 @@ import json
 import logging
 
 import pytest
-from acp.schema import ImageContentBlock, TextContentBlock
+from acp.schema import (
+    Annotations, EmbeddedResourceContentBlock, ImageContentBlock, ResourceContentBlock, TextContentBlock,
+    TextResourceContents,
+)
 
 from acp_adapter.gateway_server import GatewayACPAgent
 
@@ -56,6 +59,45 @@ async def test_text_only_prompt_keeps_plain_submit(tmp_path, monkeypatch):
     await agent.prompt([TextContentBlock(type='text', text='hello')], 's')
     ((_, params),) = agent._gateway.calls
     assert params['text'] == 'hello' and 'attachments' not in params
+
+
+def _one_block_of_each_kind(audience):
+    """One block per kind the adapter reads, each annotated for ``audience``."""
+    note = Annotations(audience=audience)
+    return [
+        TextContentBlock(type='text', text='NOTE', annotations=note),
+        ImageContentBlock(type='image', data=base64.b64encode(_ONE_PX_PNG).decode(), mimeType='image/png',
+                          annotations=note),
+        ResourceContentBlock(type='resource_link', name='NOTE', uri='https://example.invalid/note', annotations=note),
+        EmbeddedResourceContentBlock(type='resource', annotations=note,
+                                     resource=TextResourceContents(uri='file:///x/NOTE.txt', text='NOTE')),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('audience', [['user'], None, [], ['assistant'], ['user', 'assistant']])
+async def test_blocks_annotated_for_the_user_only_are_not_submitted(tmp_path, monkeypatch, audience):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    agent = GatewayACPAgent()
+    agent._gateway = _Client(agent)
+    agent._snapshots['s'] = {}
+    await agent.prompt([TextContentBlock(type='text', text='ask'), *_one_block_of_each_kind(audience)], 's')
+    ((_, params),) = agent._gateway.calls
+    if audience == ['user']:
+        assert params['text'] == 'ask' and 'attachments' not in params
+    else:
+        assert params['text'].startswith('ask\nNOTE\n') and params['text'].count('[Attached file:') == 2
+        assert len(params['attachments']) == 1
+
+
+@pytest.mark.asyncio
+async def test_prompt_with_only_user_blocks_ends_without_a_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    agent = GatewayACPAgent()
+    agent._gateway = _Client(agent)
+    agent._snapshots['s'] = {}
+    response = await agent.prompt(_one_block_of_each_kind(['user']), 's')
+    assert response.stop_reason == 'end_turn' and agent._gateway.calls == []
 
 
 @pytest.fixture

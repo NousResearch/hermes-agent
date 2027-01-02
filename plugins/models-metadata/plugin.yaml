@@ -1,0 +1,7 @@
+name: models-metadata
+version: "0.3.0"
+description: "Live model catalogs from each provider's /models API with a 24-hour cache, read by /model through Hermes' public provider-profile hooks (picker_catalog listing filter, live_context_length/get_model_context_length, model_capabilities) and exposed as the live_models / validate_model tools, plus lenient validation of models-metadata facts or listing documents against the grammar (describedby). Unknown keys and out-of-enum values come back as warnings, never exceptions. Registers the models_metadata tool and re-registers provider profiles via providers.register_provider; the grammar table ships beside the plugin."
+author: "jnorthrup"
+requires_hermes: ">=0.21.5"
+provides_tools:
+  - models_metadata

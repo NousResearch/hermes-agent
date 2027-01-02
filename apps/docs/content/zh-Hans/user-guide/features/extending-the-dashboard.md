@@ -108,6 +108,12 @@ palette:
   noiseOpacity: 0.7
 ```
 
+#### 内嵌终端
+
+`terminalBackground` 设置聊天终端的背景色，`terminalForeground` 设置文字和光标颜色。请用引号包住十六进制颜色值。浅色主题可以使用 `terminalBackground: "#ffffff"` 和 `terminalForeground: "#172033"`。
+
+每个字段依次读取顶层、`palette`、`colors` 下的第一个有效值。支持 `#` 后跟 3、4、6 或 8 位十六进制数字。没有有效值时沿用终端默认颜色。
+
 #### 字体排版
 
 | 键 | 类型 | 描述 |

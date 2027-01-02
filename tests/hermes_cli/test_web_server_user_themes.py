@@ -1,5 +1,7 @@
 """Dashboard user themes: parsing a theme file and discovering ``~/.hermes/dashboard-themes/``."""
 
+import pytest
+
 import hermes_cli.web_server_dashboard as _web_server_dashboard
 
 
@@ -26,6 +28,18 @@ class TestNormaliseThemeDefinition:
         # foreground falls back to default (transparent white)
         assert result["palette"]["foreground"]["hex"] == "#ffffff"
         assert result["palette"]["foreground"]["alpha"] == 0.0
+
+    @pytest.mark.parametrize("key", ["terminalBackground", "terminalForeground"])
+    def test_terminal_colors_follow_validated_precedence(self, key):
+        theme = {"name": "paper", "colors": {key: " #eee "}}
+        assert _web_server_dashboard._normalise_theme_definition(theme)[key] == "#eee"
+        theme["palette"] = {key: "#f8fafc"}
+        assert _web_server_dashboard._normalise_theme_definition(theme)[key] == "#f8fafc"
+        theme[key] = "#123456ff"
+        assert _web_server_dashboard._normalise_theme_definition(theme)[key] == "#123456ff"
+        theme[key] = "#xxxx"
+        assert _web_server_dashboard._normalise_theme_definition(theme)[key] == "#f8fafc"
+        assert key not in _web_server_dashboard._normalise_theme_definition({"name": "bad", key: "#12345"})
 
 
 class TestDiscoverUserThemes:

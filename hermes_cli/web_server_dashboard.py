@@ -5,6 +5,7 @@ import asyncio
 import logging
 import json
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -506,6 +507,12 @@ def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]
         "layout": layout,
         "layoutVariant": layout_variant,
     }
+    for key in ("terminalBackground", "terminalForeground"):
+        for layer in (data, palette_src, colors_src):
+            value = layer.get(key)
+            if isinstance(value, str) and re.fullmatch(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})", value.strip()):
+                result[key] = value.strip()
+                break
     if color_overrides:
         result["colorOverrides"] = color_overrides
     if assets_out:

@@ -120,6 +120,12 @@ palette:
   noiseOpacity: 0.7
 ```
 
+#### Embedded terminal
+
+Set `terminalBackground` and `terminalForeground` to hex colors for the chat terminal's background and text/cursor. Quote the values so YAML treats them as strings. For example, a light theme can use `terminalBackground: "#ffffff"` and `terminalForeground: "#172033"`.
+
+For each field, Hermes uses the first valid value at the top level, under `palette`, then under `colors`. It accepts 3, 4, 6 or 8 hex digits after `#`. Omitted or invalid colors leave the terminal defaults in place.
+
 #### Typography
 
 | Key | Type | Description |

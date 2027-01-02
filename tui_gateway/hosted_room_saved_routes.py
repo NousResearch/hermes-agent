@@ -272,7 +272,7 @@ class SavedRoutes:
                 client = PeerRunsHTTPClient(base_url=saved_machine_url(connection_id, target["profile"]), api_key="",
                                             receipt_store=service.store, receipt_placement=service.placement)
                 route = self._invite(key, client, authority, target["installation_id"], target["profile"],
-                                     reach_timeout=_SEAT_REACH_SECONDS)
+                                     timeout=_SEAT_REACH_SECONDS, reach_timeout=_SEAT_REACH_SECONDS)
         except LinkRefused as exc:
             raise AuthorityRefusal(exc.reason) from exc
         except HostedRoomPeerError as exc:
@@ -318,7 +318,8 @@ class SavedRoutes:
             if exc.link_reason:
                 raise LinkRefused(exc.link_reason, answered=False) from exc
             if not exc.needs_reauthorization:
-                raise LinkRefused("unreachable", answered=False) from exc
+                detail = f"http_probe_status_{exc.status_code}" if exc.status_code else "http_probe_failed"
+                raise LinkRefused(f"unreachable:{detail}", answered=False) from exc
             if exc.status_code == 403:
                 raise LinkRefused("access_revoked") from exc
             live_catalog(client.connection_id, route.target_profile)  # that gateway's own fault, if it has one

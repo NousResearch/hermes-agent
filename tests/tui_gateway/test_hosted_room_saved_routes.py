@@ -199,3 +199,90 @@ def test_an_idle_route_is_renewed_before_it_lapses_and_a_healthy_one_is_left_alo
     r.service.peer_routes[KEY] = replace(_route("old", "a"), grant=soon)
     r.routes._keep_route(KEY)
     assert r.invites == [soon] and member.sent == []
+
+
+def test_machine_link_unreachable_reasons_name_the_failing_hop_and_elapsed_time(monkeypatch):
+    """#180227: resolve timeout, WS handshake timeout, WS RPC timeout and HTTP probe failures
+    each carry their hop instead of collapsing into a bare ``unreachable``."""
+    import re
+    import threading
+    from hermes_cli import gateway_connections, gateway_connections_reach
+
+    # 1. Resolve timeout names resolve_timeout + elapsed seconds.
+    release = threading.Event()
+    monkeypatch.setattr(gateway_connections, "find_connection", lambda name: {"id": name, "kind": "ssh"})
+
+    def hang_resolve(connection_id, **options):
+        release.wait(30)
+        return "http://127.0.0.1:9", {"X-Hermes-Session-Token": "t"}
+
+    monkeypatch.setattr(gateway_connections_reach, "resolve_target", hang_resolve)
+    try:
+        with pytest.raises(machine_link.MachineUnreachable) as exc:
+            machine_link.resolve("hop-resolve", timeout=0.02)
+        assert re.fullmatch(r"unreachable:resolve_timeout:\d+\.\ds", exc.value.reason), exc.value.reason
+    finally:
+        release.set()
+        machine_link.forget("hop-resolve")
+
+    # 2. WS handshake timeout names ws_handshake_timeout + elapsed seconds.
+    target = machine_link.MachineTarget("https://peer.example", {"Authorization": "Bearer tok"})
+    monkeypatch.setattr(machine_link, "resolve", lambda cid, timeout=30.0: target)
+
+    def hang_handshake(*args, **kwargs):
+        raise TimeoutError("timed out while waiting for handshake response")
+
+    monkeypatch.setattr(machine_link, "_socket", hang_handshake)
+    with pytest.raises(machine_link.MachineUnreachable) as exc:
+        machine_link._rpc("hop-ws", "groups.peer.invite", {}, timeout=0.5)
+    assert re.fullmatch(r"unreachable:ws_handshake_timeout:\d+\.\ds", exc.value.reason), exc.value.reason
+
+    # 3. WS RPC answer timeout names ws_rpc_timeout + elapsed seconds.
+    monkeypatch.setattr(machine_link, "_socket", lambda *a, **kw: nullcontext(object()))
+
+    def hang_answer(*args, **kwargs):
+        raise TimeoutError("the machine's gateway did not answer")
+
+    monkeypatch.setattr(machine_link, "_answer", hang_answer)
+    with pytest.raises(machine_link.MachineUnreachable) as exc:
+        machine_link._rpc("hop-rpc", "groups.peer.invite", {}, timeout=0.5)
+    assert re.fullmatch(r"unreachable:ws_rpc_timeout:\d+\.\ds", exc.value.reason), exc.value.reason
+
+    # 4. HTTP probe failure in _require_standing names http_probe_status_<code> / http_probe_failed.
+    routes = saved_routes.SavedRoutes(SimpleNamespace())
+    member_502 = Member(probes=[PeerRunsHTTPError("bad gateway", status_code=502)])
+    with pytest.raises(saved_routes.LinkRefused) as exc:
+        routes._require_standing(member_502, _route("old", "a"))
+    assert exc.value.reason == "unreachable:http_probe_status_502" and not exc.value.answered
+
+
+def test_seat_passes_matching_socket_and_reach_timeouts(monkeypatch):
+    """#180227: groups.peer.seat must not leave the WS socket on the 20s default while
+    advertising a 90s reach_timeout."""
+    from gateway import hosted_rooms
+
+    seen_options: dict = {}
+    service = SimpleNamespace(
+        store=object(), placement="local", statuses=[],
+        peer_route_lock=nullcontext(), route_authority=lambda room_id: ("home", 1),
+        _set_route_status=lambda *args: service.statuses.append(args[2:]),
+    )
+    monkeypatch.setattr(
+        hosted_rooms, "room_state",
+        lambda *a, **kw: {
+            "members": [{
+                "member_id": "reviewer",
+                "target": {"kind": "peer", "installation_id": "member", "profile": "default"},
+            }]
+        },
+    )
+    routes = saved_routes.SavedRoutes(service)
+
+    def capture_invite(key, client, authority, install_id, profile, **options):
+        seen_options.update(options)
+        return _route("seated", "a")
+
+    monkeypatch.setattr(routes, "_invite", capture_invite)
+    routes.seat(room_id="room-1", member_id="reviewer", connection_id="peer-conn")
+    assert seen_options["reach_timeout"] == saved_routes._SEAT_REACH_SECONDS
+    assert seen_options["timeout"] == saved_routes._SEAT_REACH_SECONDS

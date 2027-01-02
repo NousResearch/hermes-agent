@@ -655,7 +655,7 @@ export function peerJoinText(error: unknown, name: string, labels: PeerLabels): 
 
   if (reason === 'peer_connection_missing') {return fill(labels.peerJoinConnect, { name })}
 
-  if (['peer_unreachable', 'unreachable', 'offline'].includes(reason)) {return fill(labels.peerJoinUnreachable, { name })}
+  if (['peer_unreachable', 'unreachable', 'offline'].includes(reason) || reason.startsWith('unreachable:')) {return fill(labels.peerJoinUnreachable, { name })}
 
   if (reason === 'registration_unconfirmed') {return fill(labels.peerJoinUnconfirmed, { name })}
 

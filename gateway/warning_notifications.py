@@ -11,6 +11,18 @@ class DiagnosticText(str):
     """
 
 
+class WaitText(DiagnosticText):
+    """The live line of a pause before the next request. ``seconds`` is the longest it can last: the request
+    that ends it announces nothing, so a viewer that repeats the line must know when it is over."""
+
+    seconds: float
+
+    def __new__(cls, text: str, seconds: float = 0.0):
+        line = super().__new__(cls, text)
+        line.seconds = seconds
+        return line
+
+
 class TerminalFailureText(DiagnosticText):
     """The turn-ending provider failure status: the failed turn's final reply repeats it, so chat
     surfaces drop this copy whatever its length or shape (#72131)."""

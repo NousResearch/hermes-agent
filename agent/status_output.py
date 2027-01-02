@@ -238,7 +238,7 @@ class StatusOutputMixin:
 
     def _emit_diagnostic_wait(self, text: str) -> None:
         from gateway.warning_notifications import DiagnosticText
-        self._emit_wait_notice(DiagnosticText(text))
+        self._emit_wait_notice(text if isinstance(text, DiagnosticText) else DiagnosticText(text))
 
     # ── Buffered retry/fallback status: shown only when every retry/fallback is exhausted, dropped on
     # success. Backend logs are unaffected (every site still logs). ──

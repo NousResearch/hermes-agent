@@ -413,6 +413,30 @@ row does not prove its client has disconnected. After closing the relevant edito
 sessions, inspect unwanted rows with `hermes sessions show <id>` and remove only
 confirmed unwanted sessions with `hermes sessions delete <id>`.
 
+### Waits, start failures and token figures
+
+**Waiting for the provider.** When a turn pauses because the provider limits
+requests, has an outage or cannot be reached, Hermes tells the editor after 5
+seconds, and again once a minute until it tries again. Clients that
+advertise ACP session notices (`clientCapabilities.session.notices`) get a
+`notice`. All others get the line as a thought, separate from the answer. It is
+never saved in the conversation. Setting
+`display.suppress_warning_notifications: true` turns these lines off.
+
+**A request that fails before a turn runs.** The JSON-RPC error's `message` is a
+sentence for the user. It says whether the message was not sent or may already
+have reached Hermes. `data.error_surface` carries the same sentence with
+`layer: gateway`, a `code` (for example `gateway_timeout`, `gateway_unavailable`,
+`config_invalid` or `not_found`) and `retryable`. The JSON-RPC code stays `-32603`.
+
+**Token figures in the prompt response.** `usage` counts all model calls since
+the gateway last built the session's agent, not only the calls of that prompt.
+It therefore starts again from zero after `/model`, after a gateway restart, and
+whenever the gateway drops its cached agent, which can happen between two
+ordinary turns. Do not read it as the session's total or add the responses up.
+The full total is kept with the session in `state.db`. ACP marks this field as
+unstable and does not settle whether it covers a turn or the session.
+
 ## Working directory behavior
 
 ACP sessions bind the editor's cwd to the Hermes task ID so file and terminal tools run relative to the editor workspace, not the server process cwd.

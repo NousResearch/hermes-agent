@@ -44,7 +44,7 @@ def wire(turn, agent) -> dict:
         publish("agent.print", {"text": str(kwargs.get("sep", " ")).join(str(a) for a in args)})
     agent._print_fn = print_fn
     # Kawaii spinner text ("" clears it) and hearts; neither changes what the provider is sent.
-    agent.thinking_callback = lambda text: publish("thinking.delta", {"text": str(text or "")})
+    agent.thinking_callback = lambda text: publish("thinking.delta", _thinking_frame(turn, text))
     # Carries no reasoning text, so it is sent whatever the reasoning display.
     agent.reasoning_started_callback = lambda: publish("reasoning.started", {})
     agent.turn_finishing_callback = lambda: publish("turn.finishing", {})
@@ -63,6 +63,17 @@ def wire(turn, agent) -> dict:
     # The desktop window bridges (preview/terminal/window reads, preview actions, desktop_ui events).
     previous[_DESKTOP_UI_TOKEN] = local_desktop_ui.wire(turn, agent)
     return previous
+
+
+def _thinking_frame(turn, text) -> dict:
+    """``wait`` (the longest it can last, in seconds) marks the line of a pause before the next request, for a viewer
+    that shows those but not the spinner text in the same event. ``suppress_warning_notifications`` leaves it off."""
+    from gateway.warning_notifications import WaitText, render_notification
+    frame: dict = {"text": str(text or "")}
+    if isinstance(text, WaitText):
+        render_notification(lambda: frame.update(wait=text.seconds), platform=turn._ctx.source.platform,
+                            user_config=turn._ctx.user_config)
+    return frame
 
 
 # Launch sources whose viewer never sets the session flag; main's TUI gateway defaulted it from config.

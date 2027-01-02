@@ -270,12 +270,13 @@ def hop_reachable(agent: Any, hop: tuple[str, int], *, newer_than: Optional[floa
 
 
 def _announce_wait(agent: Any, hop: tuple[str, int], cap_s: float, waited: float) -> None:
+    from gateway.warning_notifications import WaitText
     hint = _stop_hint(agent)
     notice = (f"🌐 Waiting for network — can't reach {hop[0]}:{hop[1]}. The turn continues by itself "
               f"when it's back (up to {cap_s / 60:.0f} min)")
     notice = f"{notice}; {hint}" if hint else notice
     agent._emit_diagnostic_status(notice)
-    agent._emit_diagnostic_wait(notice)
+    agent._emit_diagnostic_wait(WaitText(notice, cap_s - waited))
     logger.warning("%sNetwork unreachable (%s:%s) — waiting for connectivity, budget %.0fs left %s",
                    agent.log_prefix, hop[0], hop[1], cap_s - waited, agent._client_log_context())
 
@@ -385,6 +386,7 @@ def auto_recover_after_exhaustion(
     "result": …}`` when the user interrupted, and ``None`` when the ladder does not apply or is spent."""
     from agent import provider_outage_budget as budget
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
+    from gateway.warning_notifications import WaitText
 
     offline = wait_for_network(
         agent, api_error, classified, _retry, messages=messages,
@@ -424,7 +426,7 @@ def auto_recover_after_exhaustion(
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).
     agent._emit_diagnostic_status(notice)
-    agent._emit_diagnostic_wait(notice)
+    agent._emit_diagnostic_wait(WaitText(notice, wait_s))
     logger.warning(
         "%sProvider unavailable (%s) — auto-recovery cycle %d/%d, retrying in %.0fs %s",
         agent.log_prefix, classified.reason.value, cycle, total, wait_s, agent._client_log_context(),

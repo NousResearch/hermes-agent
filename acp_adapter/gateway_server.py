@@ -27,6 +27,8 @@ import acp_adapter.modes
 import acp_adapter.permissions
 import acp_adapter.prompt_dispatch
 import acp_adapter.provenance
+import acp_adapter.provider_wait
+import acp_adapter.request_errors
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
@@ -136,6 +138,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # lost; Stop/Close cancels/tombstones them with owned admissions in one queued-first batch.
         self._inflight_inputs: dict[str, set[str]] = {}
         self._unacked_inputs: dict[str, set[str]] = {}
+        # Session -> the input_id of its latest failed submit that may have reached the owner all the same.
+        self._maybe_sent: dict[str, str] = {}
         # Input ids whose cancellation/tombstone the authority already confirmed (bounded LRU),
         # so a late transport failure on the submit RPC never resurrects a dead retry identity.
         self._cancelled_inputs: dict[str, None] = {}
@@ -168,6 +172,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # Editor-held compression-tip id -> logical session id (see ``_resume``).
         self._aliases = {}
         self._form_elicitation = False
+        self._waits = acp_adapter.provider_wait.ProviderWaits(self)
         from hermes_cli.gateway_mutations import PreparedMutations
         # A changed server list on load/resume, and a fork (its child gets its own servers).
         self._mutations = PreparedMutations(dict.fromkeys(('editor_mcp', 'branch'), EDITOR_MCP_RPC_TIMEOUT))
@@ -189,14 +194,16 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             add_observer(self._observe_client_message)
         # One malformed prompt block must not reject the whole session/prompt (#181008).
         acp_adapter.prompt_dispatch.install_lenient_prompt_dispatch(connection)
+        acp_adapter.request_errors.install_explained_errors(connection)
 
     def _observe_client_message(self, event):
-        """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation``)."""
+        """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation`` and ``session``)."""
         message = getattr(event, "message", None)
         if getattr(event, "direction", None) == "incoming" and isinstance(message, dict) \
                 and message.get("method") == "initialize":
             from acp_adapter.elicitation import client_supports_form_elicitation
             self._form_elicitation = client_supports_form_elicitation(message.get("params"))
+            self._waits.notices = acp_adapter.provider_wait.client_supports_notices(message.get("params"))
 
     async def initialize(self, **kwargs):
         from hermes_cli import __version__
@@ -708,10 +715,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             for key in [key for key in self._permissions if key[0] == session_id]:
                 self._permissions.pop(key).cancel()
             for held in (self._editor_mcp, self._adopted, self._resumes, self._message_ids, self._titles,
-                         self._modes, self._configs, self._usage, self._unacked, self._unacked_inputs):
+                         self._modes, self._configs, self._usage, self._unacked, self._unacked_inputs,
+                         self._maybe_sent):
                 held.pop(session_id, None)
             self._aliases = {held: sid for held, sid in self._aliases.items() if sid != session_id}
             self._mutations.retire(session_id)
+            self._waits.end(session_id)
             try:
                 await (await self._client()).rpc("session.detach", session_id=session_id,
                                                   subscription_id=snapshot["subscription_id"])
@@ -956,13 +965,21 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _submit_prompt(self, session_id, retry_key, input_id, staged, submit):
         self._enter_submitting(session_id)
         self._inflight_inputs.setdefault(session_id, set()).add(input_id)
+        # A retry of an un-acked submit: the owner may hold the first try, whatever happens to this one.
+        sent_before = self._maybe_sent.get(session_id) == input_id
+        acp_adapter.request_errors.SENT.set(sent_before)
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
             client = await self._client()
             link, resumes = self._link, self._resumes.get(session_id, 0)
+            acp_adapter.request_errors.SENT.set(True)
             receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
         except BaseException as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
+            from hermes_cli.gateway_client import NOT_SENT, GatewayRPCError
+            if str(exc) == NOT_SENT:
+                acp_adapter.request_errors.SENT.set(sent_before)
+            if acp_adapter.request_errors.SENT.get():
+                self._maybe_sent[session_id] = input_id
             if not isinstance(exc, GatewayRPCError) and input_id not in self._cancelled_inputs:
                 # Transport loss, timeout or cancel before the ack: the owner may hold this admission.
                 # Keep its identity for the editor's retry of the same prompt (latest 64 sessions)
@@ -1091,6 +1108,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             return False, text
         from acp_adapter.gateway_commands import CommandRefused, run_command
         parts = text.strip().split(None, 1)
+        acp_adapter.request_errors.SENT.set(True)
         try:
             reply, text = await run_command(self, session_id, command, parts[1].strip() if len(parts) > 1 else '')
         except CommandRefused as exc:
@@ -1308,11 +1326,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             async with self._changed:
                 self._failure = exc
                 self._changed.notify_all()
+        finally:
+            self._waits.end()  # no event will end them any more
 
     async def _project(self, event):
         kind, payload = event.get("type"), event.get("payload", {})
         sid, editor_id = event["session_id"], self._editor_id(event["session_id"])
         aid = event.get("admission_id")
+        self._waits.observe(kind, sid, editor_id, payload)
         if kind in {"session.info", "session.updated", "session.usage", "session.tools_changed"}:
             await self._project_session_state(kind, sid, editor_id, payload, event)
             return
@@ -1373,6 +1394,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             resume_gen = self._resumes.get(sid, 0) + 1
             self._resumes[sid] = resume_gen
             snapshot = await self._gateway.rpc("session.resume", session_id=sid, **params)
+            self._waits.resync(sid, snapshot.get("wait_notice"))
             if not await self._adopt(sid, snapshot, resume_gen):
                 return True
             if self._is_closed(sid):

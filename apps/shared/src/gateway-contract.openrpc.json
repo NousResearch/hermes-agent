@@ -54274,6 +54274,57 @@
         "title": "ThemeValues",
         "type": "object"
       },
+      "ThinkingDeltaPayload": {
+        "additionalProperties": false,
+        "description": "``thinking.delta``. ``wait``: the text is not spinner text, it explains a pause before the next request\n(a rate limit, an outage, no network) that lasts at most this many seconds.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "rendered": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rendered"
+          },
+          "verbose": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Verbose"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wait"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ThinkingDeltaPayload",
+        "type": "object"
+      },
       "TipShowPayload": {
         "additionalProperties": false,
         "description": "``tools/tip_tool.py``.",
@@ -61365,7 +61416,7 @@
         {
           "name": "payload",
           "schema": {
-            "$ref": "#/components/schemas/StreamDeltaPayload"
+            "$ref": "#/components/schemas/ThinkingDeltaPayload"
           }
         }
       ]

@@ -206,6 +206,13 @@ class StreamDeltaPayload(Payload):
     verbose: bool | None = None
 
 
+class ThinkingDeltaPayload(StreamDeltaPayload):
+    """``thinking.delta``. ``wait``: the text is not spinner text, it explains a pause before the next request
+    (a rate limit, an outage, no network) that lasts at most this many seconds."""
+
+    wait: float | None = None
+
+
 class MessageDeltaPayload(StreamDeltaPayload):
     """``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the
     reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that
@@ -227,7 +234,7 @@ event("reasoning.started", EmptyPayload,
 event("turn.finishing", EmptyPayload,
       doc="The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
-event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
+event("thinking.delta", ThinkingDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
 
 
 class MessageInterimPayload(Payload):

@@ -6993,6 +6993,13 @@ export interface StreamDeltaPayload {
   verbose?: boolean | null
 }
 export type EmptyPayload = Record<string, never>
+/** ``thinking.delta``. ``wait``: the text is not spinner text, it explains a pause before the next request (a rate limit, an outage, no network) that lasts at most this many seconds. */
+export interface ThinkingDeltaPayload {
+  text: string
+  rendered?: string | null
+  verbose?: boolean | null
+  wait?: number | null
+}
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {
   text: string
@@ -8674,7 +8681,7 @@ export interface BackendGatewayEventMap {
   /** An agent-owned background process closed. */
   'terminal.close': TerminalClosePayload
   /** Legacy thinking-text chunk (thinking_callback). */
-  'thinking.delta': StreamDeltaPayload
+  'thinking.delta': ThinkingDeltaPayload
   /** Point at a desktop element with a one-line tip bubble. */
   'tip.show': TipShowPayload
   /** Full todo snapshot after a todo tool ran. */

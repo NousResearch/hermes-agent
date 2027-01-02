@@ -358,6 +358,25 @@ class TestIdentity:
         _sender(store, transport).send_pending()
         assert _row(store, "pkg-1")["sent_install_id"] == transport.bodies[0]["install_id"]
 
+    @pytest.mark.parametrize("payload", ["{bad", "[]"])
+    def test_a_payload_corrupted_after_its_id_was_frozen_is_rejected(self, store, payload):
+        """The first claim freezes the id, so a later claim must read the payload again (#177882): counting the
+        row as deferred kept claiming it until its budget ran out and never recorded why."""
+        _add_package(store, "pkg-1", "2026-08-26")
+        _sender(store, FakeTransport(FakeResponse(503)), max_attempts=1).send_pending()
+        assert _row(store, "pkg-1")["sent_install_id"]
+        with store._connection() as connection:
+            connection.execute("UPDATE package_outbox SET payload_json = ?, next_attempt_at = NULL", (payload,))
+        _add_package(store, "pkg-2", "2026-08-27")
+        transport = FakeTransport(FakeResponse(202))
+
+        outcome = _sender(store, transport).send_pending()
+
+        assert (outcome.sent, outcome.rejected, outcome.deferred) == (1, 1, 0)
+        assert [body["package_id"] for body in transport.bodies] == ["pkg-2"]
+        row = _row(store, "pkg-1")
+        assert row["send_state"] == "rejected" and "payload" in row["last_error"]
+
     def test_retries_send_identical_bytes(self, store):
         _add_package(store, "pkg-1", "2026-08-26")
         transport = FakeTransport(FakeResponse(503), FakeResponse(503), FakeResponse(202))

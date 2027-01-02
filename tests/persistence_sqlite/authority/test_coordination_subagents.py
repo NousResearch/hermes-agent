@@ -4,11 +4,16 @@ open, and the records of a profile whose store was removed, which no write or re
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+
+import pytest
 
 from hermes_constants import get_hermes_home, profile_tombstone_path
+from persistence import CorruptStoreError
 from persistence.authority.subagents import SubagentState, SubagentWrite
 from persistence.sqlite import SQLiteBackend
 from tests.contracts._scopes import profile_scope
+from tests.contracts.authority.test_delegation_ledger_contract import complete, dispatch
 from tests.persistence_sqlite.conftest import store_for
 
 
@@ -54,3 +59,17 @@ def test_a_store_without_the_table_gains_it_on_open(backend, scope_a):
             assert columns and _columns(conn) == columns
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("column", ["task_json", "result_json"])
+def test_a_malformed_delegation_route_is_store_corruption(backend, scope_a, column):
+    """The scheduler reads the route to report a child: it must see a store error, not a JSON one (#177884)."""
+    coord = backend.open(scope_a).coordination
+    unit = dispatch(coord, "unit")
+    complete(coord, unit)
+    assert coord.get_delegation_route(delegation_id=unit).result == {"status": "completed"}
+    with closing(sqlite3.connect(store_for(scope_a))) as conn, conn:
+        conn.execute(f"UPDATE async_delegations SET {column}='{{bad' WHERE delegation_id=?", (str(unit),))
+
+    with pytest.raises(CorruptStoreError, match=column):
+        coord.get_delegation_route(delegation_id=unit)

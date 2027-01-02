@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, CorruptStoreError, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -89,6 +89,16 @@ def _record(row) -> SubagentRecord:
     return SubagentRecord(subagent_id=sid, state=SubagentState(state), pinned=bool(pinned), stop_cause=cause,
                           owner_pid=pid, owner_started_at=started, document=json.loads(raw or "{}"),
                           created_at=created, updated_at=updated, expires_at=expires)
+
+
+def _route_document(raw: Optional[str], column: str) -> Any:
+    """A unit row's stored JSON column; text that does not decode is the store's corruption, not the caller's error."""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        raise CorruptStoreError(f"malformed JSON in async_delegations.{column}") from exc
 
 
 def _row(conn, sid: str) -> Optional[SubagentRecord]:
@@ -339,8 +349,8 @@ class SubagentLedgerVerbs:
         origin, origin_ui, parent, origin_sid, task_json, result_json, dispatched_at, updated_at = tuple(got)
         return DelegationRoute(delegation_id=DelegationId(str(delegation_id)), origin_session=origin,
                                origin_ui_session_id=origin_ui, parent_session_id=parent,
-                               origin_session_id=origin_sid or "", task=json.loads(task_json) if task_json else None,
-                               result=json.loads(result_json) if result_json else None,
+                               origin_session_id=origin_sid or "", task=_route_document(task_json, "task_json"),
+                               result=_route_document(result_json, "result_json"),
                                dispatched_at=dispatched_at, updated_at=updated_at)
 
     # ── run records ──────────────────────────────────────────────────────

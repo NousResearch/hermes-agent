@@ -160,11 +160,20 @@ def _execution_rows(conn, row):
                         (row['target_session_id'], row['owner_epoch'], row['generation'])).fetchall() or [row]
 
 
+def _stored_json(text):
+    """The decoded value of a stored admission column. Text that does not decode is the store's fault, so the
+    read or write that needed it is refused as ``storage_unavailable``."""
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+
+
 def _retire_admission_workers(conn, row, owner_epoch):
     """Retire the worker rows this admission's generation owns on BOTH the logical
     FIFO owner and its current physical transcript (reset/compression move the private
     worker assignment to the child while target_session_id stays the logical ID)."""
-    lineage = json.loads(row['lineage_json'])
+    lineage = _stored_json(row['lineage_json'])
     targets = list({row['target_session_id'], lineage[-1] if lineage else row['target_session_id']})
     scope = f"session_id IN ({','.join('?' * len(targets))}) AND generation=? AND owner_epoch=?"
     # Settlement closes an execution that never wrote execution.finish: its read copies go too.
@@ -181,7 +190,7 @@ def _row(row):
     if row is None:
         return None
     result = dict(row)
-    result['payload'] = json.loads(result.pop('payload_json'))
+    result['payload'] = _stored_json(result.pop('payload_json'))
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state

@@ -20,6 +20,9 @@ def first_run(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_mod, "is_interactive_stdin", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: "")
     monkeypatch.setattr(main_mod, "cmd_setup", Mock(return_value=None))
+    # No plugin discovery in these flow tests: a credential check that fails may ask for
+    # plugin-backed secret sources; report "nothing discovered" so the flow stays the same.
+    monkeypatch.setattr(main_mod, "_ensure_plugin_secret_sources", Mock(return_value=False))
     return main_mod
 
 

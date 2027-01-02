@@ -69,7 +69,11 @@ describe('calling the task off outside English', () => {
 })
 
 it('nothing else the user says in another language is dropped or taken for a request', () => {
-  const dictated = 'Traduce esto al inglés. ¿Cómo vas?'
+  // Spanish asks how the task is going with these words too: the question goes to the voice, the
+  // request in front of it stays.
+  expect(withoutStatusQuestions('Traduce esto al inglés. ¿Cómo vas?')).toBe('Traduce esto al inglés.')
+  // A question that is not about the task is part of the request.
+  const dictated = 'Traduce esto al inglés. ¿Dónde está la estación?'
 
   expect(withoutStatusQuestions(dictated)).toBe(dictated)
   expect(['了解しました', '我明白了'].filter(isVoiceRequestWords)).toEqual([])

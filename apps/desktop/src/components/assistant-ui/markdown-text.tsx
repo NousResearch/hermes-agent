@@ -1031,8 +1031,13 @@ function MarkdownTextSurface({
         },
         // Columns are drag-resizable; the widths live outside the transcript
         // (see markdown-table-widths.ts) so a new turn or a session switch
-        // doesn't undo a resize.
-        table: ResizableMarkdownTable,
+        // doesn't undo a resize. Column order follows the table box's direction,
+        // which comes from its first strong letter (in practice the headers).
+        table: ({ children, ...props }: ComponentProps<'table'>) => (
+          <ResizableMarkdownTable dir={resolveAutoDir(boxDir, children)} {...props}>
+            {children}
+          </ResizableMarkdownTable>
+        ),
         thead: ({ className, ...props }: ComponentProps<'thead'>) => (
           <thead className={cn('m-0 bg-muted/35 text-muted-foreground', className)} {...props} />
         ),

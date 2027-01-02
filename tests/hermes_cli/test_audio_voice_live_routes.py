@@ -99,6 +99,73 @@ def test_session_mints_with_the_talked_to_profiles_key(client, monkeypatch):
     assert bearers == [f"Bearer {B_XAI}"]
 
 
+@pytest.mark.parametrize("auth, expected, status", [
+    ("subscription", "subscription", 200), ("api_key", "api_key", 200),
+    ("subscription", "api_key", 400), ("api_key", "subscription", 400),
+    ("auto", "api_key", 400), ("nous", "subscription", 400), ("unknown", "api_key", 400),
+])
+def test_expected_auth_at_session_open(client, two_profiles, monkeypatch, auth, expected, status):
+    from speech.voice import live
+
+    _, profile = two_profiles
+    (profile / "config.yaml").write_text(f"voice:\n  gpt_live:\n    auth: {auth}\n", encoding="utf-8")
+    opened = []
+
+    def credential(kind):
+        return live.LiveCredential("test", "https://example.invalid", kind, "fixture")
+
+    monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _: credential("subscription"))
+    monkeypatch.setattr(live, "_api_key", lambda _: credential("api_key"))
+    monkeypatch.setattr(live, "_nous_login", lambda _: live._NousLogin())
+    monkeypatch.setattr(live, "_open", lambda cred, *_: opened.append(cred.kind) or {})
+    response = client.post("/api/audio/voice-live/session?profile=b",
+                           json={"sdp": "offer", "expected_auth": expected})
+    assert response.status_code == status
+    assert opened == ([expected] if status == 200 else [])
+
+
+def test_expected_auth_schema_allows_omission_but_not_null(client):
+    schema = client.app.openapi()["components"]["schemas"]["VoiceLiveSessionRequest"]
+    assert "expected_auth" not in schema.get("required", [])
+    field = schema["properties"]["expected_auth"]
+    assert field.get("type") == "string"
+    assert set(field["enum"]) == {"subscription", "api_key"}
+    assert "default" not in field
+
+
+@pytest.mark.parametrize("fields", [{}, {"expected_auth": "subscription"}, {"expected_auth": "api_key"}])
+def test_session_request_round_trip_preserves_auth_choice(fields):
+    from hermes_cli.web_models import VoiceLiveSessionRequest
+
+    request = VoiceLiveSessionRequest(sdp="offer", **fields)
+    for body in (request.model_dump(), json.loads(request.model_dump_json())):
+        assert ("expected_auth" in body) == ("expected_auth" in fields)
+        assert VoiceLiveSessionRequest.model_validate(body) == request
+
+
+def test_expected_auth_capability(client):
+    engines = client.get("/api/audio/voice-live/status").json()["engines"]
+    assert engines["gpt-live"]["expected_auth"] == ["subscription", "api_key"]
+    assert "expected_auth" not in engines["grok-live"]
+
+
+@pytest.mark.parametrize("expected", [None, "", "auto", "nous", "other", False, []])
+def test_expected_auth_invalid(client, monkeypatch, expected):
+    from speech.voice import live_engines
+
+    monkeypatch.setattr(live_engines, "create_live_session", lambda _: pytest.fail("dispatched"))
+    response = client.post("/api/audio/voice-live/session", json={"sdp": "offer", "expected_auth": expected})
+    assert response.status_code == 422
+
+
+def test_expected_auth_wrong_engine(client, monkeypatch):
+    from speech.voice import live_engines
+
+    monkeypatch.setattr(live_engines, "voice_section", lambda: pytest.fail("reached engine setup"))
+    response = client.post("/api/audio/voice-live/session", json={"engine": "grok-live", "expected_auth": "api_key"})
+    assert response.status_code == 400
+
+
 def test_session_route_rejects_an_unknown_engine(client):
     assert client.post("/api/audio/voice-live/session", json={"engine": "carrier-pigeon"}).status_code == 400
 

@@ -397,6 +397,17 @@ def test_auto_moves_a_chatgpt_plan_that_cannot_take_the_call_to_the_key_then_nou
     assert {k: to_key["auth_fallback"][k] for k in ("from", "to")} == {"from": "subscription", "to": "api_key"}
 
 
+def test_expected_auth_api_key_refusal_never_retries_on_subscription_or_nous(creds, gateway, monkeypatch):
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+    _fail(gateway, "api.openai.com", 503)
+
+    with pytest.raises(RuntimeError, match="503"):
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer", expected_auth="api_key"))
+
+    assert [r["url"] for r in gateway.seen] == ["https://api.openai.com/v1/live/sessions"]
+
+
 def test_auto_reaches_nous_when_both_the_plan_and_the_key_fail(creds, gateway, monkeypatch):
     creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
     _use_config(monkeypatch, {"voice_chat_mode": "auto"})

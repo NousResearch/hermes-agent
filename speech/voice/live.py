@@ -217,10 +217,15 @@ class _Credentials:
     nous: _NousLogin
 
 
-def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _Credentials:
+def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False,
+                         expected_auth: Optional[str] = None) -> _Credentials:
     """Every credential under ``voice.gpt_live.auth`` (``speech.voice.live_auth``), and the ones to
     try in order. ``read_only`` (status) never refreshes or adopts a sign-in."""
     preference = live_auth.auth_preference(live, live_auth.AUTH_MODES_WITH_NOUS)
+    if expected_auth is not None and (
+        expected_auth not in (live_auth.AUTH_SUBSCRIPTION, live_auth.AUTH_API_KEY) or preference != expected_auth
+    ):
+        raise ValueError("expected_auth requires a matching explicit voice.gpt_live.auth preference")
     uses = live_auth.kinds(preference)
     sign_in = _chatgpt_sign_in(read_only) if read_only or live_auth.KIND_SUBSCRIPTION in uses else None
     key = _api_key(live)
@@ -263,6 +268,7 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
         # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
         "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
         "model": live_model(live, first),
+        "expected_auth": [live_auth.AUTH_SUBSCRIPTION, live_auth.AUTH_API_KEY],
         "voice": _chatgpt_voice(live) if subscription else _api_voice(live),
     }
 
@@ -379,7 +385,8 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     return {**result, "release_id": release_id}
 
 
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
+def create_webrtc_session(sdp_offer: str, history: Optional[list] = None, *,
+                          expected_auth: Optional[str] = None) -> dict[str, Any]:
     """Exchange the renderer's SDP offer for the Live session answer.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
@@ -389,7 +396,7 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     Raises ``MissingLiveCredential`` for a missing credential and ``RuntimeError`` (with the
     vendor status/detail and the way out) for a rejected request.
     """
-    creds = _resolve_credentials(_live_section())
+    creds = _resolve_credentials(_live_section(), expected_auth=expected_auth)
     candidates = creds.candidates
     if not candidates:
         if creds.nous.refusal and creds.preference in (live_auth.AUTH_AUTO, live_auth.AUTH_NOUS):

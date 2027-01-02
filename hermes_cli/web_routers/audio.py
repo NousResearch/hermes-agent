@@ -273,7 +273,8 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
     request = LiveSessionRequest(
         engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
-        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
+        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search,
+        expected_auth=payload.expected_auth)
     try:
         result = await _run_config_scoped(profile, lambda: create_live_session(request))
     except MissingLiveCredential as exc:

@@ -589,6 +589,41 @@ def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds,
                                        "to": "api_key"}
 
 
+@pytest.mark.parametrize("expected, changed", [("subscription", "api_key"), ("api_key", "subscription")])
+def test_expected_auth_rechecked_after_dispatch_snapshot(openai_creds, monkeypatch, expected, changed):
+    from speech.voice import live_engines
+
+    openai_creds.api_key, openai_creds.signed_in = "fixture", True
+    monkeypatch.setattr(live_engines, "voice_section", lambda: {"gpt_live": {"auth": expected}})
+    monkeypatch.setattr(live, "voice_section", lambda: {"gpt_live": {"auth": changed}})
+    dialled = _gpt_live_vendor(monkeypatch, 429)
+    with pytest.raises(ValueError, match="expected_auth"):
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="offer", expected_auth=expected))
+    assert dialled == []
+
+
+@pytest.mark.parametrize("expected", ["subscription", "api_key"])
+def test_expected_auth_missing_does_not_switch(openai_creds, monkeypatch, expected):
+    from speech.voice.live_policy import MissingLiveCredential
+
+    openai_creds.api_key = "fixture" if expected == "subscription" else None
+    openai_creds.signed_in = expected == "api_key"
+    _use_config(monkeypatch, {"gpt_live": {"auth": expected}})
+    dialled = _gpt_live_vendor(monkeypatch, 429)
+    with pytest.raises(MissingLiveCredential):
+        live.create_webrtc_session("offer", expected_auth=expected)
+    assert dialled == []
+
+
+def test_expected_auth_refusal_never_retries_on_key(openai_creds, monkeypatch):
+    openai_creds.api_key, openai_creds.signed_in = "fixture", True
+    _use_config(monkeypatch, {"gpt_live": {"auth": "subscription"}})
+    dialled = _gpt_live_vendor(monkeypatch, 429)
+    with pytest.raises(RuntimeError, match="voice allowance"):
+        live.create_webrtc_session("offer", expected_auth="subscription")
+    assert dialled == [f"{_CODEX_BASE}/realtime/calls"]
+
+
 def test_a_spent_chatgpt_plan_pinned_to_the_subscription_points_at_the_api_key(openai_creds, monkeypatch):
     openai_creds.api_key, openai_creds.signed_in = "sk-env", True
     _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "subscription"}})

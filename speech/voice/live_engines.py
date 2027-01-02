@@ -36,6 +36,7 @@ class LiveSessionRequest:
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+    expected_auth: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ class LiveEngine:
 def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
     if not req.sdp.strip():
         raise ValueError("GPT-Live needs the renderer's SDP offer")
-    return live.create_webrtc_session(req.sdp, req.history)
+    return live.create_webrtc_session(req.sdp, req.history, expected_auth=req.expected_auth)
 
 
 def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
@@ -143,6 +144,8 @@ def create_live_session(req: LiveSessionRequest) -> dict[str, Any]:
     engine = LIVE_ENGINES.get(normalize_voice_chat_mode(req.engine) or "")
     if engine is None:
         raise ValueError(f"unknown live voice engine: {req.engine!r}")
+    if req.expected_auth is not None and engine.mode != "gpt-live":
+        raise ValueError("expected_auth is only supported for GPT-Live")
     voice = voice_section()
     return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting_text(voice)}
 

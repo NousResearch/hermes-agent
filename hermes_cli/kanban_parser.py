@@ -52,6 +52,33 @@ def _nonnegative_int(value: str) -> int:
     return parsed
 
 
+def _nonneg_int(value: str) -> int:
+    """argparse type for a limit: reject negatives (0 = unlimited is kept)."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be >= 0 (0 = unlimited)")
+    return parsed
+
+
+def _positive_int(value: str) -> int:
+    """argparse type for a refresh interval: must be strictly positive.
+
+    A 0 would make the ``--tail`` loop ``time.sleep(0)`` and busy-spin; a
+    negative value only fails once Rich's Live alternate screen is already
+    active. Reject both at parse time.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer (seconds)")
+    return parsed
+
+
 def _run_state_args(type_help: str):
     return (
         _arg("--state-type", choices=("status", "outcome"), help=f"With --state-name: {type_help}"),
@@ -246,6 +273,24 @@ _SPECS = [
     ], aliases=["ls"], help="List tasks"),
     _cmd("show", [_TASK_ID, _json_flag(), *_run_state_args("filter listed runs by task_runs column")],
          help="Show a task with comments + events"),
+    _cmd("board", [
+        _arg("--limit", type=_nonneg_int, default=5,
+             help="Max tasks per column (default 5; 0 = unlimited)"),
+        _arg("--show-all", "--all", action="store_true", dest="show_all",
+             help="Include the done and archived columns"),
+        _arg("--mine", action="store_true",
+             help="Only tasks assigned to $HERMES_PROFILE"),
+        _arg("--assignee", default=None, help="Filter by assignee profile name"),
+        _json_flag(help="Output a flat JSON task list instead of the table"),
+        _arg("--tail", action="store_true",
+             help="Continuously refresh the board view (Ctrl+C to stop)"),
+        _arg("--refresh", type=_positive_int, default=5,
+             help="Seconds between refreshes in --tail mode (default 5)"),
+        _arg("--layout", choices=("auto", "columns", "stack"), default="auto",
+             help="auto (default: stack on narrow terminals), columns (force the "
+                  "wide table), or stack (force the vertical list)"),
+    ], help="Render the kanban board as a visual table",
+        description="Show all tasks grouped by status as columns in a Rich table."),
     _cmd("assign", [_TASK_ID, _arg("profile", help="Profile name (or 'none' to unassign)")],
          help="Assign or reassign a task"),
     _cmd("set-model", [

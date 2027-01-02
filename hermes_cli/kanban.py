@@ -457,6 +457,106 @@ def _cmd_swarm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_board(args: argparse.Namespace) -> int:
+    """Handle ``hermes kanban board`` — render the board as a Rich table.
+
+    Board scope is already applied by ``kanban_command`` (the global
+    ``--board`` flag), so connections here open against the ambient board.
+    """
+    import time
+
+    from rich.console import Console
+
+    from hermes_cli.kanban_board_render import (
+        render_board,
+        render_board_stacked,
+        should_stack,
+    )
+
+    assignee = args.assignee
+    if args.mine and not assignee:
+        assignee = _profile_author()
+
+    limit = args.limit if (args.limit and args.limit > 0) else None
+
+    def _other_board_count() -> int:
+        try:
+            return max(0, len(kb.list_boards(include_archived=False)) - 1)
+        except OSError:
+            return 0
+
+    def _fetch_tasks(board_slug: str) -> list[kb.Task]:
+        # Resolve the board once per refresh and pass it explicitly so the
+        # connection and the rendered label can never disagree when another
+        # terminal switches the current board while --tail is running.
+        with kbc.connect_closing(board=board_slug) as conn:
+            kb.recompute_ready(conn)
+            return kb.list_tasks(
+                conn, assignee=assignee, include_archived=args.show_all
+            )
+
+    if args.json:
+        tasks = _fetch_tasks(kb.get_current_board())
+        print(json.dumps(
+            [
+                {
+                    "id": t.id,
+                    "title": t.title,
+                    "status": t.status,
+                    "assignee": t.assignee,
+                    "priority": t.priority,
+                }
+                for t in tasks
+            ],
+            indent=2,
+            ensure_ascii=False,
+        ))
+        return 0
+
+    console = Console()
+
+    def _build_view():
+        board_slug = kb.get_current_board()
+        tasks = _fetch_tasks(board_slug)
+        other_count = _other_board_count()
+        use_stack = args.layout == "stack" or (
+            args.layout == "auto"
+            and should_stack(console.size.width, show_all=args.show_all)
+        )
+        renderer = render_board_stacked if use_stack else render_board
+        return renderer(
+            tasks,
+            board_slug=board_slug,
+            other_board_count=other_count,
+            show_all=args.show_all,
+            limit=limit,
+        )
+
+    if args.tail:
+        from rich.live import Live
+
+        # Smooth in-place updates on the alternate screen (like top/htop),
+        # re-querying and re-rendering every --refresh seconds. screen=True
+        # restores the prior terminal contents on exit; auto_refresh=False
+        # stops Rich from redrawing the unchanged view between our updates.
+        try:
+            with Live(
+                _build_view(),
+                console=console,
+                screen=True,
+                auto_refresh=False,
+            ) as live:
+                while True:
+                    time.sleep(args.refresh)
+                    live.update(_build_view(), refresh=True)
+        except KeyboardInterrupt:
+            pass
+        return 0
+
+    console.print(_build_view())
+    return 0
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
     assignee = args.assignee
     if args.mine and not assignee:
@@ -1414,7 +1514,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
 
 _HANDLERS = {
     "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
-    "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
+    "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show, "board": _cmd_board,
     "assign": _cmd_assign, "set-model": _cmd_set_model,
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
@@ -1436,6 +1536,12 @@ _HANDLERS = {
 
 
 # --- Slash-command entry point (used by /kanban from CLI and gateway) ---
+
+# Kanban subcommands that render an unbounded live view (a `while True` loop
+# exited only by Ctrl-C). run_slash captures stdout synchronously, so over the
+# slash / gateway path these never return and hang the worker thread; reject
+# them there. "board" only loops with --tail, while "tail"/"watch" always loop.
+_SLASH_UNBOUNDED_ACTIONS = frozenset({"tail", "watch"})
 
 _SLASH_KANBAN_HELP = """\
 **/kanban** — manage the shared task board.
@@ -1519,6 +1625,19 @@ def run_slash(rest: str, *, host_paths: bool = True) -> str:
         return f"⚠ /kanban usage error\n{body}" if body else "⚠ /kanban usage error"
     except argparse.ArgumentError as exc:
         return f"⚠ /kanban usage error\n{_usage_for_error()}\n{exc}"
+
+    # Reject unbounded live views on the slash path: run_slash captures stdout
+    # synchronously, so a `while True` view never returns and hangs the gateway
+    # worker thread. "board" only loops with --tail; "tail"/"watch" always do.
+    _action = getattr(args, "kanban_action", None)
+    if _action in _SLASH_UNBOUNDED_ACTIONS or (
+        _action == "board" and getattr(args, "tail", False)
+    ):
+        _what = "board --tail" if _action == "board" else _action
+        return (
+            f"⚠ /kanban {_what} runs a live view that never returns here. "
+            f"Run it in an interactive terminal: hermes kanban {_what}."
+        )
 
     if not host_paths and (form := _host_path_form(args)):
         return f"⛔ /kanban {form} is admin-only here: it uses files or processes on the machine running Hermes."

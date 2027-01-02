@@ -9,7 +9,7 @@ is decided here, so the CLI ``/yolo``, the TUI Shift+Tab, the Desktop zap and a 
 """
 
 import logging
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from approval import gate as approval
 from approval import preapproved
@@ -57,6 +57,31 @@ def toggle_session_yolo(session_key: str, enabled: Optional[bool] = None, *, per
     return enabled
 
 
+def toggle_session_yolo_for_actor(session_key: str, actor_id: str, enabled: Optional[bool] = None, *,
+                                  persisted: bool = False, persist: Persist = None,
+                                  persist_legacy_revoke: Persist = None) -> bool:
+    """Flip (``enabled=None``) or set *actor_id*'s own bypass in a shared *session_key*.
+
+    Only the sender's own turns bypass approvals; every other member of the shared chat keeps the
+    normal gate. Same write-before-flip contract as :func:`toggle_session_yolo`. Switching OFF also
+    clears the session-wide bypass (a shared route should not have one; the safe direction).
+
+    A legacy persisted session-wide grant (``yolo=True`` predating sender scoping, or set while the
+    route was single-principal) is reconciled: *persist_legacy_revoke* writes that revocation BEFORE
+    the live flip, so a restore between the two writes can never revive a bypass being switched off.
+    """
+    if enabled is None:
+        enabled = not (persisted or approval.is_session_yolo_enabled_for_actor(session_key, actor_id))
+    _persist(persist_legacy_revoke, False, session_key)  # reconcile first: the safe direction wins
+    _persist(persist, enabled, session_key)
+    if enabled:
+        approval.enable_session_yolo_for_actor(session_key, actor_id)
+    else:
+        approval.disable_session_yolo(session_key)
+        approval.disable_session_yolo_for_actor(session_key, actor_id)
+    return enabled
+
+
 def restore_session_yolo(session_key: str, persisted: bool) -> bool:
     """Re-arm a persisted bypass in a fresh process; True when this call turned it on.
 
@@ -99,20 +124,29 @@ def apply_launch_yolo(session_key: str) -> None:
     restore_gateway_yolo(session_key, None, launch=True)
 
 
-def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False) -> None:
+def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False,
+                         persisted_actors: Iterable[str] = ()) -> None:
     """Restore the authoritative routing value, including OFF, before frozen launch seeding.
 
     ``persisted`` None means nobody toggled this route: the ``--yolo`` launch policy (*launch*) is seeded
-    once per boundary instead, so an untouched entry never reads as a revocation.
+    once per boundary instead, so an untouched entry never reads as a revocation. *persisted_actors*
+    restores a shared session's sender-scoped bypasses (and an empty list clears a stale one).
     """
     if not session_key:
         return
+    actors = {str(a) for a in (persisted_actors or ()) if a}
     with approval._lock:
         seed = _pending_seed(session_key, persisted, launch)
-        if seed is None:
-            return
-        approval._launch_yolo_applied.add(session_key)
-        (approval._session_yolo.add if seed else approval._session_yolo.discard)(session_key)
+        already_applied = session_key in approval._launch_yolo_applied
+        if seed is not None:
+            approval._launch_yolo_applied.add(session_key)
+            (approval._session_yolo.add if seed else approval._session_yolo.discard)(session_key)
+        # Sender-scoped grants restore even when the session-wide value is untouched, so a shared
+        # chat's per-member bypasses survive a restart; without them the live state stays authoritative.
+        if actors and not already_applied:
+            approval._session_yolo_actors[session_key] = set(actors)
+        elif not actors and seed is None and not already_applied:
+            approval._session_yolo_actors.pop(session_key, None)
 
 
 def transfer_session_yolo(old_key: str, new_key: str) -> None:
@@ -124,6 +158,7 @@ def transfer_session_yolo(old_key: str, new_key: str) -> None:
     from tools.mcp.policy import transfer_session
     transfer_session(old_key, new_key)
     preapproved.transfer(old_key, new_key)
+    approval.transfer_session_yolo_actors(old_key, new_key)
     if not old_key or not new_key or old_key == new_key or not approval.is_session_yolo_enabled(old_key):
         return
     approval.enable_session_yolo(new_key)

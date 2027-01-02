@@ -24,7 +24,8 @@ from xml.parsers.expat import ExpatError
 
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_bundled_env import systemd_unquoted
-from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
+from hermes_cli.gateway_launcher_viability import (
+    refuse_generation_launcher_write, refuse_unbootable_launcher_write)
 from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
 from hermes_cli.gateway_systemd_unit_text import account_ids, installed_unit_account
 
@@ -404,8 +405,10 @@ def temp_home_in_service_definition(definition: str) -> str | None:
 
 def refuse_service_write(definition: str, kind: str, *, system: bool = False, run_as_user: str | None = None) -> bool:
     """Every writer's last gate before it publishes a launcher and writes *definition*: refuse a temp
-    HERMES_HOME, or a launcher that would exit at start (the installed definition is kept)."""
+    HERMES_HOME, a launch command naming a dependency-generation tree, or a launcher that would exit
+    at start (the installed definition is kept)."""
     return (refuse_temp_home_service_write(definition, kind)
+            or refuse_generation_launcher_write(definition, kind)
             or refuse_unbootable_launcher_write(definition, kind, system=system, run_as_user=run_as_user))
 
 

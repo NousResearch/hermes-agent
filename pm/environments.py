@@ -268,7 +268,10 @@ def owning_install_root(project_root: Path) -> Path | None:
         return None
     # install_key hashes the checkout path: the state dir must be the one this
     # checkout actually owns, else a moved or hand-edited stamp is masquerading.
-    if install_state_dir(checkout).resolve() != state.resolve():
+    # own_install_state_dir ignores a caller's HERMES_INSTALL_STATE_DIR: the
+    # hash must answer for the checkout itself, not for the invoking process's
+    # state override.
+    if own_install_state_dir(checkout).resolve() != state.resolve():
         return None
     return checkout
 

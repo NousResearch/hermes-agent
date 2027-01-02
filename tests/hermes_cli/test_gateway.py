@@ -256,7 +256,7 @@ def _run_status_with_snapshot(monkeypatch, snapshot) -> str:
     from contextlib import redirect_stdout
 
     monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.print_parked_status", lambda: False)
-    monkeypatch.setattr(gateway, "get_gateway_runtime_snapshot", lambda system=False: snapshot)
+    monkeypatch.setattr(gateway, "get_gateway_runtime_snapshot", lambda system=False, strict_systemd=False: snapshot)
     monkeypatch.setattr(gateway, "_installed_service_kind_for", lambda probe: None)
     monkeypatch.setattr(gateway, "named_profile_served_by_running_multiplexer", lambda: False)
     for name in ("_print_runtime_health", "_print_multiplex_standalone_reason", "_print_served_ingress_urls",

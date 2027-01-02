@@ -1068,20 +1068,22 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
     return True
 
 
-def _systemd_unit_is_active(system: bool) -> bool:
-    """``systemctl is-active`` == "active" for the installed unit in ``system`` scope, else False."""
+def _systemd_unit_is_active(system: bool, *, strict: bool = False) -> bool:
+    """Strict callers must distinguish a failed probe from an inactive unit."""
     if not get_systemd_unit_path(system=system).exists():
         return False
     try:
         result = _run_systemctl(["is-active", get_service_name()], system=system, timeout=10, **_CAPTURE_TEXT)
     except (RuntimeError, subprocess.TimeoutExpired):
+        if strict:
+            raise
         return False
     return result.stdout.strip() == "active"
 
 
-def _probe_systemd_service_running(system: bool = False) -> tuple[bool, bool]:
+def _probe_systemd_service_running(system: bool = False, *, strict: bool = False) -> tuple[bool, bool]:
     selected_system = _select_systemd_scope(system)
-    return selected_system, _systemd_unit_is_active(selected_system)
+    return selected_system, _systemd_unit_is_active(selected_system, strict=strict)
 
 
 def _parse_kv_pairs(items) -> dict[str, str]:
@@ -1429,7 +1431,7 @@ def _s6_gateway_snapshot(gateway_pids: tuple[int, ...]) -> GatewayRuntimeSnapsho
     )
 
 
-def get_gateway_runtime_snapshot(system: bool = False) -> GatewayRuntimeSnapshot:
+def get_gateway_runtime_snapshot(system: bool = False, *, strict_systemd: bool = False) -> GatewayRuntimeSnapshot:
     """Return a unified view of gateway liveness for the current profile."""
     gateway_pids = tuple(find_gateway_pids())
     if is_termux():
@@ -1447,7 +1449,7 @@ def get_gateway_runtime_snapshot(system: bool = False) -> GatewayRuntimeSnapshot
         return GatewayRuntimeSnapshot(manager="docker (foreground)", gateway_pids=gateway_pids)
 
     if supports_systemd_services():
-        selected_system, service_running = _probe_systemd_service_running(system=system)
+        selected_system, service_running = _probe_systemd_service_running(system=system, strict=strict_systemd)
         scope_label = _service_scope_label(selected_system)
         return GatewayRuntimeSnapshot(
             manager=f"systemd ({scope_label})",
@@ -4143,24 +4145,20 @@ def _attach_to_host_gateway_or_guard(force: bool = False, replace: bool = False)
 
 
 def _guard_supervised_gateway_conflict(force: bool = False) -> None:
-    """Refuse a foreground gateway when a service manager already supervises one: a shell-launched run
-    becomes a second dispatcher that escapes the cgroup, survives ``systemctl restart``, and writes the
-    shared kanban DB concurrently (multi-writer SQLite WAL corruption). ``--force`` starts anyway.
-
-    See #35240.
+    """Block a second dispatcher when an installed service is running or its status is unknown.
+    A shell-launched gateway survives service restarts and can corrupt the shared kanban DB
+    through concurrent writes (#35240). ``--force`` bypasses this guard.
     """
-    if force or _running_under_gateway_supervisor():
-        return
-    # Every entrypoint now ensures a detached gateway, so this runs on hosts with no service at
-    # all (headless runners with no user bus). Without an installed unit/plist/task there is
-    # nothing to conflict with; probing the manager anyway is the only systemctl call left.
-    if not _is_service_installed():
+    # Avoid probing the service manager on headless hosts without an installed unit.
+    if force or _running_under_gateway_supervisor() or not _is_service_installed():
         return
     try:
-        snapshot = get_gateway_runtime_snapshot()
-    except Exception:
+        snapshot = get_gateway_runtime_snapshot(strict_systemd=True)
+    except Exception as exc:
         logger.debug("Supervised-gateway conflict probe failed", exc_info=True)
-        return
+        print_error(f"Gateway service status is unknown ({exc}). Refusing to start a second gateway.")
+        print("  Check `hermes gateway status`. Use --force only after confirming the service is stopped.")
+        sys.exit(1)
     if not (snapshot.service_installed and snapshot.service_running):
         return
 
@@ -4169,12 +4167,7 @@ def _guard_supervised_gateway_conflict(force: bool = False) -> None:
         "  Starting another one from a shell leaves an orphan dispatcher that\n"
         "  escapes the service, survives restarts, and writes to the same kanban\n"
         "  DB concurrently — which can corrupt it. Restart the supervised gateway\n"
-        "  instead:"
-    )
-    print()
-    print("    hermes gateway restart")
-    print()
-    print(
+        "  instead:\n\n    hermes gateway restart\n\n"
         "  Pass --force to start a foreground gateway anyway (not recommended\n"
         "  while the service is running)."
     )
@@ -5374,7 +5367,11 @@ def _cmd_status(args):
     deep = getattr(args, "deep", False)
     full = getattr(args, "full", False)
     system = getattr(args, "system", False)
-    snapshot = get_gateway_runtime_snapshot(system=system)
+    try:
+        snapshot = get_gateway_runtime_snapshot(system=system, strict_systemd=True)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        print_error(f"Gateway service status is unknown: {exc}")
+        sys.exit(1)
     # The marker records intent, not runtime: a `--force` gateway bypasses parking and stays live
     # beside it, so only a parked profile with nothing running stops here.
     if print_parked_status() and not snapshot.running:

@@ -15,12 +15,105 @@ Every ``systemctl``/``launchctl``/kill seam is replaced by a recorder; nothing h
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli import gateway as gw
+
+
+@pytest.mark.parametrize(
+    "state, expected",
+    [
+        ("unknown", "hermes gateway status"),
+        ("running", "hermes gateway restart"),
+        ("stopped", None),
+        ("uninstalled", None),
+        ("supervised", None),
+        ("forced", None),
+    ],
+)
+def test_foreground_gateway_service_guard(monkeypatch, capsys, state, expected):
+    class StartupReached(Exception):
+        pass
+
+    def snapshot(**kwargs):
+        if state == "unknown":
+            raise OSError("probe failed")
+        if state not in ("running", "stopped"):
+            pytest.fail(f"Unexpected service probe for {state}")
+        return gw.GatewayRuntimeSnapshot(
+            manager="test manager", service_installed=True, service_running=state == "running"
+        )
+
+    def start():
+        raise StartupReached
+
+    monkeypatch.setattr(gw, "_attach_to_host_gateway_or_guard", lambda **kwargs: None)
+    monkeypatch.setattr(gw, "_running_under_gateway_supervisor", lambda: state == "supervised")
+    monkeypatch.setattr(gw, "_is_service_installed", lambda: state != "uninstalled")
+    monkeypatch.setattr(gw, "get_gateway_runtime_snapshot", snapshot)
+    monkeypatch.setattr(gw, "_guard_existing_gateway_process_conflict", lambda **kwargs: None)
+    monkeypatch.setattr(gw, "_apply_startup_watchdog_config", start)
+
+    if expected is None:
+        with pytest.raises(StartupReached):
+            gw.run_gateway(force=state == "forced")
+        return
+
+    with pytest.raises(SystemExit) as exc:
+        gw.run_gateway()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert expected in output
+    if state == "unknown":
+        assert "unknown" in output.lower()
+        assert "probe failed" in output
+        assert "--force" in output
+
+
+@pytest.mark.parametrize("failure", ["timeout", "oserror", "unavailable", "inactive"])
+def test_systemd_probe_at_cli_boundary(monkeypatch, tmp_path, capsys, failure):
+    unit = tmp_path / "gateway.service"
+    unit.touch()
+
+    def systemctl(args, **kwargs):
+        if args[0] != "is-active":
+            pytest.fail(f"Unexpected systemctl call: {args}")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("systemctl", 10)
+        if failure == "oserror":
+            raise BlockingIOError("resource unavailable")
+        if failure == "unavailable":
+            raise RuntimeError("systemctl unavailable")
+        return subprocess.CompletedProcess(args, 3, stdout="inactive\n")
+
+    monkeypatch.setattr(gw, "_running_under_gateway_supervisor", lambda: False)
+    monkeypatch.setattr(gw, "_is_service_installed", lambda: True)
+    monkeypatch.setattr(gw, "find_gateway_pids", list)
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setattr(gw, "supports_systemd_services", lambda: True)
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "_run_systemctl", systemctl)
+
+    if failure == "inactive":
+        gw._guard_supervised_gateway_conflict()
+        return
+
+    cause = {"timeout": "timed out", "oserror": "resource unavailable", "unavailable": "systemctl unavailable"}
+    for command in (gw._guard_supervised_gateway_conflict, lambda: gw._cmd_status(SimpleNamespace())):
+        with pytest.raises(SystemExit) as exc:
+            command()
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        output = captured.out + captured.err
+        assert "unknown" in output.lower()
+        assert cause[failure] in output
+    if failure in ("timeout", "unavailable"):
+        assert not gw.get_gateway_runtime_snapshot().service_running
 
 
 def _unit(path, home) -> None:

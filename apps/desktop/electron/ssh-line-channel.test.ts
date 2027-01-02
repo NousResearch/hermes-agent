@@ -307,6 +307,8 @@ describe('SshConnection.openLines', () => {
     expect(calls[0].options.stdio).toEqual(['pipe', 'pipe', 'pipe'])
     expect(calls[0].args).toContain(`ControlPath=${conn.controlPath}`)
     expect(calls[0].args.at(-1)).toMatch(/^sh -c '.*hermes gateway tickets --serve --json.*'$/)
+    // sprites.dev refuses the line (`invalid_command`) when the script does not end in an `exit`.
+    expect(calls[0].args.at(-1)).toContain('nexit $?')
     expect(conn._lineStreams.size).toBe(1)
 
     const closes: any[] = []

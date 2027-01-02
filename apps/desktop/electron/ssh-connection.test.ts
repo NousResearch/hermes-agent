@@ -1577,6 +1577,18 @@ test.runIf(process.platform !== 'win32')('exec returns only the payload stdout, 
   assert.equal(unframeExecOutput('Linux\n'), 'Linux\n', 'unframed (Windows) output passes through')
 })
 
+test.runIf(process.platform !== 'win32')('an unframed POSIX payload keeps its stdout and exit code', async () => {
+  for (const [script, stdout, code] of [['echo out', 'out\n', 0], ['echo out; (exit 3)', 'out\n', 3]] as const) {
+    const result: any = await execFileAsync('sh', ['-c', posixExecCommand(script, { framed: false })]).then(
+      ok => ({ ...ok, code: 0 }),
+      error => error
+    )
+
+    assert.equal(result.stdout, `\n__HERMES_SSH_OUT_BEGIN__\n${stdout}`)
+    assert.equal(result.code, code)
+  }
+})
+
 test('exec leaves Windows PowerShell payloads unwrapped', async () => {
   const spawnFn = scriptedSpawn((args: any) =>
     args.at(-1) === 'uname -s' ? { code: 1, stderr: 'uname: command not found' } : { code: 0 }

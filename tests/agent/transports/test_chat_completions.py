@@ -137,6 +137,24 @@ class TestChatCompletionsBasic:
         assert result[0]["role"] == "user"
         # Original list untouched (deepcopy-on-demand)
         assert msgs[0]["timestamp"] == 1781976577.0
+    
+    def test_convert_messages_normalizes_null_tool_content(self, transport):
+        msgs = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": None,
+            },
+        ]   
+
+        result = transport.convert_messages(msgs)
+
+        assert result[1]["content"] == ""
+        assert result[1]["role"] == "tool"
+        assert result[1]["tool_call_id"] == "call_1"
+
+        assert msgs[1]["content"] is None
 
     def test_convert_messages_strips_provider_replay_sidecars(self, transport):
         """Native-provider replay channels must not cross a provider boundary.

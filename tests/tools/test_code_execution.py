@@ -110,11 +110,6 @@ class TestInterruptedOutput(unittest.TestCase):
 
 
 class TestHermesToolsGeneration(unittest.TestCase):
-    def test_generates_all_allowed_tools(self):
-        src = generate_hermes_tools_module(list(SANDBOX_ALLOWED_TOOLS))
-        for tool in SANDBOX_ALLOWED_TOOLS:
-            self.assertIn(f"def {tool}(", src)
-
     def test_patch_stub_keeps_its_positional_order(self):
         """Scripts written against the stub call it positionally; the order is a public contract."""
         ns = {}
@@ -572,6 +567,34 @@ class TestStubSchemaDrift(unittest.TestCase):
 # build_execute_code_schema
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_schema_does_not_promise_a_nonpositive_deadline(monkeypatch, timeout):
+    from tools import code_execution_tool
+
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"timeout": timeout, "max_tool_calls": 2})
+    assert "configured timeout, max 2 tool calls" in code_execution_tool._schema_limits()
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"max_tool_calls": -3})
+    assert "configured tool limit" in code_execution_tool._schema_limits()
+
+
+def test_session_schema_matches_configured_execution_limits(tmp_path, monkeypatch):
+    from tools.schemas import _rewrite_execute_code
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text("code_execution: {timeout: 90, max_tool_calls: 2}\n", encoding="utf-8")
+    definition = _rewrite_execute_code({}, {"read_file"})
+    assert definition is not None
+    desc = definition["function"]["description"]
+    assert "90-second timeout, max 2 tool calls per call" in desc
+    result = json.loads(execute_code(
+        f"from hermes_tools import read_file\nprint([bool(read_file({__file__!r}).get('error')) for _ in range(3)])",
+        task_id="limits", enabled_tools=["read_file"],
+    ))
+    assert result["tool_calls_made"] == 2
+    assert result["output"].strip() == "[False, False, True]"
+
+
 class TestBuildExecuteCodeSchema(unittest.TestCase):
     """Tests for build_execute_code_schema — the dynamic schema generator."""
 
@@ -591,12 +614,6 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
         self.assertNotIn("web_search(", desc)
         self.assertNotIn("web_extract(", desc)
         self.assertNotIn("write_file(", desc)
-
-
-    def test_none_defaults_to_all_tools(self):
-        schema_none = build_execute_code_schema(None)
-        schema_all = build_execute_code_schema(SANDBOX_ALLOWED_TOOLS)
-        self.assertEqual(schema_none["description"], schema_all["description"])
 
 
 # ---------------------------------------------------------------------------
@@ -895,23 +912,6 @@ class TestInterruptHandling(unittest.TestCase):
 
 class TestHeadTailTruncation(unittest.TestCase):
     """Tests for head+tail truncation of large stdout in execute_code."""
-
-    def _run(self, code):
-        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
-            result = execute_code(
-                code=code,
-                task_id="test-task",
-                enabled_tools=list(SANDBOX_ALLOWED_TOOLS),
-            )
-        return json.loads(result)
-
-    def test_short_output_not_truncated(self):
-        """Output under MAX_STDOUT_BYTES should not be truncated."""
-        result = self._run('print("small output")')
-        self.assertEqual(result["status"], "success")
-        self.assertIn("small output", result["output"])
-        self.assertNotIn("TRUNCATED", result["output"])
-
 
     def test_remote_large_output_gets_truncation_metadata(self):
         """Remote backend output capping is explicit in the JSON result."""

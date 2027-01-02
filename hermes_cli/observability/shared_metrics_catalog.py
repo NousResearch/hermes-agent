@@ -263,7 +263,13 @@ def provider_metric_name(raw: object) -> str:
         return name
     if name.startswith(CUSTOM) or name in _safe(custom_provider_aliases):
         return CUSTOM
+    name = _CANONICAL_PROVIDERS.get(name, name)
     return name if name in _safe(provider_names) or _models_dev_provider(name) else CUSTOM
+
+
+# Spellings Hermes itself resolves to one provider (``hermes_cli.providers`` treats all three as
+# Nous): one family on every row, or strict ``provider=nous`` filters miss part of it.
+_CANONICAL_PROVIDERS = {"nous-portal": "nous", "nousresearch": "nous"}
 
 
 @functools.lru_cache(maxsize=256)
@@ -289,6 +295,10 @@ def model_metric_name(raw: object, provider: str, *, max_length: int) -> str:
     if model == "unknown":
         return model
     if provider == "unknown" or _LOCATION_MODEL.match(model):
+        return CUSTOM
+    # A fine-tune or account-scoped model is named by its owner (``ft:gpt-4o:acme:secret:123``):
+    # only an id a public catalog lists passes.
+    if _USER_NAMED_MODEL.search(model) and model not in _safe(public_model_ids):
         return CUSTOM
     # Azure calls a deployment by the name its owner chose (``acme-legal-prod``): only a public model id passes.
     if provider.startswith("azure") and model not in _safe(public_model_ids):
@@ -317,6 +327,11 @@ def public_model_ids() -> frozenset[str]:
 _LOCATION_MODEL = re.compile(
     r"arn:|.*:/|.*\.(?:gguf|bin|safetensors)$|(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:[:/]|$)|[^/:]+:\d{2,5}(?:/|$)"
 )
+
+
+# OpenAI/Azure ``ft:`` ids, ``:ft-``/``/ft-`` suffixes (OpenRouter/Together tunes), Fireworks and
+# Bedrock account paths (``accounts/<acct>/``, ``custom-model``, ``provisioned-model``).
+_USER_NAMED_MODEL = re.compile(r"^ft:|[:/]ft[-:]|(?:^|/)accounts/|custom-model|provisioned-model")
 
 
 def display_language_metric_name(raw: object) -> str:

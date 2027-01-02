@@ -12,7 +12,7 @@ from ._runtime import _epoch, _json, _sqlite_payload_json, _sqlite_text, replay_
 DEFERRED_PICK_PREFIX = 'gateway.deferred_pick.v1.'
 
 
-def local_snapshot(holder, conn, session_id):
+def local_snapshot(holder, conn, session_id, *, require_advanceable=True):
     from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import validate_local_lineage
     from ._runtime_guards import require_target_advanceable
@@ -21,7 +21,10 @@ def local_snapshot(holder, conn, session_id):
         raise AuthorityRefusal('runtime_coordination_required')
     saved = json.loads(row[0])
     target = validate_local_lineage(conn, saved)
-    require_target_advanceable(holder, conn, list({session_id, target}))
+    # A branch does not publish the target: it copies a prefix, so its own fence allows an
+    # in-flight turn (require_branchable in the mutation that reads this snapshot).
+    if require_advanceable:
+        require_target_advanceable(holder, conn, list({session_id, target}))
     revision = conn.execute('SELECT runtime_revision FROM sessions WHERE id=?', (target,)).fetchone()[0]
     return {'receipt': saved, 'target': target, 'target_revision': revision}
 
@@ -41,7 +44,7 @@ def _commit_policy(holder, conn, session_id, prepared):
     snapshot = validate_prepared(holder, conn, session_id, prepared)
     saved = snapshot['receipt']
     saved['policy'] = prepared['policy']
-    conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(saved), POLICY_PREFIX + session_id))
+    conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(saved), POLICY_PREFIX + session_id))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return snapshot, generation
@@ -92,12 +95,13 @@ def workspace_in_transaction(holder, conn, session_id, payload, prepared):
     the sidebar groups by the row's cwd/git identity, which a move REPLACES (main's update_session_cwd
     with replace_git_meta), never merges."""
     from ..conversation._store.local import local_conversation_ids
+    from persistence.conversation.sessions import path_text, repo_root_text
     snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
     cwd, git = prepared['policy']['cwd'], prepared['git']
     rows = list(dict.fromkeys([*local_conversation_ids(conn, session_id), snapshot['target']]))
     conn.executemany('UPDATE sessions SET cwd=?, git_branch=?, git_repo_root=?, '
                      'git_metadata_generation=COALESCE(git_metadata_generation, 0)+1 WHERE id=?',
-                     [(cwd, git['branch'] or None, git['root'] or None, sid) for sid in rows])
+                     [(path_text(cwd), git['branch'] or None, repo_root_text(cwd, git['root']) or None, sid) for sid in rows])
     return {session_id, snapshot['target']}, {'cwd': cwd, 'branch': git['branch'] or None,
                                               'git_repo_root': git['root'] or None, 'execution_generation': generation}
 

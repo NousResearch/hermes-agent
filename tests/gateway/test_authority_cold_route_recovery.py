@@ -36,8 +36,8 @@ class _Runner(GatewayAuthorizationMixin):
     def _cached_agent_for(self, route):
         """A chat's route holds the agent of the conversation it names (a stand-in: no turn ran), so
         ``agent(ref) is None`` proves a conversation the chat moved past never reaches it."""
-        from gateway.run import _parse_session_key
-        platform = (_parse_session_key(route) or {}).get('platform')
+        from gateway.session import parse_session_key
+        platform = (parse_session_key(route) or {}).get('platform')
         if platform in (None, 'local'):
             return None
         return self.__dict__.setdefault('_lane_agents', {}).setdefault(route, SimpleNamespace(route=route))

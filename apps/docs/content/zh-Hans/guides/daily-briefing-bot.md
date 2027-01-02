@@ -102,7 +102,7 @@ and open source LLMs. Summarize the top 3 stories in a concise briefing
 with links. Use a friendly, professional tone. Deliver to telegram.
 ```
 
-Hermes 将使用统一的 `cronjob` 工具为你创建 cron 任务。
+Hermes 将使用统一的 `cronjob_manage` 工具为你创建 cron 任务。
 
 ### 方式 B：CLI 斜杠命令
 
@@ -235,7 +235,7 @@ e5f6g7h8    | Evening Recap     | 0 18 * * *  | 2026-03-08 18:00   | telegram
 Remove my morning briefing cron job.
 ```
 
-Hermes 将使用 `cronjob(action="list")` 查找任务，并使用 `cronjob(action="remove")` 将其删除。
+Hermes 将使用 `cronjob_manage(action="list")` 查找任务，并使用 `cronjob_manage(action="remove")` 将其删除。
 
 ### 检查 Gateway 状态
 

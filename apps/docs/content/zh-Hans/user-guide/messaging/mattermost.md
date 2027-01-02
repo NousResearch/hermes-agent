@@ -225,6 +225,8 @@ MATTERMOST_REPLY_MODE=thread
 | `MATTERMOST_REQUIRE_MENTION` | `true` | 设为 `false` 可响应频道中的所有消息（私信始终有效）。 |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | _（无）_ | 逗号分隔的频道 ID，机器人在这些频道中无需 `@提及` 即可响应，即使 require_mention 为 true。 |
 
+如需通过代理连接 Mattermost，请设置 `MATTERMOST_PROXY`（否则使用标准的 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 变量）。`MATTERMOST_ALLOW_ALL_USERS=true` 允许所有 Mattermost 用户无需白名单即可与机器人对话。
+
 在 Mattermost 中查找频道 ID：打开频道，点击频道名称标题，在 URL 或频道详情中查找 ID。
 
 当机器人被 `@提及` 时，提及内容会在处理前自动从消息中去除。

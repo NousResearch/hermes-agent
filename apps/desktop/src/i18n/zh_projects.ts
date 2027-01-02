@@ -63,6 +63,11 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: '仓库',
   lowDiskCreateAnyway: '仍然创建',
   lowDiskCreating: '正在创建…',
+  gitInitTitle: '在此文件夹中初始化 Git？',
+  gitInitBody:
+    '此文件夹还不是 Git 仓库。Hermes 可以在这里初始化一个仓库并创建空的首次提交，以便创建工作树。你的文件保持原样，不会被提交。新工作树一开始是空的，不会包含此文件夹中现有的文件。',
+  gitInitFolder: '文件夹',
+  gitInitConfirm: '初始化 Git',
   worktreeProjectLabel: '项目',
   worktreeProjectPlaceholder: '搜索项目…',
   worktreeProjectNone: '没有包含文件夹的项目',
@@ -86,5 +91,17 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `重新排序 ${label}`,
   toggle: (label, open) => `${open ? '展开' : '收起'} ${label} 会话`,
   showAllCount: count => `显示全部 ${count} 个会话`,
-  back: '全部项目'
+  back: '全部项目',
+  shareAgents: '与智能体共享…',
+  shareAgentsTitle: name => `共享“${name}”`,
+  shareAgentsHint: '选择此机器上可以看到此项目的智能体。',
+  shareAgentsRequired: '至少保留一个智能体。',
+  shareAgentsSave: '保存',
+  sharedWith: agents => `已与 ${agents} 共享`,
+  deleteSharedTitle: name => `删除“${name}”？`,
+  deleteSharedBody: '此项目与多个智能体共享。仅从此智能体移除，或为所有智能体删除。',
+  removeFromAgent: agent => `从 ${agent} 移除`,
+  deleteForAllAgents: '为所有智能体删除',
+  createShareAgents: '与智能体共享',
+  createShareHint: '可选 — 勾选的智能体也会看到此项目。'
 }

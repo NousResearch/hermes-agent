@@ -39,6 +39,8 @@ for (const method of ['PATCH', 'DELETE']) {
     try {
       preferences.remember('work')
       preferences.setDefault(route)
+      preferences.rememberConnectionProfile(connectionId, 'work')
+      preferences.rememberConnectionProfile('elsewhere', 'work')
       other.remember('work')
       other.setDefault(route)
       preferences.afterProfileRequest(connectionId, request, { ok: true }, source.mode)
@@ -49,6 +51,9 @@ for (const method of ['PATCH', 'DELETE']) {
         source.mode === 'local' ? (method === 'PATCH' ? 'renamed' : 'default') : 'work'
       )
       assert.deepEqual(restarted.getDefault(), method === 'PATCH' ? { ...route, profile: 'renamed' } : null)
+      // A remote primary boots on its remembered agent; the old name would dial one that is gone.
+      assert.equal(restarted.connectionProfile(connectionId), connectionId && method === 'PATCH' ? 'renamed' : null)
+      assert.equal(restarted.connectionProfile('elsewhere'), 'work')
       assert.equal(createDesktopProfilePreferences(otherTarget).readActive(), 'work')
       assert.deepEqual(other.getDefault(), route)
       assert.equal(preferences.readActive(), restarted.readActive())

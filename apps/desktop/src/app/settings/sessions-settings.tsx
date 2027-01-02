@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useState } from 'react'
 
-import { restoreListedSession } from '@/app/session/hooks/use-session-actions/utils'
+import { captureLibraryRecords } from '@/app/session/hooks/use-session-actions/deletion-owner'
+import { restoreListedSession } from '@/app/session/hooks/use-session-actions/listed-rows'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -16,9 +17,11 @@ import { hostHas } from '@/lib/host-capabilities'
 import { Archive, ArchiveOff, FolderOpen, Loader2, Trash2 } from '@/lib/icons'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { formatCombo } from '@/lib/keybinds/combo'
+import { forgetArchivedSession } from '@/store/archive-undo'
 import { confirm } from '@/store/confirm'
 import { bindingsFor } from '@/store/keybinds'
 import { notify, notifyError } from '@/store/notifications'
+import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import { $connection, applyConfiguredDefaultProjectDir, ensureDefaultWorkspaceCwd } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -125,10 +128,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       try {
         await setSessionArchived(session.id, false, sessionOwnerRouteFromRow(session) ?? session.profile)
+        forgetArchivedSession(session.id, session)
         setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
         // Surface it again in the sidebar without waiting for a full refresh, and
         // lift any optimistic eviction so the grouped tree shows it again too.
-        untombstoneSessions([session.id, session._lineage_root_id])
+        untombstoneSessions([session.id, session._lineage_root_id], session)
         restoreListedSession({ ...session, archived: false })
         triggerHaptic('selection')
         notify({ durationMs: 2_000, kind: 'success', message: s.restored })
@@ -155,9 +159,15 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       const rowKey = archivedSessionKey(session)
       setBusyKey(rowKey)
+      const owner = sessionOwnerRouteFromRow(session) ?? session.profile
+      const forgetLibraryRecords = captureLibraryRecords(owner, session)
 
       try {
-        await deleteSession(session.id, sessionOwnerRouteFromRow(session) ?? session.profile)
+        await deleteSession(session.id, owner)
+        const removedIds = [session.id, session._lineage_root_id, ...(session._lineage_ids ?? [])]
+        forgetLibraryRecords(removedIds)
+        forgetRemovedChat(session, removedIds)
+        forgetArchivedSession(session.id, session)
         // Permanent delete bypasses removeSession, so retire the persisted
         // unread state here too rather than leaving it to rot.
         forgetSessionUnread([session.id, session._lineage_root_id], session.profile)

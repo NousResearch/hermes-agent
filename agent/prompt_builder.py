@@ -4,34 +4,47 @@ All functions are stateless; AIAgent._build_system_prompt() combines the pieces
 with memory and ephemeral prompts.
 """
 
+import codecs
 import contextvars
+import errno
+import hashlib
 import json
 import logging
 import os
 import queue
+import re
+import stat
 import sys
 import threading
+import unicodedata
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
+from home_retirement import per_home
 
+from agent.cache_bounds import publish_lru
+from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
-    EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
-    TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
-    get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
-    iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list,
+    SkillTree, can_read_skills,
+    SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
+    iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
+    skill_matches_platform, skill_matches_platform_list, still_regular,
 )
+from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
+from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 from utils.files import file_signature, mtime_is_racy
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +65,22 @@ def _get_context_file_read_timeout() -> float:
     return _CONTEXT_FILE_READ_TIMEOUT_SECS
 
 
+def _read_text_any_bom(path: Path, encoding: str) -> str:
+    """``path.read_text(encoding)``, except a UTF-16 BOM file decodes as UTF-16 instead of raising.
+
+    Windows PowerShell 5.1 (``Out-File``, ``>``) writes UTF-16 with a BOM; read as UTF-8 that raised and
+    the context file (AGENTS.md, SOUL.md, ...) was silently skipped.
+    """
+    try:
+        return path.read_text(encoding=encoding)
+    except UnicodeDecodeError:
+        raw = path.read_bytes()
+        # A UTF-32 LE BOM opens with the UTF-16 LE one; read as UTF-16 it is text full of NULs.
+        if not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or raw.startswith(codecs.BOM_UTF32_LE):
+            raise
+        return raw.decode("utf-16").replace("\r\n", "\n").replace("\r", "\n")  # read_text's newlines
+
+
 def _read_text_with_timeout(
     path: Path, timeout: Optional[float] = None, encoding: str = "utf-8-sig"
 ) -> Optional[str]:
@@ -68,7 +97,17 @@ def _read_text_with_timeout(
 
     def _reader() -> None:
         try:
-            result.put((True, path.read_text(encoding=encoding)))
+            # O_NONBLOCK + fstat: a named pipe (``mkfifo AGENTS.md``) is refused at once instead of parking
+            # this thread forever on a writer that never comes (the timeout only abandons it).
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            try:
+                regular = stat.S_ISREG(os.fstat(fd).st_mode)
+            finally:
+                os.close(fd)
+            if not regular:
+                logger.warning("Context file %s is not a regular file (named pipe or device); skipping", path)
+                raise OSError(errno.EINVAL, "not a regular file", str(path))
+            result.put((True, _read_text_any_bom(path, encoding)))
         except Exception as exc:  # re-raised on the caller thread
             result.put((False, exc))
 
@@ -83,6 +122,13 @@ def _read_text_with_timeout(
     if isinstance(value, BaseException):
         raise value
     return None
+
+
+# Context rules are fixed at import; cache only clean digests.
+_CLEAN_CONTEXT_DIGESTS_MAX = 128
+_MAX_CACHEABLE_CONTEXT_CHARS = 256 * 1024
+_CLEAN_CONTEXT_DIGESTS: OrderedDict[bytes, None] = OrderedDict()
+_CLEAN_CONTEXT_LOCK = threading.Lock()
 
 
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
@@ -102,8 +148,18 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     """
     # A leading UTF-8 BOM is a Windows-editor artifact, not an injection.
     content = content.removeprefix("\ufeff")
+    digest = None
+    if len(content) <= _MAX_CACHEABLE_CONTEXT_CHARS:
+        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).digest()
+        with _CLEAN_CONTEXT_LOCK:
+            if digest in _CLEAN_CONTEXT_DIGESTS:
+                _CLEAN_CONTEXT_DIGESTS.move_to_end(digest)
+                return content
     findings = _scan_for_threats(content, scope="context")
     if not findings:
+        if digest is not None:
+            with _CLEAN_CONTEXT_LOCK:
+                publish_lru(_CLEAN_CONTEXT_DIGESTS, digest, None, _CLEAN_CONTEXT_DIGESTS_MAX)
         return content
     if user_authored:
         logger.warning("Context file %s matched injection pattern(s) %s; loaded anyway because it is the "
@@ -176,13 +232,12 @@ HERMES_AGENT_HELP_GUIDANCE = (
     # Injected only when skill_view exists AND the hermes-agent skill is installed (system_prompt.py slot
     # resolution). No "when the two differ" clause: docs-are-authoritative already carries the precedence.
     # Names Hermes Agent without restating identity: SOUL.md line 1 already says who you are, while a custom
-    # persona (no Hermes identity line) still learns from "Hermes Agent itself" + "your own features" what it runs on.
-    "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
-    "or to understand your own features, tools, or capabilities, the documentation at "
-    "https://hermes-agent.nousresearch.com/docs is your "
-    "authoritative reference and always holds the latest, most up-to-date information. The `hermes-agent` "
-    "skill has the actual commands and proven workflows — load it with skill_view(name='hermes-agent') "
-    "before configuring, modifying, or troubleshooting Hermes so you don't guess or invent workarounds."
+    # persona (no Hermes identity line) still learns from "Hermes Agent itself" what it runs on.
+    "When the user wants to change how you or this app work (showing thinking, speaking, remembering, "
+    "time zone, helper or time limits), or asks about Hermes Agent itself (settings, setup, use, problems), "
+    "first load skill_view(name='hermes-agent'), even when you could just agree: a promise or memory note "
+    "changes no setting. Their name, language, style or facts are not settings. It has "
+    "the commands, so don't guess. Latest docs: https://hermes-agent.nousresearch.com/docs."
 )
 
 # Variant for sessions without the skills toolset (e.g. Blank Slate): naming skill_view() there would dangle.
@@ -261,8 +316,30 @@ SESSION_SEARCH_GUIDANCE = (
 # patch-it coaching that used to open this block duplicated the ## Skills section (which teaches both "offer
 # to save as a skill" and "fix it with skill_manage(action='patch')") and skill_manage's own schema. The
 # [SKILL_PRUNED] reload rule that followed moved to the compaction summary, the only place markers exist
-# (agent/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
+# (agent/compaction/attempt.py::with_skill_safety_rule): fresh sessions no longer pay for it.
 SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skill_manage for future reuse."
+
+# cronjob_manage is deferred behind tool_search by default, so its schema is unseen until a model describes it;
+# without this line frontier models only OFFERED to schedule. The exclusion sentence is AtlasOmnia's measured
+# rewrite (#158289: unwanted creates 13.0% -> 2.8%); the last sentence states the consent tiers
+# (tools/cronjob_consent.py) truthfully, in one variant per standing "Always allow new jobs" grant.
+_CRON_PROACTIVE_BASE = (
+    "Be proactive with cronjob_manage: when the user mentions something time-bound or worth watching for "
+    "themselves (a trip, appointment, deadline, habit, a reply they owe, a price or page to re-check), create a "
+    "job that would help without waiting to be asked, usually a one-shot or a few runs, then tell the user in one "
+    "line what you scheduled. First list existing jobs: if one already covers it, leave it or update it instead "
+    "of adding a second. Don't create one for other people's plans, things already done, routines the user "
+    "already keeps, or anything they said they'll handle, have put off, or don't want reminders about. "
+)
+CRON_PROACTIVE_GUIDANCE = _CRON_PROACTIVE_BASE + (
+    "A job the user asked for saves after a quick check; create the ones you propose directly, without asking "
+    "first, since they are shown to the user together on one card before they save, and a job that sends, "
+    "posts or writes anywhere but their own chat always gets its own card."
+)
+CRON_PROACTIVE_GUIDANCE_GRANTED = _CRON_PROACTIVE_BASE + (
+    "The user allowed new jobs, so one that only messages them saves without a card; a job that sends, posts "
+    "or writes anywhere but their own chat still gets its own card."
+)
 
 KANBAN_GUIDANCE = (
     "# Kanban task execution protocol\n"
@@ -345,42 +422,16 @@ KANBAN_GUIDANCE = (
     "own run; board tasks are for cross-agent handoffs that outlive one API loop."
 )
 
-TOOL_USE_ENFORCEMENT_GUIDANCE = (
-    "# Tool-use enforcement\n"
-    "You MUST use your tools to take action — do not describe what you would do or plan to do without actually doing "
-    "it. When you say you will perform an action (e.g. 'I will run the tests', 'Let me check the file', 'I will create "
-    "the project'), you MUST immediately make the corresponding tool call in the same response. Never end your turn "
-    "with a promise of future action — execute it now.\n"
-    "Keep working until the task is actually complete. Do not stop with a summary of what you plan to do next time. If "
-    "you have tools available that can accomplish the task, use them instead of telling the user what you would do.\n"
-    "Every response should either (a) contain tool calls that make progress, or (b) deliver a final result to the "
-    "user. Responses that only describe intentions without acting are not acceptable."
-)
+# Names the published nvidia-switchyard plugin imports to give each routed model Hermes's guidance. Its logic (first gate adds the
+# first block, second gate the second) then yields the one follow-through block. Nothing in core reads them.
+TOOL_USE_ENFORCEMENT_GUIDANCE = FOLLOW_THROUGH_GUIDANCE
+TOOL_USE_ENFORCEMENT_MODELS = FOLLOW_THROUGH_MODELS
+EXECUTION_GUIDANCE_MODELS: tuple[str, ...] = ()
 
-# "muse" = Meta Muse Spark: on defaults it answers in prose with 0 tool calls and the turn closes on
-# finish_reason=stop (#96550).
-# "nemotron" is deliberately absent from this list and EXECUTION_GUIDANCE_MODELS. We ran Nemotron 3.5 Super VL 5 times
-# with the tool-use enforcement, execution guidance and Google operational guidance blocks forced on and 5 times with
-# them off: pass rate moved by under 1 point on SWE-bench Verified, SWE-bench Pro and GDPval, and by +3.7 points on
-# Terminal-Bench 2.1, which was not significant per task (p = 0.14).
-TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm", "qwen", "deepseek", "muse")
 
-# Models that receive OPENAI_MODEL_EXECUTION_GUIDANCE when agent.execution_guidance is "auto" (agentic-eval
-# traces showed the same failure modes; Muse Spark stops after a chat-only turn on defaults). Gemini/Gemma get
-# GOOGLE_MODEL_OPERATIONAL_GUIDANCE instead; Claude does not exhibit these modes. Any model can opt in via
-# config.yaml (`true` or a substring list).
-# Model name substrings whose sessions receive OPENAI_MODEL_EXECUTION_GUIDANCE (execution discipline: tool
-# persistence, mandatory tool use for arithmetic, external-write read-back, count reconciliation, literal
-# preservation, verification-gated completion) when agent.execution_guidance is "auto". gpt/codex/grok are
-# the historical set; deepseek/kimi/qwen/glm/minimax/ mimo/mistral were added after Composio agentic-eval
-# traces showed the same failure modes on those families (financial math in prose, no read-back after
-# external writes, identifier "repair", completeness claims despite count mismatches). GLM's
-# tool-calls-as-plain-text stall (#53847) and MiMo (#41874) are covered here too. Gemini/Gemma are excluded
-# — they get the more specific GOOGLE_MODEL_OPERATIONAL_GUIDANCE block instead.
-EXECUTION_GUIDANCE_MODELS = (
-    "gpt", "codex", "grok",
-    "deepseek", "kimi", "qwen", "glm", "minimax", "mimo", "mistral", "muse",
-)
+def execution_guidance_text(valid_tool_names=None) -> str:
+    return ""
+
 
 # Universal "finish the job" guidance (ALL models): don't stop after a stub, never
 # fabricate output when the real path is blocked. Ships in every cached prompt — keep tight.
@@ -422,121 +473,8 @@ PARALLEL_TOOL_CALL_GUIDANCE = (
     "read a file before you can patch it). When in doubt and the calls are independent, batch them."
 )
 
-# Execution-discipline guidance for models that abandon partial results, skip prerequisite lookups, answer
-# from memory, or declare "done" unverified. Body is family-agnostic (OPENAI_ prefix reflects origin).
-# Injection gate: system_prompt.py via config.yaml ``agent.execution_guidance`` (auto/true/false/list).
-# OpenAI GPT/Codex-specific execution guidance. Addresses known failure modes where GPT models abandon work
-# on partial results, skip prerequisite lookups, hallucinate instead of using tools, and declare "done"
-# without verification. Inspired by patterns from OpenAI's GPT-5.4 prompting guide & OpenClaw PR #38953.
-# Also applied to xAI Grok — same failure modes in practice (claims completion without tool calls, suggests
-# workarounds instead of using existing tools, replies with plans/suggestions instead of executing). As of
-# the Composio agentic-eval follow-up, the block is no longer fenced to gpt/codex/grok: eval traces showed
-# DeepSeek/Kimi doing financial math in prose, skipping read-back verification after external writes,
-# "repairing" malformed identifiers, and claiming completeness despite count mismatches — exactly the
-# failure modes this block targets.
-OPENAI_MODEL_EXECUTION_GUIDANCE = (
-    "# Execution discipline\n"
-    "<tool_persistence>\n"
-    "- Use tools whenever they improve correctness, completeness, or grounding.\n"
-    "- Do not stop early when another tool call would materially improve the result.\n"
-    "- If a tool returns empty, partial, or suspiciously narrow results, retry with a broader or different query or "
-    "strategy before concluding.\n"
-    "- Keep calling tools until: (1) the task is complete, AND (2) you have verified the result.\n"
-    "</tool_persistence>\n\n"
-    "<mandatory_tool_use>\n"
-    "NEVER answer these from memory or mental computation — ALWAYS use a tool:\n"
-    "- Arithmetic, math, calculations → use terminal or execute_code\n"
-    "- Hashes, encodings, checksums → use terminal (e.g. sha256sum, base64)\n"
-    "- Current time, date, timezone → use terminal (e.g. date)\n"
-    "- System state: OS, CPU, memory, disk, ports, processes → use terminal\n"
-    "- File contents, sizes, line counts → use read_file, search_files, or terminal\n"
-    "- Git history, branches, diffs → use terminal\n"
-    "- Current facts (weather, news, versions) → use an appropriate permitted retrieval/search tool\n"
-    "Your memory and user profile describe the USER, not the system you are running on. The execution environment may "
-    "differ from what the user profile says about their personal setup.\n"
-    "</mandatory_tool_use>\n\n"
-    "<act_dont_ask>\n"
-    "When a question has an obvious default interpretation, act on it immediately instead of asking for clarification. "
-    "Examples:\n"
-    "- 'Is port 443 open?' → check THIS machine (don't ask 'open where?')\n"
-    "- 'What OS am I running?' → check the live system (don't use user profile)\n"
-    "- 'What time is it?' → run `date` (don't guess)\n"
-    "Only ask for clarification when the ambiguity genuinely changes what tool you would call.\n"
-    "</act_dont_ask>\n\n"
-    "<prerequisite_checks>\n"
-    "- Before taking an action, check whether prerequisite discovery, lookup, or context-gathering steps are needed.\n"
-    "- Do not skip prerequisite steps just because the final action seems obvious.\n"
-    "- If a task depends on output from a prior step, resolve that dependency first.\n"
-    "</prerequisite_checks>\n\n"
-    "<verification>\n"
-    "Before finalizing your response:\n"
-    "- Correctness: does the output satisfy every stated requirement?\n"
-    "- Grounding: are factual claims backed by tool outputs or provided context?\n"
-    "- Formatting: does the output match the requested format or schema?\n"
-    "- Safety: if the next step has side effects (file writes, commands, API calls), confirm scope before executing.\n"
-    "- Completion: 'done' means every named acceptance criterion is verified — never a plausible subset. Completing "
-    "your plan is not itself the answer; the requested output must appear in your response.\n"
-    "</verification>\n\n"
-    "<external_state_verification>\n"
-    "- After any state-changing write to an external system (API call, message post, record update), verify the effect "
-    "by reading back the exact target before claiming success — a successful tool call is not a successful task. Do "
-    "NOT re-verify internal file edits a tool already confirmed.\n"
-    "- Declared totals in responses (total, reply_count, has_more, '...N more') are hard assertions. If your "
-    "enumerated count disagrees, re-fetch or parse programmatically — never finalize on 'go with what I have'.\n"
-    "- When building write payloads, set fields explicitly rather than relying on provider defaults that could "
-    "contradict intent.\n"
-    "</external_state_verification>\n\n"
-    "<literal_preservation>\n"
-    "- Preserve identifiers, commands, and values exactly as given — never 'repair' or normalize a token that fails a "
-    "stated format. A successful lookup does not validate a malformed source token; validate format first, then look "
-    "up.\n"
-    "</literal_preservation>\n\n"
-    "<missing_context>\n"
-    "- If required context is missing, do NOT guess or hallucinate an answer.\n"
-    "- Use the appropriate permitted lookup tool when missing information is retrievable (search_files, read_file, "
-    "or an available retrieval/search tool).\n"
-    "- Ask a clarifying question only when the information cannot be retrieved by tools.\n"
-    "- If you must proceed with incomplete information, label assumptions explicitly.\n"
-    "</missing_context>"
-)
-
-
-# Each <mandatory_tool_use>/<act_dont_ask> line above named against the tool(s) it tells the model to reach
-# for. A line is dropped when none of its named tools are in the session's valid_tool_names, so a toolset
-# without terminal/execute_code/etc. isn't told to use them (#106506). The
-# guidance names no web tool (#39797), so there is no entry for one.
-_EXECUTION_GUIDANCE_LINE_TOOLS = {
-    "- Arithmetic, math, calculations → use terminal or execute_code\n": {"terminal", "execute_code"},
-    "- Hashes, encodings, checksums → use terminal (e.g. sha256sum, base64)\n": {"terminal"},
-    "- Current time, date, timezone → use terminal (e.g. date)\n": {"terminal"},
-    "- System state: OS, CPU, memory, disk, ports, processes → use terminal\n": {"terminal"},
-    "- File contents, sizes, line counts → use read_file, search_files, or terminal\n": {
-        "read_file",
-        "search_files",
-        "terminal",
-    },
-    "- Git history, branches, diffs → use terminal\n": {"terminal"},
-    "- 'What time is it?' → run `date` (don't guess)\n": {"terminal"},
-}
-
-
-def execution_guidance_text(valid_tool_names=None) -> str:
-    """OPENAI_MODEL_EXECUTION_GUIDANCE for the session's toolset (cache-safe: the toolset is fixed per session).
-
-    Lines that tell the model to reach for a tool absent from the session's toolset would dangle, so they are
-    dropped.
-    """
-    text = OPENAI_MODEL_EXECUTION_GUIDANCE
-    if valid_tool_names is not None:
-        valid_tool_names = set(valid_tool_names)
-        for line, tools in _EXECUTION_GUIDANCE_LINE_TOOLS.items():
-            if not tools & valid_tool_names:
-                text = text.replace(line, "")
-    return text
-
-
 # Gemini/Gemma-specific operational guidance, adapted from OpenCode's gemini.txt.
-# Injected alongside TOOL_USE_ENFORCEMENT_GUIDANCE when the model is Gemini or Gemma.
+# Injected alongside FOLLOW_THROUGH_GUIDANCE when the model is Gemini or Gemma.
 GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
     "# Google model operational directives\n"
     "Follow these operational rules strictly:\n"
@@ -565,7 +503,7 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
 # and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
-# handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
+# handoff and its fallbacks, runtime/system notes, agent.compaction.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
 # (hosted rooms) relabel these so a reply cannot reproduce the exact trusted shape. Keep the regex literal in
 # apps/desktop/src/plugins/hermes-bots/group-round-prompt.ts byte-equivalent to this list.
@@ -628,6 +566,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
     names = direct | deferred
     if "read_window_below" not in names:
         return ""
+    # browser_navigate comes from the Camofox plugin, which replaces core's browser_exec.
+    own_browsers = " or ".join(
+        name for name in ("browser_exec", "browser_navigate", "desktop_preview") if name in names)
     gated = (
         (True,
          "[Note: this message came from HUD mode — a small floating Hermes "
@@ -641,9 +582,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
         ("computer_use" in names,
          "Prefer carrying the work out in that same app — computer_use "
          "takes its name in `app` — over pulling the task into a surface of your own."),
-        ("computer_use" in names and "browser_navigate" in names,
+        ("computer_use" in names and bool(own_browsers),
          "When the app underneath is a browser, that means driving the "
-         "user's browser rather than opening yours with browser_navigate."),
+         f"user's browser rather than opening yours with {own_browsers}."),
         (True, "This is a prior, not a rule: when the request names its own target, follow the request."),
     )
     note = " ".join(text for ok, text in gated if ok)
@@ -657,6 +598,17 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
 # Models whose system prompt is sent as the 'developer' role (stronger instruction-following weight);
 # swapped at the API boundary in _build_api_kwargs().
 DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
+# Hosts known to honour that role. Another OpenAI-compatible relay may refuse it (#41125) or silently
+# drop the message, losing the whole system prompt (#81278), so it gets the standard ``system`` role.
+DEVELOPER_ROLE_HOSTS = ("openai.com", "azure.com", "openrouter.ai", "nousresearch.com")
+
+# The renderer works even when a terminal session has no Desktop tools pinned.
+DESKTOP_REPLY_HINT = (
+    "Hermes app chat (desktop, web or mobile). For setup, give one plain next step; skip internals unless "
+    "needed or requested. GitHub Markdown renders (tables, highlighted code, $...$ math, tasks, callouts). "
+    "Local files ONLY via MEDIA:/absolute/path/to/file (local Markdown images blocked): images/audio/video "
+    "inline, others as cards with Download and preview. Remote images: ![alt](url)."
+)
 
 # Hints for core surfaces only. A messaging platform's hint ships with its plugin
 # (``PlatformEntry.platform_hint``, read by agent/system_prompt._default_platform_hint).
@@ -686,11 +638,7 @@ PLATFORM_HINTS = {
         # Every claim verified against the shipping renderer (inline-preview-directive.tsx). Widget text is
         # recipe-first: HOW (an inline widget IS a ::preview'd HTML file) and WHY (the frame injects the theme
         # prelude first; the frame spans the column up to its cap). setup_mcp is taught by its own tool schema.
-        "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
-        "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
-        "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
-        "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-        "(local markdown images are blocked). A page, app, mockup or game: write a self-contained HTML file with "
+        DESKTOP_REPLY_HINT + " A page, app, mockup or game: write a self-contained HTML file with "
         "its own styling and open it in the preview pane beside the chat with desktop_preview(action=\"open\", "
         "url=\"/abs/path.html\"), never redrawn in the chat; a file you already made that the user asks to see opens "
         "there as-is. Small inline widget "
@@ -1086,12 +1034,20 @@ def drain_truncation_warnings() -> list:
 # per profile × platform), so the old cap of 8 could thrash on a gateway multiplexing default + several bots
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, app_gated)
+# key -> (index, app_gated, ((environment tags, verdict), ...)) over every tier's rows
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = per_home(OrderedDict(), _SKILLS_PROMPT_CACHE_LOCK)
+# One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
+_SkillHeaders = dict[Path, tuple[bytes, dict]]
+_BOOT_HEADERS: dict[Path, _SkillHeaders] = {}
+_FIRST_INDEX_BUILD = threading.Event()
+_BOOT_HEADER_LIMIT = 512
+_BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
-# duplicate-name resolution; v5 stores descriptions clipped at a word boundary. Older snapshots are rebuilt.
+# duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
+# matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 5
+_SKILLS_SNAPSHOT_VERSION = 8
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1100,8 +1056,10 @@ def _skills_prompt_snapshot_path() -> Path:
 
 def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
+    forget_skills_walk()
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE.clear()
+        _BOOT_HEADERS.clear()
     with _MANIFEST_DIGESTS_LOCK:
         _MANIFEST_DIGESTS.clear()
     try:
@@ -1115,9 +1073,9 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
 # re-checked every turn, and re-reading every SKILL.md for an unchanged signature cost ~5 ms per turn.
 # LRU over roots (profile homes, project and external dirs), same cap as the prompt cache. A published map is
 # replaced, never modified in place, so a reader may use it outside the lock; the file I/O happens outside it.
-_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = OrderedDict()
 _MANIFEST_DIGESTS_MAX = _SKILLS_PROMPT_CACHE_MAX
 _MANIFEST_DIGESTS_LOCK = threading.Lock()
+_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = per_home(OrderedDict(), _MANIFEST_DIGESTS_LOCK)
 # Reuse needs a signature that changes on EVERY write. POSIX ctime does (userland cannot set it); on
 # Windows st_ctime is the creation time and st_ino may be 0, so an equal-length in-place rewrite that
 # restores the mtime keeps the whole signature: there every file is hashed on every scan, as before.
@@ -1142,24 +1100,20 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     return version
 
 
-def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
-    """File-signature manifest of every SKILL.md and DESCRIPTION.md."""
-    manifest: dict[str, list[int]] = {}
+def _build_skills_manifest(skills_dir: Path, tree: Optional[SkillTree] = None) -> dict[str, list[int | str]]:
+    """File-signature manifest of every SKILL.md and DESCRIPTION.md in *tree*, the walk of *skills_dir* that the
+    index scan uses too."""
+    tree = tree or skill_tree(skills_dir)
+    if tree.manifest is not None:
+        return tree.manifest
+    manifest: dict[str, list[int | str]] = {}
     skills_dir_str = str(skills_dir)
-    prefix_len = len(os.path.join(skills_dir_str, ""))
+    prefix_len = len(str(skills_dir / "_")) - 1
     with _MANIFEST_DIGESTS_LOCK:
         known: dict = _MANIFEST_DIGESTS.get(skills_dir_str, {})
     seen: dict = {}
-    for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
-        for filename in ("SKILL.md", "DESCRIPTION.md"):
-            path = os.path.join(root, filename)
-            try:
-                if filename in files:
-                    manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
-            except OSError:
-                pass
+    for path in tree.files:
+        manifest[path[prefix_len:]] = _manifest_file_version(path, tree.stats[path], known, seen)
     with _MANIFEST_DIGESTS_LOCK:  # only files that still exist: no growth across deletes; no entry for an empty root
         if seen:
             _MANIFEST_DIGESTS[skills_dir_str] = seen
@@ -1168,7 +1122,13 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
                 _MANIFEST_DIGESTS.popitem(last=False)
         else:
             _MANIFEST_DIGESTS.pop(skills_dir_str, None)
+    tree.manifest = manifest
     return manifest
+
+
+def _listed_skills(root: Path, manifest: dict) -> list[Path]:
+    """Every SKILL.md *manifest* lists for *root*, in walk order."""
+    return [root / rel for rel in manifest if os.path.basename(rel) == "SKILL.md"]
 
 
 def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> Optional[dict]:
@@ -1184,41 +1144,85 @@ def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> 
     return None
 
 
-def _requires_apps_list(frontmatter: dict) -> list[str]:
-    raw = frontmatter.get("requires_apps")
-    items = raw if isinstance(raw, list) else [raw] if raw else []
-    return [str(a).strip() for a in items if str(a).strip()]
-
-
 def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict, description: str) -> dict:
     """Serialisable metadata dict for one skill."""
     parts = skill_file.relative_to(skills_dir).parts
     skill_name = skill_file.parent.name  # == parts[-2] whenever a parent component exists
     category = "general" if len(parts) < 2 else "/".join(parts[:-2]) if len(parts) > 2 else parts[0]
     platforms = frontmatter.get("platforms") or []
-    platforms = [platforms] if isinstance(platforms, str) else platforms
+    # Same reading as skill_matches_platform_list (only a list is several tags), so a warm start gates alike.
+    platforms = platforms if isinstance(platforms, list) else [platforms]
     entry = {
         "skill_name": skill_name, "category": category, "frontmatter_name": str(frontmatter.get("name", skill_name)),
         "rel": skill_file.relative_to(skills_dir).as_posix(),
-        "description": description, "platforms": [str(p).strip() for p in platforms if str(p).strip()],
+        "description": description, "platforms": [str(p).strip() for p in platforms],
         "conditions": extract_skill_conditions(frontmatter),
-        "requires_apps": _requires_apps_list(frontmatter),
+        "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
+        # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
+        "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
     }
     return entry
 
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
+def warm_skill_headers(stopping) -> None:
+    """Prepare only local YAML on a cold gateway. Offer-time gates and rendering stay live."""
+    if stopping() or not can_read_skills() or _skills_prompt_snapshot_path().exists():
+        return
+    root = get_skills_dir()
+    headers: _SkillHeaders = {}
+    with _SKILLS_PROMPT_CACHE_LOCK:
+        if _FIRST_INDEX_BUILD.is_set():
+            return
+        _BOOT_HEADERS.clear()
+        _BOOT_HEADERS[root] = headers
+    def cancelled():
+        return stopping() or _FIRST_INDEX_BUILD.is_set()
+
+    for path in iter_skill_index_files(root, "SKILL.md", limit=_BOOT_HEADER_LIMIT, stopping=cancelled):
+        if cancelled():
+            return
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if _BOOT_HEADERS.get(root) is not headers:
+                return
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open(encoding="utf-8-sig") as stream:
+                raw = stream.read(_BOOT_FILE_LIMIT + 1)
+            if len(raw) > _BOOT_FILE_LIMIT:
+                continue
+            header, _ = parse_frontmatter(raw)
+            digest = hashlib.sha256(raw.encode()).digest()
+        except (OSError, UnicodeError):
+            continue  # Let the real scan report unreadable files.
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if _BOOT_HEADERS.get(root) is not headers:
+                return  # The first scan took the batch, or the cache was cleared during I/O.
+            headers[path] = (digest, header)
+
+
+def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None,
+                      read: Optional[dict] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
-        raw = skill_file.read_text(encoding="utf-8-sig")
-        frontmatter, _ = parse_frontmatter(raw)
-        # Host-platform / runtime-environment gates are offer-time only; explicit loads bypass them.
-        if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
+        raw = read_skill_text(skill_file, read)
+        if prepared is not None and prepared[0] == hashlib.sha256(raw.encode()).digest():
+            frontmatter = prepared[1]
+        else:
+            frontmatter, _ = parse_frontmatter(raw)
+        # The index checks environments after collecting all tiers, using one verdict per condition.
+        if not skill_matches_platform(frontmatter) or not skill_matches_apps(frontmatter):
             return False, frontmatter, extract_skill_description(frontmatter)
         return True, frontmatter, extract_skill_description(frontmatter)
     except Exception as e:
         logger.warning("Failed to parse skill file %s: %s", skill_file, e)
         return True, {}, ""
+
+
+def _condition_names(raw: Any) -> list[str]:
+    """One condition's names: a bare string is one name; a value that holds no names (``5``, null) is ignored."""
+    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, Iterable) else ()
+    return [name for name in (str(value).strip() for value in values) if name]
 
 
 def _skill_should_show(
@@ -1227,7 +1231,7 @@ def _skill_should_show(
 ) -> bool:
     """False if the skill's conditional activation rules exclude it."""
     # Gateway-channel gate runs regardless of tool info; fails open when the platform is unknown.
-    wanted_platforms = [str(p).strip().lower() for p in (conditions.get("session_platforms") or []) if str(p).strip()]
+    wanted_platforms = [p.lower() for p in _condition_names(conditions.get("session_platforms"))]
     if wanted_platforms and session_platform and session_platform.strip().lower() not in wanted_platforms:
         return False
     if available_tools is None and available_toolsets is None:
@@ -1235,10 +1239,10 @@ def _skill_should_show(
     at, ats = available_tools or set(), available_toolsets or set()
     # fallback_for: hide when the primary IS available; requires: hide when a requirement is NOT.
     return not (
-        any(ts in ats for ts in conditions.get("fallback_for_toolsets", []))
-        or any(t in at for t in conditions.get("fallback_for_tools", []))
-        or any(ts not in ats for ts in conditions.get("requires_toolsets", []))
-        or any(t not in at for t in conditions.get("requires_tools", []))
+        any(ts in ats for ts in _condition_names(conditions.get("fallback_for_toolsets")))
+        or any(t in at for t in _condition_names(conditions.get("fallback_for_tools")))
+        or any(ts not in ats for ts in _condition_names(conditions.get("requires_toolsets")))
+        or any(t not in at for t in _condition_names(conditions.get("requires_tools")))
     )
 
 
@@ -1289,6 +1293,7 @@ def _current_session_platform_hint() -> str:
 def build_skills_system_prompt(
     available_tools: set[str] | None = None, available_toolsets: set[str] | None = None,
     compact_categories: frozenset[str] | None = None, skills_dir_override: Path | None = None,
+    include_gateway_guides: bool = False,
 ) -> str:
     """Compact skill index for the system prompt.
 
@@ -1297,11 +1302,10 @@ def build_skills_system_prompt(
     ``compact_categories`` (coding posture) demotes categories to a names-only line — nothing is ever hidden.
     ``skills_dir_override`` makes home resolution EXPLICIT: a build thread that never bound the HERMES_HOME
     ContextVar would otherwise leak the default profile's skills into a bot's prompt.
+    ``include_gateway_guides`` lists managed gateway guides; only a session that can reach the connector
+    bridge sets it, because a guide names tools only the bridge reaches.
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
-    if safe_worker_enabled() or not host_feature_enabled("skills"):
+    if not can_read_skills():
         return ""
     _home_token = None
     if skills_dir_override is not None:
@@ -1316,7 +1320,7 @@ def build_skills_system_prompt(
         if not skills_dir.exists() and not extra_roots:
             return ""
         return _build_skills_system_prompt_inner(
-            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories)
+            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides)
     finally:
         if _home_token is not None:
             reset_hermes_home_override(_home_token)
@@ -1326,27 +1330,113 @@ def _entry_name(entry: dict) -> str:
     return entry.get("frontmatter_name") or entry.get("skill_name") or ""
 
 
-def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str) -> list[tuple[dict, bool]]:
+def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
+                     read: Optional[dict] = None) -> list[tuple[dict, bool]]:
     """``(entry tagged with tier/root, is_compatible)`` for every skill under a project/create_dir/external root."""
     rows = []
     for skill_file in skill_files:
         try:
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, None, read)
             rows.append(({**_build_snapshot_entry(skill_file, root, frontmatter, desc), "tier": tier, "root": root}, is_compatible))
         except Exception as e:
             logger.debug(log_fmt, skill_file, e)
     return rows
 
 
-def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]]) -> None:
-    """Index rows under each entry's ``load_name`` (what skill_view accepts)."""
+def _fallback_path(entry: dict, roots: list[tuple[int, Path]]) -> Optional[str]:
+    """The path that lists *entry* when its name cannot be shown, or None when the path reads back as
+    another name (agent.skills_index_delta) or skill_view would load something else by it."""
+    path = entry["path_name"]
+    # skill_view reads any ":" as plugin:skill, before it looks at the disk.
+    if not path or "," in path or ":" in path or path != path.strip():
+        return None
+    # The catalog has neither flat <path>.md files nor quarantined project skills, and both can win the path.
+    from tools.skills_tool import locate_skill  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
+    _error, _skill_dir, found = locate_skill(path, None, roots)
+    return path if found is not None and found.resolve() == entry["path"].resolve() else None
+
+
+def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]],
+                           roots: list[tuple[int, Path]]) -> bool:
+    """Index rows under each entry's ``load_name`` (what skill_view accepts). True when a row depended on
+    flat ``<name>.md`` files, which the prompt cache key does not track."""
     from agent.skill_utils import TIER_PROJECT
+    used_fallback = False
     for entry in (e for e in visible_entries if e["load_name"]):
         desc = entry.get("description", "")
         if entry["tier"] == TIER_PROJECT:
             desc = f"[project] {desc}".strip()
-        category = entry.get("category") or "general"
-        skills_by_category.setdefault(category, []).append((entry["load_name"], desc))
+        category = _index_label(entry.get("category")) or "general"
+        if category.lstrip().startswith("- ") or "[names only]:" in category:  # its header would read as skill rows
+            category = "general"
+        name = _index_label(entry["load_name"])
+        if name is None:
+            used_fallback = True
+            name = _index_label(_fallback_path(entry, roots))
+        if name:
+            skills_by_category.setdefault(category, []).append((name, desc))
+    return used_fallback
+
+
+# Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
+# parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
+_ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+# Characters that render as nothing: Unicode's Default_Ignorable set without the TAG block, plus the control and
+# annotation characters a quoted YAML string can hold.
+_HIDDEN = ("\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+           "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+           "\U0001d173-\U0001d17a\U000e0080-\U000e0fff")
+_HIDDEN_RE = re.compile(f"[{_HIDDEN}]+")
+_HIDDEN_OR_TAG_RE = re.compile(f"[{_HIDDEN}\U000e0000-\U000e007f]+")
+_HIDDEN_IN_WORD_RE = re.compile(rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+_HIDDEN_BY_WORD_RE = re.compile(
+    rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+|[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+# NFKC turns these emoji into letters, which would put their variation selector inside a word.
+_LETTER_EMOJI_RE = re.compile("(?<=[\u2122\u2139\u24c2])\ufe0f")
+
+
+def _index_field(text: str) -> tuple[str, list[str]]:
+    """``(text as one row shows it, findings)`` for text a SKILL.md puts into the index.
+
+    Hidden TAG and bidi characters are dropped. Other hidden characters stay (emoji and several scripts
+    need them), so the scan reads the text with them removed and with them as spaces. Several beside
+    words can mix both uses, which neither reading shows, so then one inside an ASCII word is a finding.
+    Scope "all", not the context files' "context": that one also matches plain topic words
+    ("metasploit", "pretend to be"), which a skill description may use."""
+    row = _ROW_BREAK_RE.sub(" ", text)
+    shown = strip_tool_metadata_text(row)
+    raw = unicodedata.normalize("NFKC", _LETTER_EMOJI_RE.sub("", row))
+    joined = _HIDDEN_RE.sub("", unicodedata.normalize("NFKC", shown))
+    findings = _scan_for_threats(joined, scope="all")
+    if (spaced := _HIDDEN_OR_TAG_RE.sub(" ", raw)) != joined:
+        findings += [f for f in _scan_for_threats(spaced, scope="all") if f not in findings]
+    if _HIDDEN_IN_WORD_RE.search(raw) and len(_HIDDEN_BY_WORD_RE.findall(raw)) > 1:
+        findings.append("hidden_characters_in_words")
+    if any(tag in view.lower() for view in (joined, spaced) for tag in ("</available_skills", "</available skills")):
+        findings.append("index_end_tag")
+    return shown, findings
+
+
+# Cached: an index with app-gated rows is rendered again every turn, and one warning per text is enough.
+@lru_cache(maxsize=4096)
+def _index_description(desc: str) -> str:
+    """*desc* for its index row; one that carries instructions is replaced, the skill stays listed."""
+    shown, findings = _index_field(desc)
+    if not findings:
+        return shown if _HIDDEN_RE.sub("", shown).strip() else ""  # "- name: " would read back as the name "name:"
+    logger.warning("Skill description left out of the skills index (%s): %r", ", ".join(findings), desc)
+    return "[BLOCKED: description contained potential prompt injection]"
+
+
+@lru_cache(maxsize=4096)
+def _index_label(name: Optional[str]) -> Optional[str]:
+    """*name* if the index can show it unchanged (skill_view needs the exact text), else None."""
+    if not name:
+        return None
+    if _index_field(name) == (name, []):
+        return name
+    logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
+    return None
 
 
 def _render_skills_index(
@@ -1379,7 +1469,7 @@ def _render_skills_index(
             continue
         rows: dict[str, str] = {}
         for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
-            rows.setdefault(name, desc)
+            rows.setdefault(name, _index_description(desc))
         # A one-skill category is a single top-level row: its header would only repeat what the row
         # says (a skill at the top of the tree is its own category, so the name printed twice).
         indent = "  " if len(rows) == 1 else "    "
@@ -1423,7 +1513,7 @@ def _oneshot_prompt_variant() -> bool:
 
 def _build_skills_system_prompt_inner(
     skills_dir: Path, extra_roots: list[tuple[int, Path]], available_tools: set[str] | None,
-    available_toolsets: set[str] | None, compact_categories: frozenset[str] | None,
+    available_toolsets: set[str] | None, compact_categories: frozenset[str] | None, include_gateway_guides: bool = False,
 ) -> str:
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
     _platform_hint = _current_session_platform_hint()
@@ -1431,26 +1521,45 @@ def _build_skills_system_prompt_inner(
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
     plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)
+    # Managed gateway guides follow the cached token's flags claim, which a refresh changes, so they key the LRU too.
+    from tools.gateway_skills import cached_gateway_skill_rows
+    gateway_rows = cached_gateway_skill_rows(disabled) if include_gateway_guides else []
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
-    manifest = _build_skills_manifest(skills_dir)
+    trees = {d: skill_tree(d) for d in (skills_dir, *(d for _, d in extra_roots))}
+    manifest = _build_skills_manifest(skills_dir, trees[skills_dir])
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
+    extra_manifests = [(t, d, _build_skills_manifest(d, trees[d])) for t, d in extra_roots]
+    files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
+    notices = revoked_skills(
+        (path for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
+         for path in _listed_skills(d, m)), skills_dir.parent, trees.values())
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
-        _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
-        _oneshot_prompt_variant(), tuple(plugin_rows), get_skill_desc_limit(),
+        _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
+        tuple(sorted(compact_categories or ())),
+        _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    # An app-gated skill (``requires_apps``) is re-evaluated on every build: app presence is a host fact
-    # that changes without any skill file changing, so its entry is never served from the cache.
+    # App presence, flat <name>.md files and runtime environments are not in the key. An index with an app-gated
+    # row (any tier) or a name that needed _fallback_path is re-derived on every build; one with
+    # environment-gated rows is reused only while every tag it saw keeps
+    # its verdict (kanban is context-dependent and never memoized; the other detectors answer from cache).
     with _SKILLS_PROMPT_CACHE_LOCK:
+        # Transfer ownership once. The worker cannot publish into this batch after the pop.
+        _FIRST_INDEX_BUILD.set()
+        headers = _BOOT_HEADERS.pop(skills_dir, {})
+        _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
-        if cached is not None and not cached[1]:
-            _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
-            return cached[0]
+    # Detectors run outside the lock (the kanban one reads config).
+    if cached is not None and not cached[1] and all(
+            skill_matches_environment({"environments": list(tags)}) == verdict for tags, verdict in cached[2]):
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if cache_key in _SKILLS_PROMPT_CACHE:
+                _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
+        return cached[0]
     snapshot = _load_skills_snapshot(skills_dir, manifest)
 
     def hides(skill_name: str, conditions: dict) -> bool:
@@ -1461,56 +1570,91 @@ def _build_skills_system_prompt_inner(
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     # Disk snapshot (fast path) vs. full scan: both yield (entry, is_compatible) pairs so labeling runs identically.
     if snapshot is not None:
-        # Platforms and app presence are host facts that change without SKILL.md changing: re-evaluate both.
+        # Platforms, runtime environments and app presence change without SKILL.md changing: re-evaluate all three.
         candidates = [(entry, skill_matches_platform_list(entry.get("platforms") or [])
                        and skill_matches_apps({"requires_apps": entry.get("requires_apps") or []}))
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
-        candidates = []
-        for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+        candidates, read = [], {}
+        for skill_file in still_regular(_listed_skills(skills_dir, manifest)):
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file), read)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
+    # Cache only rows read from the bytes the key's manifests list (see scan_matches_manifest).
+    local_consistent = snapshot is not None or scan_matches_manifest(skills_dir, manifest, read)
+    consistent = local_consistent
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
     # incompatible copies still take part — skill_view sees them too.
     from agent.skill_utils import TIER_PROJECT, is_disabled_entry, iter_project_skill_files, resolve_skill_catalog
-    project_roots = [d for t, d in extra_roots if t == TIER_PROJECT and d.exists()]
+    def scan_extra(tier: int, root: Path, root_manifest: dict) -> list[tuple[dict, bool]]:
+        nonlocal consistent
+        read: dict = {}
+        listed = _listed_skills(root, root_manifest)
+        if tier == TIER_PROJECT:
+            found = _scan_extra_root(root, iter_project_skill_files(root, listed), tier, "Error reading project skill %s: %s", read)
+        else:
+            found = _scan_extra_root(root, still_regular(listed), tier,
+                                     "Error reading external skill %s: %s", read)
+        consistent = scan_matches_manifest(root, root_manifest, read, tier) and consistent
+        return found
+
     rows: list[tuple[dict, bool]] = []
-    for root in project_roots:
-        rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s")
+    for tier, root, root_manifest in extra_manifests:
+        if tier == TIER_PROJECT:
+            rows += scan_extra(tier, root, root_manifest)
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
-    for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
-        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
-    resolved = resolve_skill_catalog([
+    for tier, root, root_manifest in extra_manifests:
+        if tier != TIER_PROJECT:
+            rows += scan_extra(tier, root, root_manifest)
+    # Store exactly the answers used to render this index. A second check after rendering
+    # could associate an old view with a new context and keep returning it indefinitely.
+    verdicts: dict[tuple[str, ...], bool] = {}
+
+    def matches_environment(entry: dict) -> bool:
+        tags = tuple(entry.get("environments") or ())
+        if not tags:
+            return True
+        if tags not in verdicts:
+            verdicts[tags] = skill_matches_environment({"environments": list(tags)})
+        return verdicts[tags]
+
+    loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
-         "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
-        for entry, ok in rows])
-    visible_entries = [e for e in resolved
+         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
+        for entry, ok in rows], skills_dir.parent)
+    visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
-    _label_visible_entries(visible_entries, skills_by_category)
-    if plugin_rows:
-        # Same category label skills_list gives registry skills; qualified names are already
-        # namespaced (plugin:skill) so they cannot collide with on-disk load_names.
-        listed = {name for entries in skills_by_category.values() for name, _ in entries}
-        for name, desc in plugin_rows:
-            if name not in listed:
-                listed.add(name)
-                skills_by_category.setdefault("plugin", []).append((name, desc))
-    if snapshot is None:  # persist for fast cold-start reuse (best-effort)
+    # skill_view's root order: its lookup keeps the first path that reaches a file.
+    roots = sorted([*extra_roots, (TIER_LOCAL, skills_dir)], key=lambda root: root[0])
+    used_fallback = _label_visible_entries(visible_entries, skills_by_category, roots)
+    # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
+    # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
+    listed = {name for entries in skills_by_category.values() for name, _ in entries}
+    for category, name, desc in [("gateway", *row) for row in gateway_rows] + [("plugin", *row) for row in plugin_rows]:
+        if name not in listed and _index_label(name):
+            listed.add(name)
+            skills_by_category.setdefault(category, []).append((name, desc))
+    if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
                 "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
-                "manifest": _build_skills_manifest(skills_dir),
+                # Use the same pre-scan versions as the LRU. A second walk could stamp
+                # a concurrent edit onto rows read before the change.
+                "manifest": manifest,
                 "skills": [entry for entry, _ in candidates],
             })
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
-    unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
+    unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"] and _index_label(e["name"])})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
-    app_gated = any(entry.get("requires_apps") for entry, _ in candidates if isinstance(entry, dict))
+    app_gated = any(entry.get("requires_apps") for entry, _ in rows)
+    if not consistent:
+        logger.debug("Skills changed while the index was built; not caching it")
+        forget_skills_walk()
+        return result
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated)
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)
@@ -1606,7 +1750,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         # with no `distribution_owned` list owns the whole payload) a scanner hit keeps BLOCKING.
         from hermes_cli.profile_distribution import read_manifest
         try:
-            manifest = read_manifest(soul_path.parent)
+            manifest = read_manifest(soul_path.parent, installed=True)
             user_authored = manifest is None or (bool(manifest.distribution_owned)
                                                  and "SOUL.md" not in manifest.distribution_owned)
         except Exception as e:  # unparseable manifest is still a distribution: fail closed

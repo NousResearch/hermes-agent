@@ -71,6 +71,7 @@ node_modules
 **/npm-shrinkwrap.json
 !/apps/docs/package-lock.json
 !/scripts/whatsapp-bridge/package-lock.json
+/scripts/whatsapp-bridge/.hermes-npm-install.lock
 !/plugins/platforms/photon/sidecar/package-lock.json
 browser-use/
 agent-browser/
@@ -179,6 +180,12 @@ apps/docs/public/api/plugins.json
 apps/docs/public/api/plugin-stars.json
 apps/docs/public/api/plugin-catalog.json
 apps/docs/public/api/plugins-meta.json
+# agents.json + agent-catalog.json + agents-meta.json + agent-art/ are build
+# artifacts emitted by apps/docs/scripts/extract-agents.py during prebuild.
+apps/docs/public/api/agents.json
+apps/docs/public/api/agent-catalog.json
+apps/docs/public/api/agents-meta.json
+apps/docs/public/api/agent-art/
 # automation-blueprints-index.json is a build artifact emitted by
 # apps/docs/scripts/extract-automation-blueprints.py during prebuild.
 apps/docs/public/api/automation-blueprints-index.json

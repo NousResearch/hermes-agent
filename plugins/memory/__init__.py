@@ -17,13 +17,16 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
+from hermes_cli.plugin_sdk import memory_registration
 from plugins import plugin_loader as _loader
 
 if TYPE_CHECKING:
     from agent.memory_provider import MemoryProvider
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
 logger = logging.getLogger(__name__)
 
@@ -195,26 +198,67 @@ def list_memory_provider_names() -> list[str]:
     return sorted(names)
 
 
+def _entry_points_after(dirs: list[tuple[str, Path]]) -> list:
+    """The pip entry points a listing shows: one per name, none that a directory in *dirs* already takes."""
+    seen = {name for name, _ in dirs}
+    return [ep for ep in _iter_entry_points() if not (ep.name in seen or seen.add(ep.name))]
+
+
+def _listing_choice() -> _loader.PluginChoice:
+    from agent.memory_provider import CORE_MEMORY_PROVIDER_SENTINELS
+
+    return _loader.read_plugin_choice("memory", "provider", builtin=CORE_MEMORY_PROVIDER_SENTINELS)
+
+
+def _entry_point_turned_on(entry_point, choice: _loader.PluginChoice) -> bool:
+    """Turned on by its entry-point name; turned off by any spelling ``load_memory_provider`` refuses."""
+    return (choice.allows_import(None, entry_point.name)
+            and not choice.is_disabled(_entry_point_package_dir(entry_point), entry_point.name))
+
+
 def discover_memory_providers() -> list[tuple[str, str, bool]]:
     """``[(name, description, is_available), ...]``; bundled wins on name collisions,
-    then user directories, then pip. A user provider that ``plugins.disabled`` lists is listed from
-    its manifest as not available without running its code; ``load_memory_provider`` refuses it too."""
-    choice = _loader.read_plugin_choice()
-    results = [
-        _loader.describe_without_import(name, child)
-        if not _is_bundled(child) and choice.is_disabled(child, name)
-        else (name, _loader.read_plugin_description(child),
-              _loader.probe_availability(lambda c=child: _load_provider_from_dir(c, register_skills=False)))
-        for name, child in _iter_provider_dirs()
+    then user directories, then pip. A user, project or pip provider is loaded and asked whether it is
+    available only when it is turned on (``memory.provider`` or ``plugins.enabled`` names it, and
+    ``plugins.disabled`` does not); any other is listed from its manifest as not available."""
+    choice = _listing_choice()
+    dirs = _iter_provider_dirs()
+    results = _loader.list_category(
+        dirs, choice, _is_bundled, lambda child: _load_provider_from_dir(child, register_skills=False))
+    results += [
+        (ep.name, "", _entry_point_turned_on(ep, choice)
+         and _loader.probe_availability(lambda ep=ep: _load_listed_entry_point(ep)))
+        for ep in _entry_points_after(dirs)
     ]
-    seen = {name for name, _, _ in results}
-    for entry_point in _iter_entry_points():
-        if entry_point.name not in seen:
-            seen.add(entry_point.name)
-            results.append((entry_point.name, "", _loader.probe_availability(
-                lambda ep=entry_point: _load_provider_from_entry_point(ep, register_skills=False)
-            )))
     return results
+
+
+def memory_providers_not_turned_on() -> frozenset[str]:
+    """The providers :func:`discover_memory_providers` lists without loading them, so a caller that wants
+    more than the row knows which ones to leave alone until the user names one."""
+    choice = _listing_choice()
+    dirs = _iter_provider_dirs()
+    names = {name for name, child in dirs if not _is_bundled(child) and not choice.allows_import(child, name)}
+    return frozenset(names | {ep.name for ep in _entry_points_after(dirs) if not _entry_point_turned_on(ep, choice)})
+
+
+def _load_listed_entry_point(entry_point) -> Optional[MemoryProvider]:
+    """A turned-on pip provider for the listing. Under ``plugins.isolation: host`` it loads the way
+    ``load_memory_provider`` does: a package through the plugin host, a single module not at all."""
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    package_dir = _entry_point_package_dir(entry_point) if isolation_mode() == ISOLATION_HOST else None
+    if package_dir is not None:
+        return _load_provider_from_dir(package_dir, register_skills=False)
+    return _load_entry_point_in_process(entry_point, register_skills=False)
+
+
+def _load_entry_point_in_process(entry_point, *, register_skills: bool) -> Optional[MemoryProvider]:
+    from hermes_cli.plugin_isolation import in_process_import_refusal
+    refusal = in_process_import_refusal(f"pip-installed memory provider {entry_point.name!r}")
+    if refusal:
+        logger.warning("%s", refusal)
+        return None
+    return _load_provider_from_entry_point(entry_point, register_skills=register_skills)
 
 
 def load_memory_provider(name: str, *, register_skills: Optional[bool] = None,
@@ -232,21 +276,16 @@ def load_memory_provider(name: str, *, register_skills: Optional[bool] = None,
     if not provider_dir and entry_point is None:
         logger.debug("Memory provider '%s' not found in bundled, user plugins, or entry points", name)
         return None
-    if provider_dir is not None and _explicitly_disabled(name, provider_dir):
+    if _explicitly_disabled(name, provider_dir):
         # The Plugins hub / `hermes plugins disable` (or an update that could not install it) park a
-        # user-installed provider in ``plugins.disabled``; the loader must honour it or "disabled" is a lie.
+        # user or pip provider in ``plugins.disabled``; the loader must honour it or "disabled" is a lie.
         logger.warning("%s", parked_provider_notice(name))
         return None
 
     def _load(_dir):
         if provider_dir:
             return _load_provider_from_dir(provider_dir, register_skills=register_skills, manager=manager)
-        from hermes_cli.plugin_isolation import in_process_import_refusal
-        refusal = in_process_import_refusal(f"pip-installed memory provider {name!r}")
-        if refusal:
-            logger.warning("%s", refusal)
-            return None
-        return _load_provider_from_entry_point(entry_point, register_skills=register_skills)
+        return _load_entry_point_in_process(entry_point, register_skills=register_skills)
 
     return _loader.load_named(name, provider_dir, _load, kind="Memory provider", noun="provider", logger=logger)
 
@@ -260,7 +299,7 @@ def import_memory_provider_module(name: Optional[str] = None) -> bool:
     ``session/new`` (#58083). False when no provider is configured, the provider is
     unknown or its import fails (agent init reports that)."""
     name = name or _get_active_memory_provider()
-    if not name:
+    if not name or memory_provider_turned_off(name):  # the load it would warm is refused too
         return False
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     if isolation_mode() == ISOLATION_HOST and not _is_bundled(find_provider_dir(name) or Path("/")):
@@ -306,11 +345,16 @@ def import_provider_module(name: str, submodule: Optional[str] = None):
     catalog install under ``$HERMES_HOME/plugins/`` loads under the synthetic user namespace,
     so those surfaces 500'd/404'd the moment the bundled copy left core. Resolving through
     ``find_provider_dir`` makes bundled and user-dir copies behave identically. Raises
-    ``ImportError`` when the provider is not installed or lacks the submodule.
+    ``ImportError`` when the provider is not installed or lacks the submodule, and when
+    ``plugins.disabled`` lists it, unless this process loaded it earlier (callers still have to release
+    what that copy opened).
     """
     provider_dir = find_provider_dir(name)
     if provider_dir is None:
         raise ImportError(f"memory provider {name!r} is not installed")
+    loaded = sys.modules.get(_module_name(provider_dir, name))
+    if getattr(loaded, "__file__", None) is None and _explicitly_disabled(name, provider_dir):
+        raise ImportError(parked_provider_notice(name))
     try:
         package = _load_package(provider_dir, name)
     except Exception as exc:
@@ -349,6 +393,10 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
         except Exception:
             pass
     collector = None
+    if (collect := memory_registration(loaded)) is not None:
+        collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+        collect(collector)
+        return collector.provider
     if hasattr(loaded, "register"):
         collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
         collector.collect(loaded.register, source=getattr(loaded, "__file__", None))
@@ -388,6 +436,10 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
         return None
 
     collector = None
+    if (collect := memory_registration(mod)) is not None:
+        collector = _ProviderCollector(name, register_skills=register_skills, manager=manager)
+        collect(collector)
+        return collector.provider
     if hasattr(mod, "register"):
         collector = _ProviderCollector(name, register_skills=register_skills)
         try:
@@ -485,6 +537,16 @@ class _ProviderCollector:
             base_ref="agent.memory_provider:MemoryProvider", ctx=self, before_reload=drop_hooks)
         return self.provider
 
+    def current_cron_execution(self) -> CronExecution | None:
+        return self._plugin_context().current_cron_execution()
+
+    def inventory(self) -> PluginInventory:
+        return self._plugin_context().inventory()
+
+    def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
+        from hermes_cli.plugin_events import _Observer
+        _Observer(callback).attach(self.register_hook)
+
     def register_hook(self, hook_name, callback, *, hold_stream=False):
         context = self._plugin_context()
         with context._manager._discovery_lock:
@@ -573,19 +635,30 @@ def _get_active_memory_provider() -> Optional[str]:
 
 def active_memory_provider_commands() -> set[str]:
     """The ``hermes <name>`` command the active memory provider registers, as a set: empty when none is
-    selected or it ships no ``cli.py`` (the file :func:`discover_plugin_cli_commands` imports).
+    selected, it is in ``plugins.disabled`` or it ships no ``cli.py`` (the file
+    :func:`discover_plugin_cli_commands` imports).
     Never raises (config read errors count as no provider)."""
     name = _get_active_memory_provider()
-    provider_dir = find_provider_dir(name) if name else None
-    return {name} if name and provider_dir is not None and (provider_dir / "cli.py").exists() else set()
+    if not name:
+        return set()
+    provider_dir = find_provider_dir(name)
+    if provider_dir is None or not (provider_dir / "cli.py").exists() or _explicitly_disabled(name, provider_dir):
+        return set()
+    return {name}
+
+
+def memory_provider_turned_off(name: str) -> bool:
+    """Whether *name* is an installed user or pip provider that ``plugins.disabled`` lists."""
+    provider_dir = find_provider_dir(name)
+    installed = provider_dir is not None or find_provider_entry_point(name) is not None
+    return installed and _explicitly_disabled(name, provider_dir)
 
 
 def parked_provider_notice(name: str) -> Optional[str]:
     """The user-facing reason a provider is not loading because ``plugins.disabled`` parks it, naming
     the update that did so when there was one; None when it is not parked. Only the selected provider
-    turns external memory off, and the enable command names the active home."""
-    provider_dir = find_provider_dir(name)
-    if provider_dir is None or not _explicitly_disabled(name, provider_dir):
+    turns external memory off, and the way back names the active home."""
+    if not memory_provider_turned_off(name):
         return None
     from hermes_cli.config import load_config
     from pm.plugins_state import RECORD
@@ -597,7 +670,18 @@ def parked_provider_notice(name: str) -> Optional[str]:
     effect = (", so external memory is off (built-in memory still works)"
               if cfg_get(config, "memory", "provider") == name else "")
     return (f"⚠ Memory provider '{name}' is turned off: plugins.disabled lists it{effect}.{why} "
-            f"Turn it back on with {_loader.enable_command(name)}.")
+            f"Turn it back on {_way_back_on(name)}.")
+
+
+def _way_back_on(name: str) -> str:
+    """How to turn a parked provider back on in the active home. ``hermes plugins enable`` does not know a
+    provider pip installed only as a memory provider, so a pip one names the config entries to remove."""
+    provider_dir = find_provider_dir(name)
+    if provider_dir is not None and provider_dir.parent in _external_source_dirs():
+        return f"with {_loader.enable_command(name)}"
+    from hermes_constants import get_hermes_home
+    listed = " and ".join(f"'{entry}'" for entry in _loader.read_plugin_choice().disabled_entries(provider_dir, name))
+    return f"by removing {listed} from plugins.disabled in {get_hermes_home() / 'config.yaml'}"
 
 
 def missing_dependencies_notice(name: str) -> str:
@@ -635,10 +719,11 @@ def _hermes_fit_error(provider_dir: Path) -> Optional[str]:
         return None
 
 
-def _explicitly_disabled(name: str, provider_dir: Path) -> bool:
+def _explicitly_disabled(name: str, provider_dir: Optional[Path]) -> bool:
     """True when a NON-bundled provider is parked in ``plugins.disabled`` under any spelling the
-    plugin commands write: the provider name, its directory name or its manifest ``name:``."""
-    return not _is_bundled(provider_dir) and _loader.read_plugin_choice().is_disabled(provider_dir, name)
+    plugin commands write: the provider name, its directory name or its manifest ``name:``. A pip
+    provider that is a single module has no directory (None), only its name."""
+    return (provider_dir is None or not _is_bundled(provider_dir)) and _loader.read_plugin_choice().is_disabled(provider_dir, name)
 
 
 def _prune_inactive_memory_provider_skills(active_provider: Optional[str] = None) -> None:
@@ -663,8 +748,10 @@ def discover_plugin_cli_commands() -> list[dict]:
     (``register_cli(subparser)``), never the provider module, so it is safe during
     argparse setup. At most one dict: name/help/description/setup_fn/handler_fn/plugin."""
     active_provider = _get_active_memory_provider() if _MEMORY_PLUGINS_DIR.is_dir() else None
-    plugin_dir = find_provider_dir(active_provider) if active_provider else None
-    if not plugin_dir or not (plugin_dir / "cli.py").exists():
+    if not active_provider:
+        return []
+    plugin_dir = find_provider_dir(active_provider)
+    if not plugin_dir or not (plugin_dir / "cli.py").exists() or _explicitly_disabled(active_provider, plugin_dir):
         return []
 
     module_name = _module_name(plugin_dir, active_provider) + ".cli"

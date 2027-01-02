@@ -1,13 +1,14 @@
 import type { ModelOptionProvider, ModelOptionsResult, ProviderUsage } from '@hermes/shared'
 import { fuzzyRank, modelSearchText } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
+import { setShowModelPricing } from '@/store/model-pricing'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
@@ -16,6 +17,9 @@ import { ModelPickerDialog } from './model-picker'
 // The jobs query refetches on mount and would replace a seeded cache entry with
 // whatever the backend answers; answering with the seeded jobs keeps the two equal.
 const seededJobs: { current: readonly LocalRuntimeJob[] } = vi.hoisted(() => ({ current: [] }))
+
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
 
 vi.mock('@/hermes', () => ({
   getLocalModelsJobs: vi.fn(async () => ({ jobs: [...seededJobs.current] })),
@@ -101,11 +105,32 @@ beforeEach(() => {
   setRuntimeJobs([])
   // These suites exercise the local-models rows, which ship behind --local.
   $localModelsEnabled.set(true)
+  // Prices are opt-in chrome; tests that assert them turn the setting on themselves.
+  setShowModelPricing(false)
 })
 
 afterEach(() => {
   cleanup()
+  setShowModelPricing(false)
   vi.clearAllMocks()
+})
+
+it('shows the selected route when the last response used a fallback', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    ...OPTIONS,
+    serving_fallback: { model: 'Hermes-4.5', provider: 'nous' }
+  })
+  renderPicker({ currentModel: 'Hermes-4.5', currentProvider: 'nous', sessionId: 's' })
+  expect(await screen.findByText(/Qwen3\.6-27B-UD-Q4_K_XL · llamacpp/)).toBeTruthy()
+})
+
+it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
+  const onOpenChange = vi.fn()
+  renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupOwner: { connectionId: 'remote', profile: 'alias' } })
+  fireEvent.click(await screen.findByText('Sign in again'))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('example', { connectionId: 'remote', profile: 'alias' })
 })
 
 describe('persistent pooled usage in the dialog', () => {
@@ -139,6 +164,44 @@ describe('persistent pooled usage in the dialog', () => {
     expect(requestModelOptions).toHaveBeenCalledTimes(1)
     expect(screen.queryByText(/% remaining/)).toBeNull()
   })
+
+  it('fills in account readings that arrive after the picker opened, then stops asking', async () => {
+    const pool = (state: 'limited' | 'unknown'): ModelOptionProvider => ({
+      models: ['gpt-test'],
+      name: 'OpenAI Codex',
+      slug: 'openai-codex',
+      usage: {
+        accounts: ['one', 'two'].map(label => ({
+          id: label,
+          label,
+          state,
+          resets_at: null,
+          windows: state === 'limited' ? [{ label: 'Weekly', used_percent: 100 }] : []
+        }))
+      }
+    })
+
+    vi.mocked(requestModelOptions)
+      .mockResolvedValueOnce({ providers: [pool('unknown')] })
+      .mockResolvedValue({ providers: [pool('limited')] })
+    renderPicker()
+    expect(await screen.findByText('2 accounts')).toBeTruthy()
+    // Every account reads as limited once the reading lands, so the chip itself changes.
+    expect(await screen.findByText('Limited', undefined, { timeout: 10_000 })).toBeTruthy()
+    expect(requestModelOptions).toHaveBeenCalledTimes(2)
+    await new Promise(resolve => setTimeout(resolve, 3_500))
+    expect(requestModelOptions).toHaveBeenCalledTimes(2)
+  }, 15_000)
+
+  it('fills in a single login whose first reading was still pending', async () => {
+    const single: ModelOptionProvider = { models: ['gpt-test'], name: 'OpenAI Codex', slug: 'openai-codex' }
+
+    vi.mocked(requestModelOptions)
+      .mockResolvedValueOnce({ providers: [{ ...single, usage_pending: true }] })
+      .mockResolvedValue({ providers: [{ ...single, usage: { windows: [{ label: 'Weekly', used_percent: 8 }] } }] })
+    renderPicker()
+    expect(await screen.findByText('92% left', undefined, { timeout: 10_000 })).toBeTruthy()
+  }, 15_000)
 
   it('fetches on-demand usage once, merges it by slug and never selects from the popover', async () => {
     const onSelect = vi.fn()
@@ -503,6 +566,7 @@ describe('ModelPickerDialog plan usage', () => {
   })
 
   it('keeps prices and shows no plan chrome for a credit-grant subscription', async () => {
+    setShowModelPricing(true)
     vi.mocked(requestModelOptions).mockResolvedValue({
       providers: [
         {
@@ -544,6 +608,7 @@ describe('ModelPickerDialog plan usage', () => {
   })
 
   it('shows no sections or usage chips for a credit-grant account', async () => {
+    setShowModelPricing(true)
     vi.mocked(requestModelOptions).mockResolvedValue({
       providers: [
         {
@@ -638,6 +703,65 @@ describe('ModelPickerDialog plan usage', () => {
     )
     expect([tone('0.4×'), tone('10×'), tone('20×'), tone('55×')]).toEqual(['low', 'low', 'mid', 'high'])
   })
+
+  it('shows per-Mtok prices beside the multiplier only when the pricing setting is on', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [
+        {
+          slug: 'nous',
+          name: 'Nous',
+          models: ['example/model-d', 'example/model-b', 'example/model-free:free'],
+          authenticated: true,
+          plan_usage: WINDOW_USAGE,
+          ...WINDOW_CHIPS,
+          pricing: {
+            'example/model-b': { input: '$3.00', output: '$15.00', free: false },
+            'example/model-d': { input: '$1.00', output: '$5.00', free: false },
+            'example/model-free:free': { input: 'Free', output: 'Free', free: true }
+          }
+        }
+      ]
+    })
+    renderPicker({ currentModel: 'example/model-d', currentProvider: 'nous' })
+
+    // Off (the default): the plan's multiplier/Free chips own the row and no prices paint.
+    expect(await screen.findByText('15×')).toBeTruthy()
+    expect(screen.queryByText('$1.00 / $5.00')).toBeNull()
+
+    act(() => setShowModelPricing(true))
+
+    expect(await screen.findByText('$1.00 / $5.00')).toBeTruthy()
+    expect(screen.getByText('$3.00 / $15.00')).toBeTruthy()
+    // The multipliers stay beside the prices.
+    expect(screen.getByText('15×')).toBeTruthy()
+    expect(screen.getByText('1×')).toBeTruthy()
+    // A free row is labelled once, by the multiplier chip — the price column does not repeat it.
+    expect(screen.getAllByText('Free')).toHaveLength(1)
+  })
+})
+
+describe('ModelPickerDialog model pricing setting', () => {
+  it('shows $/Mtok prices on a standard provider once the pricing setting is on', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [
+        {
+          slug: 'openrouter',
+          name: 'OpenRouter',
+          models: ['example/model-d'],
+          authenticated: true,
+          pricing: { 'example/model-d': { input: '$1.00', output: '$5.00', free: false } }
+        }
+      ]
+    })
+    renderPicker({ currentModel: 'example/model-d', currentProvider: 'openrouter' })
+
+    await screen.findByText('example/model-d')
+    expect(screen.queryByText('$1.00 / $5.00')).toBeNull()
+
+    act(() => setShowModelPricing(true))
+
+    expect(await screen.findByText('$1.00 / $5.00')).toBeTruthy()
+  })
 })
 
 describe('ModelPickerDialog search ranking', () => {
@@ -664,6 +788,24 @@ describe('ModelPickerDialog search ranking', () => {
       const rows = screen.getAllByRole('option').map(el => el.textContent?.trim())
 
       expect(rows).toEqual(expected)
+    })
+  })
+
+  // The ranker took each query letter at its first occurrence, so `opus` and
+  // `opus55` were scattered over `anthropic`/`claude` and Sonnet came first.
+  it.each(['opus', 'opus55'])('puts the model named by %s first', async query => {
+    const catalog = ['qwen/qwen3-coder-plus', 'cohere/command-a-plus', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5']
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'qwen/qwen3-coder-plus', currentProvider: 'openrouter' })
+    await screen.findByText('qwen/qwen3-coder-plus')
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } })
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option')[0]?.textContent?.trim()).toBe('anthropic/claude-opus-5.5')
     })
   })
 
@@ -717,5 +859,36 @@ describe('Enter with no query', () => {
 
     await waitFor(() => expect(onSelect).toHaveBeenCalled())
     expect(onSelect.mock.calls[0][0]).toMatchObject({ model: 'gemini-test', provider: 'google' })
+  })
+})
+
+describe('opening on a long catalog', () => {
+  it('centers the highlighted model in the list once, after the list arrives', async () => {
+    const catalog = Array.from({ length: 40 }, (_, i) => `model-${i}`)
+
+    // jsdom has no layout: the current row sits at 900 (20 tall), everything else at the top (400 tall).
+    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const current = this.getAttribute('role') === 'option' && this.textContent === 'model-33'
+
+      return new DOMRect(0, current ? 900 : 0, 100, current ? 20 : 400)
+    })
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'model-33', currentProvider: 'openrouter' })
+
+    const current = await screen.findByRole('option', { name: /model-33/ })
+    const list = current.closest<HTMLElement>('[data-slot="command-list"]')!
+
+    expect(current.getAttribute('aria-selected')).toBe('true')
+    expect(list.scrollTop).toBe(710)
+
+    // Searching re-renders the rows; the user's own scroll position is not taken over again.
+    list.scrollTop = 5
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'model-3' } })
+    await waitFor(() => expect(screen.queryByRole('option', { name: /model-12/ })).toBeNull())
+    expect(list.scrollTop).toBe(5)
+    layout.mockRestore()
   })
 })

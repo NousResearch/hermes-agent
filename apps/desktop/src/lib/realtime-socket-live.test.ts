@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
+import { fakeGainParam } from './pcm-player.fixture'
 import { heardPrefix, RealtimeSocketLiveSession } from './realtime-socket-live'
 import { openRealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
@@ -152,7 +155,7 @@ function playbackClock() {
       return source
     }
     createGain() {
-      return { connect: () => undefined, gain: { value: 1 } }
+      return { connect: () => undefined, gain: fakeGainParam() }
     }
     close() {
       return Promise.resolve()
@@ -202,7 +205,7 @@ function micRig() {
       return processor
     }
     createGain() {
-      const gain = { value: 1 }
+      const gain = fakeGainParam()
 
       if (this.sampleRate === 24_000) {
         voiceGains.push(gain)
@@ -221,8 +224,8 @@ function micRig() {
     }
   }
 
-  /** The voice is audible (its output gain is up). */
-  const voiceAudible = () => voiceGains.every(gain => gain.value > 0)
+  /** The voice is audible: its output gain, the first one made, is up. */
+  const voiceAudible = () => voiceGains.slice(0, 1).every(gain => gain.value > 0)
 
   const hear = (cancelled: number, uncancelled: number) => {
     const level = (channel: number) => {
@@ -273,6 +276,18 @@ afterEach(() => {
 })
 
 describe('RealtimeSocketLiveSession (Grok Voice)', () => {
+  it('ignores inherited and non-string event names before handling a valid event', async () => {
+    installApi()
+    const { session, socket } = await connect()
+
+    socket.receive({ type: '__proto__' })
+    socket.receive({ type: ['session.updated'] })
+    expect(forced(socket)).toEqual([])
+    socket.receive({ type: 'session.updated' })
+    expect(forced(socket)).toEqual(['Hey, what can I do?'])
+    session.close()
+  })
+
   it('dials with the minted token and sends the server-built session.update first', async () => {
     const api = installApi()
     const { session, socket } = await connect()
@@ -598,7 +613,7 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
       // One second of 24 kHz PCM16 for item_1, scheduled 20 ms ahead.
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
-      clock.now = 0.52
+      clock.now = 0.55
       socket.receive({ type: 'input_audio_buffer.speech_started' })
       expect(socket.sent).toContainEqual({
         audio_end_ms: 500,
@@ -671,7 +686,7 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       socket.receive({ delta: 'sunny and dry with light wind.', item_id: 'item_1', type: 'response.output_audio_transcript.delta' })
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
-      clock.now = 0.52
+      clock.now = 0.55
       socket.receive({ type: 'input_audio_buffer.speech_started' })
 
       expect(h.onTranscriptCut).toHaveBeenCalledWith('item_1', 'Saturday has the')
@@ -695,7 +710,7 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       installApi('')
       const { session, socket } = await connect()
       clock.install()
-      // Reply A: one second of audio, playing 0.02 s to 1.02 s. Its response ends while it still plays.
+      // Reply A: one second of audio, playing 0.05 s to 1.05 s. Its response ends while it still plays.
       socket.receive({ response: { id: 'resp_a' }, type: 'response.created' })
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_a', type: 'response.output_audio.delta' })
       socket.receive({ response: { id: 'resp_a', status: 'completed' }, type: 'response.done' })
@@ -704,7 +719,7 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       socket.receive({ response: { id: 'resp_b' }, type: 'response.created' })
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_b', type: 'response.output_audio.delta' })
 
-      clock.now = 0.52
+      clock.now = 0.55
       socket.receive({ type: 'input_audio_buffer.speech_started' })
       const truncates = socket.sent.filter(event => event.type === 'conversation.item.truncate')
       // A was heard for half a second; B not at all.
@@ -727,12 +742,12 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       const { session, socket } = await connect()
       clock.install()
       socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
-      // item_1 plays 0.02 s to 1.02 s, then its next second arrives late and plays 1.32 s to 2.32 s.
+      // item_1 plays 0.05 s to 1.05 s, then its next second arrives late and plays 1.34 s to 2.34 s.
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
       clock.now = 1.3
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
 
-      clock.now = 1.82
+      clock.now = 1.84
       socket.receive({ type: 'input_audio_buffer.speech_started' })
       expect(socket.sent.filter(event => event.type === 'conversation.item.truncate')).toEqual([
         { audio_end_ms: 1_500, content_index: 0, item_id: 'item_1', type: 'conversation.item.truncate' }
@@ -810,7 +825,15 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       const speakers = await legs(0.1)
       expect(Math.max(...speakers.peaks)).toBe(0)
       expect(speakers.audible).toBe(true)
+
+      // Opting out of local interruption must not suppress speech sent to Grok.
+      $bargeInEnabled.set(false)
+      const uninterrupted = await legs(0)
+      expect(uninterrupted.audible).toBe(true)
+      expect(uninterrupted.peaks.length).toBeGreaterThan(0)
+      expect(Math.min(...uninterrupted.peaks)).toBeGreaterThan(6_000)
     } finally {
+      $bargeInEnabled.set(true)
       vi.useRealTimers()
     }
   })
@@ -892,9 +915,9 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     const clock = playbackClock()
     clock.install()
     const playback = new RealtimePlayback(() => undefined)
-    // item_1 plays 0.02 s to 1.02 s.
+    // item_1 plays 0.05 s to 1.05 s.
     playback.play(ONE_SECOND, 'item_1', 0)
-    clock.now = 0.62
+    clock.now = 0.65
     expect(playback.silence()).toBe(true)
     // Its sources end into silence before the server's speech_started; the next reply's audio lands.
     clock.now = 1.3

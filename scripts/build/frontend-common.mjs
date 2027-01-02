@@ -1,9 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, promisify } from 'node:util'
+import { brotliCompress, constants as zlib, gzip } from 'node:zlib'
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -127,6 +129,40 @@ export function publishDirectory(staged, out, { source } = {}) {
     throw error
   }
   rmSync(backupRoot, { recursive: true, force: true })
+}
+
+const compressible = /\.(?:js|css|json|svg|ttf|wasm)$/
+const compressors = {
+  // Quality 11 is 8% smaller for five times the CPU, which a small host pays on every update.
+  br: bytes => promisify(brotliCompress)(bytes, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } }),
+  gz: bytes => promisify(gzip)(bytes, { level: 9 }),
+}
+
+/** Write ``<file>.br`` and ``<file>.gz`` beside every compressible file in ``product``, for the
+ *  server to send as they are (precompressed_response in hermes_cli/web_server_static_assets.py). */
+export async function precompress(product) {
+  const pending = readdirSync(product, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && compressible.test(entry.name))
+    .map(entry => path.join(entry.parentPath, entry.name))
+  const worker = async () => {
+    for (let file = pending.pop(); file; file = pending.pop()) {
+      const bytes = await readFile(file)
+      for (const [suffix, compress] of Object.entries(compressors)) {
+        const copy = await compress(bytes)
+        // Tiny or already dense: a copy would cost disk and save nothing on the wire.
+        if (copy.length >= bytes.length * 0.9) continue
+        try {
+          await writeFile(`${file}.${suffix}`, copy)
+        } catch (error) {
+          // The server falls back to the plain file, but would send a partial copy as if it were whole.
+          rmSync(`${file}.${suffix}`, { force: true })
+          console.warn(`could not write ${file}.${suffix} (${error?.code ?? error}); it is served uncompressed`)
+        }
+      }
+    }
+  }
+  // As many as libuv's default thread pool runs at once.
+  await Promise.all(Array.from({ length: 4 }, worker))
 }
 
 export async function withProduct(out, compile, { source } = {}) {

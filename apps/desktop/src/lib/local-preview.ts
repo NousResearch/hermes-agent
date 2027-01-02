@@ -1,7 +1,9 @@
-import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl, withoutLineReference } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
+  desktopFsSessionOwner,
   type DesktopFsSessionScope,
   isDesktopFsRemoteMode,
   readDesktopFileDataUrl,
@@ -9,11 +11,13 @@ import {
 } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { classifyLocalPreviewFile, fileBasename } from '@/lib/preview-file-target'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import type { PreviewTarget } from '@/store/preview'
 
-// Mirrors `_FS_DATA_URL_MAX_BYTES` in the backend filesystem endpoint.
-const REMOTE_HTML_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
+// Mirrors `_FS_HTML_DATA_URL_MAX_BYTES` in the backend filesystem endpoint (supports large HTML artifacts with embedded images).
+const REMOTE_HTML_PREVIEW_MAX_BYTES = 64 * 1024 * 1024
 const REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES = Math.ceil(REMOTE_HTML_PREVIEW_MAX_BYTES / 3) * 4
+const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
 const STYLE_MARKUP_PROBE = /<[/\w!]/
@@ -668,6 +672,62 @@ export function isLoopbackPreviewUrl(value: string): boolean {
   }
 }
 
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function isBase64DataCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 47 // /
+  )
+}
+
+/** Constant-space canonical RFC 4648 base64 check (avoids V8 regex stack overflow and `atob`/`btoa` copies up to 64 MiB). */
+function isCanonicalRemoteHtmlBase64(payload: string): boolean {
+  const len = payload.length
+
+  if (len > REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES || len % 4 !== 0) {
+    return false
+  }
+
+  if (len === 0) {
+    return true
+  }
+
+  const pad = payload.charCodeAt(len - 1) === 61 ? (payload.charCodeAt(len - 2) === 61 ? 2 : 1) : 0
+  const dataEnd = len - pad
+
+  for (let i = 0; i < dataEnd; i += 1) {
+    if (!isBase64DataCode(payload.charCodeAt(i))) {
+      return false
+    }
+  }
+
+  if (pad > 0) {
+    const sextet = BASE64_ALPHABET.indexOf(payload[dataEnd - 1])
+    const zeroMask = pad === 2 ? 0x0f : 0x03
+
+    if (sextet < 0 || (sextet & zeroMask) !== 0) {
+      return false
+    }
+  }
+
+  return (len / 4) * 3 - pad <= REMOTE_HTML_PREVIEW_MAX_BYTES
+}
+
+function decodeBase64Bytes(payload: string): Uint8Array {
+  const decoded = atob(payload)
+  const bytes = new Uint8Array(decoded.length)
+
+  for (let i = 0; i < decoded.length; i += 1) {
+    bytes[i] = decoded.charCodeAt(i)
+  }
+
+  return bytes
+}
+
 export function validatedRemoteHtmlDataUrl(value: string): string | null {
   const prefix = 'data:text/html;base64,'
 
@@ -675,61 +735,91 @@ export function validatedRemoteHtmlDataUrl(value: string): string | null {
     return null
   }
 
-  const payload = value.slice(prefix.length)
-
-  if (payload.length > REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES || payload.length % 4 !== 0) {
-    return null
-  }
-
-  try {
-    const decoded = atob(payload)
-
-    return decoded.length <= REMOTE_HTML_PREVIEW_MAX_BYTES && btoa(decoded) === payload ? value : null
-  } catch {
-    return null
-  }
+  return isCanonicalRemoteHtmlBase64(value.slice(prefix.length)) ? value : null
 }
 
-export function remoteHtmlPreviewDocument(dataUrl: string): string | null {
+export function decodeRemoteHtml(dataUrl: string): string | null {
   const validated = validatedRemoteHtmlDataUrl(dataUrl)
 
   if (!validated) {
     return null
   }
 
+  return new TextDecoder().decode(decodeBase64Bytes(validated.slice(validated.indexOf(',') + 1)))
+}
+
+/** Keep the existing static sanitizer for plain reports. This check is only a
+ * rendering hint: the isolation boundary must hold for any input. */
+export function composeRemotePreview(html: string | null) {
+  if (html === null) {
+    return null
+  }
+
+  if (!/<script[\s/>]|\son[a-z]+\s*=/i.test(html)) {
+    return { document: sanitizeRemoteHtml(html), scripts: false }
+  }
+
+  // Apply policy in a trusted, opaque shell. Its frame-src also constrains
+  // navigation of the child itself, which sandbox alone would not block.
+  // Setting srcdoc as a DOM attribute keeps every byte of untrusted markup
+  // out of the shell's parser, even for malformed documents and end tags.
+  const child = document.createElement('iframe')
+  child.setAttribute('sandbox', 'allow-scripts')
+  child.referrerPolicy = 'no-referrer'
+  child.title = 'HTML'
+  child.srcdoc = html
+  // An unqualified #fragment in srcdoc would otherwise resolve to the app URL.
+  const policy = [
+    "default-src 'none'; frame-src 'none'; base-uri about:; form-action 'none'",
+    "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:"
+  ].join('; ')
+  const shell = [
+    `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">`,
+    '<meta name="referrer" content="no-referrer"><base href="about:srcdoc">',
+    '<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>',
+    child.outerHTML
+  ].join('')
+
+  return { document: shell, scripts: true }
+}
+
+export function sanitizeRemoteHtml(html: string): string {
   const csp = `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'`
 
-  const html = new TextDecoder().decode(
-    Uint8Array.from(atob(validated.slice(validated.indexOf(',') + 1)), char => char.charCodeAt(0))
-  )
+  // RETURN_DOM avoids serializing a 64 MB document string only to re-parse it via DOMParser.
+  const root = getRemoteHtmlPurifier().sanitize(html, {
+    WHOLE_DOCUMENT: true,
+    RETURN_DOM: true,
+    FORBID_TAGS: ['script', 'template', 'iframe', 'frame', 'object', 'embed'],
+    FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'target']
+  }) as HTMLElement
 
-  const document = new DOMParser().parseFromString(
-    getRemoteHtmlPurifier().sanitize(html, {
-      WHOLE_DOCUMENT: true,
-      FORBID_TAGS: ['script', 'template', 'iframe', 'frame', 'object', 'embed'],
-      FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'target']
-    }),
-    'text/html'
-  )
-
-  document.querySelectorAll('meta[http-equiv]').forEach(element => {
+  const owner = root.ownerDocument
+  root.querySelectorAll('meta[http-equiv]').forEach(element => {
     if (element.getAttribute('http-equiv')?.toLowerCase() === 'refresh') {
       element.remove()
     }
   })
-  document.querySelectorAll('*').forEach(element => {
+  root.querySelectorAll('*').forEach(element => {
     for (const attribute of Array.from(element.attributes)) {
       if (attribute.localName === 'href' || attribute.localName === 'ping') {
         element.removeAttributeNode(attribute)
       }
     }
   })
-  const policy = document.createElement('meta')
+  const policy = owner.createElement('meta')
   policy.httpEquiv = 'Content-Security-Policy'
   policy.content = csp
-  document.head.prepend(policy)
+  let head = root.querySelector('head')
 
-  return `<!doctype html>${document.documentElement.outerHTML}`
+  if (!head) {
+    head = owner.createElement('head')
+    root.prepend(head)
+  }
+
+  head.prepend(policy)
+
+  return `<!doctype html>${root.outerHTML}`
 }
 
 export async function openPreviewTargetInBrowser(target: PreviewTarget): Promise<void> {
@@ -756,10 +846,9 @@ export async function openPreviewTargetInBrowser(target: PreviewTarget): Promise
   }
 
   // saveImageBuffer refuses zero bytes, so an empty remote document is staged as a blank page.
-  const decoded = atob(dataUrl.slice(dataUrl.indexOf(',') + 1)) || '<!doctype html>'
-  const bytes = Uint8Array.from(decoded, char => char.charCodeAt(0))
+  const rawBytes = decodeBase64Bytes(dataUrl.slice(dataUrl.indexOf(',') + 1))
+  const bytes = rawBytes.length > 0 ? rawBytes : new TextEncoder().encode('<!doctype html>')
   const filePath = await bridge.saveImageBuffer(bytes, '.html')
-
   if (!filePath) {
     throw new Error('Could not stage remote HTML preview')
   }
@@ -783,7 +872,7 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   if (/^file:\/\//i.test(raw)) {
     // A URL that does not parse, or encodes a separator, keeps its text undecoded.
     path = fileUrlToNativePath(raw) ?? raw.replace(/^file:\/\//i, '')
-  } else if (!raw.startsWith('/') && !isWindowsAbsolutePath(raw) && cwd) {
+  } else if (!/^(?:\/|~[\\/])/.test(raw) && !isWindowsAbsolutePath(raw) && cwd) {
     path = joinPath(cwd, raw)
   }
 
@@ -818,9 +907,13 @@ export async function prepareRemoteHtmlTarget(
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
+async function enrichPreviewTarget(
+  target: PreviewTarget | null,
+  scope?: DesktopFsSessionScope,
+  onGateway = isDesktopFsRemoteMode(scope)
+): Promise<PreviewTarget | null> {
   if (
-    !isDesktopFsRemoteMode() ||
+    !onGateway ||
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
@@ -841,7 +934,7 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
       binary: result.binary,
       byteSize: result.byteSize,
       language: result.language || target.language,
-      large: (result.byteSize ?? 0) > 512 * 1024,
+      large: (result.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES,
       mimeType: result.mimeType
     }
   } catch {
@@ -849,11 +942,55 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
   }
 }
 
+// A docker agent's container path misses on this disk; retry once with its host path (#143098). Only reads use
+// that path: saves keep the chat's own (`agentFile`), and `source` is how the file card finds its open preview.
+async function agentHostPreviewTarget(
+  rawTarget: string,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget | null> {
+  let path = rawTarget.trim()
+  let hostPath = await resolveAgentHostPath(path, scope)
+  const file = hostPath ? null : withoutLineReference(path)
+
+  if (file) {
+    path = file
+    hostPath = await resolveAgentHostPath(file, scope)
+  }
+
+  const target = hostPath ? await window.hermesDesktop?.normalizePreviewTarget?.(hostPath) : null
+
+  return target
+    ? {
+        ...target,
+        agentFile: { owner: desktopFsSessionOwner(scope), path, sessionId: scope?.sessionId },
+        source: rawTarget
+      }
+    : null
+}
+
+/** A path the gateway will read, unseen from here: `main.py:42` names `main.py`. */
+function remotePreviewTarget(rawTarget: string, cwd?: string | null): PreviewTarget | null {
+  const file = /^https?:/i.test(rawTarget) ? null : withoutLineReference(rawTarget)
+
+  return localPreviewTarget(file ?? rawTarget, cwd)
+}
+
 export async function normalizeOrLocalPreviewTarget(
   rawTarget: string,
   cwd?: string | null,
-  scope?: DesktopFsSessionScope
+  scope?: DesktopFsSessionScope,
+  options?: { includeLocalDirectory?: boolean }
 ): Promise<PreviewTarget | null> {
+  // From a window on this computer, another machine's chat names files this disk either lacks or
+  // holds a different file for: its own gateway answers for them.
+  if (!isDesktopFsRemoteMode() && (isDesktopFsRemoteMode(scope) || (await chatRunsElsewhere(scope)))) {
+    const target = remotePreviewTarget(rawTarget, cwd)
+
+    if (target?.kind === 'file') {
+      return enrichPreviewTarget(target, scope, true)
+    }
+  }
+
   try {
     const normalized = await window.hermesDesktop?.normalizePreviewTarget?.(rawTarget, cwd || undefined)
 
@@ -864,8 +1001,16 @@ export async function normalizeOrLocalPreviewTarget(
       // that cannot be previewed. A remote backend's paths are not on this
       // machine, so remote mode keeps the fabricated fallback the gateway
       // read resolves later.
+      if (options?.includeLocalDirectory && normalized.previewKind === 'directory' && !isDesktopFsRemoteMode()) {
+        return normalized
+      }
+
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        if (isDesktopFsRemoteMode()) {
+          return enrichPreviewTarget(remotePreviewTarget(rawTarget, cwd), scope)
+        }
+
+        return normalized.previewKind === 'missing' ? agentHostPreviewTarget(rawTarget, scope) : null
       }
 
       return enrichPreviewTarget(normalized, scope)
@@ -878,12 +1023,12 @@ export async function normalizeOrLocalPreviewTarget(
     // preview tab (#101683). Remote-backend paths, and a dev server without
     // the bridge, keep it.
     if (!isDesktopFsRemoteMode() && normalized === null) {
-      return null
+      return agentHostPreviewTarget(rawTarget, scope)
     }
   } catch {
     // Running Electron may still have the old HTML-only preview IPC. Fall
     // through to renderer-side local classification so text/images still open.
   }
 
-  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+  return enrichPreviewTarget(remotePreviewTarget(rawTarget, cwd), scope)
 }

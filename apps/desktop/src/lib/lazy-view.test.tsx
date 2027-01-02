@@ -77,4 +77,33 @@ describe('lazyView', () => {
     expect(screen.getByRole('button').textContent).toBe('Schedules 0')
     expect(load).toHaveBeenCalledTimes(2)
   })
+
+  it('retries a transient dynamic-import fetch failure before surfacing an error', async () => {
+    const load = vi
+      .fn<() => Promise<typeof Page>>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/capabilities.js'))
+      .mockResolvedValue(Page)
+    const View = lazyView(load, { retryDelaysMs: [0] })
+
+    render(shell(<View label="Market" />))
+
+    expect((await screen.findByRole('button')).textContent).toBe('Market 0')
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry non-fetch errors or exceed the bounded retry budget', async () => {
+    const nonFetch = vi.fn<() => Promise<typeof Page>>().mockRejectedValue(new Error('offline'))
+    const NonFetchView = lazyView(nonFetch, { retryDelaysMs: [0, 0] })
+
+    await expect(NonFetchView.preload()).rejects.toThrow('offline')
+    expect(nonFetch).toHaveBeenCalledTimes(1)
+
+    const alwaysAbort = vi
+      .fn<() => Promise<typeof Page>>()
+      .mockRejectedValue(new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/capabilities.js'))
+    const ExhaustedView = lazyView(alwaysAbort, { retryDelaysMs: [0, 0] })
+
+    await expect(ExhaustedView.preload()).rejects.toThrow('Failed to fetch dynamically imported module')
+    expect(alwaysAbort).toHaveBeenCalledTimes(3)
+  })
 })

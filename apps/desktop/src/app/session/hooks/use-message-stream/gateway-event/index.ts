@@ -11,11 +11,12 @@ import {
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { notePromptSuggestionFrame } from '@/store/prompt-suggestion'
 import { replayPendingApproval } from '@/store/prompts'
-import { setSessionProviderWait } from '@/store/provider-wait'
+import { clearSessionProviderWait } from '@/store/provider-wait'
 import { isSessionGone } from '@/store/session-gone-latch'
 import { noteSessionEvent } from '@/store/session-states'
-import { setSessionDraftingTool } from '@/store/tool-drafting'
+import { closeSessionDraftingTool, setSessionDraftingTool } from '@/store/tool-drafting'
 
 import { handleDeferredPickEvent } from './deferred-pick'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
@@ -52,8 +53,27 @@ const DRAFT_SUPERSEDING_EVENT_TYPES = new Set([
   'reasoning.delta',
   'thinking.delta',
   'tool.complete',
-  'tool.start'
+  'tool.start',
+  'turn.finishing'
 ])
+
+/** Two frames close a reply without adding to it: an empty `thinking.delta` clears the spinner, and a `message.delta`
+ * with null text ends the text above the call. The call just written has yet to start, so its label holds a moment
+ * longer instead of flashing "Continuing" before `tool.start`. Nothing says when a call is thrown away instead (cut
+ * off, rejected, retried), so the wait for that start is bounded: `DRAFT_START_GRACE_MS`. */
+function closesReply(event: GatewayEvent, payload: GatewayEventPayload | undefined): boolean {
+  return (
+    (event.type === 'thinking.delta' && !payload?.text) || (event.type === 'message.delta' && payload?.text === null)
+  )
+}
+
+function retireDraft(sessionId: string, event: GatewayEvent, payload: GatewayEventPayload | undefined): void {
+  if (closesReply(event, payload)) {
+    closeSessionDraftingTool(sessionId)
+  } else if (DRAFT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
+    setSessionDraftingTool(sessionId, '')
+  }
+}
 
 const COMPACTION_RESUME_EVENT_TYPES = new Set([
   'message.delta',
@@ -61,6 +81,7 @@ const COMPACTION_RESUME_EVENT_TYPES = new Set([
   'thinking.delta',
   'reasoning.delta',
   'reasoning.available',
+  'reasoning.started',
   'moa.reference',
   'moa.aggregating',
   'moa.progress',
@@ -78,10 +99,21 @@ const PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES = new Set([
   'message.start',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'tool.complete',
   'tool.generating',
-  'tool.start'
+  'tool.start',
+  'turn.finishing'
 ])
+
+/** The turn went on: it produced something, or its agent reported a newer state. A wait's own status line comes before
+ * its wait frame, so a `lifecycle` status after one ("Network back …") means that wait is over. */
+function endsProviderWait(event: GatewayEvent, payload: GatewayEventPayload | undefined): boolean {
+  return (
+    PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES.has(event.type) ||
+    (event.type === 'status.update' && payload?.kind === 'lifecycle')
+  )
+}
 
 // Ordered family handlers; each consumes its own event types and reports
 // whether it did, so dispatch stops at the first taker.
@@ -284,13 +316,17 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         reconcileSessionCompacting(sessionId, 'resumed')
       }
 
-      if (sessionId && DRAFT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
-        setSessionDraftingTool(sessionId, '')
+      if (sessionId) {
+        retireDraft(sessionId, event, payload)
       }
 
-      if (sessionId && PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
-        setSessionProviderWait(sessionId, '')
+      if (sessionId && endsProviderWait(event, payload)) {
+        clearSessionProviderWait(sessionId)
       }
+
+      // Before the family handlers: message.start/complete are consumed there, and the suggestion
+      // anchor must see every admitted frame in wire order.
+      notePromptSuggestionFrame(sessionId, event)
 
       const ctx: GatewayEventContext = {
         deps,

@@ -172,6 +172,7 @@ class _GitHold:
         self._saved_attributes: str | None = None
         self._held_since: float | None = None
         self._held_looks = 0
+        self.frozen: list[psutil.Process] = []  # gits _freeze_gits paused; thaw() resumes survivors
 
     @property
     def held(self) -> bool:
@@ -228,7 +229,61 @@ class _GitHold:
                              f"and {self._held_looks} looks "
                              f"(index.lock={lock.is_file()}, git children: {gits or 'none'})"))
             return None
+        _freeze_gits(proc, seen[1], self.frozen)
         return f"git {seen[0]} (pid {seen[1]}) held writing {self.path}, .git/index.lock held"
+
+    def thaw(self) -> None:
+        """Resume every git :func:`_freeze_gits` paused that is still alive (a kill that timed out or
+        never ran), so no suspended worker outlives the cell. Runs before :meth:`disarm`."""
+        _thaw(self.frozen)
+
+
+GIT_NAMES = frozenset({"git", "git.exe"})
+
+
+def _freeze_gits(proc, observed: int, frozen: list) -> None:
+    """Suspend every git of the update tree at the held point, before the tree kill.
+
+    ``taskkill /T`` ends the tree one process at a time, leaves first, so the hold filter can die
+    before the git it holds. A smudge filter that fails is not ``required``: git then writes the
+    unfiltered blob and carries on, so a slow walk let the held git write the very file the cell
+    needs unlinked (``hermes_bootstrap.py`` present at the target, index.lock and HEAD still
+    pre-update). A suspended git runs nothing more and still dies to the same taskkill, like the
+    whole tree at once in a power cut.
+
+    Each process is appended to ``frozen`` the moment its suspend succeeds, so a failure partway
+    still leaves every paused one for :func:`_thaw`. Fails closed: the observed git (``observed``)
+    gone or not paused, or no git paused at all, is a harness verdict (``_kill_when`` kills the tree
+    and re-raises). Another git that exited meanwhile is skipped.
+    """
+    for child in descendants(proc):
+        try:
+            if child.name().lower() not in GIT_NAMES:
+                continue
+            child.suspend()
+        except psutil.NoSuchProcess:
+            if child.pid == observed:
+                raise AssertionError(f"the held git (pid {observed}) exited before it could be paused") from None
+            continue
+        frozen.append(child)
+    if observed not in {p.pid for p in frozen}:
+        raise AssertionError(f"the held git (pid {observed}) was not among the update's git processes to pause "
+                             f"(paused: {[p.pid for p in frozen] or 'none'})")
+
+
+def _thaw(frozen: list) -> None:
+    """Resume the still-running processes in ``frozen`` (a dead one needs nothing) and forget them all."""
+    failures = []
+    while frozen:
+        child = frozen.pop()
+        try:
+            child.resume()
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, OSError) as exc:
+            failures.append(f"pid {child.pid}: {exc}")
+    if failures:
+        raise RuntimeError("Could not resume paused Git workers: " + "; ".join(failures))
 
 
 HOLD_SETTLE_SECONDS = 30.0
@@ -353,14 +408,14 @@ def _crash(machine, srv, label: str, start, point, hold: _GitHold | None = None,
     target = machine.mint(pre, label, runtime_files)
     machine.publish(target)
     with machine.gateway_phase():
-        if hold is not None:
-            hold.arm()
-        try:
+        with contextlib.ExitStack() as release:
+            if hold is not None:
+                hold.arm()
+                # LIFO: a git the kill left paused resumes first, then the filter releases.
+                release.callback(hold.disarm)
+                release.callback(hold.thaw)
             proc = start()
             seen = _kill_when(machine, proc, label, point, target)
-        finally:
-            if hold is not None:
-                hold.disarm()
         index_lock_after_kill = leftover.is_file()
         tree_after_kill = _tree(machine, label)
         held_missing_after_kill = hold is not None and not (machine.install_dir / hold.path).exists()

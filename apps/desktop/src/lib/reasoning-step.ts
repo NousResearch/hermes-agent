@@ -1,11 +1,9 @@
 import { DEFAULT_REASONING_EFFORT, isReasoningEffort } from '@hermes/shared'
 
-import { translateNow } from '@/i18n/runtime'
 import { normalize } from '@/lib/text'
-import { notify } from '@/store/notifications'
 
 /** The level ladder a shortcut steps through: thinking off, then the normal
- *  levels in ascending order. `max`/`ultra` are deliberately absent — they are
+ *  levels in ascending order. `max`/`ultra`/`persistent` are deliberately absent — they are
  *  expensive tiers kept behind an explicit menu pick, so stepping must not
  *  cross into them (#71627). */
 export const REASONING_STEP_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
@@ -45,14 +43,14 @@ export function stepReasoningEffort(
   direction: ReasoningStepDirection,
   fallback: string = DEFAULT_REASONING_EFFORT,
   levels?: readonly string[] | null
-): ReasoningStepLevel | 'max' | 'ultra' {
+): ReasoningStepLevel | 'max' | 'ultra' | 'persistent' {
   const value = normalize(effort || fallback)
 
   const ladder = levels?.length
     ? REASONING_STEP_LEVELS.filter(level => level === 'none' || levels.includes(level))
     : REASONING_STEP_LEVELS
 
-  if (value === 'max' || value === 'ultra') {
+  if (value === 'max' || value === 'ultra' || value === 'persistent') {
     return direction === -1 ? (ladder.at(-1) ?? 'xhigh') : value
   }
 
@@ -61,32 +59,4 @@ export function stepReasoningEffort(
   const ahead = ladder.filter(level => (REASONING_STEP_LEVELS.indexOf(level) - position) * direction > 0)
 
   return (direction === 1 ? ahead[0] : ahead.at(-1)) ?? current
-}
-
-type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-
-/** Push a stepped level onto the session (session-scoped `config.set`, same
- *  RPC the model menu uses). Returns the gateway-reported value so the caller
- *  can settle its optimistic write on the truth, not the guess. */
-export async function writeSessionReasoningEffort(
-  request: RequestGateway,
-  sessionId: string,
-  effort: ReasoningStepLevel | 'max' | 'ultra'
-): Promise<ReasoningStepLevel> {
-  const result = await request<{ status?: unknown; value?: unknown }>('config.set', {
-    key: 'reasoning',
-    session_id: sessionId,
-    value: effort
-  })
-
-  // A level picked while a reply streams is the owner's for the next turn, like a model menu pick.
-  if (result?.status === 'deferred') {
-    notify({
-      id: `model-pick-deferred-${sessionId}`,
-      kind: 'info',
-      message: translateNow('shell.modelMenu.pickDeferred', effort)
-    })
-  }
-
-  return normalizeReasoningStepLevel(typeof result?.value === 'string' ? result.value : effort)
 }

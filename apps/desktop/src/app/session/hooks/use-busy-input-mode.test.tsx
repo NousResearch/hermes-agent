@@ -57,7 +57,7 @@ it('recovers a transient busy policy read without reconnecting', async () => {
   } finally { hook.unmount(); vi.useRealTimers() }
 })
 
-it('bounds failed reads and cancels retries when their session leaves', async () => {
+it('bounds failed reads, then queues, and cancels retries when their session leaves', async () => {
   vi.useFakeTimers()
   $gatewayState.set('open')
   const request = vi.fn().mockRejectedValue(new Error('unavailable'))
@@ -66,6 +66,7 @@ it('bounds failed reads and cancels retries when their session leaves', async ()
   try {
     await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
     expect(request).toHaveBeenCalledTimes(3)
+    expect(hook.result.current).toBe('queue')
     hook.rerender({ sessionId: 'second' })
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     hook.unmount()

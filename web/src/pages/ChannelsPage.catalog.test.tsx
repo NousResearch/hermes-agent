@@ -67,6 +67,16 @@ afterEach(async () => {
   container.remove();
 });
 
+it("exposes later disclosure sentences before installation", async () => {
+  await render([row({ disclosure: "Sends messages.", disclosure_more: "Opens a local webhook." })]);
+  const details = container.querySelector("details")!;
+  expect(details.open).toBe(false);
+  details.querySelector("summary")!.click();
+  expect(details.open).toBe(true);
+  expect(details.querySelector("p")?.textContent).toBe("Opens a local webhook.");
+  expect(installMessagingCatalogPlatform).not.toHaveBeenCalled();
+});
+
 it("lists an available platform with its badge, summary and disclosure", async () => {
   await render([row({ disclosure: "Messages pass through Tencent servers." })]);
 

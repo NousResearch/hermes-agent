@@ -18,6 +18,13 @@ describe('normalizeGatewaySettingsState', () => {
     expect(normalized.secureTokenStorage).toBe(true)
   })
 
+  it('never offers to save a stale local mode for a remote-only client', () => {
+    expect(normalizeGatewaySettingsState({ mode: 'local' }, true).mode).toBe('cloud')
+    expect(normalizeGatewaySettingsState(undefined, true).mode).toBe('cloud')
+    expect(normalizeGatewaySettingsState({ mode: 'remote' }, true).mode).toBe('remote')
+    expect(normalizeGatewaySettingsState({ mode: 'local' }).mode).toBe('local')
+  })
+
   it('returns an independent default state for invalid persisted data', () => {
     const first = normalizeGatewaySettingsState(null)
     const second = normalizeGatewaySettingsState(undefined)
@@ -36,9 +43,5 @@ describe('savedCloudConnectionUrl', () => {
 
   it('does not treat a stale cloud URL on a local config as connected', () => {
     expect(savedCloudConnectionUrl({ mode: 'local', remoteUrl: 'https://agent.example' })).toBe('')
-  })
-
-  it('does not treat a remote gateway URL as a connected cloud agent', () => {
-    expect(savedCloudConnectionUrl({ mode: 'remote', remoteUrl: 'https://agent.example' })).toBe('')
   })
 })

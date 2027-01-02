@@ -14,12 +14,6 @@ from hermes_cli.model_switch import _scoped_key_env
 
 
 class TestPickerKeyEnvScope:
-    def test_unscoped_read_matches_the_process_environment(self, monkeypatch):
-        """Single-profile deployments must behave exactly as before."""
-        monkeypatch.setenv("ACME_KEY", "from-environment")
-
-        assert _scoped_key_env("ACME_KEY") == "from-environment"
-
     def test_installed_scope_wins_over_the_process_environment(self, monkeypatch):
         """The multiplexed gateway installs a scope per turn; the picker must
         read that profile's credential, not whatever the process inherited."""

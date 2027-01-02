@@ -54,6 +54,10 @@ async def _git_op(fn, *args):
             "message": f"{exc} Free some disk space, or create the worktree anyway.",
             **exc.shortfall.as_detail(),
         }) from None
+    except _web_git.WorktreeNeedsGitInit as exc:
+        raise HTTPException(status_code=409, detail={
+            "code": "worktree_needs_git_init", "message": str(exc), "path": exc.path,
+        }) from None
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
 
@@ -81,9 +85,13 @@ def _probe_gh_auth() -> dict:
     if not gh:
         return {"available": False, "authenticated": False}
     try:
-        # Exits 0 when at least one host is logged in; DEVNULL stdin guards against any prompt.
-        proc = bounded_probe_run([gh, "auth", "status"], timeout=10)
-        return {"available": True, "authenticated": bool(proc and proc.returncode == 0)}
+        # `auth status` exits 1 when ANY stored account is stale; `api user` then asks whether
+        # the login gh really uses works. DEVNULL stdin guards against any prompt.
+        for args in (["auth", "status"], ["api", "user", "--silent"]):
+            proc = bounded_probe_run([gh, *args], timeout=10)
+            if proc and proc.returncode == 0:
+                return {"available": True, "authenticated": True}
+        return {"available": True, "authenticated": False}
     except Exception:
         return {"available": True, "authenticated": False}
 
@@ -272,12 +280,16 @@ async def git_create_pr_route(body: GitPathBody):
     return await _git_op(_web_git.review_create_pr, _git_path(body.path))
 
 
+# `/worktree/create` is the same operation under a name only backends that ask before
+# `git init` serve: Desktop sends it first, so an older backend (whose `/worktree/add`
+# initializes any folder) answers 404 instead of silently making the folder a repo.
+@router.post("/api/git/worktree/create")
 @router.post("/api/git/worktree/add")
 async def git_worktree_add_route(body: GitWorktreeAddBody):
     options = {
         key: value
         for key, value in body.model_dump(
-            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace"}).items()
+            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace", "initGit"}).items()
         if value
     }
     return await _git_op(_web_git.worktree_add, _git_path(body.path), options)

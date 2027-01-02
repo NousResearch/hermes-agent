@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional
 
+from persistence.conversation.sessions import SessionCountQuery
+
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -274,17 +276,27 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
     from session_rules.imports import validate_import_payload
 
     authority, actor = _session_mutation_context(request, profile)
+
+    def _refuse(status, code):
+        """Name the refused write in the server log: a 403/409/503 the client surfaces is otherwise
+        one anonymous toast with no trace of which session/profile the owner rejected."""
+        _log.warning('session mutation refused for %s (profile %s): %s [%s]',
+                     session_id, profile or 'default', code, status)
+        return HTTPException(status_code=status, detail=code)
+
     if operation == 'import' and authority is not None:
         _, errors = validate_import_payload(payload['sessions'])
         if errors:
+            _log.warning('session mutation rejected for %s (profile %s): invalid import payload [400]',
+                         session_id, profile or 'default')
             raise HTTPException(status_code=400, detail={'errors': errors})
     if request_id is None and expected_revision is None and expected_generation is None:
         # A pre-fence client (Desktop <= 0.22.2) sends none of the identity. The owner never
         # commits an unfenced write, so name the upgrade; the wording is what those builds'
         # toast summariser maps to "different versions, update" (#139742).
-        raise HTTPException(status_code=409, detail=CLIENT_UPGRADE_REQUIRED)
+        raise _refuse(409, CLIENT_UPGRADE_REQUIRED)
     if request_id is None or expected_revision is None:
-        raise HTTPException(status_code=409, detail='mutation_identity_required')
+        raise _refuse(409, 'mutation_identity_required')
     params = dict(session_id=session_id, request_id=request_id, expected_revision=expected_revision,
         operation=operation, payload=payload)
     if expected_generation is not None:
@@ -300,17 +312,17 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
         return {'ok': True, **result}
     except AuthorityRefusal as exc:
         # The offline store and a composed authority's session DB refuse with the same class.
-        raise HTTPException(status_code=_MUTATION_REFUSAL_STATUS.get(exc.reason, 409), detail=exc.reason) from exc
+        raise _refuse(_MUTATION_REFUSAL_STATUS.get(exc.reason, 409), exc.reason) from exc
     except GatewayClientError as exc:
-        # The owner's own refusal verdicts (transport failures already became 503 above),
-        # wire-shaped like AuthorityRefusal's reasons, so a forwarded write answers as the direct path.
-        raise HTTPException(status_code=_MUTATION_REFUSAL_STATUS.get(str(exc), 409), detail=str(exc)) from exc
+        # The owner's own refusal frames (the direct transport's are translated above) carry the
+        # same reason vocabulary, so the log names the same code the client will receive.
+        raise _refuse(_MUTATION_REFUSAL_STATUS.get(str(exc), 409), str(exc)) from exc
     except MUTATION_GUARD_REFUSALS as exc:
-        raise HTTPException(status_code=409, detail='session_busy') from exc
+        raise _refuse(409, 'session_busy') from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _refuse(400, str(exc)) from exc
     except (sqlite3.Error, TransientStoreError, PermanentStoreError, StoreUnavailable) as exc:
-        raise HTTPException(status_code=503, detail='storage_unavailable') from exc
+        raise _refuse(503, 'storage_unavailable') from exc
 
 
 def _with_session_maintenance(profile, operation, *args):
@@ -483,13 +495,28 @@ def _open_session_db_for_profile(profile: Optional[str], *, read_only: bool):
 
 def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_prefix=None, min_message_count: int = 0,
                      include_archived: bool = False, archived_only: bool = False,
-                     include_subagents: bool = False) -> dict:
+                     include_subagents: bool = False, exclude_oneshot_runs: bool = False) -> dict:
     """The filter fields ``SessionQuery`` and ``SessionCountQuery`` share for the dashboard's listing filters;
     ``source`` wins over ``sources``."""
     return dict(
         sources=(source,) if source else (tuple(sources) if sources else None),
         exclude_sources=tuple(exclude_sources or ()), cwd_prefix=cwd_prefix, min_message_count=min_message_count,
-        include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents)
+        include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents,
+        include_hidden=False, exclude_oneshot_runs=exclude_oneshot_runs)
+
+
+def _session_count(store, **filters) -> int:
+    """Count the full listing, not just the rows in the current window."""
+    query = SessionCountQuery(**_listing_filters(**filters), exclude_children=True)
+    return store.sessions.count_sessions(query)
+
+
+def drop_dead_turn_clock(row: dict) -> None:
+    """After ``is_active`` is stamped: a row that is not active runs no turn, so it reports no
+    ``turn_started_at``. A running turn heartbeats at least once a minute; a process killed mid-turn
+    never cleared the clock it left in the row."""
+    if not row["is_active"] and row.get("turn_started_at") is not None:
+        row["turn_started_at"] = None
 
 
 def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,

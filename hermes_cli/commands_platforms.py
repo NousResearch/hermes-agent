@@ -312,8 +312,13 @@ def telegram_menu_commands(max_commands: int = 100) -> tuple[list[tuple[str, str
     ``platforms.telegram.extra.command_menu.priority`` — applied *before* the cap, so a
     prioritized dynamic command can displace an unprioritized core command."""
     core_commands = list(telegram_bot_commands(include_plugins=False))
+    # Built-in aliases dispatch before bundles even though the menu lists only canonical names.
+    reserved = {n for n, _ in core_commands}
+    reserved.update(_sanitize_telegram_name(n) for n in RETIRED_COMMANDS)
+    reserved.update(_sanitize_telegram_name(alias) for cmd in COMMAND_REGISTRY
+                    if not cmd.cli_only or cmd.gateway_config_gate for alias in cmd.aliases)
     entries, hidden_count = _collect_gateway_skill_entries(
-        platform="telegram", max_slots=None, reserved_names={n for n, _ in core_commands},
+        platform="telegram", max_slots=None, reserved_names=reserved,
         desc_limit=40, sanitize_name=_sanitize_telegram_name)
     candidates = [(name, desc, "core", name) for name, desc in core_commands]
     candidates += [(name, desc, "skill" if cmd_key else "plugin", raw)
@@ -394,9 +399,10 @@ def discord_skill_commands_by_category(
 # --- Slack native slash commands --------------------------------------------
 
 # Slack slash names: lowercase a-z, 0-9, hyphens, underscores, max 32 chars; an app manifest
-# accepts up to 50 slash commands. Reserved = Slack built-ins apps cannot register
+# accepts up to 25 slash commands (apps grandfathered above that cannot add more). Reserved =
+# Slack built-ins apps cannot register
 # (https://slack.com/help/articles/201259356-Use-built-in-slash-commands).
-_SLACK_MAX_SLASH_COMMANDS = 50
+_SLACK_MAX_SLASH_COMMANDS = 25
 _SLACK_NAME_LIMIT = 32
 _SLACK_INVALID_CHARS = re.compile(r"[^a-z0-9_\-]")
 _SLACK_RESERVED_COMMANDS = frozenset({
@@ -404,14 +410,18 @@ _SLACK_RESERVED_COMMANDS = frozenset({
     "leave", "join", "open", "search", "topic", "mute", "pro", "shortcuts"})
 
 # Canonical commands deliberately routed through ``/hermes <command>`` on Slack only: the registry
-# sits at Slack's 50-slash cap, so rather than let the clamp silently drop whichever command sorts
-# last (breaking the Telegram-parity test), low-frequency ones are demoted here. Rule: when a new
-# canonical command tips past the cap, demote a rarer one-off lookup (version, whoami, diff, ...)
+# far exceeds Slack's 25-slash cap, so rather than let the clamp silently drop whichever command
+# sorts last (breaking the Telegram-parity test), everything except the ~24 most-used recurring
+# surfaces is demoted here. Rule: when a new canonical command should get a native slot, demote a
+# rarer one-off lookup (version, whoami, diff, ...) or config toggle (yolo, fast, footer, ...)
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
     "billing", "moa", "debug", "init", "version", "diff", "update",
     "refine", "review", "pause", "whoami", "platforms", "insights", "login",
+    "title", "compress", "rollback", "profile", "sethome", "personality", "footer", "yolo",
+    "reasoning", "fast", "voice", "busy", "bundles", "learn", "suggestions", "blueprint",
+    "curator", "reload", "help", "restart", "usage",
     # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
     "discard",
     # One-time answer to the low-disk prompt; `/hermes autoprune on` reaches it.
@@ -425,14 +435,14 @@ def _sanitize_slack_name(raw: str) -> str:
 
 def slack_native_slashes() -> list[tuple[str, str, str]]:
     """(slash_name, description, usage_hint) triples for Slack: every gateway-available command
-    (canonical names first so they win slots at the cap, then aliases, then plugins) becomes a
-    standalone slash, deduped and clamped to the 50-command cap; Slack built-ins and
+    (canonical names first so they win slots at the cap, then plugins, then aliases) becomes a
+    standalone slash, deduped and clamped to the 25-command cap; Slack built-ins and
     _SLACK_VIA_HERMES_ONLY are skipped. ``/hermes`` is always first for anything dropped."""
     available = _gateway_available_commands()
     wanted = [(cmd.name, cmd.describe(), cmd.args_hint or "") for cmd in available]
+    wanted += [(name, desc, hint or "") for name, desc, hint in _iter_plugin_command_entries()]
     wanted += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()),
                 cmd.args_hint or "") for cmd in available for alias in cmd.aliases]
-    wanted += [(name, desc, hint or "") for name, desc, hint in _iter_plugin_command_entries()]
 
     entries: list[tuple[str, str, str]] = [
         ("hermes", t("slash.hermes.description"), "[subcommand] [args]")]
@@ -447,6 +457,40 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
         entries.append((slack_name, desc[:140], hint[:100]))
         seen.add(slack_name)
     return entries
+
+
+def _slack_registrable_names() -> list[str]:
+    """Every slash name a Hermes app may ever have had declared, uncapped: canonicals,
+    plugins, aliases, then retired names (the gateway answers those with their rename notice);
+    Slack built-ins skipped, nothing else. The manifest generator
+    clamps this universe to the per-app cap and demotes the rest behind ``/hermes``, but an
+    app created under an older, higher cap keeps its extra commands declared and Slack keeps
+    delivering them — so the runtime matcher must answer the whole universe, not the capped
+    manifest list (#124762)."""
+    available = _gateway_available_commands()
+    wanted = [cmd.name for cmd in available]
+    wanted += [name for name, _desc, _hint in _iter_plugin_command_entries()]
+    wanted += [alias for cmd in available for alias in cmd.aliases]
+    wanted += RETIRED_COMMANDS
+    names = ["hermes"]
+    seen = {"hermes"}
+    for name in wanted:
+        slack_name = _sanitize_slack_name(name)
+        if not slack_name or slack_name in seen or slack_name in _SLACK_RESERVED_COMMANDS:
+            continue
+        names.append(slack_name)
+        seen.add(slack_name)
+    return names
+
+
+def slack_slash_command_pattern() -> re.Pattern[str]:
+    """One alternation regex matching any registrable slash name. The Slack adapter builds
+    its single native-slash listener from this uncapped universe (see
+    ``_slack_registrable_names``) instead of the capped manifest list, so a command a
+    grandfathered app still declares keeps being answered."""
+    return re.compile(
+        r"^/(?:" + "|".join(re.escape(n) for n in _slack_registrable_names()) + r")$"
+    )
 
 
 def slack_app_manifest(

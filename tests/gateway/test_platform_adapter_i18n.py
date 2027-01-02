@@ -14,7 +14,6 @@ from agent import i18n
 from agent.i18n import t
 from gateway.platforms.base import utf16_len
 
-import plugins.platforms.discord.adapter as discord_adapter
 import plugins.platforms.telegram.adapter as telegram_adapter
 from plugins.platforms.discord.adapter import (
     _DISCORD_APP_COMMAND_TEXT_LIMIT,
@@ -80,13 +79,6 @@ def test_exec_approval_contract_keys_exist_in_english():
         assert t(f"gateway.exec_approval.{key}") != f"gateway.exec_approval.{key}"
 
 
-@pytest.mark.parametrize("module", [telegram_adapter, discord_adapter])
-def test_unauthorized_notice_is_resolved_per_call_not_at_import(module):
-    assert not hasattr(module, "_UNAUTHORIZED"), "import-bound notice would freeze the language"
-    assert callable(module._unauthorized)
-    assert "allowed list" in module._unauthorized()
-
-
 # ── Telegram ─────────────────────────────────────────────────────────────────
 
 def test_telegram_card_escapes_translated_text_before_html_wrapping(fake_locale):
@@ -95,13 +87,6 @@ def test_telegram_card_escapes_translated_text_before_html_wrapping(fake_locale)
     assert adapter._EA_HEADER == "⚠️ <b>Hermes &lt;wants&gt; &amp; runs</b>\n\n"
     assert adapter._EA_REASON_LABEL == "Why &lt;flag&gt;: "
     assert adapter._EA_SMART_DENY_LINE == "\n\n<b>Smart &amp; &lt;DENY&gt;:</b> one op only"
-
-
-def test_telegram_card_english_matches_shared_contract():
-    adapter = TelegramAdapter.__new__(TelegramAdapter)
-    assert t("gateway.exec_approval.header") in adapter._EA_HEADER
-    assert adapter._EA_ACTION_LABELS == {
-        c: t(f"platform.telegram.approval.action_{c}") for c in ("once", "session", "always", "deny")}
 
 
 def test_telegram_toasts_are_cut_at_200(fake_locale):

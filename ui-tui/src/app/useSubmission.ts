@@ -4,12 +4,16 @@ import { looksLikeSlashCommand, parseSlashCommand } from '@hermes/shared/slash'
 import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { STARTUP_QUERY } from '../config/env.js'
 import { TYPING_IDLE_MS } from '../config/timing.js'
 import { expandTokens, imageAttachments } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
+import { freshCompletionRow } from '../hooks/useCompletion.js'
+import { recallText, runsOnEnter } from '../hooks/useInputHistory.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { asRpcResult } from '../lib/rpc.js'
+import { getWidgetApp } from '../sdk/registry.js'
 import type { Msg } from '../types.js'
 
 import { cancelPendingRewind, sendPendingRewind } from './backtrackStore.js'
@@ -19,7 +23,7 @@ import { stagePastes } from './pasteStore.js'
 import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
-import { isRegistrySlashCommand } from './slashOffer.js'
+import { isRegistrySlashCommand, slashExpansions } from './slashOffer.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
@@ -27,6 +31,18 @@ import { getUiState, patchUiState } from './uiStore.js'
 import { describeShellExecError } from './userMessages.js'
 
 const DOUBLE_ENTER_MS = 450
+
+/** A partial name that would run as another command (`/und` -> `/undo`). */
+const runsAnotherCommand = (value: string) => {
+  const { name } = parseSlashCommand(value)
+
+  return (
+    looksLikeSlashCommand(value) &&
+    !findSlashCommand(name) &&
+    !getWidgetApp(name) &&
+    slashExpansions(name, $slashCatalog.get()).length === 1
+  )
+}
 
 const spliceMatches = (text: string, matches: RegExpMatchArray[], results: string[]) =>
   matches.reduceRight((acc, m, i) => acc.slice(0, m.index!) + results[i] + acc.slice(m.index! + m[0].length), text)
@@ -164,7 +180,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const shellExec = useCallback(
     (cmd: string, destination = captureDestination(), item?: QueueItem) => {
       const focused = () => isCurrentDestination(destination)
-      appendMessage({ role: 'user', text: `!${cmd}` })
+      appendMessage({ role: 'user', text: `!${cmd}`, userSource: 'shell' })
       patchUiState({ busy: true, status: 'running…' })
 
       gw.request<ShellExecResponse>('shell.exec', { command: cmd, session_id: destination.sid })
@@ -354,7 +370,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // stable.
       const submissionTokens = [...composerRefs.tokensRef.current]
       const submission = prepareSubmission(full, submissionTokens)
-      const toHistory = submission.text
+      const toHistory = recallText(full, submission.text)
 
       // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
       // the tokens ride along so a rewind that cuts nothing restores the draft whole.
@@ -426,7 +442,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
           composerActions.clearIn()
           // Image tokens are labels in the command; the descriptors and their
           // expander ride along so a skill/alias send still carries the image.
-          slashRef.current(slash.command, { attachments: submission.attachments, expand: expandTokens(submissionTokens) })
+          const images = submissionTokens.filter(token => token.kind !== 'paste')
+
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            restoreImages: () =>
+              void composerActions.restoreDraft(images.map(token => token.label).join(' '), images, destination)
+          })
         }
 
         return
@@ -539,7 +562,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const submit = useCallback(
     (value: string) => {
       if (composerState.completions.length) {
-        const row = composerState.completions[composerState.compIdx]
+        const row = freshCompletionRow(composerState, value)
+
+        // The menu is behind the text: keep a partial name in the box (the editor path has emptied it)
+        // rather than run a command the user never saw offered.
+        if (!row && !composerState.inputBuf.length && runsAnotherCommand(value)) {
+          return composerActions.setInput(value)
+        }
 
         // A command typed in full (Ink's own, or any registry name, messaging-only ones too) runs as
         // typed: Enter must not swap it for the completer's top row (`/platform` -> `/platforms`).
@@ -556,6 +585,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
       }
 
       if (!value.trim() && !composerState.inputBuf.length) {
+        // An image-only rewind has no text until its first chip lands.
+        if (composerRefs.deferRestoreSubmit?.current?.(value)) {
+          return
+        }
+
         cancelPendingRewind(sys)
         const live = getUiState()
         const now = Date.now()
@@ -566,8 +600,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
           // Force-send: keep busy when a message is queued so the settle edge
           // drains it once (no race). Empty queue = plain Stop → 'ready'.
           const hasQueued = composerRefs.queueRef.current.length > 0
+          // A confirmed admission has already left the local queue. Double Enter still
+          // advances the owner's FIFO in that case, rather than stopping automation.
+          const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued })
+          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
         }
 
         if (doubleTap && live.sid && composerRefs.queueRef.current.length) {
@@ -593,7 +630,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return composerActions.setInput('')
       }
 
-      dispatchSubmission([...composerState.inputBuf, value].join('\n'))
+      const full = [...composerState.inputBuf, value].join('\n')
+
+      if (!/^[/!]/.test(full.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+        return
+      }
+
+      dispatchSubmission(full)
     },
     [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
   )
@@ -610,9 +653,15 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return
       }
 
+      // Up recalls the launch prompt like a typed one, but not the caption an image-only launch sends, nor a
+      // prompt with `{!…}`, which Enter would run. A space keeps a leading `/` or `!` text on Enter too.
+      if (value === STARTUP_QUERY && !hasInterpolation(value)) {
+        composerActions.pushHistory(runsOnEnter(value) ? ` ${value}` : value)
+      }
+
       send(value, true, value, v => v, { skipDetectDrop: true, attachments })
     },
-    [send]
+    [composerActions, send]
   )
 
   return { dispatchSubmission, send, sendQueued, submit, submitLiteral }

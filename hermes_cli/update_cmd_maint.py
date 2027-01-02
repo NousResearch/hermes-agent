@@ -6,12 +6,13 @@ test patches on ``update_cmd`` stay effective).
 """
 
 import logging
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import os
+import select
 import shutil
-import sqlite3
 import subprocess
 import sys
+import threading
 import time as _time
 from pathlib import Path
 from typing import Optional
@@ -443,7 +444,7 @@ _COPY_ASIDE_TIMEOUT_S = 1800
 
 
 def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
-    """Copy the database an auto-restore is about to overwrite to *kept*, sidecars included.
+    """Copy the database an auto-restore is about to overwrite to *kept*, including data sidecars.
 
     Called by the restore right before it publishes, while it holds state.db's write lock, so the
     copy holds every commit another process was told succeeded. SQLite keeps a symlinked
@@ -454,8 +455,9 @@ def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
     from hermes_cli.backup_atomic import _fsync_file, _fsync_staged_dir
 
     source = Path(os.path.realpath(state_path))
+    # Windows denies reads across the write lock in -shm. SQLite rebuilds this index from -wal.
     pairs = [(source.with_name(source.name + suffix), kept.with_name(kept.name + suffix))
-             for suffix in _SQLITE_FILE_SUFFIXES]
+             for suffix in _SQLITE_FILE_SUFFIXES if suffix != "-shm"]
     argv = [sys.executable, "-c", _COPY_ASIDE_CHILD, *(os.fspath(path) for pair in pairs for path in pair)]
     # A backup that failed after its first step reaches the fallback, which copies again: a -wal
     # kept by the first copy must not sit beside a main file the second copy replaced.
@@ -517,19 +519,19 @@ def _print_restore_refused() -> None:
 def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[str] | None:
     """The snapshot's tables SQLite cannot find in the restored state.db; None when either cannot be read
     right now (another process holding a lock proves nothing about the restore)."""
-    from hermes_cli.sqlite_safe_read import connect_tracked
-    from sqlite_support import read_only_db_uri
-
-    def tables(path: Path) -> set[str]:
-        conn = connect_tracked(read_only_db_uri(path), uri=True, tracking_path=path, connect_fn=sqlite3.connect)
-        try:
-            return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        finally:
-            conn.close()
+    from persistence import PersistenceError
+    from persistence.core.admin import AdminUnsupported
+    from persistence_assembly import open_store_admin
 
     try:
-        return sorted(tables(snap_state) - tables(state_path))
-    except sqlite3.Error:
+        # A file check: naming the provider keeps the door from loading (and seeding) the current home.
+        admin = open_store_admin(state_path, provider="sqlite")
+        if isinstance(admin, AdminUnsupported):
+            return None
+        # SQLite's default lock wait.
+        snapshot_tables = admin.table_names_of(snap_state, timeout_s=5.0)
+        return sorted(snapshot_tables - admin.table_names_of(state_path, timeout_s=5.0))
+    except (PersistenceError, RuntimeError):  # RuntimeError: a symlink loop on Python 3.11 and 3.12
         return None
 
 
@@ -896,6 +898,54 @@ def _run_quick_snapshots() -> Optional[str]:
     return snapshot_id
 
 
+_BACKUP_PROGRESS_SECONDS = 60.0
+
+
+def _stdout_accepts_output() -> bool:
+    """False when a print would block: the terminal is paused, or a pipe's reader stopped reading."""
+    try:
+        return bool(select.select([], [sys.stdout.fileno()], [], 0)[1])
+    except (OSError, ValueError):  # no real descriptor, or Windows, which can only ask about sockets
+        return True
+
+
+@contextmanager
+def _backup_progress():
+    """Print how much a long full backup has written, once a minute.
+
+    Desktop calls a remote update failed after six minutes without new output, and one large file
+    can take longer than that. A backup that stops growing prints nothing, so it still times out.
+    """
+    from hermes_cli.backup_staging import active_staging_sizes
+    from hermes_cli.sizefmt import format_bytes
+
+    started, finished = _time.monotonic(), threading.Event()
+
+    def report() -> None:
+        seen: dict[Path, int] = {}
+        while not finished.wait(_BACKUP_PROGRESS_SECONDS):
+            sizes = active_staging_sizes()
+            grew = any(size > seen.get(path, 0) for path, size in sizes.items())
+            seen.update(sizes)
+            if not grew or not _stdout_accepts_output():
+                continue
+            saved = sum(size for path, size in sizes.items() if path.name == "archive.partial")
+            minutes, seconds = divmod(int(_time.monotonic() - started), 60)
+            print(f"  … still backing up after {minutes}m {seconds:02d}s "
+                  f"({format_bytes(saved)} saved so far)", flush=True)
+
+    # health: allow HX012 -- reads only this process's staging sizes, no profile state
+    reporter = threading.Thread(target=report, name="backup-progress", daemon=True)
+    with suppress(RuntimeError):  # no thread to spare: the backup matters more than its progress
+        reporter.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        if reporter.is_alive():
+            reporter.join()
+
+
 def _run_full_backup() -> None:
     """Zip HERMES_HOME under ``backups/`` (restorable via ``hermes import``). Never raises."""
     try:
@@ -913,7 +963,8 @@ def _run_full_backup() -> None:
     print("◆ Creating pre-update backup...")
     t0 = _time.monotonic()
     try:
-        out_path = create_pre_update_backup(keep=int(_keep))
+        with _backup_progress():
+            out_path = create_pre_update_backup(keep=int(_keep))
     except Exception as exc:  # defensive — helper already swallows, but just in case
         print(f"  ⚠ Backup failed: {exc}")
         print("  Continuing with update.")

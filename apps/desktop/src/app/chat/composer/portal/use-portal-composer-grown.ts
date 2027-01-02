@@ -1,6 +1,9 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 
-import { composerPlainText } from '../rich-editor'
+import { useContributions } from '@/contrib/react/use-contributions'
+
+import { COMPOSER_AREAS } from '../contrib'
+import { composerPlainText, isEditorEmpty } from '../rich-editor'
 
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
@@ -45,7 +48,45 @@ function hasLineBreak(editor: HTMLElement, text: string): boolean {
     return true
   }
 
-  return editor.querySelector('br') !== null && composerPlainText(editor).replace(/\n$/, '').includes('\n')
+  const br = editor.querySelector('br')
+
+  if (!br) {
+    return false
+  }
+
+  // Text or another break right after the first one settles it. That is nearly every multi-line
+  // draft, and serializing a long one to learn the same cost milliseconds on every key.
+  const next = br.nextSibling
+
+  if (next?.nodeName === 'BR' || (next?.nodeType === Node.TEXT_NODE && next.textContent)) {
+    return true
+  }
+
+  return composerPlainText(editor).replace(/\n$/, '').includes('\n')
+}
+
+let measureContext: null | OffscreenCanvasRenderingContext2D = null
+
+/** Whether a canvas, set in the editor's font, already measures `text` wider than `width`. It never
+ *  touches the page, where the exact probe below costs a style and layout pass of its own. False
+ *  also means "cannot tell": the caller then asks the probe. */
+function surelyWiderThan(editor: HTMLElement, text: string, width: number): boolean {
+  if (typeof OffscreenCanvas === 'undefined') {
+    return false
+  }
+
+  measureContext ??= new OffscreenCanvas(1, 1).getContext('2d')
+
+  const { font, letterSpacing } = getComputedStyle(editor)
+
+  if (!measureContext || !font) {
+    return false
+  }
+
+  measureContext.font = font
+  measureContext.letterSpacing = letterSpacing === 'normal' ? '0px' : letterSpacing
+
+  return measureContext.measureText(text).width > width
 }
 
 /** The editor's single-line width for a string, measured with its own type styles. */
@@ -87,7 +128,11 @@ function unwrappedWidth(editor: HTMLElement, text: string): number {
  * empty or its unwrapped single-line width fits inside that latched width (minus hysteresis).
  * Attachments force the grown layout because their strip sits above the action row.
  */
-export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | null>, attachmentCount: number): boolean {
+export function usePortalComposerGrown(
+  editorRef: RefObject<HTMLDivElement | null>,
+  attachmentCount: number,
+  forcedExpanded = false
+): boolean {
   const [grown, setGrown] = useState(false)
   // The measurement callback outlives a render; the ref is the current mode, written only here
   // (never mirrored from state in an effect).
@@ -101,6 +146,15 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (grown-row latch)
   useEffect(() => {
+    if (forcedExpanded) {
+      grownRef.current = false
+      singleRowWidthRef.current = 0
+      tooWidePrefixRef.current = null
+      setGrown(false)
+
+      return
+    }
+
     const editor = editorRef.current
 
     if (!editor) {
@@ -129,7 +183,7 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
     }
 
     const measureGrown = (text: string, fromResize: boolean) => {
-      if (!text.trim()) {
+      if (isEditorEmpty(editor)) {
         applyGrown(false)
 
         return
@@ -161,12 +215,12 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
 
       lastText = text
 
-      const measured = unwrappedWidth(editor, text)
-
-      if (measured <= latched - COLLAPSE_HYSTERESIS_PX) {
-        applyGrown(false)
-      } else {
+      // Wider than the whole track by the canvas leaves the full hysteresis as margin for the two
+      // measurers to disagree in. Every collapse is still decided by the exact probe.
+      if (surelyWiderThan(editor, text, latched) || unwrappedWidth(editor, text) > latched - COLLAPSE_HYSTERESIS_PX) {
         tooWidePrefixRef.current = text
+      } else {
+        applyGrown(false)
       }
     }
 
@@ -198,7 +252,7 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
         tooWidePrefixRef.current = null
       }
 
-      if (!text.trim()) {
+      if (isEditorEmpty(editor)) {
         return
       }
 
@@ -244,7 +298,27 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       mutations?.disconnect()
       editor.removeEventListener('input', onInputOrMutation)
     }
-  }, [attachmentCount, editorRef])
+  }, [attachmentCount, editorRef, forcedExpanded])
 
   return grown
+}
+
+/**
+ * Whether the card is in its two-row layout: the measured grown row (a wrapped draft, attachments),
+ * or a plugin's own composer control. A contribution in `composer.leading` / `composer.actions` is
+ * an icon the single row has no room for — the input's 6rem floor and the model name's truncation
+ * are what gave way (HADESK-626) — and a plugin may reorder itself deeper into the lane with its own
+ * `order` (hermes-desktop-camera), so no measurement can predict it. A slot mounts only what carries
+ * `render`; a data row in the same area is not UI.
+ */
+export function usePortalComposerExpanded(
+  editorRef: RefObject<HTMLDivElement | null>,
+  attachmentCount: number
+): boolean {
+  const leading = useContributions(COMPOSER_AREAS.leading)
+  const contributed = useContributions(COMPOSER_AREAS.actions)
+  const hasPluginControl = leading.some(c => c.render != null) || contributed.some(c => c.render != null)
+  const grown = usePortalComposerGrown(editorRef, attachmentCount, hasPluginControl)
+
+  return hasPluginControl || grown
 }

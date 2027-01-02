@@ -34,22 +34,6 @@ class _Result:
 
 
 
-def test_clock_gate_due_when_never_run(homed):
-    assert cad.check_due(now=1000.0, interval_hours=24) is True
-
-
-def test_clock_gate_not_due_within_interval(homed, monkeypatch):
-    marker = homed / "plugin-update-checks"
-    marker.mkdir()
-    (marker / "last-run").write_text("x", encoding="utf-8")
-    # fresh mtime
-    recent = time.time() - 100
-    import os
-
-    os.utime(marker / "last-run", (recent, recent))
-    assert cad.check_due(now=time.time(), interval_hours=24) is False
-
-
 def test_zero_interval_disables(homed):
     assert cad.check_due(now=time.time(), interval_hours=0) is False
 

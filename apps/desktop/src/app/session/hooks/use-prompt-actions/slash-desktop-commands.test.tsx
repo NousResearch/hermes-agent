@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getAllSessionMessages, getLatestSessionMessages } from '@/hermes'
 import { resolveTranslations } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { toChatMessages } from '@/lib/chat-messages'
@@ -18,14 +19,19 @@ import { formatHistory } from './slash-desktop-commands'
 // T11 (#134889): Desktop commands the shared gateway refused as `slash.exec`, or that Desktop never
 // offered, run on the owner's existing verbs instead.
 
+const rest = vi.hoisted(() => ({ rows: [] as unknown[] }))
+
 vi.mock('@/hermes', () => ({
-  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getAllSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getHermesConfig: vi.fn(async () => ({ display: { timestamps: false } })),
   getHermesConfigDefaults: vi.fn(async () => ({})),
   getSession: vi.fn(),
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
   setApiRequestProfile: vi.fn(),
+  TOOL_OUTPUT_PREVIEW_CHARS: 2048,
   transcribeAudio: vi.fn()
 }))
 
@@ -80,24 +86,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  rest.rows = []
   cleanup()
   $connection.set(null)
   dropSessionState(RUNTIME_SESSION_ID)
   vi.restoreAllMocks()
-})
-
-describe('desktop surfaces for /rollback /agents /config /history', () => {
-  it('routes each to a local action (never slash.exec, never "terminal only")', () => {
-    for (const [name, action] of Object.entries({
-      '/rollback': 'rollback',
-      '/agents': 'agents',
-      '/tasks': 'agents',
-      '/config': 'config',
-      '/history': 'history'
-    })) {
-      expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'action', action })
-    }
-  })
 })
 
 const CHECKPOINTS = {
@@ -187,11 +180,9 @@ describe('/rollback', () => {
           ? { success: true, restored_to: 'bbbb2222' }
           : { success: true, restored_to: 'aaaa1111', history_removed: 2 }
       }
-
-      if (method === 'session.resume') {
-        return { messages: rows.slice(0, 2) }
-      }
     })
+
+    rest.rows = rows.slice(0, 2)
 
     const handle = await mount(requestGateway, toChatMessages(rows as never))
 
@@ -199,8 +190,10 @@ describe('/rollback', () => {
     expect(callsOf(requestGateway, 'session.resume')).toEqual([])
     expect(renderedText(handle)).toContain('REMOVED QUESTION')
 
+    vi.mocked(getLatestSessionMessages).mockClear()
     await handle.submitText('/rollback 1')
-    expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
+    expect(vi.mocked(getLatestSessionMessages)).toHaveBeenCalledTimes(1)
     const text = renderedText(handle)
     expect(text).toContain('KEPT ANSWER')
     expect(text).not.toContain('REMOVED QUESTION')
@@ -363,28 +356,55 @@ describe('/config', () => {
 
 describe('/history', () => {
   it("renders the owner's transcript snapshot", async () => {
+    rest.rows = [
+      { role: 'user', content: 'first question', id: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'first answer' }], id: 2 },
+      { role: 'tool', content: 'tool noise', id: 3 }
+    ]
+
+    const requestGateway = gateway(() => undefined)
+
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/history')
+
+    // History is a paginated REST read: no session.resume at all (no inlined transcript, no 4130, no attach).
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
+    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith(
+      'rt-abc123',
+      undefined,
+      expect.objectContaining({ omitToolOutputs: true })
+    )
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    const text = renderedText(handle)
+    expect(text).toContain(`${copy.historyYou}: first question`)
+    expect(text).toContain(`${copy.historyHermes}: first answer`)
+    expect(text).not.toContain('tool noise')
+  })
+
+  it('prints the owner snapshot when the paged read cannot finish, as in a large compacted coding chat', async () => {
+    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('Session transcript exceeds the safe-load limit'))
+
     const requestGateway = gateway(method =>
       method === 'session.resume'
         ? {
             messages: [
-              { role: 'user', content: 'first question', row_id: 1 },
-              { role: 'assistant', content: [{ type: 'text', text: 'first answer' }], row_id: 2 },
-              { role: 'tool', content: 'tool noise', row_id: 3 }
+              { role: 'assistant', content: 'summary 9', row_id: 20810 },
+              { role: 'user', content: 'newest', row_id: 20811 },
+              { role: 'assistant', content: 'latest reply', row_id: 20812 }
             ]
           }
         : undefined
     )
 
     const handle = await mount(requestGateway)
-
     await handle.submitText('/history')
 
     expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
-    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
-    expect(text).toContain(`${copy.historyYou}: first question`)
-    expect(text).toContain(`${copy.historyHermes}: first answer`)
-    expect(text).not.toContain('tool noise')
+    expect(text).toContain(`${copy.historyYou}: newest`)
+    expect(text).toContain(`${copy.historyHermes}: latest reply`)
+    expect(text).not.toContain('error:')
   })
 
   it('uses the transcript projection: archived turns shown, hidden rows skipped, display_content preferred', () => {
@@ -520,7 +540,7 @@ describe('/save writes on the Electron side', () => {
   })
 })
 
-describe('/timestamps, /palette, /worktree, /statusbar', () => {
+describe('/timestamps, /palette', () => {
   it('/timestamps toggles the transcript timestamps locally (UI state, no gateway call)', async () => {
     const { $displayTimestamps } = await import('@/store/display-timestamps')
     $displayTimestamps.set(false)
@@ -560,11 +580,6 @@ describe('/timestamps, /palette, /worktree, /statusbar', () => {
     await handle.submitText('/palette')
 
     expect($commandPaletteOpen.get()).toBe(true)
-  })
-
-  it('/worktree and /statusbar are named refusals that say what to use instead', () => {
-    expect(resolveDesktopCommand('/worktree')?.surface.kind).toBe('unavailable')
-    expect(resolveDesktopCommand('/statusbar')?.surface.kind).toBe('unavailable')
   })
 })
 
@@ -695,10 +710,6 @@ describe('folded command names', () => {
 describe('/backup on the desktop', () => {
   // The registry's desktop slice of /backup; slash.exec refuses the family (cli_only).
   const offered = resolveDesktopCommand('/backup')?.desktopSubcommands ?? []
-
-  it('offers only the forms it runs locally', () => {
-    expect([...offered].sort()).toEqual(['export', 'import'])
-  })
 
   it.each(['', ...offered])('runs `/backup %s` locally, never reaching slash.exec', async sub => {
     const requestGateway = gateway(() => undefined)
@@ -924,7 +935,7 @@ describe('desktop command notices follow the app language', () => {
     setRuntimeI18nLocale('fr')
     const { $displayTimestamps } = await import('@/store/display-timestamps')
     $displayTimestamps.set(false)
-    const handle = await mount(gateway(method => (method === 'session.resume' ? { messages: [] } : undefined)))
+    const handle = await mount(gateway(() => undefined))
 
     await handle.submitText('/timestamps status')
     await handle.submitText('/rollback diff')

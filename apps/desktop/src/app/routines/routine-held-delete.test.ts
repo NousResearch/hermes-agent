@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CronJob } from '@/hermes'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $notifications } from '@/store/notifications'
 
 import {
   $heldRoutine,
@@ -15,7 +16,9 @@ import {
   holdRoutineDelete,
   undoHeldRoutine
 } from './routine-held-delete'
-import { normalizeRoutineConnectionId, type RoutineSource, useHeldOut } from './routine-source'
+import { type RoutineSource, useHeldOut } from './routine-source'
+import { routinesCopy } from './routines-copy'
+import { normalizeRoutineConnectionId } from './routines-store'
 import { useHeldDelete } from './use-held-delete'
 
 const KEY = 'hermes.desktop.routines.heldDeletes.v1'
@@ -33,6 +36,7 @@ function fakeOwner() {
   const calls: string[] = []
 
   const backend: HeldDeleteBackend = {
+    isListed: vi.fn(async id => state.get(id) !== 'deleted'),
     pause: vi.fn(async (id, scope) => {
       calls.push(`pause ${id} @${scope.connectionId ?? 'local'}/${scope.profile}`)
       state.set(id, 'paused')
@@ -201,6 +205,29 @@ describe('a delete held by a window that went away', () => {
     expect(markers()).toEqual([])
   })
 
+  it('is finished once by all windows and visits together, and never repeated on an agent that no longer lists it', async () => {
+    const owner = fakeOwner()
+    const marked = (routine: HeldRoutine) =>
+      localStorage.setItem(KEY, JSON.stringify([{ ...routine, beat: 0, holder: 'closed-window' }]))
+    vi.resetModules()
+    const otherWindow = await import('./routine-held-delete')
+
+    marked(brief)
+    await Promise.all([
+      commitAbandonedRoutineDeletes(owner.backend),
+      commitAbandonedRoutineDeletes(owner.backend),
+      otherWindow.commitAbandonedRoutineDeletes(owner.backend)
+    ])
+    expect(owner.calls).toEqual(['delete brief @local/ops'])
+
+    // The delete landed, its answer was lost: a backend without the exact lookup would pass a second
+    // one on to another agent's routine with the same id.
+    marked(brief)
+    await commitAbandonedRoutineDeletes(owner.backend)
+    expect(owner.calls).toEqual(['delete brief @local/ops'])
+    expect(markers()).toEqual([])
+  })
+
   it('is left alone while its window still beats', async () => {
     vi.useFakeTimers()
     const owner = fakeOwner()
@@ -219,7 +246,7 @@ describe('a delete held by a window that went away', () => {
     expect($heldRoutine.get()).toEqual(brief)
   })
 
-  it('is dropped rather than retried when its owner cannot be reached: the routine stays, paused', async () => {
+  it('is dropped, and said so, when its owner cannot be reached: the routine stays, paused', async () => {
     const owner = fakeOwner()
     vi.mocked(owner.backend.remove).mockRejectedValueOnce(new Error('machine offline'))
     localStorage.setItem(KEY, JSON.stringify([{ ...brief, beat: 0, holder: 'closed-window' }]))
@@ -228,6 +255,7 @@ describe('a delete held by a window that went away', () => {
 
     expect(markers()).toEqual([])
     expect(owner.state.get('brief')).toBe('on')
+    expect(JSON.stringify($notifications.get())).toContain(routinesCopy('en').deleteFailed('Daily brief'))
   })
 })
 
@@ -246,8 +274,11 @@ describe('a delete held on the window’s own machine', () => {
     error: null,
     jobs: [routine],
     loading: false,
-    mutate: async change => change(),
+    missing: [],
+    mutate: async (_machine, change) => change(() => true),
     refresh: async () => undefined,
+    pollFor: async () => undefined,
+    retryMachine: async () => undefined,
     scopeFor: () => ({ profile: 'ops' })
   }
 
@@ -285,5 +316,37 @@ describe('a delete held on the window’s own machine', () => {
 
     expect(owner.calls).toEqual(['pause brief @local/ops', 'delete brief @local/ops'])
     expect(owner.state.get('brief')).toBe('deleted')
+  })
+
+  // The next launch is a new window: a fresh module, so a fresh window id, over the same storage.
+  async function relaunch(owner: ReturnType<typeof fakeOwner>) {
+    cleanup()
+    vi.resetModules()
+    const next = await import('./routine-held-delete')
+    await next.commitAbandonedRoutineDeletes(owner.backend)
+  }
+
+  it.each([
+    ['dies with the window', () => Promise.reject(new Error('window closed'))],
+    ['is never answered', () => new Promise<never>(() => undefined)]
+  ])('is finished by an immediate restart when the closing window’s request %s', async (_case, lost) => {
+    const owner = fakeOwner()
+    const page = renderHook(() => useHeldDelete(source, owner.backend))
+
+    await act(async () => {
+      await page.result.current.hold(routine)
+    })
+    vi.mocked(owner.backend.remove).mockImplementationOnce(lost)
+
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'))
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    expect(owner.state.get('brief')).toBe('paused')
+
+    await relaunch(owner)
+
+    expect(owner.state.get('brief')).toBe('deleted')
+    expect(markers()).toEqual([])
   })
 })

@@ -21,6 +21,7 @@ The fix is a one-line SSH local-forward. For MCP servers on an interactive termi
 ssh -N -L 43827:127.0.0.1:43827 user@remote-host
 
 # In your existing SSH session on the remote machine:
+hermes plugins install spotify   # once; Spotify ships as a catalog plugin
 hermes spotify login --no-browser
 # → Hermes prints an authorize URL. Open it in a browser on your laptop.
 # → Your browser redirects to 127.0.0.1:43827/callback, the tunnel forwards
@@ -101,6 +102,7 @@ ssh -N -L 43827:127.0.0.1:43827 user@remote-host
 
 ```bash
 ssh user@remote-host
+hermes plugins install spotify   # once, if the plugin isn't installed yet
 hermes spotify login --no-browser
 ```
 

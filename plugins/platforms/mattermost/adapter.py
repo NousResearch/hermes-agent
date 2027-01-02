@@ -23,8 +23,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
-from gateway.platforms.helpers import cancel_task
-from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
+from gateway.platforms.helpers import cancel_task, authorization_ready
+from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult, safe_url_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
@@ -53,6 +53,7 @@ _USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
+_FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
@@ -118,7 +119,8 @@ class MattermostAdapter(BasePlatformAdapter):
         self._base_url, self._token = _url_and_token(config)
         self._base_url = self._base_url.rstrip("/")
         self._bot_user_id = self._bot_username = ""
-        self._session: Any = None  # aiohttp.ClientSession
+        self._session: Any = None  # aiohttp.ClientSession for the configured server, wherever it redirects
+        self._media_session: Any = None  # links from messages: checks every address it dials; opened with _session
         self._ws: Any = None  # aiohttp.ClientWebSocketResponse
         self._ws_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
@@ -268,12 +270,16 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=gateway_trust_env())
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
+        options = {"timeout": aiohttp.ClientTimeout(total=30), "trust_env": gateway_trust_env()}
+        self._session = aiohttp.ClientSession(**options)
+        self._media_session = create_ssrf_safe_aiohttp_session(**options)
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:
             logger.error("Mattermost: failed to authenticate — check MATTERMOST_TOKEN and MATTERMOST_URL")
             await self._session.close()
+            await self._media_session.close()
             return False
         self._bot_user_id, self._bot_username = me["id"], me.get("username", "")
         logger.info(
@@ -291,8 +297,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if self._ws:
             await self._ws.close()
             self._ws = None
-        if self._session and not self._session.closed:
-            await self._session.close()
+        for session in (self._session, self._media_session):
+            if session and not session.closed:
+                await session.close()
         logger.info("Mattermost: disconnected")
 
     async def _resolve_root_id(self, post_id: str) -> str:
@@ -369,16 +376,19 @@ class MattermostAdapter(BasePlatformAdapter):
             sent.link_fallback = True
             return sent
 
-        if not is_safe_url(url):
+        safe = await asyncio.to_thread(is_safe_url, url)
+        if self._closing:  # a disconnect landed during the check: the session is closed
+            return SendResult(success=False, error="Not connected")
+        if not safe:
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
             return await fallback()
         import aiohttp
         for attempt in range(3):  # retry 5xx/429 and network errors twice with linear backoff
             try:
-                async with ssrf_checked_aiohttp_get(self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with ssrf_checked_aiohttp_get(self._media_session or self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if (resp.status >= 500 or resp.status == 429) and attempt < 2:
                         logger.debug("Mattermost download retry %d/2 for %s (status %d)",
-                                     attempt + 1, url[:80], resp.status)
+                                     attempt + 1, safe_url_for_log(url), resp.status)
                     elif resp.status >= 400:
                         file_data = None  # fall back outside the download's timeout scope
                         break
@@ -388,11 +398,14 @@ class MattermostAdapter(BasePlatformAdapter):
                         ct = resp.content_type or "application/octet-stream"
                         break
             except ValueError as exc:  # over the media cap or an SSRF-blocked redirect hop; a retry would repeat it
-                logger.warning("Mattermost: refusing %s: %s", url[:80], exc)
+                # Class name only, here and below: these error texts can repeat the link, and a presigned link is a credential.
+                logger.warning("Mattermost: refusing %s: file too large, or a link or redirect that is not allowed (%s)",
+                               safe_url_for_log(url), type(exc).__name__)
                 return await fallback()
             except (TimeoutError, aiohttp.ClientError) as exc:
                 if attempt == 2:
-                    logger.warning("Mattermost: failed to download %s after %d attempts: %s", url, attempt + 1, exc)
+                    logger.warning("Mattermost: failed to download %s after %d attempts: %s",
+                                   safe_url_for_log(url), attempt + 1, type(exc).__name__)
                     return await fallback()
             await asyncio.sleep(1.5 * (attempt + 1))
         if file_data is None:
@@ -428,19 +441,21 @@ class MattermostAdapter(BasePlatformAdapter):
         from gateway.platforms.base import read_httpx_body_with_limit
         from gateway.platforms.helpers import ssrf_checked_aiohttp_get
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
-            async with ssrf_checked_aiohttp_get(self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            async with ssrf_checked_aiohttp_get(self._media_session or self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status >= 400:
-                    logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status, image_url[:80])
+                    logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status,
+                                   safe_url_for_log(image_url))
                     return None
                 file_data = await read_httpx_body_with_limit(
                     resp, media_type="image", body=resp.content.iter_chunked(65536))
                 ct = resp.content_type or "image/png"
         except Exception as dl_err:
-            logger.warning("Mattermost: download failed for %s: %s", image_url[:80], dl_err)
+            logger.warning("Mattermost: download failed for %s: %s", safe_url_for_log(image_url),
+                           type(dl_err).__name__)
             return None
         return file_data, _url_filename(image_url, f"image_{index}.png"), ct
 
@@ -451,7 +466,7 @@ class MattermostAdapter(BasePlatformAdapter):
         if not images:
             return SendResult(success=False, error="no images to send")
         chunks = [images[i:i + 5] for i in range(0, len(images), 5)]  # Mattermost post file_ids cap
-        delivered = False
+        delivered = linked = False  # linked: a refused image's URL went out as text (no second notice)
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -461,9 +476,10 @@ class MattermostAdapter(BasePlatformAdapter):
                     loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is None and not image_url.startswith("file://"):
                         # Refused/failed remote image already left the reply text: keep the link.
-                        await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                        metadata=metadata)
+                        sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                               metadata=metadata)
                         retry.remove((image_url, alt_text))
+                        linked = linked or sent.success
                         continue
                     if alt_text:
                         caption_parts.append(alt_text)
@@ -479,13 +495,14 @@ class MattermostAdapter(BasePlatformAdapter):
                 else:
                     logger.warning("Mattermost: multi-image post failed, falling back")
                     fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                    delivered = delivered or fallback.success
+                    delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
             except Exception as e:
                 logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
                                chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+                delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                          link_fallback=linked and not delivered)
 
     # --- WebSocket ---
 
@@ -581,6 +598,11 @@ class MattermostAdapter(BasePlatformAdapter):
         media_urls, media_types = [], []
         cache_fns = {"image/": cache_image_from_bytes_async, "audio/": cache_audio_from_bytes_async}
         for fid in file_ids:
+            # The id becomes one path segment of two requests that carry the bot token. The HTTP client
+            # resolves dot segments, also %-encoded ones, so anything else could name another endpoint.
+            if not isinstance(fid, str) or not _FILE_ID_RE.fullmatch(fid):
+                logger.warning("Mattermost: skipping attachment with a malformed file id: %.80r", fid)
+                continue
             try:
                 file_info = await self._api_get(f"files/{fid}/info")
                 fname = file_info.get("name", f"file_{fid}")
@@ -612,9 +634,15 @@ class MattermostAdapter(BasePlatformAdapter):
             post = json.loads(data.get("post") or "")
         except (json.JSONDecodeError, TypeError):
             return
-        # Ignore own messages, system posts and redeliveries.
+        # Ignore own messages, typed posts (system and plugin notices) and redeliveries. One type is a person
+        # talking: a link-preview plugin retypes their post to ``slack_attachment`` and keeps the text. Alert
+        # cards carry the same type, but have no text or come from a webhook.
         sender_id, post_id = post.get("user_id", ""), post.get("id", "")
-        if sender_id == self._bot_user_id or post.get("type") or self._dedup.is_duplicate(post_id):
+        props = post.get("props") if isinstance(post.get("props"), dict) else {}
+        link_preview = (post.get("type") == "slack_attachment" and str(post.get("message") or "").strip()
+                        and str(props.get("from_webhook", "")).lower() != "true")
+        if (sender_id == self._bot_user_id or (post.get("type") and not link_preview)
+                or self._dedup.is_duplicate(post_id)):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
         message_text = post.get("message", "")
@@ -636,11 +664,10 @@ class MattermostAdapter(BasePlatformAdapter):
             is_bot=self._is_configured_bot_user(sender_id))
         mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
         # A post hint may request verification; it never establishes account identity.
-        props = post.get("props")
-        bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
+        bot_hint = str(props.get("from_bot", "")).lower() == "true"
         bot_admission = str(mode).strip().lower() in {"all", "mentions"}
         if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
-            admitted = self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            admitted = await authorization_ready(self) and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
             if (admitted and bot_hint) or (not admitted and bot_admission):
                 source.is_bot = await self._sender_is_bot(sender_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit

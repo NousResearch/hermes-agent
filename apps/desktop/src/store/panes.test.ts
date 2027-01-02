@@ -11,8 +11,7 @@ import {
   ensurePaneRegistered,
   getPaneStateSnapshot,
   setPaneOpen,
-  setPaneWidthOverride,
-  togglePane
+  setPaneWidthOverride
 } from './panes'
 import { $shellChoice } from './shell-variant'
 
@@ -39,32 +38,9 @@ describe('panes store', () => {
 
       expect(getPaneStateSnapshot('files')?.open).toBe(false)
     })
-
-    it('preserves an existing widthOverride when re-registering', () => {
-      ensurePaneRegistered('files', { open: true })
-      setPaneWidthOverride('files', 360)
-      ensurePaneRegistered('files', { open: false })
-
-      expect(getPaneStateSnapshot('files')?.widthOverride).toBe(360)
-    })
   })
 
-  describe('setPaneOpen / togglePane', () => {
-    it('togglePane flips the current value', () => {
-      ensurePaneRegistered('files', { open: false })
-      togglePane('files')
-      togglePane('files')
-      togglePane('files')
-
-      expect(getPaneStateSnapshot('files')?.open).toBe(true)
-    })
-
-    it('togglePane on an unregistered id starts from false', () => {
-      togglePane('ephemeral')
-
-      expect(getPaneStateSnapshot('ephemeral')?.open).toBe(true)
-    })
-
+  describe('setPaneOpen', () => {
     it('preserves widthOverride across open/close changes', () => {
       ensurePaneRegistered('files', { open: true })
       setPaneWidthOverride('files', 280)
@@ -102,28 +78,6 @@ describe('panes store', () => {
 
       expect(persisted).not.toBeNull()
       expect(JSON.parse(persisted ?? '{}')).toEqual({ files: { open: true } })
-    })
-  })
-
-  describe('derived atoms', () => {
-    it('$paneOpen reflects the pane state', () => {
-      const open$ = $paneOpen('files')
-      expect(open$.get()).toBe(false)
-
-      ensurePaneRegistered('files', { open: true })
-      expect(open$.get()).toBe(true)
-
-      setPaneOpen('files', false)
-      expect(open$.get()).toBe(false)
-    })
-
-    it('$paneWidthOverride reflects the width', () => {
-      const width$ = $paneWidthOverride('files')
-      expect(width$.get()).toBeUndefined()
-
-      ensurePaneRegistered('files', { open: true })
-      setPaneWidthOverride('files', 240)
-      expect(width$.get()).toBe(240)
     })
   })
 })

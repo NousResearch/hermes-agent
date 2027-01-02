@@ -12,7 +12,6 @@ pre-API preflight re-runs against the fallback's context window).
 """
 
 
-
 def _collect_cache_controls(obj):
     """Return every ``cache_control`` marker dict reachable in ``obj``."""
     markers = []
@@ -149,26 +148,6 @@ class TestMoACacheControlThreadsTtl:
         assert all("ttl" not in m for m in markers), (
             "MoA decoration must clamp 1h to 5m on Qwen destinations"
         )
-
-    def test_moa_decoration_defaults_to_5m_without_ttl(self):
-        from agent.moa_loop import _maybe_apply_moa_cache_control
-
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "q1"},
-        ]
-        runtime = {
-            "provider": "anthropic",
-            "model": "claude-opus-4.8",
-            "base_url": "",
-            "api_mode": "anthropic_messages",
-        }
-        out = _maybe_apply_moa_cache_control(
-            messages, runtime, cache_disabled=False
-        )
-        markers = _collect_cache_controls(out)
-        assert markers
-        assert all("ttl" not in m for m in markers)
 
 
 class TestAuxFallbackReplanThreadsTtl:

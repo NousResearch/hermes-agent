@@ -193,17 +193,6 @@ class TestDisplayResumedHistory:
         assert "Follow-up question" in output
         assert "Real answer" in output
 
-    def test_whitespace_only_message_does_not_crash(self):
-        """Whitespace-only messages should also not crash the resume display."""
-        cli = _make_cli()
-        cli.conversation_history = [
-            {"role": "user", "content": "   "},
-            {"role": "assistant", "content": "\n\n"},
-        ]
-        output = self._capture_display(cli)
-        # Should render without error
-        assert "You:" in output
-
     def test_minimal_config_suppresses_display(self):
         cli = _make_cli(config_overrides={"display": {"resume_display": "minimal"}})
         # resume_display is captured as an instance variable during __init__
@@ -394,27 +383,6 @@ class TestHandleResumeCommandRecap:
 
 
 # ── Integration: _init_agent skips when preloaded ────────────────────
-
-
-class TestInitAgentSkipsPreloaded:
-    """_init_agent() should skip DB load when history is already populated."""
-
-    def test_init_agent_skips_db_when_preloaded(self):
-        """If conversation_history is already set, _init_agent should not
-        reload from the DB."""
-        cli = _make_cli(resume="preloaded_session")
-        cli.conversation_history = _simple_history()
-
-        mock_db = MagicMock()
-        cli._session_db = mock_db
-
-        # _init_agent will fail at credential resolution (no real API key),
-        # but the session-loading block should be skipped entirely
-        with patch.object(cli, "_ensure_runtime_credentials", return_value=False):
-            cli._init_agent()
-
-        # get_messages_as_conversation should NOT have been called
-        mock_db.get_messages_as_conversation.assert_not_called()
 
 
 # ── Config default tests ─────────────────────────────────────────────

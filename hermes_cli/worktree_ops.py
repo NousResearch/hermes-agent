@@ -37,6 +37,12 @@ from utils import atomic_json_write
 
 logger = logging.getLogger("cli")
 
+# Where the command was started: ``/worktree new`` later moves this process into the tree it made.
+try:
+    _LAUNCH_DIR = os.getcwd()  # health: allow HX005 -- the launch directory itself is the value wanted
+except OSError:
+    _LAUNCH_DIR = ""
+
 
 def _cprint(text: str) -> None:
     from cli import _cprint as _impl
@@ -74,10 +80,25 @@ def _normalize_git_bash_path(p: Optional[str]) -> Optional[str]:
     return p
 
 
+def _git_toplevel() -> Optional[str]:
+    """The checkout CWD is in, a linked worktree included (Git-Bash-normalized)."""
+    return _normalize_git_bash_path(_git_out(["rev-parse", "--show-toplevel"], None, timeout=5))
+
+
 def _git_repo_root() -> Optional[str]:
-    """Return the git repo root for CWD (Git-Bash-normalized), or None if not in a repo."""
+    """The MAIN checkout's root for CWD (Git-Bash-normalized), or None if not in a repo.
+
+    Inside a linked worktree ``--show-toplevel`` names that tree, whose own ``.worktrees/`` holds
+    nothing: create/list/prune and the startup sweep all work on the main checkout's. A repo with
+    no main checkout (bare, even one kept in ``<dir>/.git``) and a submodule keep the toplevel.
+    """
     try:
-        return _normalize_git_bash_path(_git_out(["rev-parse", "--show-toplevel"], None, timeout=5))
+        top = _git_toplevel()
+        common = common_git_dir(top) if top else None
+        if top and common is not None and common.name == ".git" and common.parent != Path(top):
+            main = _git_out(["rev-parse", "--show-toplevel"], str(common.parent), timeout=5)
+            top = _normalize_git_bash_path(main) or top
+        return top
     except Exception:
         return None
 
@@ -210,7 +231,9 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
             fetch_head = Path(repo_root) / gd.stdout.strip() / "FETCH_HEAD"
             if not fetch_head.exists():
                 return None
-            return max(0.0, time.time() - fetch_head.stat().st_mtime)
+            info = fetch_head.stat()
+            # git empties the file when a fetch starts: a sibling launch's fetch has not moved the ref yet.
+            return max(0.0, time.time() - info.st_mtime) if info.st_size else None
         except Exception:
             return None
 
@@ -303,13 +326,14 @@ def _worktreeinclude_entries(repo_root) -> list:
     return entries
 
 
-def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
-    """Copy/symlink the entries listed in ``.worktreeinclude`` (gitignored files the agent needs)."""
+def _copy_worktree_includes(repo_root: str, wt_path: Path, main_root: str | None = None) -> None:
+    """Copy/symlink the entries listed in *repo_root*'s ``.worktreeinclude`` (gitignored files the agent
+    needs). A linked worktree's own entry may already be a link into the main checkout, *main_root*."""
     try:
         entries = _worktreeinclude_entries(repo_root)
         if not entries:
             return
-        repo_root_resolved = Path(repo_root).resolve()
+        roots = [Path(root).resolve() for root in (repo_root, main_root) if root]
         wt_path_resolved = wt_path.resolve()
         for entry in entries:
             src, dst = Path(repo_root) / entry, wt_path / entry
@@ -320,7 +344,7 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
             except (OSError, ValueError):
                 logger.debug("Skipping invalid .worktreeinclude entry: %s", entry)
                 continue
-            if not _path_is_within_root(src_resolved, repo_root_resolved):
+            if not any(_path_is_within_root(src_resolved, root) for root in roots):
                 logger.warning("Skipping .worktreeinclude entry outside repo root: %s", entry)
                 continue
             if not _path_is_within_root(dst_resolved, wt_path_resolved):
@@ -348,10 +372,29 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
         logger.debug("Error copying .worktreeinclude entries: %s", e)
 
 
-def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):
-    """``git worktree add`` with a local-HEAD retry -> ``(base_ref, base_label)``, or None on failure.
+def seed_first_commit(repo_root: str | Path) -> bool:
+    """Give a repository without any commit an empty first one, as Desktop does, so a worktree has a
+    HEAD to start from. Returns whether it did. ``--only`` with no paths leaves what the user staged
+    staged and out of the commit; a repository with any history, or a damaged one, is left alone."""
+    git, env = workspace_git(repo_root) or (None, None)
+    if env is None:
+        return False
+    history = _git(["rev-list", "--all", "--max-count=1"], repo_root, env=env, executable=git)
+    if history.returncode != 0 or history.stdout.strip() \
+            or _git(["rev-parse", "--verify", "--quiet", "HEAD"], repo_root, env=env, executable=git).returncode == 0:
+        return False
+    return _git(["-c", "user.name=Hermes", "-c", "user.email=hermes@localhost", "commit", "--allow-empty", "--only",
+                 "--no-verify", "--no-gpg-sign", "-m", "Initial commit"], repo_root, timeout=30,
+                stdin=subprocess.DEVNULL, env=env, executable=git).returncode == 0
 
-    Every failed attempt is swept with ``_cleanup_failed_worktree_add`` so the retry is not poisoned.
+
+def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):
+    """``git worktree add`` with retries -> ``(base_ref, base_label)``, or None on failure.
+
+    A remote base gets a second try before local ``HEAD``, which can be hundreds of commits behind:
+    git never waits for ``config.lock``, so of several sessions launched at once some fail on the
+    upstream write, which ``--no-track`` skips. Every failed attempt is swept with
+    ``_cleanup_failed_worktree_add`` so the retry is not poisoned.
     """
     from hermes_cli._subprocess_compat import workspace_git_requirement
 
@@ -363,16 +406,27 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
         _cprint(f"\033[31m✗ Failed to create worktree: {reason}\033[0m")
         return None
 
-    def _add(cfg):
+    def _add(cfg, *track):
         # 120s: on a multi-agent box the ~10k-file checkout contends for disk (113s measured under load).
-        return _git([*cfg, "worktree", "add", str(wt_path), "-b", branch_name, base_ref], repo_root,
+        return _git([*cfg, "worktree", "add", *track, str(wt_path), "-b", branch_name, base_ref], repo_root,
                     timeout=120, stdin=subprocess.DEVNULL, env=env, executable=git)
 
     # checkout.workers parallelizes materialization; older git ignores unknown -c keys.
     try:
+        if base_ref == "HEAD" and seed_first_commit(repo_root):
+            print("  This repository had no commits, so Hermes added an empty first one.")
+            print("  Your files are untouched and not committed: the worktree starts without them.")
         result = _add(["-c", "checkout.workers=8", "-c", "checkout.thresholdForParallelism=100"])
         if result.returncode != 0:
             if base_ref != "HEAD":
+                logger.info("worktree add from %s failed (%s); retrying it untracked", base_ref, result.stderr.strip())
+                _cleanup_failed_worktree_add(repo_root, wt_path, branch_name)
+                result = _add([], "--no-track")
+                if result.returncode == 0:
+                    # Best effort: `git status` and `git pull` in the tree still know the upstream.
+                    _git_quiet(["branch", f"--set-upstream-to={base_ref}", branch_name], repo_root, timeout=15,
+                               stdin=subprocess.DEVNULL, env=env, executable=git)
+                    return base_ref, base_label
                 # A partial fetch can leave the remote ref unusable; never hard-fail on a sync hiccup.
                 logger.warning("worktree add from %s failed (%s); retrying from local HEAD",
                                base_ref, result.stderr.strip())
@@ -410,7 +464,8 @@ def _record_branch_owner(repo_root: str, branch_name: str) -> None:
 
 def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
                     name: Optional[str] = None, retain_db=None) -> Optional[dict[str, str]]:
-    """Create an isolated git worktree -> ``{path, branch, repo_root, base}``, or None on failure.
+    """Create an isolated git worktree -> ``{path, branch, repo_root, base, start}``, or None on failure.
+    *start* is the checkout it was made from: a linked worktree when launched inside one, else the repo root.
 
     *sync_base* branches from the fetched remote tip (``_resolve_worktree_base``), else local
     HEAD. *name* replaces the random ``hermes-<id>``; named trees lack the ``hermes-`` prefix so
@@ -443,15 +498,18 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
 
     # Resolve the base ref. By default branch from the freshly-fetched remote tip so the worktree starts
     # current with the project, not from the (possibly stale) local HEAD of the standalone clone (#10760
-    # follow-up).
-    base_ref, base_label = (_resolve_worktree_base(repo_root) if sync_base
+    # follow-up). Started inside a linked worktree, "current branch" and HEAD are that tree's.
+    start = (_git_toplevel() if _git_repo_root() == repo_root else None) or repo_root
+    base_ref, base_label = (_resolve_worktree_base(start) if sync_base
                             else ("HEAD", "HEAD (local — worktree_sync disabled)"))
+    if base_ref == "HEAD" and start != repo_root:
+        base_ref = _git_out(["rev-parse", "HEAD"], start) or base_ref
 
     added = _worktree_add(repo_root, wt_path, branch_name, base_ref, base_label)
     if added is None:
         return None
     base_ref, base_label = added
-    _copy_worktree_includes(repo_root, wt_path)
+    _copy_worktree_includes(start, wt_path, repo_root)
     # Bind the branch to this session now: the association has to outlive the tree,
     # which is gone by the time the pruner comes to reap the branch.
     _record_branch_owner(repo_root, branch_name)
@@ -468,11 +526,11 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     record_worktree_repo(repo_root)
     if retain_db is not None:  # a -w tree: a resume may recreate it once quit removed it (N8)
         from hermes_cli.tui_worktree_resume import record_tui_worktree
-        record_tui_worktree({"path": str(wt_path), "branch": branch_name, "repo_root": repo_root})
+        record_tui_worktree({"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "start": start})
     _cprint(f"\033[32m✓ Worktree created:\033[0m {wt_path}")
     print(f"  Branch: {branch_name}")
     print(f"  Base:   {base_label}")
-    return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref}
+    return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref, "start": start}
 
 
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")
@@ -538,19 +596,21 @@ def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> boo
 def _include_symlink_paths(worktree_path: str, repo_root) -> set:
     """Relative paths in *worktree_path* that are ``.worktreeinclude`` directory symlinks.
 
-    ``_copy_worktree_includes`` symlinks included directories back to the main checkout
-    (*repo_root*). A trailing-slash gitignore pattern
+    ``_copy_worktree_includes`` symlinks included directories back to the checkout the tree was
+    made from: *repo_root* or another of its worktrees. A trailing-slash gitignore pattern
     (``node_modules/``) never matches a symlink, so git reports each one as untracked. Only a
-    symlink at a listed entry that resolves to that same entry in the main repo qualifies —
+    symlink at a listed entry that resolves to that same entry in such a checkout qualifies —
     anything else is real user state.
     """
-    root = Path(repo_root)
     wt = Path(worktree_path)
+    listed = _git_out(["worktree", "list", "--porcelain"], str(repo_root)) or ""
+    linked = [Path(line[len("worktree "):]) for line in listed.splitlines() if line.startswith("worktree ")]
     paths = set()
-    for entry in _worktreeinclude_entries(root):
-        dst = wt / entry
-        if dst.is_symlink() and dst.resolve() == (root / entry).resolve():
-            paths.add(Path(entry).as_posix().rstrip("/"))  # git status paths use "/" on Windows too
+    for root in [Path(repo_root), *(p for p in linked if p.resolve() != wt.resolve())]:
+        for entry in _worktreeinclude_entries(root):
+            dst = wt / entry
+            if dst.is_symlink() and dst.resolve() == (root / entry).resolve():
+                paths.add(Path(entry).as_posix().rstrip("/"))  # git status paths use "/" on Windows too
     return paths
 
 
@@ -623,8 +683,10 @@ def _deepen_shallow_repo(repo_root: str, timeout: int = 600) -> bool:
                     return False
                 if result.returncode == 0:
                     break
+                from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- failure path only
+                from agent.redaction.cut import hidden_tail  # health: allow PLC0415 -- failure path only
                 logger.debug("git fetch --unshallow%s failed: %s", " " + " ".join(extra) if extra else "",
-                             result.stderr.strip()[-500:])
+                             hidden_tail(result.stderr.strip(), 500, redact_sensitive_text))
         finally:
             # The filtered attempt makes the clone partial (git writes the config before fetching,
             # so even when it fails); its old packs need the marker or git 2.53+ crashes every
@@ -843,6 +905,15 @@ def _inside_tree(worktree_path: str):
     def inside(cwd) -> int:
         return int(bool(cwd) and any(key(cwd) == r or key(cwd).startswith(r + "/") for r in roots))
     return inside
+
+
+def _cwd_within(worktree_path) -> bool:
+    """Whether this process stands in the tree or was started in it: such a tree is never reaped."""
+    inside = _inside_tree(str(worktree_path))
+    try:
+        return bool(_LAUNCH_DIR and inside(_LAUNCH_DIR)) or bool(inside(os.getcwd()))
+    except OSError:
+        return False
 
 
 def _retention_store() -> Path:
@@ -1065,6 +1136,8 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
 
     def _classify(item):
         entry, mtime, force = item
+        if _cwd_within(entry):
+            return (entry, mtime, force, "locked-live", None)
         # Never delete real work regardless of age: only clean, merged/pushed trees are reaped.
         if _worktree_is_dirty(str(entry), repo_root, timeout=5):
             return (entry, mtime, force, "dirty", None)

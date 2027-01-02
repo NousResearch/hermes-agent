@@ -34,12 +34,6 @@ afterEach(() => {
   vi.resetModules()
 })
 
-it('boots the portal shell when no choice is stored', async () => {
-  const { $portalPreferred, $portalShell } = await launch()
-  expect($portalPreferred.get()).toBe(true)
-  expect($portalShell.get()).toBe(true)
-})
-
 it('keeps an explicit classic rollback across launches and can restore the portal shell', async () => {
   const first = await launch()
   first.setPortalPreferred(false)

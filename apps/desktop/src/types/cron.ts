@@ -1,10 +1,17 @@
 export interface CronJob {
   /** Missed-run policy: true runs one catch-up, false skips; null/absent follows the default. */
   catch_up?: boolean | null
+  /** Set by this app, never by the backend: the saved machine this row was read from. */
+  connection_id?: null | string
   /** Jobs whose last output is injected into each run; `"self"` is the job's own previous run. */
   context_from?: null | string[]
   deliver?: null | string
   enabled: boolean
+  /** Configured to use an external scheduler; whether that holds the next run is not known here. */
+  external_scheduler?: boolean
+  /** Set by this app, never by the backend: the user dismissed the newest run's failure
+   *  (app/routines/routine-dismissal.ts). */
+  failure_dismissed?: boolean
   /** Consecutive failed runs, reset by a success. */
   failure_streak?: number
   id: string

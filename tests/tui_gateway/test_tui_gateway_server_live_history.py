@@ -2,7 +2,14 @@
 import contextlib
 import types
 
-from persistence.conversation.messages import ConversationMessage
+import pytest
+
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import ConversationMessage, NewMessage, Watermark
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
 
 
@@ -95,13 +102,71 @@ def test_reconcile_display_with_live_trusts_db_when_tail_absent():
     assert server._reconcile_display_with_live(db_display, []) == db_display
 
 
+def test_warm_resume_and_branch_keep_carried_prompt_before_progress(tmp_path, monkeypatch):
+    """Rotation keeps the prompt in model history, but the progress row ends the display."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_schedule_agent_build", lambda sid: None)
+    monkeypatch.setattr(server, "_maybe_schedule_auto_continue", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "_schedule_session_cap_enforcement", lambda: None)
+    monkeypatch.setattr(server, "_register_session_cwd", lambda session: None)
+
+    def resume(tag):
+        return server.handle_request({"id": tag, "method": "session.resume",
+                                      "params": {"session_id": "child", "cols": 96}})["result"]
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        monkeypatch.setattr(server, "_get_db", lambda: db)
+        seed_session(db, "parent", "cli")
+        _, watermark = seed_messages(db, "parent", {"role": "user", "content": "ask\n", "timestamp": 1},
+                                     {"role": "assistant", "content": "working", "timestamp": 2})
+        prompt = db.messages.read_resume_conversations("parent").model[0].as_openai_message()
+        db.lineage.publish_compression_child(
+            "parent", CompressionChild(session_id=SessionId("child"), source="cli"), [NewMessage.from_live(prompt)],
+            watermark=watermark, require_compression_lease=False)
+        cold = resume("cold")
+        sid = cold["session_id"]
+        try:
+            warm = resume("warm")
+            assert warm["session_id"] == sid
+            session = server._sessions[sid]
+            branch = server._branch_source_history(db, session, "child")
+            expected = ["ask", "working"]
+            assert [m["text"] for m in cold["messages"]] == expected
+            assert [m["text"] for m in warm["messages"]] == expected
+            assert [m["content"] for m in branch] == expected
+            assert [m["content"] for m in session["history"]] == ["ask"]
+        finally:
+            server._sessions.pop(sid)
+
+
+@pytest.mark.parametrize("legacy_split", [False, True])
+def test_in_place_carry_keeps_a_fresh_send_only_while_the_db_is_not_ahead(tmp_path, legacy_split):
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "s", "cli")
+        _, watermark = seed_messages(db, "s", {"role": "user", "content": "ask\n", "timestamp": 1},
+                                     {"role": "assistant", "content": "working", "timestamp": 2})
+        prompt = db.messages.read_resume_conversations("s").model[0].as_openai_message()
+        if legacy_split:
+            db.messages.compact("s", [])
+            seed_messages(db, "s", prompt)  # An older writer stored the stripped copy in a separate slot.
+        else:
+            db.messages.compact("s", [NewMessage.from_live(prompt)], watermark=Watermark(last_active=watermark))
+        live = [m.as_openai_message() for m in db.messages.read_resume_conversations("s").model]
+        live.append({"role": "user", "content": "ask", "message_uid": "b" * 32})
+        session = {"session_key": "s", "history": live, "history_lock": contextlib.nullcontext()}
+
+        def check(expected):
+            assert [m["content"] for m in server._live_visible_history(session, db, live)] == expected
+            assert [m["content"] for m in server._branch_source_history(db, session, "s")] == expected
+
+        check(["ask", "working", "ask"])
+        seed_messages(db, "s", {"role": "assistant", "content": "done", "timestamp": 3})
+        check(["ask", "working", "done"])
+
+
 def test_live_visible_history_keeps_an_unflushed_repeat_of_the_last_turn_real_db(tmp_path):
     """The live tail is anchored on the last DB row's durable id, not its text: sending the same words again
     ("ok" -> "done") before the flush must not fold the new turn into the persisted one."""
-    from persistence_assembly import open_persistence, profile_scope
-    from tests.fixtures.storage_read import conversation
-    from tests.fixtures.storage_seed import seed_messages, seed_session
-
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "s1", "tui")
     seed_messages(db, "s1", {"role": "user", "content": "ok"}, {"role": "assistant", "content": "done"})
@@ -128,9 +193,6 @@ def test_live_visible_history_matches_eager_resume_with_real_db(tmp_path):
     projection — both keeping the candidate — so switching to a live session
     shows the same substantive answer a cold resume would.
     """
-    from persistence_assembly import open_persistence, profile_scope
-    from tests.fixtures.storage_seed import seed_messages, seed_session
-
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "s1", "tui")
     seed_messages(
@@ -160,9 +222,6 @@ def test_live_visible_history_matches_eager_resume_with_real_db(tmp_path):
 def test_live_visible_history_keeps_candidate_and_new_flushed_turn_real_db(tmp_path):
     """Real-DB variant of the combined case: a candidate from turn 1 AND a
     fully-flushed turn 2 both appear once."""
-    from persistence_assembly import open_persistence, profile_scope
-    from tests.fixtures.storage_seed import seed_messages, seed_session
-
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "s1", "tui")
     seed_messages(

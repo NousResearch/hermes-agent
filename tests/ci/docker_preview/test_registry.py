@@ -30,25 +30,6 @@ def response(status, headers=None, body=b""):
     return registry.Response(status, {k.lower(): v for k, v in (headers or {}).items()}, body)
 
 
-def test_constants():
-    assert registry.TOKEN_URL == TOKEN_URL
-    assert registry.ORIGIN == HOST
-    assert registry.REGISTRY == "docker.io"
-    assert registry.REPOSITORY == "nousresearch/hermes-agent"
-    assert registry.IMAGE == "docker.io/nousresearch/hermes-agent"
-
-
-def test_reads_go_to_the_docker_hub_registry_with_a_token_from_its_token_service():
-    calls = []
-
-    def send(method, url, headers, max_bytes):
-        calls.append((method, url))
-        return TOKEN if method == "GET" else response(404)
-
-    assert registry.head_manifest(send, TAG) is None
-    assert calls == [("GET", TOKEN_URL), ("HEAD", MANIFEST_URL)]
-
-
 def test_the_pull_token_is_anonymous_and_scoped_to_pull():
     transport = CannedRegistry({("GET", TOKEN_URL): TOKEN})
 

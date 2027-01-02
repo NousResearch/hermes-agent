@@ -32,7 +32,7 @@ A client may say who it is with an optional `client` object on `session.create`,
 `"client": {"name": "my-client", "version": "1.2.0", "kind": "desktop"}`. `name` is 1-64 characters
 of `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or digit; `version` is optional, 1-64
 printable ASCII characters without spaces; `kind` is optional, a string of 1-32 characters. The
-known kinds are `desktop`, `webapp`, `tui` and `mobile`; an unknown kind is not an error, the label
+known kinds are `desktop`, `webapp`, `tui`, `cli` and `mobile`; an unknown kind is not an error, the label
 is kept and read without it. Anything else is refused with `invalid_params` (field `client`). Send
 `name` and `version` only to an owner whose `runtime.describe` lists `client` in
 `session_create.parameters` (capability `session-client-v1`); an older owner refuses the unknown key.
@@ -54,7 +54,8 @@ every reconnect, and ignores an error reply (an older owner refuses the unknown 
 call only). An owner listing `client-identity-v1` in `runtime.describe` capabilities keeps it for
 the connection's life; a malformed label leaves the earlier one in place and answers `4001` (an
 unknown key in it `4000`, like any unknown param). The Desktop app sends `hermes-desktop` /
-`desktop` and the Webapp `hermes-webapp` / `webapp`.
+`desktop`, the Webapp `hermes-webapp` / `webapp`, the TUI `hermes-tui` / `tui` and the interactive
+classic CLI `hermes-cli` / `cli` (one-shot `hermes chat -q` and `-z` runs send none).
 
 An owner listing `client-activity-v1` answers `client.capabilities` with `client_activity: true`
 on a connection that keeps presence (a WebSocket; stdio answers `false`), and only then does a
@@ -84,7 +85,19 @@ never a `prompt.submit` field; a retry from another or no label is the same requ
 the turn's label with `hermes_cli.plugin_session.turn_client()`, the Hermes producer of a turn no
 connection submitted (a process notification or a delegation result) with `turn_origin()`, the
 attached connections for the calling session with `session_viewers()`, and all live client
-connections across the gateway with `active_clients()`.
+connections across the gateway with `active_clients()`. A client that also sends prompts nobody
+typed (the classic CLI runs `/goal` and `/loop` itself) adds `automatic: true` to those
+`prompt.submit` calls where `gateway.ready` advertises `automatic_turns: true`: the turn is not
+stamped and does not count as the user's input. An older gateway refuses the field, so the CLI
+neither sends it nor names itself there.
+
+Reply formatting is separate from attribution. When `gateway.ready` advertises `reply_surface: true`,
+an interactive client can send `surface: desktop` (Desktop or Webapp), `tui` or `cli` on
+`prompt.submit` and `prompt.replace_queued`. The queue retains the submitter's choice, not the last
+viewer's. On a switch, the model receives the new formatting and file-delivery instructions with
+the user turn. The session's launch policy, tools and cached system prompt stay unchanged. Omit the
+field for older gateways. An exact retry keeps the first admission's format even across an
+upgrade. Bot Chat stays on its launch format; explicit HUD and live-voice turns keep their own.
 
 Attach another authenticated viewer with `session.resume({session_id})`, and submit
 through `prompt.submit({session_id, submission_id, text})`. The accepted receipt is durable
@@ -162,6 +175,17 @@ listener keeps working.
   decided once at creation; clients never send it as a pick. Only `session.create` applies
   it, never for `source: tool`: Kanban workers, cron jobs, A2A, hosted rooms and migrated
   legacy rows keep the agent's toolsets.
+- `session.create` also takes two aliases of `gui` that wire clients send for the Desktop
+  surface: `desktop` (its platform name) and `webui` (the dashboard chat's label, which the
+  Hermes-Relay mobile app sends). Both are created as `gui` and grant nothing `gui` does not
+  (`gateway.session_policy.CREATE_SOURCE_ALIASES`). They are not advertised:
+  `runtime.describe` lists only the canonical sources under `session_create.sources`, and
+  any other label is refused with `invalid_params` (`fields: ["source"]`).
+- The CLI thin client sends only a label the owner advertises. A label its shell inherited
+  from the session that spawned it (a Kanban worker's `kanban`, `cron`, `webui`) is not that
+  run's own, so a finite `chat -q` / `-Q` run falls back to `oneshot` and an interactive run
+  to `cli`. An explicit `--source` the owner cannot serve is refused by the client before
+  `session.create` is sent (`hermes_cli/gateway_session_store.py`).
 - Optional flat creation fields: `cwd` (existing absolute gateway-local directory),
   `model` (nonempty model identifier on the daemon's configured provider), and `toolsets`
   (explicit array of established toolset names, including an empty array). Unknown or
@@ -175,8 +199,9 @@ listener keeps working.
   bypass launch), the booleans `yolo`, `checkpoints`, `accept_hooks`, `pass_session_id`,
   `ignore_rules`, `safe_mode`, `ignore_user_config` (safe mode implies ignore-user-config
   and runs turns in an isolated worker), `editor` (ACP only), plus `title` (resolve-or-create)
-  and `hidden`. A malformed value returns `invalid_params`. Any other field, cwd worktree
-  creation, seeded history, agent switching and service-tier selection still return
+  and `hidden`, and `cols` (an integer terminal width, typed exactly as `session.resume`
+  takes it; it changes nothing on the session). A malformed value returns `invalid_params`.
+  Any other field, cwd worktree creation, seeded history, agent switching and service-tier selection still return
   `invalid_params`. No supported launch field mutates daemon-wide configuration or process
   environment.
 - Fresh creation requires a server-authenticated identity with `session:create`, supplied
@@ -189,6 +214,9 @@ listener keeps working.
   CLI/TUI/GUI history. This read-only feed uses the native legacy-resume ownership checks,
   excludes hidden/archived/internal and foreign-owned rows, and never adopts a session merely
   by listing it. Explicit resume performs adoption; the default live feed is unchanged.
+  It also offers the reader's canonical local sessions that are not live: those their last viewer
+  closed, and those this gateway retired from memory with their row still open (a background result
+  ran as a turn after the viewer vanished).
   Both scopes take `workspace`: only conversations whose first row is in that folder, by
   `hermes -c`'s rule (`persistence.conversation.sessions.workspace_key`): the row's git repo root equals it, or
   (no root recorded) its cwd is the folder or under it. Pass the caller's repo root (else its cwd).

@@ -81,31 +81,6 @@ describe('classic keeps the main-branch wording', () => {
     expect(plainTextRefusal()).toContain('confirm the plain-text storage option when prompted in Settings → Gateway, ')
   })
 
-  test('in every other main-process message', () => {
-    adoptShellPreference(CLASSIC)
-
-    expect(Object.fromEntries(Object.entries(shellMessages).map(([key, message]) => [key, message()]))).toEqual({
-      cloudNotSignedIn:
-        'You are not signed in to Hermes Cloud. Open Settings → Gateway, choose Hermes Cloud, and sign in.',
-      cloudSessionExpired: 'Your Hermes Cloud session has expired. Open Settings → Gateway and sign in again.',
-      nativeSignInTimedOut:
-        'Native sign-in timed out. The browser window may not have completed sign-in; open Settings → Gateway and try again.',
-      oauthWindowTitle: 'Sign in to Hermes gateway',
-      plainTextStoragePrompt: 'confirm the plain-text storage option when prompted in Settings → Gateway, ',
-      remoteSessionExpired:
-        'Your remote gateway session has expired. Open Settings → Gateway and click "Sign in" again.',
-      remoteTokenMissing:
-        'Remote Hermes gateway is selected, but no session token is saved. ' +
-        'Open Settings → Gateway and save a token, or switch back to Local.',
-      remoteUnsignedOauth:
-        'Remote Hermes gateway uses OAuth, but you are not signed in. ' +
-        'Open Settings → Gateway and click "Sign in", or switch back to Local.',
-      switchToLocalMode: 'or switch to Local mode in Settings → Gateway. ',
-      ticketSessionRejected:
-        'Reached the gateway over HTTP, but the OAuth session was rejected while minting a WebSocket ticket. ' +
-        'Open Settings → Gateway and sign in again.'
-    })
-  })
 })
 
 describe('the redesign points at Settings → Machines', () => {

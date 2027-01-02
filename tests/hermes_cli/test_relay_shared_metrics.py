@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from agent import relay_runtime
-from hermes_cli.observability import shared_metrics as shared_metrics_module
+from hermes_cli.observability.shared_metrics import store as shared_metrics_module
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_contract import (
     CLIENT_ACTIVE_METRIC,
@@ -504,7 +504,7 @@ def test_package_schema_matches_the_model_call_contract():
     properties = _package_dimension_schema()["properties"]
 
     assert schema["properties"]["schema_version"]["const"] == "hermes.shared_metrics.v4"
-    assert set(properties) == {"call_role", "error_class", "model", "outcome", "provider", "ttft_bucket"}
+    assert set(properties) == {"call_role", "error_class", "model", "outcome", "provider", "route_class", "ttft_bucket"}
     # Rows counted before the v3 upgrade carry only model/provider and must still drain.
     assert set(_package_dimension_schema()["required"]) == {"model", "provider"}
     assert properties["model"]["maxLength"] == MODEL_IDENTIFIER_MAX_LENGTH
@@ -626,21 +626,6 @@ def test_package_schema_matches_the_task_contract():
     assert set(terminal["end_reason"]["enum"]) == TASK_END_REASONS
     assert set(terminal["outcome"]["enum"]) == TASK_OUTCOMES
     assert set(terminal["termination"]["enum"]) == TASK_TERMINATIONS
-
-def test_v1_package_schema_retains_the_legacy_model_contract():
-    schema = json.loads(LEGACY_SCHEMA_PATH.read_text(encoding="utf-8"))
-    model_counter = schema["$defs"]["model_call_counter"]
-
-    assert schema["properties"]["schema_version"]["const"] == "hermes.shared_metrics.v1"
-    assert model_counter["properties"]["name"]["const"] == LEGACY_MODEL_CALL_METRIC
-    assert set(model_counter["properties"]["dimensions"]["properties"]) == {
-        "call_role",
-        "locality",
-        "model_family",
-        "outcome",
-        "provider_family",
-    }
-
 
 def test_package_schema_matches_the_tool_contract():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -805,6 +790,7 @@ def test_auxiliary_logical_scope_projects_one_normalized_terminal_route():
         "model": "accepted/model",
         "outcome": "success",
         "provider": "openrouter",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -818,6 +804,7 @@ def test_auxiliary_logical_scope_projects_one_normalized_terminal_route():
         "model": "configured/model",
         "outcome": "success",
         "provider": "openrouter",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 

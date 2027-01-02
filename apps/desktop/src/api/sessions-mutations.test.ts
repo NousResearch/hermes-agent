@@ -7,6 +7,8 @@ vi.mock('@/store/transcript-tail', () => ({ recordTranscriptTail: vi.fn() }))
 vi.mock('./client', async importOriginal => ({
   ...await importOriginal<typeof ClientApi>(), hermesApi: vi.fn()
 }))
+import { isSessionMutationSuperseded } from '../../../shared/src/session-http-mutations'
+
 import { hermesApi, setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from './client'
 import {
   deleteSession,
@@ -18,6 +20,26 @@ import {
 } from './sessions'
 
 beforeEach(() => { vi.mocked(hermesApi).mockReset(); setApiRequestConnection('owner'); setApiRequestProfile('work') })
+
+it.each([null, 'machine-a'])('keeps queued untagged unread writes on the clicked route %s', async connectionId => {
+  const { markSessionUnread } = await import('@/store/session-unread-remote')
+  const { makeSessionInfo } = await import('@/test/session-info')
+  const row = makeSessionInfo({ id: 'queued', profile: 'work', unread: false })
+  const gate = Promise.withResolvers<void>()
+  setApiRequestConnection(connectionId)
+  setSessionOwnerResolver(null)
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    await gate.promise
+
+    return (request.method === 'PATCH' ? { ok: true } : { exists: true, runtime_revision: 2, runtime_generation: 1 }) as never
+  })
+  const first = markSessionUnread(row, true)
+  const second = markSessionUnread(row, false)
+  setApiRequestConnection('machine-b')
+  gate.resolve()
+  await Promise.all([first, second])
+  expect(vi.mocked(hermesApi).mock.calls.map(([r]) => r.connectionId)).toEqual(Array(4).fill(connectionId))
+})
 
 it('concurrent equal sidebar edits share the missing-snapshot verdict on older standalone servers', async () => {
   vi.mocked(hermesApi).mockImplementation(async request => {
@@ -101,6 +123,63 @@ it('all sidebar mutations use real counters and surface conflicts without a blin
   vi.mocked(hermesApi).mockReset().mockResolvedValue({ exists: true } as never)
   await expect(renameSession('unknown-counter', 'name')).rejects.toThrow(/snapshot/)
   expect(hermesApi).toHaveBeenCalledTimes(1)
+})
+
+// The pin write is the one mutation whose failure nobody can show the user: the sidebar
+// repaints the row and pin-sync swallows the rejection, so a fence that moved between the
+// snapshot and the PATCH silently reverted the toggle and the next list page re-adopted the
+// server's stale flag. It therefore re-reads the snapshot and re-fences; every other edit
+// still surfaces its conflict after the single attempt above.
+it('pin writes re-fence after a revision conflict; other edits still surface theirs', async () => {
+  const snapshots = [
+    { exists: true, runtime_revision: 12, runtime_generation: 8 },
+    { exists: true, runtime_revision: 13, runtime_generation: 8 }
+  ]
+  const pins: unknown[] = []
+  let reads = 0
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return snapshots[Math.min(reads, snapshots.length - 1)] as never
+    }
+    reads += 1
+    pins.push(request.body)
+    if (pins.length === 1) { throw new Error('revision_conflict') }
+    return { ok: true } as never
+  })
+
+  await expect(setSessionPinnedRemote('pinned-race', false, 'work')).resolves.toEqual({ ok: true })
+  expect(pins).toHaveLength(2)
+  expect(pins[0]).toMatchObject({ pinned: false, expected_revision: 12, expected_generation: 8 })
+  expect(pins[1]).toMatchObject({ pinned: false, expected_revision: 13, expected_generation: 8 })
+
+  // A non-pin edit keeps one attempt: snapshot, one write, the conflict.
+  reads = 0
+  pins.length = 0
+  vi.mocked(hermesApi).mockClear().mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return snapshots[0] as never
+    }
+    pins.push(request.body)
+    throw new Error('revision_conflict')
+  })
+  await expect(renameSession('conflict-surface', 'name', 'work')).rejects.toThrow('revision_conflict')
+  expect(pins).toHaveLength(1)
+})
+
+// The retry gate is the payload shape, not the presence of a `pinned` key: an archive carries
+// `pinned: false` too, and re-fencing it would apply a destructive edit to a row that moved.
+it('an archive payload (which also carries pinned) never re-fences on a conflict', async () => {
+  const writes: unknown[] = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_revision: 3, runtime_generation: 1 } as never
+    }
+    writes.push(request.body)
+    throw new Error('revision_conflict')
+  })
+
+  await expect(setSessionArchived('archive-race', true, 'work')).rejects.toThrow('revision_conflict')
+  expect(writes).toEqual([expect.objectContaining({ archived: true, pinned: false, expected_revision: 3 })])
 })
 
 // R12: an older standalone runtime has no fencing route (its SPA catch-all answers the exact
@@ -464,4 +543,80 @@ it('still pins a known local owner when the ambient connection is unknown (untag
       profile: 'laptop'
     }
   ])
+})
+
+it('keeps a pinnedRoute primary pin write on connectionId null despite ambient connection and matching owner hint', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 7, runtime_revision: 1 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setApiRequestConnection('owner')
+  setSessionOwnerResolver(id =>
+    id === 'primary-1' ? { connectionId: 'remote-b', profile: 'default', targetProfile: 'remote-work' } : undefined
+  )
+
+  try {
+    await setSessionPinnedRemote('primary-1', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      body: undefined,
+      connectionId: null,
+      method: undefined,
+      path: '/api/sessions/primary-1/mutation-snapshot?profile=default',
+      profile: 'default'
+    },
+    {
+      body: expect.objectContaining({ pinned: true, profile: 'default' }),
+      connectionId: null,
+      method: 'PATCH',
+      path: '/api/sessions/primary-1',
+      profile: 'default'
+    }
+  ])
+})
+
+// A pin followed by an unpin uses a different mutation key, so both can be out at once. The newer
+// unpin commits first, the older pin gets a stale-precondition refusal, and pin-sync passes a
+// `shouldRetry` gate that sees its intent is no longer current: the retry must end there instead
+// of re-reading the fence and re-sending `pinned: true` over the unpin.
+it('a pin whose newer unpin superseded it never re-fences its stale value', async () => {
+  const writes: unknown[] = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_revision: 12, runtime_generation: 8 } as never
+    }
+
+    writes.push(request.body)
+    throw new Error('409: {"detail":"revision_conflict"}')
+  })
+
+  const error = await setSessionPinnedRemote('race', true, 'work', { shouldRetry: () => false })
+    .catch((cause: unknown) => cause)
+
+  expect(isSessionMutationSuperseded(error)).toBe(true)
+  // One snapshot, one write: the stale `pinned: true` was never replayed.
+  expect(writes).toEqual([expect.objectContaining({ pinned: true, expected_revision: 12 })])
 })

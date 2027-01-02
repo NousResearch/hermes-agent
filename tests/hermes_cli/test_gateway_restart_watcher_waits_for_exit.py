@@ -13,7 +13,40 @@ import time
 import pytest
 
 from hermes_cli import gateway
+from hermes_cli.gateway_restart_watcher import watcher_source
 from tests.waiting import wait_until
+
+
+@pytest.mark.platforms("any")
+@pytest.mark.parametrize("has_pid_probe", [True, False])
+def test_watcher_relaunches_after_checkout_moves_to_older_revision(tmp_path, has_pid_probe):
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as old:
+        old.wait(timeout=10)
+    source = watcher_source(old.pid, respawn_cwd=str(tmp_path), respawn_env_overlay={},
+                            timeout_s=30, project_root=str(tmp_path))
+    package = tmp_path / "hermes_cli"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    if has_pid_probe:
+        # The checkout immediately before the start-time reader was added.
+        (package / "_subprocess_compat.py").write_text(
+            "_WINDOWS_GATEWAY_BREAKAWAY_ENV = '_HERMES_GATEWAY_BREAKAWAY'\n"
+            "def windows_detach_flags(): return 0\n"
+            "def windows_detach_flags_without_breakaway(): return 0\n"
+            "def pid_exists_stdlib(pid): return False\n"
+        )
+        (package / "gateway_launchd_runtime.py").write_text("def start_gateway_job(*a, **kw): return False\n")
+    else:
+        # Only the updater's original stdlib PID probe is available.
+        (package / "_early_recovery.py").write_text("def _pid_is_running(pid): return False\n")
+    marker = tmp_path / "respawned"
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", source, str(old.pid), sys.executable, "-c",
+         "from pathlib import Path; Path('respawned').touch()"],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    wait_until(marker.exists, timeout=15, what="gateway command relaunched on the replacement checkout")
 
 
 @pytest.mark.platforms("posix")

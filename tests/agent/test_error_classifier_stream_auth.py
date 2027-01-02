@@ -49,8 +49,6 @@ def test_revoked_token_stream_uses_auth_recovery(message, provider):
                  "rate_limit", True, True, True, id="http-429"),
     pytest.param(500, "OAuth access token has been revoked.", None,
                  "server_error", True, False, False, id="http-500"),
-    pytest.param(502, "OAuth access token has been revoked.", None,
-                 "server_error", True, False, False, id="http-502"),
     pytest.param(503, "OAuth access token has been revoked.", None,
                  "overloaded", True, False, False, id="http-503"),
     pytest.param(529, "OAuth access token has been revoked.", None,

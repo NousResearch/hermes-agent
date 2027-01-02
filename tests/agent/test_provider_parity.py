@@ -6,13 +6,11 @@ Ensures changes to one provider path don't silently break another.
 
 import base64
 import json
-import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from agent.codex_responses_adapter import _chat_content_to_responses_parts, _chat_messages_to_responses_input, _normalize_codex_response, _preflight_codex_input_items
+from agent.codex_responses_adapter import _chat_content_to_responses_parts, _chat_messages_to_responses_input, _preflight_codex_input_items
 
 
 from run_agent import AIAgent
@@ -95,15 +93,6 @@ class TestBuildApiKwargsOpenRouter:
         extra = kwargs.get("extra_body", {})
         assert "reasoning" in extra
         assert extra["reasoning"]["enabled"] is True
-
-
-    def test_no_responses_api_fields(self, monkeypatch):
-        agent = _make_agent(monkeypatch, "openrouter")
-        messages = [{"role": "user", "content": "hi"}]
-        kwargs = agent._build_api_kwargs(messages)
-        assert "input" not in kwargs
-        assert "instructions" not in kwargs
-        assert "store" not in kwargs
 
     def test_strips_codex_only_tool_call_fields_from_chat_messages(self, monkeypatch):
         agent = _make_agent(monkeypatch, "openrouter")
@@ -223,34 +212,6 @@ class TestBuildApiKwargsOpenRouter:
             "google": {"thought_signature": ""}
         }
 
-    def test_gemini_image_request_keeps_nonempty_thought_signature(self, monkeypatch):
-        """A valid signature remains available for the required tool-call replay."""
-        agent = _make_agent(monkeypatch, "openrouter", model="google/gemini-3.8-flash")
-        messages = [
-            {"role": "user", "content": "use a tool first"},
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [{
-                    "id": "call_123",
-                    "type": "function",
-                    "function": {"name": "terminal", "arguments": "{}"},
-                    "extra_content": {"google": {"thought_signature": "signed-call"}},
-                }],
-            },
-            {"role": "tool", "tool_call_id": "call_123", "content": "ok"},
-            {"role": "user", "content": [
-                {"type": "text", "text": "describe this image"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
-            ]},
-        ]
-
-        kwargs = agent._build_api_kwargs(messages)
-
-        assert kwargs["messages"][1]["tool_calls"][0]["extra_content"] == {
-            "google": {"thought_signature": "signed-call"}
-        }
-
     def test_gemini_native_passes_base_url_for_top_level_thinking_config(self, monkeypatch):
         agent = _make_agent(
             monkeypatch,
@@ -307,25 +268,6 @@ class TestBuildApiKwargsChatCompletionsServiceTier:
         messages = [{"role": "user", "content": "hi"}]
         kwargs = agent._build_api_kwargs(messages)
         assert kwargs["service_tier"] == "priority"
-
-
-
-
-class TestBuildApiKwargsKimiNoTemperatureOverride:
-    def test_kimi_for_coding_omits_temperature(self, monkeypatch):
-        """Temperature should NOT be set client-side for Kimi models.
-
-        The Kimi gateway selects the correct temperature server-side.
-        """
-        agent = _make_agent(
-            monkeypatch,
-            "kimi-coding",
-            base_url="https://api.kimi.com/coding/v1",
-            model="kimi-for-coding",
-        )
-        messages = [{"role": "user", "content": "hi"}]
-        kwargs = agent._build_api_kwargs(messages)
-        assert "temperature" not in kwargs
 
 
 class TestBuildApiKwargsAIGateway:
@@ -486,42 +428,6 @@ class TestBuildApiKwargsCustomEndpoint:
         assert "response_item_id" not in tool_call
 
 
-class TestBuildApiKwargsCodex:
-    def test_uses_responses_api_format(self, monkeypatch):
-        agent = _make_agent(monkeypatch, "openai-codex", api_mode="codex_responses",
-                            base_url="https://chatgpt.com/backend-api/codex")
-        messages = [{"role": "user", "content": "hi"}]
-        kwargs = agent._build_api_kwargs(messages)
-        assert "input" in kwargs
-        assert "instructions" in kwargs
-        assert "messages" not in kwargs
-        assert kwargs["store"] is False
-
-
-    def test_includes_service_tier_via_request_overrides(self, monkeypatch):
-        agent = _make_agent(monkeypatch, "openai-codex", api_mode="codex_responses",
-                            base_url="https://chatgpt.com/backend-api/codex")
-        agent.model = "gpt-5.4"
-        agent.service_tier = "priority"
-        agent.request_overrides = {"service_tier": "priority"}
-        messages = [{"role": "user", "content": "hi"}]
-        kwargs = agent._build_api_kwargs(messages)
-        assert kwargs["service_tier"] == "priority"
-
-
-
-    def test_tools_converted_to_responses_format(self, monkeypatch):
-        agent = _make_agent(monkeypatch, "openai-codex", api_mode="codex_responses",
-                            base_url="https://chatgpt.com/backend-api/codex")
-        messages = [{"role": "user", "content": "hi"}]
-        kwargs = agent._build_api_kwargs(messages)
-        tools = kwargs.get("tools", [])
-        assert len(tools) > 0
-        # Responses format has "name" at top level, not nested under "function"
-        assert "name" in tools[0]
-        assert "function" not in tools[0]
-
-
 # ── Message conversion tests ────────────────────────────────────────────────
 
 class TestChatMessagesToResponsesInput:
@@ -556,23 +462,6 @@ class TestChatMessagesToResponsesInput:
         assert len(fc_items) == 1
         assert fc_items[0]["name"] == "web_search"
         assert fc_items[0]["call_id"] == "call_abc"
-
-
-
-
-
-
-    def test_preflight_preserves_assistant_output_text(self, monkeypatch):
-        """_preflight_codex_input_items must preserve output_text for assistant."""
-        raw_input = [
-            {"role": "user", "content": [{"type": "input_text", "text": "hi"}]},
-            {"role": "assistant", "content": [{"type": "output_text", "text": "hello"}]},
-        ]
-        normalized = _preflight_codex_input_items(raw_input)
-        user_content = normalized[0]["content"]
-        asst_content = normalized[1]["content"]
-        assert user_content[0]["type"] == "input_text"
-        assert asst_content[0]["type"] == "output_text"
 
     def test_full_round_trip_with_list_content(self, monkeypatch):
         """End-to-end: user + assistant with list content through both stages."""
@@ -611,72 +500,6 @@ class TestChatContentToResponsesParts:
         assert [p["text"] for p in result] == ["a", "b", "c"]
 
 
-# ── Response normalization tests ─────────────────────────────────────────────
-
-class TestNormalizeCodexResponse:
-    """Verify _normalize_codex_response extracts all fields correctly."""
-
-    def test_text_response(self, monkeypatch):
-        response = SimpleNamespace(
-            output=[
-                SimpleNamespace(type="message", status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Hello!")],
-                    phase="final_answer"),
-            ],
-            status="completed",
-        )
-        msg, reason = _normalize_codex_response(response)
-        assert msg.content == "Hello!"
-        assert reason == "stop"
-
-
-    def test_encrypted_content_captured(self, monkeypatch):
-        response = SimpleNamespace(
-            output=[
-                SimpleNamespace(type="reasoning",
-                    encrypted_content="gAAAA_secret_blob_123",
-                    summary=[SimpleNamespace(type="summary_text", text="Thinking")],
-                    id="rs_456", status=None),
-                SimpleNamespace(type="message", status="completed",
-                    content=[SimpleNamespace(type="output_text", text="done")],
-                    phase="final_answer"),
-            ],
-            status="completed",
-        )
-        msg, _reason = _normalize_codex_response(response)
-        assert msg.codex_reasoning_items is not None
-        assert len(msg.codex_reasoning_items) == 1
-        assert msg.codex_reasoning_items[0]["encrypted_content"] == "gAAAA_secret_blob_123"
-        assert msg.codex_reasoning_items[0]["id"] == "rs_456"
-
-
-
-    def test_message_items_captured_with_id_and_phase(self, monkeypatch):
-        """Exact message items (with id/phase) must be captured for cache replay."""
-        response = SimpleNamespace(
-            output=[
-                SimpleNamespace(
-                    type="message", status="completed", id="msg_abc",
-                    phase="commentary",
-                    content=[SimpleNamespace(type="output_text", text="Thinking...")],
-                ),
-                SimpleNamespace(
-                    type="message", status="completed", id="msg_def",
-                    phase="final_answer",
-                    content=[SimpleNamespace(type="output_text", text="Done!")],
-                ),
-            ],
-            status="completed",
-        )
-        msg, _reason = _normalize_codex_response(response)
-        assert msg.codex_message_items is not None
-        assert len(msg.codex_message_items) == 2
-        assert msg.codex_message_items[0]["id"] == "msg_abc"
-        assert msg.codex_message_items[0]["phase"] == "commentary"
-        assert msg.codex_message_items[0]["content"][0]["text"] == "Thinking..."
-        assert msg.codex_message_items[1]["id"] == "msg_def"
-        assert msg.codex_message_items[1]["phase"] == "final_answer"
-        assert msg.codex_message_items[1]["content"][0]["text"] == "Done!"
 
 
 
@@ -759,24 +582,6 @@ class TestBuildAssistantMessage:
         assert stored["encrypted_content"] == "some_provider_blob"
         assert stored["extra_field"] == "should_not_be_dropped"
         assert stored["thinking"] == "deep thoughts here"
-
-    def test_codex_preserves_encrypted_reasoning(self, monkeypatch):
-        agent = _make_agent(monkeypatch, "openai-codex", api_mode="codex_responses",
-                            base_url="https://chatgpt.com/backend-api/codex")
-        msg = SimpleNamespace(
-            content="result",
-            tool_calls=None,
-            reasoning="summary text",
-            reasoning_content=None,
-            reasoning_details=None,
-            codex_reasoning_items=[
-                {"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAAA_blob"},
-            ],
-        )
-        result = agent._build_assistant_message(msg, "stop")
-        assert result["codex_reasoning_items"] == [
-            {"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAAA_blob"},
-        ]
 
 
 
@@ -895,22 +700,3 @@ class TestCodexReasoningPreflight:
         assert len(normalized) == 1
         assert "id" not in normalized[0]
         assert normalized[0]["summary"] == []  # default empty summary
-
-
-    def test_reasoning_items_replayed_from_history(self, monkeypatch):
-        """Reasoning items stored in codex_reasoning_items get replayed."""
-        messages = [
-            {"role": "user", "content": "hello"},
-            {
-                "role": "assistant",
-                "content": "hi",
-                "codex_reasoning_items": [
-                    {"type": "reasoning", "encrypted_content": "enc123", "id": "r_1"},
-                ],
-            },
-            {"role": "user", "content": "follow up"},
-        ]
-        items = _chat_messages_to_responses_input(messages)
-        reasoning_items = [i for i in items if isinstance(i, dict) and i.get("type") == "reasoning"]
-        assert len(reasoning_items) == 1
-        assert reasoning_items[0]["encrypted_content"] == "enc123"

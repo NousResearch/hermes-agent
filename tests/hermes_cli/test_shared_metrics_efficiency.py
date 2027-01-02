@@ -92,6 +92,64 @@ def test_task_cost_is_one_row_per_user_turn_with_its_tokens_and_work(direct_runt
         (_dims(**common, reason="interrupt", tokens_bucket="50k_to_200k"), 1)]
 
 
+USER_STOP = ("cancelled", "user_cancelled", "user_cancelled")
+SYSTEM_STOP = ("cancelled", "system_aborted", "system_aborted")
+TIMED_OUT = ("timed_out", "timed_out", "timed_out")
+FAILED = ("failed", "failed", "none")
+
+
+@pytest.mark.usefixtures("direct_runtime")
+@pytest.mark.parametrize("result,state,failure_class", [
+    # A system issuer in the reason's detail is not the user's stop.
+    ({"interrupted": True, "turn_exit_reason": "interrupted_during_api_call(gateway_inactivity_watchdog)"},
+     SYSTEM_STOP, "none"),
+    ({"interrupted": True, "turn_exit_reason": "interrupted_during_api_call(gateway_shutdown)"}, SYSTEM_STOP, "none"),
+    ({"interrupted": True, "turn_exit_reason": "interrupted_by_system(cron_inactivity_watchdog)"}, SYSTEM_STOP, "none"),
+    ({"interrupted": True, "turn_exit_reason": "interrupted_during_api_call"}, USER_STOP, "none"),
+    ({"interrupted": True, "turn_exit_reason": "interrupted_by_user"}, USER_STOP, "none"),
+    ({"interrupted": True}, USER_STOP, "none"),
+    # Only an interrupt code names an issuer; another code's detail does not.
+    ({"interrupted": True, "turn_exit_reason": "text_response(finish_reason=stop)"}, USER_STOP, "none"),
+    # Exception text in the detail never decides the outcome; the first row is the neutral text.
+    *(({"failed": True, "failure_reason": "loop_error", "turn_exit_reason": f"repeated_outer_errors({text})"},
+       FAILED, "repeated_errors")
+      for text in ("assembly contract violation", "upstream job cancelled", "assembly timeout in helper",
+                   "approval denied by schema", "guardrail (nested) interrupt, cut at 80 chars")),
+    ({"completed": True, "turn_exit_reason": "text_response(finish_reason=cancelled)"},
+     ("success", "completed", "none"), "none"),
+    ({"failed": True, "turn_exit_reason": "max_iterations_reached(60/60)"},
+     ("failed", "iteration_limit", "system_aborted"), "other"),
+    ({"failed": True, "turn_exit_reason": "context_compression_timeout"}, TIMED_OUT, "none"),
+    ({"failed": True, "turn_exit_reason": "guardrail_halt"},
+     ("failed", "guardrail_blocked", "system_aborted"), "other"),
+    ({"failed": True, "turn_exit_reason": "approval_denied"}, ("failed", "approval_denied", "none"), "other"),
+])
+def test_the_exit_reason_code_and_issuer_decide_how_a_turn_ended(tmp_path, result, state, failure_class):
+    """Only the user's own stop is interrupt friction and wasted tokens for the model."""
+    _turn("s1", "t1", result, calls=[_usage(60_000)])
+
+    [(finished, count)] = _rows(tmp_path, contract.TASK_FINISHED_METRIC)
+    finished = dict(finished)
+    assert (finished["outcome"], finished["end_reason"], finished["termination"]) == state
+    assert (finished["failure_class"], count) == (failure_class, 1)
+    user_stopped = state == USER_STOP
+    assert _rows(tmp_path, contract.MODEL_FRICTION_METRIC) == (
+        [(_dims(**ROUTE, signal="interrupt"), 1)] if user_stopped else [])
+    assert _rows(tmp_path, contract.WASTED_TOKENS_METRIC) == (
+        [(_dims(**ROUTE, reason="interrupt", tokens_bucket="50k_to_200k"), 1)] if user_stopped else [])
+
+
+@pytest.mark.usefixtures("direct_runtime")
+@pytest.mark.parametrize("error,state", [(TimeoutError("cancelled"), TIMED_OUT), (KeyboardInterrupt(), USER_STOP)])
+def test_a_raised_turn_ends_by_its_exception_type(tmp_path, error, state):
+    _turn("s1", "t1", None, calls=[_usage(60_000)])
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", error=error)
+
+    [(finished, _)] = _rows(tmp_path, contract.TASK_FINISHED_METRIC)
+    finished = dict(finished)
+    assert (finished["outcome"], finished["end_reason"], finished["termination"]) == state
+
+
 def test_undo_and_retry_count_the_tokens_of_the_turns_they_discard(direct_runtime, tmp_path):
     """/undo 2 discards two turns; an interrupted turn then undone was wasted once; a session this
     process never saw still counts, tokens unknown."""

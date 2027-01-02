@@ -294,12 +294,16 @@ from tests._fixtures.pooled_hooks import (
 from tests._fixtures.pooled_state_reset import (
     capture_initial_singletons_before_test,
     install_importorskip_stub_guard,
+    install_logger_table_snapshots,
+    loaded_module,
     register_seeded_version_info,
     reset_test_state_after_teardown,
 )
+from tests._fixtures.quarantine_hooks import apply_quarantine_filter
 
 register_seeded_version_info(_SEEDED_VERSION_INFO)
 install_importorskip_stub_guard()
+install_logger_table_snapshots()
 
 
 @pytest.hookimpl(hookwrapper=True, trylast=True)
@@ -518,6 +522,14 @@ def _reset_foreground_exit_fence():
 
 
 @pytest.fixture(autouse=True)
+def _drop_session_cwd_claim():
+    """A test that drives ``-w``/``/resume``/``--in`` claims the process's session folder; drop it after."""
+    yield
+    if (terminal_env := sys.modules.get("hermes_cli.terminal_env")) is not None:
+        terminal_env._SESSION_CWD_CLAIM = None
+
+
+@pytest.fixture(autouse=True)
 def _drop_leaked_skills_hub_path_pins():
     """Unpin ``tools.skills_hub`` path names (``SKILLS_DIR``, ``LOCK_FILE``, ...) before each test.
 
@@ -632,6 +644,9 @@ def _close_leaked_session_dbs():
             # (cross-thread ProgrammingError, already-closed) leaves at most
             # the one connection for the next sweep / process exit.
             pass
+
+
+from tests._fixtures.turn_pool_teardown import _shut_down_leaked_turn_executors  # autouse fixture
 
 
 @pytest.fixture(autouse=True)
@@ -896,6 +911,22 @@ def _teardown_tui_server_sessions(mod) -> None:
         return
     for sid in list(sessions):
         mod._close_session_by_id(sid, end_reason="test_cleanup")
+
+
+@pytest.fixture(autouse=True)
+def _reset_hosted_room_task_progress():
+    """Clear the process-wide member progress map after each test.
+
+    ``tui_gateway.hosted_room_member_activity._progress`` is keyed by ``(room_id, task_id)``, and room
+    tests reuse fixed ids (``"room"`` + event ``"source"`` gives the same task id in every test). A Retry
+    leaves a newer-generation fence there, so a later test in the same pooled worker has its
+    generation-1 writes dropped as stale (``task_progress(...) == {}``).
+    """
+    yield
+    mod = loaded_module("tui_gateway.hosted_room_member_activity")
+    if mod is not None:
+        with mod._progress_lock:
+            mod._progress.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1344,7 +1375,8 @@ def _configure_hypothesis(config) -> None:
         "hermes",
         database=None,
         deadline=None,
-        derandomize=True,
+        # Hypothesis checks derandomize before a forced seed, so with a seed it must be off to redraw.
+        derandomize=config.getoption("hypothesis_seed", None) is None,
         print_blob=True,
     )
     settings.load_profile("hermes")
@@ -1502,6 +1534,13 @@ def pytest_runtest_setup(item):
             )
 
 
+@pytest.hookimpl(specname="pytest_collection_modifyitems", tryfirst=True)
+def pytest_validate_platform_marks(items):
+    """Before -k/-m deselect: a lane that skips the test must report the bad marks too."""
+    _reject_contradictory_platform_marks(items)
+
+
+@pytest.hookimpl(trylast=True)  # Quarantine must see only the items selected by -k/-m.
 def pytest_collection_modifyitems(config, items):
     """Apply host-OS gating, then skip ``requires_wal`` where WAL is unusable.
 
@@ -1513,7 +1552,7 @@ def pytest_collection_modifyitems(config, items):
     version check: the reason string names the actual linked version so the
     skip is diagnosable rather than mysterious.
     """
-    _reject_contradictory_platform_marks(items)
+    apply_quarantine_filter(config, items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
     # markers (not -m expressions) are the authoritative host filter on

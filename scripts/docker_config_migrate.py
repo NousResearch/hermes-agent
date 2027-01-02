@@ -2,7 +2,6 @@
 """Run Docker boot-time config migrations safely."""
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 from typing import Iterable
@@ -15,7 +14,7 @@ from hermes_cli.config import (
 )
 from hermes_cli.config_version_stamp import check_config_version, read_config_version_stamp, stamp_missing_config
 from hermes_cli.config_backend import user_config_ignored
-from hermes_cli.config_backups import backup_config, list_config_backups
+from hermes_cli.config_backups import backup_config, list_config_backups, restore_backup_file
 from hermes_cli.config_migrations import (
     SUPPORT_FLOOR_VERSION,
     migration_due,
@@ -40,7 +39,7 @@ def _restore_backups(backups: dict[Path, Path]) -> list[Path]:
     for original, backup in backups.items():
         if not backup.is_file():
             continue
-        shutil.copy2(backup, original)
+        restore_backup_file(backup, original)
         restored.append(original)
     return restored
 

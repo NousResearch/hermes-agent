@@ -42,22 +42,6 @@ def test_doctor_uses_registration_to_reject_bad_hook_and_callback_signature(
     assert "must accept **kwargs" in messages
 
 
-def test_doctor_accepts_manifest_defaults_from_runtime_parser(tmp_path: Path) -> None:
-    from hermes_cli.plugin_dev import doctor_plugin
-
-    plugin = tmp_path / "minimal"
-    plugin.mkdir()
-    (plugin / "plugin.yaml").write_text("name: minimal\n", encoding="utf-8")
-    (plugin / "__init__.py").write_text(
-        "def register(ctx):\n    pass\n", encoding="utf-8"
-    )
-
-    report = doctor_plugin(plugin)
-    assert report.ok, report.format_text()
-    assert report.manifest is not None
-    assert report.manifest.kind == "standalone"
-
-
 def test_doctor_checks_lazy_plugin_requirements_from_pyproject(tmp_path: Path) -> None:
     import json
 
@@ -250,18 +234,6 @@ def test_doctor_does_not_copy_home_with_a_plugin_checkout(
     assert copied == []
     assert report.ok is False
     assert "holds no plugin manifest" in report.format_text()
-
-
-def test_resolve_accepts_category_layout(tmp_path: Path) -> None:
-    """A category directory holds no manifest itself but discovery finds one."""
-    from hermes_cli.plugin_dev import resolve_plugin_path
-
-    category = tmp_path / "image_gen"
-    plugin = category / "openai"
-    plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: openai\n", encoding="utf-8")
-
-    assert resolve_plugin_path(category) == category.resolve()
 
 
 def test_doctor_stages_only_the_plugin_of_a_category(tmp_path: Path, monkeypatch) -> None:

@@ -1,0 +1,33 @@
+name: daily-newspaper
+version: "1.0.1"
+description: "Read a short edition of the news you care about, with sources. Adapted by Nous Research."
+author: Damon Gardenhire (Bot Cabinet), adapted by Hermes Agent
+license: MIT
+connectors:
+  - slug: slack
+    name: "Slack"
+    description: "Receive the public stories you choose in a channel."
+    required: false
+marketplace:
+  title: Daily Newspaper
+  category: everyday
+  toolsets: [web, file, memory, session_search, skills, cronjob, clarify]
+  job: "I edit a short morning paper around your interests and tell you what’s new since the last edition."
+  not_my_job: "I don’t read your inbox or calendar. Personal notes stay in your copy."
+  instructions: >-
+    Pick a section or bring your own clippings. I’ll put together a short first
+    edition now. Then you can pick a schedule or keep it on demand.
+  starters:
+    - label: "Set up my morning paper"
+      prompt: "Help me pick my sections and show me a short first edition. Then let me choose a schedule or skip it."
+    - label: "Read Tech & AI"
+      prompt: "Make me a Tech & AI edition right now. Pick three stories and link the original reporting."
+    - label: "Markets and world news"
+      prompt: "Catch me up on markets and world news in two minutes. What changed since yesterday?"
+  playbooks:
+    - name: daily-newspaper
+      title: "Edit an edition"
+      description: "Choose fresh stories that fit your reading time."
+  routines:
+    - id: morning-edition
+      description: "Read a short paper with fresh stories and corrections each morning."

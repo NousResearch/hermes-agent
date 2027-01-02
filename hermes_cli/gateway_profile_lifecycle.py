@@ -82,7 +82,7 @@ def _planned_stop_note() -> str:
             "manual equivalent; " + hook.replace("{", "{{").replace("}", "}}") + ".")
 
 
-def mark_planned_stop(pid: int | None = None) -> None:
+def mark_planned_stop(pid: int | None = None, *, restart: bool = False) -> None:
     """Best-effort planned-stop marker for ``pid`` (default: the recorded gateway PID)."""
     if gateway_service_writes.skips_write("the planned-stop marker", _planned_stop_note()):
         return
@@ -91,7 +91,7 @@ def mark_planned_stop(pid: int | None = None) -> None:
         if pid is None:
             pid = get_running_pid(cleanup_stale=False)
         if pid is not None:
-            write_planned_stop_marker(pid)
+            write_planned_stop_marker(pid, restart=restart)
     except Exception:
         pass
 
@@ -174,10 +174,31 @@ def restart_all_verb_scope(owner):
             "without its online notice to home channels.") or write_planned_restart_marker()
 
 
+def _replace_listener(args) -> None:
+    from hermes_cli.update_listener_switch import replace_isolated_listener
+
+    if any(getattr(args, flag, False) for flag in ("system", "all", "force", "interrupt", "detach", "platform")):
+        raise SystemExit("--listener-only cannot be combined with service restart options")
+    expected_pid = owned_gateway_pid()
+    if not expected_pid:
+        raise SystemExit("No isolated listener owned by this profile. Check webapp.isolate_listener and gateway status.")
+    outcome = replace_isolated_listener(get_hermes_home(), expected_pid=expected_pid, require_ready=False, timeout=10.0)
+    if outcome.status == "unsupported":
+        raise SystemExit("No isolated listener owned by this profile. Check webapp.isolate_listener and gateway status.")
+    if outcome.status != "replaced":
+        raise SystemExit(
+            f"Listener replacement not confirmed ({outcome.reason}). No service restart requested; check gateway status."
+        )
+    print(f"Webapp listener {outcome.old_listener_pid} → {outcome.new_listener_pid}; gateway {outcome.gateway_pid} kept running.")
+
+
 def profile_lifecycle(command: str, args) -> bool:
-    """True when a named-profile command was handled (including an unconfirmed request)."""
+    """True when a command was handled without a service-manager action."""
     from hermes_cli import gateway as gw
 
+    if command == "restart" and getattr(args, "listener_only", False):
+        _replace_listener(args)
+        return True
     name = gw._current_profile_name()
     if not name or name == "default" or getattr(args, "all", False) or getattr(args, "force", False):
         return False

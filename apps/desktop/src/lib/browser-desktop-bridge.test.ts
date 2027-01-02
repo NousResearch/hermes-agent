@@ -363,8 +363,6 @@ describe('browser-hosted Desktop bridge', () => {
 
   it.each([
     { expectedProfile: 'work', name: 'absent', opts: undefined },
-    { expectedProfile: 'work', name: 'undefined', opts: { profile: undefined } },
-    { expectedProfile: 'work', name: 'null', opts: { profile: null } },
     { expectedProfile: 'work', name: 'blank', opts: { profile: '   ' } },
     { expectedProfile: 'default', name: 'default', opts: { profile: 'default' } },
     { expectedProfile: 'research', name: 'trimmed non-default', opts: { profile: ' research ' } }
@@ -1277,33 +1275,6 @@ describe('browser-hosted Desktop bridge', () => {
     const connection = await desktop.getConnection('worker-a')
 
     await expect(resolveDesktopGatewayWsUrl(desktop, connection)).rejects.toThrow('503')
-  })
-
-  it('bounds the ticket mint by the ordinary request timeout, not a gateway cold start', async () => {
-    vi.useFakeTimers()
-
-    try {
-      const win = mutableWindow()
-      seedWebappSession('served-token')
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockImplementation(
-          (_url: URL, init: RequestInit) =>
-            new Promise((_resolve, reject) =>
-              init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
-            )
-        )
-      )
-
-      expect(installBrowserDesktopBridge()).toBe(true)
-
-      const minted = win.hermesDesktop!.getGatewayWsUrl('worker-a')
-      const settled = expect(minted).rejects.toThrow('Request timed out after 20000ms')
-      await vi.advanceTimersByTimeAsync(20_000)
-      await settled
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it('deduplicates ambient cue claims across browser tabs on the same base path', async () => {

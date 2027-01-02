@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const arRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية لهذا الوكيل إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
+      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {
@@ -233,6 +233,11 @@ export const arRedesign: RedesignOverlay = {
       webappHostTitle: 'جهاز Hermes',
       envOverrideTitle: 'تم تثبيت هذا الاتصال بحسب طريقة تشغيل Hermes.'
     },
+    providers: {
+      openDefaultProfile: 'افتح حسابات الوكيل الافتراضي',
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الوكيل الافتراضي؛ افصله من هناك. يمنح \`${command}\` هذا الوكيل تسجيل دخول خاصًا به.`
+    },
     profileScope: {
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الوكيل «${profile}».`
     },
@@ -364,6 +369,11 @@ export const arRedesign: RedesignOverlay = {
     sharedListenerUrl: 'يُخدم عبر مستمع Hermes المشترك على',
     hintGatewayStopped: 'المراسلة متوقفة.',
     gatewayStopped: 'المراسلة متوقفة',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل Hermes.`,
+      pluginNotLoaded: 'تعذّر تحميل هذه الإضافة. راجع سجلات Hermes لمعرفة السبب.'
+    },
     restartToApply: 'أعد تشغيل Hermes لتطبيق التغييرات.',
     restartToReconnect: 'أعد تشغيل Hermes لإعادة الاتصال.',
     appliedLive: 'تم التطبيق على Hermes قيد التشغيل.',
@@ -497,6 +507,8 @@ export const arRedesign: RedesignOverlay = {
       showAllCount: count => `إظهار كل المحادثات (${count})`
     },
     row: {
+      pinFailed: 'تعذر تثبيت المحادثة',
+      unpinFailed: 'تعذر إلغاء تثبيت المحادثة',
       ownedByProfile: profile => `تابعة للوكيل ${profile}`,
       copyIdFailed: 'فشل نسخ معرّف المحادثة',
       sessionActions: 'إجراءات المحادثة',
@@ -635,6 +647,9 @@ export const arRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'الجهاز غير متصل',
       allowSession: 'السماح لهذه المحادثة',
+      spoken: {
+        allowedSession: target => `تم السماح لهذه المحادثة: ${target}`
+      },
       alwaysDescription: pattern =>
         `يضيف هذا النمط «${pattern}» إلى قائمة السماح الدائمة (~/.hermes/config.yaml). لن يسأل الوكيل مجددًا عن أوامر كهذه — في هذه المحادثة أو في أي محادثة مستقبلية.`
     },
@@ -645,6 +660,21 @@ export const arRedesign: RedesignOverlay = {
       targetProfile: profile => `يُثبَّت للوكيل ${profile}`
     },
     tool: {
+      cronRow: {
+        running: 'جار إعداد مهمة روتينية',
+        leftOutUnnamed: 'مهمة روتينية مستبعدة',
+        done: {
+          create: name => `تم إعداد "${name}"`,
+          remove: name => `تم حذف "${name}"`
+        },
+        unnamed: {
+          create: 'تم إعداد مهمة روتينية',
+          update: 'تم تحديث مهمة روتينية',
+          remove: 'تم حذف مهمة روتينية',
+          pause: 'تم إيقاف مهمة روتينية مؤقتًا',
+          resume: 'تم استئناف مهمة روتينية'
+        }
+      },
       titles: {
         cronjob: {
           done: 'تم إعداد المهمة الروتينية',
@@ -696,7 +726,8 @@ export const arRedesign: RedesignOverlay = {
     sessionBusy: 'المحادثة مشغولة',
     sessionExported: 'تم تصدير المحادثة',
     sessionExportFailed: 'فشل تصدير المحادثة',
-    sessionOpenFailed: 'تعذّر فتح هذه المحادثة'
+    sessionOpenFailed: 'تعذّر فتح هذه المحادثة',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه المحادثة'
   },
   tips: {
     items: {

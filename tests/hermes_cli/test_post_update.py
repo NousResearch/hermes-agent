@@ -5,6 +5,7 @@ match what boot_bootstrap gates them with, a failing step must not stop the
 rest, and step_migrate_config must restore its backups when a migration
 fails or does not advance the version.
 """
+import os
 from pathlib import Path
 
 import pytest
@@ -135,6 +136,52 @@ def test_migrate_config_restores_backup_when_version_does_not_advance(
     assert config_path.read_text(encoding="utf-8") == "_config_version: 20\n"
     backups = list(tmp_path.glob("config.yaml.bak-*"))
     assert backups, "backup file must exist"
+
+
+def _migrated_home(tmp_path, monkeypatch, env_text):
+    import hermes_yaml as yaml
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(yaml.safe_dump({"_config_version": 20}), encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    return home
+
+
+def test_successful_migration_keeps_no_copy_of_an_untouched_env(tmp_path, monkeypatch):
+    """A schema bump that never edits .env leaves no second copy of it behind; the config.yaml it
+    rewrote keeps its pre-migration copy."""
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home = _migrated_home(tmp_path, monkeypatch, "PROVIDER_API_KEY=tok-TEST\n")
+
+    assert step_migrate_config() == {"ok": True, "migrated": f"20->{DEFAULT_CONFIG['_config_version']}"}
+
+    assert (home / ".env").read_text(encoding="utf-8") == "PROVIDER_API_KEY=tok-TEST\n"
+    assert not list(home.glob(".env.bak-*"))
+    (config_copy,) = home.glob("config.yaml.bak-*")
+    assert "_config_version: 20" in config_copy.read_text(encoding="utf-8")
+
+
+def test_successful_migration_keeps_the_copy_of_an_env_it_rewrote(tmp_path, monkeypatch):
+    """The pre-migration .env stays recoverable when the migration changed the live file."""
+    import hermes_cli.config as cfg
+
+    home = _migrated_home(tmp_path, monkeypatch, "PROVIDER_API_KEY=tok-TEST\n")
+    real_migrate = cfg.migrate_config
+
+    def migrate_and_edit_env(**kwargs):
+        results = real_migrate(**kwargs)
+        (home / ".env").write_text("PROVIDER_API_KEY=tok-TEST\nMOVED_BY_MIGRATION=1\n", encoding="utf-8")
+        return results
+
+    monkeypatch.setattr(cfg, "migrate_config", migrate_and_edit_env)
+
+    assert step_migrate_config()["ok"] is True
+
+    (env_copy,) = home.glob(".env.bak-*")
+    assert env_copy.read_text(encoding="utf-8") == "PROVIDER_API_KEY=tok-TEST\n"
 
 
 def test_boot_keeps_the_steps_before_a_failing_one_and_retries_it_each_start(
@@ -278,18 +325,6 @@ def test_boot_drops_the_live_plugin_catalog_cache(tmp_path, monkeypatch):
 # ── machine-step registry ────────────────────────────────────────────
 
 
-def test_provisioning_is_the_machine_scope_driver_path():
-    """cua-driver has no refresh step of its own — provisioning carries it.
-
-    Pinned managed tools ride pm's lockfile; the provision_runtimes sweep
-    moves a pin bump exactly like node or ripgrep, and a second mechanism
-    would be a second authority on a tool's version.
-    """
-    names = [name for name, _ in post_update.MACHINE_STEPS]
-    assert "provision_runtimes" in names
-    assert not any("cua" in name for name in names)
-
-
 def test_provisioning_does_not_use_human_diagnostics(tmp_path, monkeypatch):
     import json
     import importlib
@@ -419,3 +454,137 @@ def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_
     assert len(backups) == 2
     for dest in backups.values():
         assert dest.stat().st_mode & 0o777 == 0o600, dest
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("container", "managed", "backup_mode", "restored_mode"), [
+    (True, "", 0o640, 0o664), (False, "", 0o600, 0o600), (False, "nixos", 0o644, 0o644)])
+def test_migration_backups_lose_world_access_and_a_container_restore_keeps_the_live_mode(
+        tmp_path, monkeypatch, container, managed, backup_mode, restored_mode):
+    """A container's live files may be shared with another service user; their backups are not (#157997)."""
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: container)
+    monkeypatch.setenv("HERMES_MANAGED", managed)
+    live = tmp_path / ".env"
+    live.write_text("A=before\n")
+    live.chmod(0o644)
+
+    backups = post_update._backup_existing([live])
+
+    assert backups[live].stat().st_mode & 0o777 == backup_mode
+    live.write_text("A=half-migrated\n")
+    live.chmod(0o664)
+    assert post_update._restore_backups(backups) == [live]
+    assert live.read_text() == "A=before\n"
+    assert live.stat().st_mode & 0o777 == restored_mode
+    live.unlink()
+    post_update._restore_backups(backups)
+    assert live.stat().st_mode & 0o777 == backup_mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("container", "after"), [(True, 0o660), (False, 0o600)])
+@pytest.mark.parametrize("commit_fails", [True, False])
+def test_a_migration_that_normalizes_env_keeps_its_mode_in_a_container(
+        tmp_path, monkeypatch, container, after, commit_fails):
+    """The missing final newline makes the migration rewrite .env before any step can fail."""
+    import hermes_cli.config as cfg
+
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: container)
+    home = _migrated_home(tmp_path, monkeypatch, "A=before")
+    env_path = home / ".env"
+    env_path.chmod(0o660)
+
+    def disk_full(_config):
+        assert env_path.read_text(encoding="utf-8") == "A=before\n"
+        raise OSError("No space left on device")
+
+    if commit_fails:
+        monkeypatch.setattr(cfg, "_persist_migration", disk_full)
+        with pytest.raises(OSError, match="No space left on device"):
+            step_migrate_config()
+    else:
+        assert step_migrate_config()["ok"] is True
+
+    assert env_path.read_text(encoding="utf-8") == ("A=before" if commit_fails else "A=before\n")
+    assert env_path.stat().st_mode & 0o777 == after
+
+
+def test_a_store_update_rebuilds_plugin_packages_once_per_install_and_stays_owed_until_verified(tmp_path, monkeypatch):
+    """A Store (MSIX) update starts a new install key with no dependency environment, so plugins whose
+    packages were built for the old key stopped importing (#168426). Driven through boot maintenance for
+    two profiles of one install and the detached child's own entry point."""
+    import json
+
+    import pm
+    import pm.install
+    import pm.workspace
+    from hermes_cli import boot_bootstrap, default_plugins
+    from hermes_cli import profiles
+    from pm import paths
+    from pm.environments import install_state_dir
+    from pm.filesystem import lock_path
+
+    state = {"current": False, "fail": True}
+    spawned: list[list[str]] = []
+    synced: list[dict] = []
+
+    def sync_venv(**kwargs):
+        synced.append(kwargs)
+        if state["fail"]:
+            raise RuntimeError("uv lock exited 1: Recv failure: Connection was reset")
+        state["current"] = True
+
+    monkeypatch.setattr(pm.install, "sealed", lambda: True)
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(pm.workspace, "enabled_member_dirs", lambda: [tmp_path / "plugins" / "dingtalk"])
+    monkeypatch.setattr(pm, "venv_is_current", lambda: state["current"])
+    monkeypatch.setattr(pm, "sync_venv", sync_venv)
+    refusals = [PermissionError(13, "Permission denied")]  # the first launch cannot start the child
+
+    def launch(argv):
+        if refusals:
+            raise refusals.pop()
+        spawned.append(argv)
+
+    monkeypatch.setattr(default_plugins, "_popen_detached", launch)
+    monkeypatch.setattr("hermes_logging.setup_logging", lambda **kw: None)
+    monkeypatch.setattr(boot_bootstrap, "current_install_identity", lambda root: "1234567abcdef")
+    monkeypatch.setattr(boot_bootstrap, "_home_runs_elsewhere", lambda: False)
+    monkeypatch.setattr(post_update, "BOOT_HOME_STEPS",
+                        tuple(s for s in post_update.BOOT_HOME_STEPS if s[0] == "rebuild_plugin_dependencies"))
+
+    def boot(profile: str) -> dict:
+        monkeypatch.setattr(profiles, "get_active_profile_name", lambda: profile)
+        boot_bootstrap.run_boot_bootstrap(paths.repo_root())
+        record = boot_bootstrap.read_last_known(boot_bootstrap.record_path(paths.repo_root()))
+        return (record.get("results") or {}).get("rebuild_plugin_dependencies") or {}
+
+    record_file = install_state_dir(paths.repo_root()) / "plugin-deps-rebuild.json"
+
+    def backoff_passes() -> None:
+        record = json.loads(record_file.read_text(encoding="utf-8-sig"))
+        record_file.write_text(json.dumps({**record, "at": 0}), encoding="utf-8")
+
+    first = boot("default")  # the launch failed: owed (not spent for this revision) and backed off
+    assert first.get("owed") and "could not start" in str(first.get("error")) and spawned == [], first
+    assert boot("default").get("owed") and spawned == []
+    backoff_passes()
+    assert boot("default").get("owed") and len(spawned) == 1, spawned
+    assert "plugin-deps" in " ".join(spawned[0]) and "hermes_cli.post_update" in " ".join(spawned[0])
+    claim = lock_path(install_state_dir(paths.repo_root()) / "locks" / "plugin-deps-rebuild.lock", timeout=0,
+                      create_dir=True)
+    try:  # a rebuild in flight: the other profile starts none, and a second child does no work
+        assert boot("second").get("owed") and len(spawned) == 1
+        assert post_update.main(["--scope", "plugin-deps"]) == 0 and synced == []
+    finally:
+        os.close(claim)
+    assert post_update.main(["--scope", "plugin-deps"]) == 1 and len(synced) == 1  # failed: recorded, owed
+    # A second child launched before that failure was recorded (a delayed concurrent launch) waits it out.
+    assert post_update.main(["--scope", "plugin-deps"]) == 0 and len(synced) == 1
+    assert boot("default").get("owed") and len(spawned) == 1  # inside the failure backoff: no new child
+    backoff_passes()
+    state["fail"] = False
+    assert post_update.main(["--scope", "plugin-deps"]) == 0 and state["current"]
+    record = json.loads(record_file.read_text(encoding="utf-8-sig"))
+    assert record["state"] == "done"
+    assert not boot("default").get("owed") and not boot("second").get("owed") and len(spawned) == 1

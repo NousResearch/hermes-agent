@@ -32,15 +32,20 @@ class PromptSubmitParams(SessionParams):
     ``truncate_before_message_id``, or the legacy ``truncate_before_user_ordinal``)."""
 
     text: JsonValue = ""
+    goal_resume: str | None = None
     display_kind: str | None = None  # only "hidden" is honoured; anything else renders as a user row
     interrupted: bool | None = None  # client-side barge-in: the turn's model message carries the note
     queued: bool | None = None  # client queue drain — the busy path must hold it, never redirect/steer
     surface: str | None = None  # a ClientSurface value; unknown values clear the surface
     voice_context: str | None = None  # recent spoken transcript, model input only (voice-live)
+    hud_origin: bool | None = None  # voice-live only: the request was spoken in the HUD
     voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
     voice_aside: VoiceAside | None = None  # said aloud as an aside's follow-up (agent/voice_turn_route.py)
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
     title_preview: str | None = None
+    # Desktop quote-reply target (HADESK-838): stored as display_metadata.reply_to and framed for
+    # the MODEL INPUT only; older backends refuse the unknown key, the client retries without it.
+    reply_to: dict[str, JsonValue] | None = None
     truncate_before_user_ordinal: int | None = None
     truncate_before_row_id: int | None = None
     truncate_before_message_id: str | None = None
@@ -62,6 +67,7 @@ class PromptSubmitStatus(WireEnum):
     queued = "queued"
     steered = "steered"
     redirected = "redirected"
+    cancelled = "cancelled"  # a stale generated resume admitted no turn
 
 
 class PromptSubmitResult(Result):
@@ -275,8 +281,22 @@ method("input.detect_drop", params=InputDetectDropParams, result=InputDetectDrop
 # ── side agents ───────────────────────────────────────────────────────────────────────────────
 
 
+class SideAttachment(Params):
+    """One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image
+    (png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as
+    ``@file:`` refs."""
+
+    path: str  # shared owner: an image.attach_bytes upload (captured like /steer); sidecar: a queued attach path
+    mime: str
+
+
 class SideAgentParams(SessionParams):
+    """``attachments`` names exactly the files this side agent sees (never the staged queue
+    implicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather
+    than dropping the files."""
+
     text: str
+    attachments: list[SideAttachment] | None = None
 
 
 class TaskIdResult(Result):
@@ -373,12 +393,14 @@ method("approval.received", params=ApprovalReceivedParams, result=ApprovalReceiv
 class ApprovalRespondParams(SessionParams):
     """``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``
     resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is
-    why the user denied an ``access`` or ``network`` card; command approvals ignore it."""
+    why the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include``
+    keeps only those jobs (1-based) of a batched ``schedule`` card; absent = all."""
 
     choice: str | None = None  # default "deny"
     all: bool | None = None
     request_id: str | None = None
     reason: str | None = None
+    include: list[int] | None = None
 
 
 class ApprovalRespondResult(Result):
@@ -387,6 +409,30 @@ class ApprovalRespondResult(Result):
 
 method("approval.respond", params=ApprovalRespondParams, result=ApprovalRespondResult,
        doc="Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid).")
+
+
+class ApprovalSaveRuleParams(SessionParams):
+    request_id: str
+
+
+class ApprovalSaveRuleStatus(WireEnum):
+    saved = "saved"
+    already_covered = "already_covered"
+    already_saved = "already_saved"
+    pending = "pending"
+    unknown = "unknown"
+    not_allowed = "not_allowed"
+    profile_gone = "profile_gone"
+    not_saved = "not_saved"
+
+
+class ApprovalSaveRuleResult(Result):
+    status: ApprovalSaveRuleStatus
+    pattern_keys: list[str] | None = None
+
+
+method("approval.save_rule", params=ApprovalSaveRuleParams, result=ApprovalSaveRuleResult,
+       doc="Save an expired approval's proposed rule for next time; never runs the expired action.")
 
 
 # ── voice ─────────────────────────────────────────────────────────────────────────────────────
@@ -493,7 +539,8 @@ class WakeUnheardPhrase(Result):
 
 class WakeStartResult(Result):
     """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
-    unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another
+    unheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the
+    wake_word setting that cannot work / disabled_elsewhere: another
     surface turned wake_word.enabled off while this gesture armed);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 

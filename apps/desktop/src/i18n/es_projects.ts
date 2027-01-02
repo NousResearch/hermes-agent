@@ -67,6 +67,11 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: 'Repositorio',
   lowDiskCreateAnyway: 'Crear de todos modos',
   lowDiskCreating: 'Creando…',
+  gitInitTitle: '¿Inicializar Git en esta carpeta?',
+  gitInitBody:
+    'Esta carpeta aún no es un repositorio Git. Hermes puede inicializar uno aquí con un primer commit vacío para crear el worktree. Tus archivos quedan como están y no se incluyen en ningún commit. El nuevo worktree estará vacío al principio: no contendrá los archivos que hay ahora en esta carpeta.',
+  gitInitFolder: 'Carpeta',
+  gitInitConfirm: 'Inicializar Git',
   worktreeProjectLabel: 'Proyecto',
   worktreeProjectPlaceholder: 'Buscar proyectos…',
   worktreeProjectNone: 'Ningún proyecto con carpeta',
@@ -92,5 +97,18 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Reordenar ${label}`,
   toggle: (label, open) => `${open ? 'Mostrar' : 'Ocultar'} sesiones de ${label}`,
   showAllCount: (count: number) => `Mostrar las ${count} sesiones`,
-  back: 'Todos los proyectos'
+  back: 'Todos los proyectos',
+  shareAgents: 'Compartir con agentes…',
+  shareAgentsTitle: name => `Compartir «${name}»`,
+  shareAgentsHint: 'Elige qué agentes de este equipo pueden ver este proyecto.',
+  shareAgentsRequired: 'Mantén al menos un agente vinculado.',
+  shareAgentsSave: 'Guardar',
+  sharedWith: agents => `Compartido con ${agents}`,
+  deleteSharedTitle: name => `¿Eliminar «${name}»?`,
+  deleteSharedBody:
+    'Este proyecto está compartido con más de un agente. Elimínalo solo de este agente o bórralo para todos los agentes.',
+  removeFromAgent: agent => `Quitar de ${agent}`,
+  deleteForAllAgents: 'Eliminar para todos los agentes',
+  createShareAgents: 'Compartir con agentes',
+  createShareHint: 'Opcional: los agentes marcados también verán este proyecto.'
 }

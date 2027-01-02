@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { EN_CATALOG } from '@/i18n'
 
 import {
   composeSchedule,
   defaultPick,
   describePick,
   describeSchedule,
+  formatDuration,
   formatMoment,
   machineZoneNote,
   pickForSchedule,
@@ -19,7 +20,7 @@ const NOW = new Date(2026, 10, 12, 12, 0).getTime()
 
 const words = {
   copy: routinesCopy('en'),
-  dayName: (day: string) => TRANSLATIONS.en.cron.days[day] ?? day,
+  dayName: (day: string) => EN_CATALOG.cron.days[day] ?? day,
   locale: 'en-US'
 }
 
@@ -52,8 +53,8 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
     }
   })
 
-  it('starts a new routine on every day at 09:00, with Once on tomorrow', () => {
-    expect(defaultPick(NOW)).toMatchObject({ date: '2026-11-13', frequency: 'daily', time: '09:00' })
+  it('starts Once on tomorrow', () => {
+    expect(defaultPick(NOW).date).toBe('2026-11-13')
   })
 
   it('reopens a stored schedule in the preset it came from, round trip', () => {
@@ -177,5 +178,12 @@ describe('A schedule read on a machine in another time zone', () => {
   it('leaves schedules without a wall-clock time alone', () => {
     expect(describeSchedule({ kind: 'interval', minutes: 30 }, words, stamp(-60))).toBe('Every 30 minutes')
     expect(describeSchedule({ expr: '*/15 * * * *', kind: 'cron' }, words, stamp(-60))).toBe('Every 15 minutes')
+  })
+})
+
+describe('how long a run took', () => {
+  it('rolls a value that rounds up to 60 into the next unit', () => {
+    expect(formatDuration(59.6, 'en')).toBe(formatDuration(60, 'en'))
+    expect(formatDuration(3599, 'en')).toBe(formatDuration(3600, 'en'))
   })
 })

@@ -26,6 +26,13 @@ def _hook_source_of(name: str, module: Any) -> Optional[tuple]:
     return (name, str(Path(source).resolve())) if source else None
 
 
+def _loaded_hook_source(loaded: LoadedPlugin) -> tuple[str, str] | None:
+    manifest = loaded.manifest
+    if loaded.module is None and manifest.source in {"user", "project"} and manifest.path:
+        return manifest.name, str((Path(manifest.path) / "__init__.py").resolve())
+    return _hook_source_of(manifest.name, loaded.module)
+
+
 @dataclass
 class PluginRegistration:
     """One host-owned registration plus its inverse, so force reload unwinds registries in reverse order
@@ -69,6 +76,10 @@ class PluginRegistration:
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _unload_generation: int
+    _plugin_loaded_listeners: list[Callable]
+    _plugins_reloaded_listeners: list[Callable]
+    _stop_event_worker: Callable[[], None]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -231,7 +242,7 @@ class PluginLedgerMixin:
         which case return an inert handle so the provider keeps its disposable-handle contract."""
         if hook_source is None:
             return context.register_hook(hook_name, callback, hold_stream=hold_stream)
-        owned = any(loaded.enabled and _hook_source_of(loaded.manifest.name, loaded.module) == hook_source
+        owned = any(loaded.enabled and _loaded_hook_source(loaded) == hook_source
                     for loaded in list(self._plugins.values()))
         handle = (context._track("hook", hook_name, lambda: None) if owned
                   else context.register_hook(hook_name, callback, hold_stream=hold_stream))
@@ -263,12 +274,28 @@ class PluginLedgerMixin:
         with self._discovery_lock, _plugin_home_scope(self._name_leading_here() or self.home_path):
             return self._unload_scoped(plugin)
 
+    def finalize(self) -> None:
+        """The profile is gone: unload everything, then end what an unload keeps for the next load (listeners, the
+        live hosts, the event and stream workers, the plugin host process)."""
+        from agent.plugin_stream_hooks import stop_dispatchers_of
+        callbacks = [callback for hooks in list(self._hooks.values()) for callback in list(hooks)]
+        self.unload()
+        self._plugin_loaded_listeners.clear()
+        self._plugins_reloaded_listeners.clear()
+        self._gateway_message_injector = self._tui_message_injector = None
+        self._stop_event_worker()
+        stop_dispatchers_of(callbacks)
+        host = getattr(self, "_plugin_host_instance", None)
+        if host is not None and host.pid is not None:
+            host.shutdown()
+
     def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
         """Unload one plugin (or all when ``plugin=None``, as force rediscovery does). Every ledger registration
         — including on_unload callbacks and supervised tasks — is disposed in reverse acquisition order with
         identity-conditional inverses. Returns ``True`` when anything was found."""
         unload_all = plugin is None
         if unload_all:
+            self._unload_generation += 1
             target_keys = set(self._ownership_ledger) | set(self._plugins)
             registrations = list(self._registration_order)
         else:
@@ -289,7 +316,12 @@ class PluginLedgerMixin:
         else:
             for key in target_keys:
                 self._plugins.pop(key, None)
+            self._drop_stopped_hosted_objects()
         return found
+
+    def _drop_stopped_hosted_objects(self) -> None:
+        if (host := getattr(self, "_plugin_host_instance", None)) is not None:
+            host.drop_stopped()
 
     def _unload_target_keys(self, requested: str) -> set[str]:
         """Resolve a targeted-unload request to canonical plugin keys (exact key, else by name)."""
@@ -340,4 +372,4 @@ class PluginLedgerMixin:
             self._hook_abandoned.clear()
             self._hook_timeout_suppressed_until.clear()
         self._hook_failures_reported.clear()
-        self._discovered = False
+        self._discovered = self._sweep_finished = False

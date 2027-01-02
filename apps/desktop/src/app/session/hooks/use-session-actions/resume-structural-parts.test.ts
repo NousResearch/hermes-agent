@@ -140,3 +140,34 @@ describe('reconcileResumeMessages — structural parts on a mid-turn switch', ()
     expect(assistant.parts).toEqual([{ type: 'text', text: 'brand new partial' }])
   })
 })
+
+describe('reconcileResumeMessages — where a reaction on a joined reply goes', () => {
+  const tool = { type: 'tool-call' as const, toolCallId: 'call-1', toolName: 'terminal', result: 'ok' }
+  const text = (value: string) => ({ type: 'text' as const, text: value })
+
+  const stored = (target?: number): ChatMessage => ({
+    id: 'stored',
+    parts: [text('Let me check.'), tool, text('All green.')],
+    reactionRowId: target,
+    role: 'assistant',
+    rowId: 2
+  })
+
+  it('keeps the answer row when the copy streamed in this window stays on screen', () => {
+    const live: ChatMessage = {
+      id: 'assistant-stream-s',
+      parts: [text('Let me check. All green. Nothing to do.')],
+      pending: true,
+      role: 'assistant'
+    }
+
+    const [kept] = reconcileResumeMessages([stored(4)], [live])
+
+    expect(kept).toMatchObject({ id: 'assistant-stream-s', reactionRowId: 4, rowId: 2 })
+  })
+
+  it('never takes it from a cached reply that is stored elsewhere, nor over a fresh one', () => {
+    expect(reconcileResumeMessages([{ ...stored(), rowId: 12 }], [stored(4)])[0].reactionRowId).toBeUndefined()
+    expect(reconcileResumeMessages([stored(6)], [stored(4)])[0].reactionRowId).toBe(6)
+  })
+})

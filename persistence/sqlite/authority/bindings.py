@@ -15,6 +15,7 @@ from persistence.authority.admissions import AdmissionGate
 from persistence.authority.bindings import (
     ApiBinding,
     BindingMarks,
+    DeleteOwner,
     LegacyAdoptionScan,
     LocalLineage,
     NewApiBinding,
@@ -70,10 +71,12 @@ class SQLiteSessionBindingRepository:
         with refused():
             _local.reset_local_target(self._store.holder(), epoch=epoch, parent_session_id=parent_session_id, entry=dict(entry))
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str,
+                 require_current_target: bool = False) -> int:
         with refused():
             return _local.end_idle_local_session(self._store.holder(), epoch=epoch, session_id=session_id,
-                                                 target_id=target_id, reason=reason)
+                                                 target_id=target_id, reason=reason,
+                                                 require_current_target=require_current_target)
 
     def bind_api(self, *, epoch: int, binding: NewApiBinding, gate: AdmissionGate = None, walked_from: SessionId | None = None) -> None:
         with refused():
@@ -101,6 +104,11 @@ class SQLiteSessionBindingRepository:
         with refused():
             return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
 
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
+        with refused():
+            return [(SessionId(sid), SessionId(target))
+                    for sid, target in _local.acp_receipt_targets(self._store.holder())]
+
     def list_lineages(self) -> list[LocalLineage]:
         with refused():
             found = _local.local_lineages(self._store.holder())
@@ -114,6 +122,11 @@ class SQLiteSessionBindingRepository:
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         with refused():
             return SessionId(_local.lineage_owner(self._store.holder(), session_id))
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        with refused():
+            owner, principal, route = _local.delete_owner(self._store.holder(), session_id)
+        return DeleteOwner(owner=SessionId(owner), principal_id=principal, route=route)
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
         with refused():

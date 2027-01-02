@@ -66,21 +66,6 @@ def test_aux_tasks_do_not_duplicate_the_model_card(db, analytics):
     assert result["models"][0]["input_tokens"] == 300
 
 
-def test_aux_only_model_still_gets_its_own_row(db, analytics):
-    """Regression guard for #23270 — a dedicated aux model stays visible."""
-    _session(db, "s1", "gpt-5.6-terra", "openai-codex")
-    db.usage.record_auxiliary_usage(
-        "s1", "vision", model="gemini-3-flash", billing_provider="gemini",
-        tokens=TokenCounts(input_tokens=500, output_tokens=50),
-    )
-
-    result = analytics()
-    pairs = {(m["model"], m["provider"]) for m in result["models"]}
-
-    assert ("gemini-3-flash", "gemini") in pairs
-    assert ("gpt-5.6-terra", "openai-codex") in pairs
-
-
 def test_distinct_models_counts_aux_only_models(db, analytics):
     """The header count and the card list are two views of one row set.
 

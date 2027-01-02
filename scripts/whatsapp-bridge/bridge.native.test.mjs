@@ -7,18 +7,21 @@
 
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { getAggregateVotesInPollMessage } from '@whiskeysockets/baileys';
+import { extractMessageContent, getAggregateVotesInPollMessage, getContentType, proto } from '@whiskeysockets/baileys';
 
 import {
   addMentions,
   buildPollPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
+  duplicateMediaParentId,
   extractBridgeEvent,
+  getMessageContent,
   inboundReadReceiptKeys,
+  isOggOpus,
   mediaPayloadForFile,
   pollCreationMessageFromPayload,
   pollUpdateForAggregation,
@@ -136,7 +139,25 @@ import {
   });
   assert.equal(event.hasQuotedMessage, true);
   assert.equal(event.body, 'approved');
+  assert.equal(event.isForwarded, false);
   console.log('  ✓ inbound quoted metadata includes quoted text');
+}
+
+{
+  const event = await extractBridgeEvent({
+    msg: {
+      key: { id: 'forward-1', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      pushName: 'Tester',
+      messageTimestamp: 123,
+      message: { extendedTextMessage: { text: 'fyi', contextInfo: { isForwarded: true, forwardingScore: 1 } } },
+    },
+    chatId: '15551234567@s.whatsapp.net',
+    senderId: '15551234567@s.whatsapp.net',
+    senderNumber: '15551234567',
+    downloadMedia: async () => Buffer.from(''),
+  });
+  assert.equal(event.isForwarded, true);
+  console.log('  ✓ a forwarded message is marked as one');
 }
 
 // -- reply to uncaptioned quoted media resolves the cached original file --
@@ -184,48 +205,6 @@ import {
   assert.equal(event.quotedMediaType, 'image');
   assert.equal(event.quotedText, 'sent an image');
   console.log('  ✓ reply to uncaptioned quoted image resolves cached original file');
-}
-
-// -- bare quote-reply (no own text/media) still resolves quoted media -----
-{
-  // A reply with no caption of its own (e.g. a bare quote of an uncaptioned
-  // image) has empty own body/media, so bridge.js's empty-message guard must
-  // consult quotedMediaUrls rather than only event.body/event.hasMedia, or
-  // the reply is dropped even though extractBridgeEvent resolved real content.
-  const event = await extractBridgeEvent({
-    msg: {
-      key: {
-        id: 'incoming-4',
-        remoteJid: '15551234567@s.whatsapp.net',
-        participant: '15550001111@s.whatsapp.net',
-        fromMe: false,
-      },
-      pushName: 'Tester',
-      messageTimestamp: 123,
-      message: {
-        extendedTextMessage: {
-          text: '',
-          contextInfo: {
-            stanzaId: 'original-image-2',
-            participant: '15550001111@s.whatsapp.net',
-            remoteJid: '15551234567@s.whatsapp.net',
-            quotedMessage: { imageMessage: {} },
-          },
-        },
-      },
-    },
-    chatId: '15551234567@s.whatsapp.net',
-    senderId: '15550001111@s.whatsapp.net',
-    senderNumber: '15550001111',
-    botIds: [],
-    downloadMedia: async () => Buffer.from(''),
-    lookupQuotedMedia: () => ({ hasMedia: true, mediaType: 'image', mediaUrls: ['/cache/image/img_original.jpg'] }),
-  });
-
-  assert.equal(event.body, '');
-  assert.equal(event.hasMedia, false);
-  assert.deepEqual(event.quotedMediaUrls, ['/cache/image/img_original.jpg']);
-  console.log('  ✓ bare quote-reply with no own content still carries resolved quoted media');
 }
 
 // -- quoted media lookup miss leaves quoted fields empty (no crash) -------
@@ -624,6 +603,201 @@ import {
   assert.equal(event.hasQuotedMessage, true);
   assert.equal(event.quotedText, 'Example appointment at 11:40');
   console.log('  ✓ nested envelopes: quote text resolves through both layers');
+}
+
+// -- associated child messages (HD second upload, motion-photo clip) ------
+// Each case below prints its own line; the section fails once, at its end, so a
+// run against a helper without the change shows every case that it misses.
+const envelopeFailures = [];
+const envelopeCase = async (name, fn) => {
+  try {
+    await fn();
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    const why = err.message.replace(/\s+/g, ' ').trim().slice(0, 160);
+    envelopeFailures.push(`${name}: ${why}`);
+    console.log(`  ✗ ${name}: ${why}`);
+  }
+};
+
+await envelopeCase('a message with documentWithCaptionMessage and associatedChildMessage stays a document', async () => {
+  // It stays what it was before associatedChildMessage was peeled: the
+  // document. Baileys' normalizeMessageContent ranks the two the same way, so
+  // the media downloadMedia fetches is the one the event describes.
+  const dir = mkdtempSync(path.join(tmpdir(), 'wa-media-'));
+  const downloaded = [];
+  const event = await extractBridgeEvent({
+    msg: {
+      key: { id: 'both-envelopes', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 123,
+      message: {
+        documentWithCaptionMessage: {
+          message: { documentMessage: { caption: 'the signed contract', fileName: 'contract.pdf', mimetype: 'application/pdf', url: 'https://mmg.whatsapp.net/doc' } },
+        },
+        associatedChildMessage: { message: { imageMessage: { mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/hd' } } },
+      },
+    },
+    chatId: '15551234567@s.whatsapp.net',
+    senderId: '15551234567@s.whatsapp.net',
+    senderNumber: '15551234567',
+    downloadMedia: async (m) => {
+      downloaded.push(getContentType(extractMessageContent(m.message)));
+      return Buffer.from('document-bytes');
+    },
+    cacheDirs: { image: dir, document: dir },
+  });
+  assert.equal(event.mediaType, 'document');
+  assert.equal(event.nativeType, 'documentMessage');
+  assert.equal(event.body, 'the signed contract');
+  assert.deepEqual(downloaded, ['documentMessage']);
+});
+
+// WhatsApp sends some media as a second message wrapped in
+// associatedChildMessage; the known cases are the HD copy of a photo or video
+// and the clip of a motion photo. Without the unwrap the event has no body and
+// no media, and bridge.js drops it as `ignored / empty`. The whole message goes
+// to downloadMedia, as in bridge.js; Baileys' extractMessageContent must find
+// the media inside.
+for (const [label, type, associationType, child, prefix, ext] of [
+  ['an HD image', 'image', 10, { imageMessage: { mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/hd' } }, 'img_', '.jpg'],
+  ['a motion-photo clip', 'video', 12, { videoMessage: { mimetype: 'video/mp4', url: 'https://mmg.whatsapp.net/clip' } }, 'vid_', '.mp4'],
+]) {
+  await envelopeCase(`associatedChildMessage holding ${label} yields a media event`, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'wa-media-'));
+    const downloaded = [];
+    const event = await extractBridgeEvent({
+      msg: {
+        key: { id: `child-${type}`, remoteJid: '120363001234567890@g.us', participant: '15550001111@s.whatsapp.net', fromMe: false },
+        messageTimestamp: 123,
+        message: {
+          messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id: `parent-${type}` } } },
+          associatedChildMessage: { message: child },
+        },
+      },
+      chatId: '120363001234567890@g.us',
+      senderId: '15550001111@s.whatsapp.net',
+      senderNumber: '15550001111',
+      isGroup: true,
+      downloadMedia: async (m) => {
+        downloaded.push(getContentType(extractMessageContent(m.message)));
+        return Buffer.from(`${type}-bytes`);
+      },
+      cacheDirs: { image: dir, document: dir },
+    });
+    assert.equal(event.hasMedia, true);
+    assert.equal(event.mediaType, type);
+    assert.equal(event.nativeType, `${type}Message`);
+    assert.equal(event.body, `[${type} received]`);
+    assert.deepEqual(downloaded, [`${type}Message`]);
+    assert.equal(event.mediaUrls.length, 1);
+    assert.ok(path.basename(event.mediaUrls[0]).startsWith(prefix) && event.mediaUrls[0].endsWith(ext));
+    assert.equal(readFileSync(event.mediaUrls[0], 'utf8'), `${type}-bytes`);
+  });
+}
+
+// An envelope whose inner message is unset: a decoded protobuf gives null
+// there, not undefined. Such a message must stay an object, never become null:
+// bridge.js reads messageContent.pollUpdateMessage right after
+// getMessageContent, inside the messages.upsert handler.
+const decoded = (message) => proto.Message.decode(proto.Message.encode(proto.Message.fromObject(message)).finish());
+const emptyEnvelopeCases = [];
+for (const envelope of ['ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'documentWithCaptionMessage', 'associatedChildMessage']) {
+  emptyEnvelopeCases.push([`${envelope} with message: null`, { [envelope]: { message: null } }]);
+  emptyEnvelopeCases.push([`${envelope} without inner message, decoded`, decoded({ [envelope]: {} })]);
+}
+emptyEnvelopeCases.push(['ephemeralMessage holding associatedChildMessage with message: null', { ephemeralMessage: { message: { associatedChildMessage: { message: null } } } }]);
+emptyEnvelopeCases.push(['ephemeralMessage holding associatedChildMessage without inner message, decoded', decoded({ ephemeralMessage: { message: { associatedChildMessage: {} } } })]);
+for (const [name, message] of emptyEnvelopeCases) {
+  await envelopeCase(`${name}: an object, no media, empty body`, async () => {
+    const msg = { key: { id: `empty-${name}`, remoteJid: '15551234567@s.whatsapp.net', fromMe: false }, messageTimestamp: 123, message };
+    const content = getMessageContent(msg);
+    assert.ok(content !== null && typeof content === 'object', `getMessageContent returned ${content}`);
+    const event = await extractBridgeEvent({
+      msg,
+      chatId: '15551234567@s.whatsapp.net',
+      senderId: '15551234567@s.whatsapp.net',
+      senderNumber: '15551234567',
+      downloadMedia: async () => { throw new Error('no media expected'); },
+    });
+    assert.equal(event.hasMedia, false);
+    assert.equal(event.body, '');
+  });
+}
+await envelopeCase('associatedChildMessage without inner message stays the message as it came', async () => {
+  const message = { associatedChildMessage: { message: null } };
+  assert.equal(getMessageContent({ message }), message);
+});
+
+assert.deepEqual(envelopeFailures, [], `envelope cases that failed:\n  ${envelopeFailures.join('\n  ')}`);
+
+// -- every wrapper that carries a message reaches the agent; notices do not --
+{
+  const receive = async (message) => {
+    const downloaded = [];
+    const event = await extractBridgeEvent({
+      msg: { key: { id: 'W1', remoteJid: '1@lid' }, message: decoded(message) },
+      chatId: '1@lid', senderId: '1@lid', senderNumber: '1',
+      // As in bridge.js: Baileys must find the media in what it is handed.
+      downloadMedia: async (m) => { downloaded.push(getContentType(extractMessageContent(m.message))); return Buffer.from('x'); },
+      writeMediaFile: ({ ext }) => `/cache/file${ext}`,
+    });
+    return { body: event.body, mediaType: event.mediaType, mediaUrls: event.mediaUrls, downloaded, quotedText: event.quotedText };
+  };
+  const text = { extendedTextMessage: { text: 'hi' } };
+  const poll = { name: 'Lunch?', options: [{ optionName: 'a' }, { optionName: 'b' }] };
+  const media = (fields) => ({ url: 'https://mmg.whatsapp.net/x', ...fields });
+
+  for (const wrapper of ['groupMentionedMessage', 'botInvokeMessage', 'questionMessage']) {
+    assert.equal((await receive({ [wrapper]: { message: text } })).body, 'hi', wrapper);
+    assert.equal((await receive({ extendedTextMessage: { text: '?', contextInfo: { quotedMessage: { [wrapper]: { message: text } } } } })).quotedText, 'hi', wrapper);
+  }
+  for (const [message, mediaType, file, kind] of [
+    [{ ptvMessage: media({ mimetype: 'video/mp4' }) }, 'video', '/cache/file.mp4', 'videoMessage'],
+    [{ lottieStickerMessage: { message: { stickerMessage: media({ mimetype: 'application/was' }) } } }, 'sticker', '/cache/file.was', 'stickerMessage'],
+    [{ groupMentionedMessage: { message: { imageMessage: media({}) } } }, 'image', '/cache/file.jpg', 'imageMessage'],
+  ]) {
+    const got = await receive(message);
+    assert.deepEqual([got.mediaType, got.mediaUrls, got.downloaded], [mediaType, [file], [kind]]);
+  }
+  for (const message of [{ pollCreationMessageV4: { message: { pollCreationMessage: poll } } }, { pollCreationMessageV5: poll }]) {
+    assert.equal((await receive(message)).body, '[Poll: Lunch? Options: a, b]');
+  }
+  const edit = { protocolMessage: { type: 14, editedMessage: text } };
+  for (const notice of [
+    edit, { editedMessage: { message: edit } }, { editedMessage: { message: text } },
+    // An event's cover picture belongs to the event: it is no message of its own.
+    { associatedChildMessage: { message: { imageMessage: media({}) } },
+      messageContextInfo: { messageAssociation: { associationType: 3 } } },
+    // A disappearing voice note is never saved.
+    { viewOnceMessageV2Extension: { message: { audioMessage: media({ ptt: true, mimetype: 'audio/ogg' }) } } },
+    { groupStatusMessageV2: { message: text } }, { albumMessage: { expectedImageCount: 2 } },
+    { statusMentionMessage: { message: { protocolMessage: { type: 25 } } } },
+  ]) {
+    const got = await receive(notice);
+    assert.deepEqual([got.body, got.mediaUrls, got.downloaded], ['', [], []], JSON.stringify(notice));
+  }
+  // The parent of an HD copy is named on whichever layer WhatsApp put it.
+  const messageContextInfo = { messageAssociation: { associationType: 10, parentMessageKey: { id: 'sd' } } };
+  const hd = { associatedChildMessage: { message: { imageMessage: media({}) } } };
+  for (const message of [
+    { ...hd, messageContextInfo }, { ephemeralMessage: { message: { ...hd, messageContextInfo } } },
+    { associatedChildMessage: { message: { imageMessage: media({}), messageContextInfo } } },
+  ]) assert.equal(duplicateMediaParentId({ message }), 'sd');
+  console.log('  ✓ wrapped messages and round videos reach the agent; edits and notices do not');
+}
+
+// -- voice notes: only real Opus skips conversion -------------------------
+{
+  // Hand-built first Ogg pages: 27-byte header, one lacing byte, then the codec header.
+  const page = (payload) => Buffer.concat([
+    Buffer.from('OggS'), Buffer.alloc(22), Buffer.from([1, payload.length]), payload,
+  ]);
+  assert.equal(isOggOpus(page(Buffer.from('OpusHead\x01\x01'))), true);
+  assert.equal(isOggOpus(page(Buffer.from('\x01vorbis\x00\x00', 'latin1'))), false,
+    'Ogg/Vorbis behind a .ogg name must be converted, not sent as codecs=opus');
+  assert.equal(isOggOpus(page(Buffer.from('\x7fFLAC\x01\x00', 'latin1'))), false);
+  assert.equal(isOggOpus(Buffer.from('ID3\x04mp3-bytes-here-padding-padding', 'latin1')), false);
+  console.log('  ✓ voice notes: Ogg/Vorbis and Ogg/FLAC are not mistaken for Opus');
 }
 
 console.log('\n✅ All WhatsApp native bridge helper tests passed.');

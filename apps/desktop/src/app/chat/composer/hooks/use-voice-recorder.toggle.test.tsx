@@ -7,10 +7,12 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { openDictationStream } from '@/lib/voice-stream'
 
 import { useVoiceRecorder } from './use-voice-recorder'
 
 const rig = vi.hoisted(() => ({
+  gate: 'on' as 'off' | 'on' | 'unchecked',
   handle: { cancel: vi.fn(), start: vi.fn(), stop: vi.fn() },
   notify: vi.fn(),
   partial: null as ((text: string) => void) | null,
@@ -43,6 +45,9 @@ vi.mock('@/lib/voice-client-direct', () => ({
   fetchVoiceClientConfigFor: vi.fn().mockResolvedValue({ stt: { preview: true, streaming: false } })
 }))
 
+// The agent's speech-to-text switch, read fresh per take.
+vi.mock('@/lib/stt-gate', () => ({ readOwnerSttGate: vi.fn(async () => rig.gate) }))
+
 vi.mock('@/lib/voice-stream', () => ({
   openDictationStream: vi.fn(async (_owner: unknown, _rate: number, onPartial: (text: string) => void) => {
     rig.partial = onPartial
@@ -66,7 +71,13 @@ function mount(onTranscribeAudio: (audio: Blob) => Promise<string>) {
   const onTranscriptAndSend = vi.fn()
 
   const view = renderHook(
-    () => useVoiceRecorder({ focusInput: vi.fn(), onTranscribeAudio, onTranscript, onTranscriptAndSend }),
+    () =>
+      useVoiceRecorder({
+        focusInput: vi.fn(),
+        onTranscribeAudio,
+        onTranscript: text => onTranscript(text),
+        onTranscriptAndSend: text => onTranscriptAndSend(text)
+      }),
     { wrapper }
   )
 
@@ -76,6 +87,7 @@ function mount(onTranscribeAudio: (audio: Blob) => Promise<string>) {
 const take = { audio: new Blob(['pcm']), durationMs: 2_000, heardSpeech: true }
 
 beforeEach(() => {
+  rig.gate = 'on'
   rig.partial = null
   rig.recording.value = false
   rig.notify.mockReset()
@@ -110,6 +122,68 @@ describe('dictation on/off', () => {
     expect(onTranscriptAndSend).not.toHaveBeenCalled()
     await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
     expect(view.result.current.voiceActivityState.partial).toBe('')
+  })
+
+  it('a failed transcription leaves the words that were on screen in the draft, and never sends them', async () => {
+    const { onTranscript, onTranscriptAndSend, view } = mount(vi.fn().mockRejectedValue(new Error('no answer')))
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(rig.partial).not.toBeNull())
+    act(() => rig.partial!('book a table'))
+    act(() => view.result.current.stopAndSend())
+
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
+    expect(onTranscript).toHaveBeenCalledExactlyOnceWith('book a table')
+    expect(onTranscriptAndSend).not.toHaveBeenCalled()
+  })
+
+  it("streams nothing to the provider when the agent's speech-to-text is off or cannot be checked", async () => {
+    for (const gate of ['off', 'unchecked'] as const) {
+      rig.gate = gate
+      vi.mocked(openDictationStream).mockClear()
+      const onTranscribeAudio = vi.fn().mockRejectedValue(new Error('Speech-to-text is disabled in settings.'))
+      const { onTranscript, view } = mount(onTranscribeAudio)
+
+      act(() => view.result.current.dictate())
+      await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+      act(() => view.result.current.dictate())
+
+      // The clip goes to the gated transcription, which refuses; no live wire was opened.
+      await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledOnce())
+      await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
+      expect(openDictationStream).not.toHaveBeenCalled()
+      expect(onTranscript).not.toHaveBeenCalled()
+      view.unmount()
+    }
+  })
+
+  it('a live session that opened after its buffer overflowed: the recorded clip is the text', async () => {
+    vi.mocked(openDictationStream)
+      .mockClear()
+      .mockImplementationOnce(async () => ({
+        cancel: vi.fn(),
+        pushAudio: vi.fn(),
+        stop: vi.fn(async () => 'for two')
+      }))
+    rig.handle.start.mockImplementation(
+      async (options: { onPcm?: (chunk: ArrayBuffer) => void; onPcmRate?: (rate: number) => void }) => {
+        rig.recording.value = true
+        options.onPcmRate?.(16_000)
+
+        // More audio than the buffer holds arrives before the gate and socket answer.
+        for (let i = 0; i < 80; i++) {
+          options.onPcm?.(new ArrayBuffer(8))
+        }
+      }
+    )
+    const { onTranscript, view } = mount(vi.fn().mockResolvedValue('book a table for two'))
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    await waitFor(() => expect(openDictationStream).toHaveBeenCalled())
+    act(() => view.result.current.dictate())
+
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('book a table for two'))
   })
 
   it('a call taking the mic: resolves once the mic is released and the words are in the draft', async () => {

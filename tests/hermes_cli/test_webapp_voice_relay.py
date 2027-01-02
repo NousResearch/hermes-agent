@@ -65,3 +65,29 @@ def test_native_desktop_still_calls_the_provider_directly(voice_config):
 
     assert stt["mode"] == "direct"
     assert stt["api_key"] == _KEY
+
+
+def test_an_unreachable_config_backend_relays_instead_of_escaping_the_route(voice_config, monkeypatch):
+    """The outage is a SystemExit: past the route's ``except Exception`` it ends the server's event loop."""
+    import asyncio
+
+    import httpx
+
+    from hermes_cli import config, web_server
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def unavailable(*_args, **_kwargs):
+        raise ConfigBackendUnavailable("config server unreachable")
+
+    async def get():  # on this thread's loop: TestClient's loop thread would die silently and hang the test
+        transport = httpx.ASGITransport(app=web_server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            return await client.get("/api/audio/voice-config", headers={"X-Hermes-Session-Token": _TOKEN})
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard", raising=False)
+    monkeypatch.setattr(config, "load_config", unavailable)
+    response = asyncio.run(get())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["stt"]["mode"] == response.json()["tts"]["mode"] == "relay"
+    assert _KEY not in response.text

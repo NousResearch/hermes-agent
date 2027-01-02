@@ -12,9 +12,19 @@
 import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 
 import { $botMeta, $lastRoster, botRosterKey } from './data'
+import { groupWithoutId, localGroupName, namedInJob, type OldCopy, placeGroupChat, retiredGroupKeys, sharedGroupName } from './group-chat-identity'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts } from './group-chat-scope'
+import {
+  gatewayHosting,
+  isForeignMirroredRoom,
+  memberProvenAt,
+  ownProof,
+  ownsMembership,
+  roomHostedOn,
+  servedAgents,
+  stampMemberHosts
+} from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -92,7 +102,7 @@ interface GroupChatSyncJob {
   allowEmpty?: boolean
   changedRooms?: string[]
   connectionId: string
-  deletedRooms?: string[]
+  deletedRooms?: (OldCopy | string)[]
 }
 // Fan-out scheduler state, keyed by gateway connectionId ('' = active/local).
 // Every connected gateway is visited; each carries only the rooms with a
@@ -128,9 +138,9 @@ export function groupChatTombstoneMemory(): Record<string, number> {
  *  Revision = the room's last known sync revision + 1, the ordering the
  *  live tombstone merge applies. */
 export function rememberGroupChatTombstone(name: string, roomId?: null | string, syncRevision?: number) {
-  disbandedNames.set(name, ++disbandVersion)
-
   if (typeof roomId !== 'string' || !roomId) {
+    disbandedNames.set(name, ++disbandVersion)
+
     return Promise.resolve()
   }
 
@@ -233,7 +243,7 @@ export function groupChatGatewayJsonSize(value: unknown) {
  *  rooms (no roomId) fall back to `name:<name>` keys with the older
  *  revision-gated tombstone semantics. */
 export function groupChatRoomKey(name: string, room: GroupChat) {
-  return typeof room?.roomId === 'string' && room.roomId ? `id:${room.roomId}` : `name:${String(name)}`
+  return typeof room?.roomId === 'string' && room.roomId ? `id:${room.roomId}` : `name:${sharedGroupName(String(name), room)}`
 }
 
 /** Lift any historical projection shape (v1 wall-clock, v2 name-keyed) to
@@ -367,7 +377,7 @@ export function groupChatSyncSnapshot(
     })
 
     const compact: GroupChatSyncRoom = {
-      name: String(name).slice(0, 64),
+      name: sharedGroupName(String(name), room).slice(0, 64),
       ...(typeof room?.roomId === 'string' && room.roomId
         ? {
             roomId: String(room.roomId).slice(0, 128)
@@ -401,6 +411,8 @@ export function groupChatSyncSnapshot(
               installId: String(member.installId).slice(0, 128)
             }
           : {}),
+        // Also when it equals the name: a copy without it is an older one (`ownProof`).
+        ...(member?.targetProfile ? { targetProfile: String(member.targetProfile).slice(0, 128) } : {}),
         ...(member?.connectionLabel
           ? {
               connectionLabel: String(member.connectionLabel).slice(0, 128)
@@ -445,7 +457,7 @@ export function groupChatSyncSnapshot(
   return envelope
 }
 
-function groupChatSyncEntryKey(entry: GroupMessage) {
+export function groupChatSyncEntryKey(entry: GroupMessage) {
   if (entry?.id) {
     return `id:${String(entry.id)}`
   }
@@ -572,9 +584,9 @@ export function mergeGroupChatSyncSnapshots(
     // Either writer's head trim is a lower bound on what the union still lacks.
     const omitted = Math.max(Number(remoteRoom?.omitted || 0), Number(localRoom?.omitted || 0))
 
-    const localRevision = changed.has(key)
-      ? Math.max(0, Number(writeRevision || 0))
-      : Math.max(0, Number(localRoom?.revision || 0))
+    // A changed room withheld from this gateway leaves its copy there as it is. Each gateway counts its own
+    // writes, so one that is behind must not give an edit a lower number than it has here (`groupChatEdited`).
+    const localRevision = Math.max(0, Number(localRoom?.revision || 0), localRoom && changed.has(key) ? writeRevision : 0)
 
     const entries = new Map<string, GroupMessage>()
 
@@ -713,10 +725,6 @@ function groupChatSyncEnvelope(
   return envelope
 }
 
-function mirroredGroupLocalName(roomId: string | null, name: string | undefined, byId: Map<string, string>, rooms: Record<string, GroupChat>) {
-  return roomId && byId.has(roomId) ? byId.get(roomId) : name && rooms[name] ? name : null
-}
-
 const disbandedDuringRead = (roomId: string | null, name: string, started: number) =>
   !roomId && (disbandedNames.get(name) ?? 0) > started
 
@@ -739,7 +747,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     deletedRooms = [],
     tombstones = {},
     readStarted = disbandVersion
-  }: { deletedRooms?: string[]; preserveRooms?: string[]; tombstones?: Record<string, number>; readStarted?: number } = {}
+  }: { deletedRooms?: (OldCopy | string)[]; preserveRooms?: string[]; tombstones?: Record<string, number>; readStarted?: number } = {}
 ) {
   const remoteNorm = normalizeGroupChatSyncSnapshot(remote)
 
@@ -756,10 +764,11 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     ...(current || {})
   }
 
-  const preserved = new Set(preserveRooms)
+  const preserved = namedInJob(preserveRooms)
   // A delayed sync read can predate the pending delete job. Runtime tombstones
   // still prove this exact local room was disbanded; never refill them from that read.
-  const locallyDeleted = new Set([...deletedRooms, ...Object.keys(rooms).filter(name => rooms[name]?.tombstone)])
+  const disbanding = Object.keys(rooms).filter(name => rooms[name]?.tombstone)
+  const locallyDeleted = namedInJob([...deletedRooms, ...disbanding.map(name => groupChatRoomKey(name, rooms[name]))])
 
   // deletedRooms names a pending local disband. It must hide the REMOTE copy
   // of that room, but a live local record under the same name is newer than
@@ -791,27 +800,16 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
 
     const projectedRoomId = projected.roomId || (key.startsWith('id:') ? key.slice(3) : null)
 
-    const localName = mirroredGroupLocalName(projectedRoomId, projected.name, localByRoomId, rooms)
+    const displayName = String(projected.name || (projectedRoomId && localByRoomId.get(projectedRoomId)) || (key.startsWith('name:') ? key.slice(5) : key))
+    const localName = localGroupName(projectedRoomId, displayName, projected.log, localByRoomId, rooms)
 
-    const displayName = String(projected.name || localName || (key.startsWith('name:') ? key.slice(5) : key))
-
-    if (disbandedDuringRead(projectedRoomId, displayName, readStarted) ||
-      [displayName, localName].some(name => name && locallyDeleted.has(name))) {
-      // Mid-rename guard: the remote copy may still be under the OLD display
-      // name while the local record was already re-keyed (same roomId, new
-      // name). That old name sits in deletedRooms, but the local record is
-      // the rename in flight — deleting it here would kill the renamed room.
-      if (localName && localName !== displayName && !locallyDeleted.has(localName)) {
-        continue
-      }
-
-      dropLocallyDeleted(displayName)
-      dropLocallyDeleted(localName)
+    if (disbandedDuringRead(projectedRoomId, displayName, readStarted) || locallyDeleted(displayName, projectedRoomId, projected.log)) {
+      dropLocallyDeleted(projectedRoomId ? localName : displayName)
 
       continue
     }
 
-    const existing = (localName ? rooms[localName] : rooms[displayName]) || {}
+    const existing: Partial<GroupChat> = localName ? rooms[localName] : {}
 
     const identity = { ...projected, roomId: projectedRoomId }
 
@@ -828,6 +826,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     )
 
     const seatedHere = groupChatSeatedHere(existing.members)
+    const before = new Map(members)
 
     for (const entry of projected.log) {
       const entryKey = groupChatSyncEntryKey(entry)
@@ -841,7 +840,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       }
     }
 
-    const isPreserved = preserved.has(displayName) || (localName && preserved.has(localName))
+    const isPreserved = preserved(localName ? sharedGroupName(localName, rooms[localName]) : displayName, existing.roomId)
 
     // Membership follows the higher revision (a tie unions, as the publish
     // merge does). An OLDER projection never unions: a room-side roster edit
@@ -857,6 +856,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
         // included) keeps its trust; any other descriptor is another
         // Desktop's and is marked so (group-chat-scope.ts).
         members.set(groupChatSyncMemberKey(member), {
+          ...ownProof(before.get(groupChatSyncMemberKey(member)), member),
           ...member,
           remoteSource: true,
           ...mirroredMark(seatedHere, member)
@@ -877,7 +877,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     // A remote rename with a higher revision moves the local record to the
     // new display name; local views keyed by the old name follow on the
     // next repaint (roster derives from $groupChats keys).
-    const targetName = !isPreserved && remoteRevision > localRevision ? displayName : localName || displayName
+    const { name: targetName, sharedName } = placeGroupChat(localName, displayName, !isPreserved && remoteRevision > localRevision, rooms)
 
     if (localName && targetName !== localName) {
       delete rooms[localName]
@@ -896,6 +896,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       externalCursors:
         existing.externalCursors && typeof existing.externalCursors === 'object' ? existing.externalCursors : {},
       members: [...members.values()],
+      sharedName,
       ...stickyGroupEngine(existing, projected),
       ...(projectedRoomId || existing.roomId
         ? {
@@ -930,7 +931,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       deletedRoomId && localByRoomId.has(deletedRoomId)
         ? localByRoomId.get(deletedRoomId)
         : key.startsWith('name:')
-          ? key.slice(5)
+          ? groupWithoutId(key.slice(5), rooms)
           : null
 
     if (!targetName || gatewayGroupEngine(rooms[targetName]).engine) {
@@ -941,16 +942,14 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       // Id tombstones are final — the id is never reused, so there is no
       // legitimate higher-revision recreation to protect.
       delete rooms[targetName]
-    } else if (!preserved.has(targetName)) {
-      const deletedRevision = Math.max(0, Number(deletedAt || 0))
-
-      if (deletedRevision >= Number(rooms[targetName]?.syncRevision || 0)) {
+    } else if (!preserved(key.slice(5))) {
+      if (deletedAt >= Number(rooms[targetName]?.syncRevision || 0)) {
         delete rooms[targetName]
       }
     }
   }
 
-  for (const name of locallyDeleted) {
+  for (const name of disbanding) {
     dropLocallyDeleted(name)
   }
 
@@ -1072,10 +1071,10 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
 
-/** This Desktop's rooms that belong on `hosting`, as its mirror carries them. */
+/** This Desktop's rooms with a member that is certain to be on `hosting`, as its mirror carries them. */
 function groupChatRoomsFor(hosting: GatewayHosting) {
   return Object.fromEntries(Object.entries($groupChats.get())
-    .filter(([, room]) => roomHostedOn(room, hosting))
+    .filter(([, room]) => (room.members || []).some(member => memberProvenAt(member, { ...hosting, agents: servedAgents($lastRoster.get().find(bot => !bot.ghost && botRosterKey(bot) === botRosterKey(member))) }, room)))
     .map(([name, room]) => [name, stampMemberHosts(room, hosting)]))
 }
 
@@ -1104,20 +1103,15 @@ async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId
   }
 }
 
-/** Pull the shared room projection into this Desktop before it publishes any
- *  local state. This is the receive half of the client-only sync contract. */
-export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
-  const { snapshot: remote, readStarted } = await groupChatRemoteSnapshot({
-    connectionId
-  })
-
-  if (!remote) {
+/** Take over what a gateway's mirror holds. */
+async function readBackGroupChats(connectionId: string, { readStarted, snapshot }: Awaited<ReturnType<typeof groupChatRemoteSnapshot>>) {
+  if (!snapshot) {
     return false
   }
 
   const pending = groupChatSyncPendingByConnection.get(String(connectionId || ''))
 
-  const merged = mergeRemoteGroupChatSnapshotIntoRooms(remote, $groupChats.get(), {
+  const merged = mergeRemoteGroupChatSnapshotIntoRooms(snapshot, $groupChats.get(), {
     preserveRooms: pending?.changedRooms || [],
     deletedRooms: pending?.deletedRooms || [],
     tombstones: groupChatTombstones,
@@ -1128,6 +1122,12 @@ export async function pullGroupChatServerState(connectionId: string = groupChatS
   await persistGroupChatRooms(merged)
 
   return true
+}
+
+/** Pull the shared room projection into this Desktop before it publishes any
+ *  local state. This is the receive half of the client-only sync contract. */
+export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
+  return readBackGroupChats(connectionId, await groupChatRemoteSnapshot({ connectionId }))
 }
 
 /** Drop rooms this Desktop only ever received from a gateway mirror and
@@ -1276,8 +1276,9 @@ async function flushGroupChatServerSync(connectionId?: string) {
     const writeRevision = remoteState.revision + 1
 
     const snapshot = mergeGroupChatSyncSnapshots(fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted), local, {
-      changedRooms: job.changedRooms,
-      deletedRooms: job.deletedRooms,
+      // A room with an id that is not in this gateway's publish changes nothing there.
+      changedRooms: job.changedRooms?.filter(key => !key.startsWith('id:') || local.rooms[key]),
+      deletedRooms: retiredGroupKeys(job.deletedRooms, normalizeGroupChatSyncSnapshot(remoteState.snapshot).rooms),
       writeRevision
     })
 
@@ -1289,20 +1290,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       !(job.deletedRooms || []).length &&
       groupChatSyncPayloadEqual(snapshot, remoteState.raw)
     ) {
-      if (remoteState.snapshot) {
-        const pending = groupChatSyncPendingByConnection.get(id)
-
-        const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(remoteState.snapshot, $groupChats.get(), {
-          preserveRooms: pending?.changedRooms || [],
-          deletedRooms: pending?.deletedRooms || [],
-          tombstones: groupChatTombstones,
-          readStarted: remoteState.readStarted
-        })
-
-        $groupChats.set(mergedRooms)
-        await persistGroupChatRooms(mergedRooms)
-      }
-
+      await readBackGroupChats(id, remoteState)
       groupChatSyncRetryCounts.delete(id)
 
       return
@@ -1346,20 +1334,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       throw new Error('Group chat ui_meta revision missing after read-back')
     }
 
-    if (confirmedState.snapshot) {
-      const pending = groupChatSyncPendingByConnection.get(id)
-
-      const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(confirmedState.snapshot, $groupChats.get(), {
-        preserveRooms: pending?.changedRooms || [],
-        deletedRooms: pending?.deletedRooms || [],
-        tombstones: groupChatTombstones,
-        readStarted: confirmedState.readStarted
-      })
-
-      $groupChats.set(mergedRooms)
-      await persistGroupChatRooms(mergedRooms)
-    }
-
+    await readBackGroupChats(id, confirmedState)
     groupChatSyncRetryCounts.delete(id)
   } catch {
     if (!groupChatSyncDisposed) {
@@ -1424,7 +1399,7 @@ export function scheduleGroupChatServerSync(
     allowEmpty = false,
     changedRooms = [],
     deletedRooms = []
-  }: { allowEmpty?: boolean; changedRooms?: string[]; deletedRooms?: string[] } = {}
+  }: { allowEmpty?: boolean; changedRooms?: string[]; deletedRooms?: (OldCopy | string)[] } = {}
 ) {
   // Browser shells provide timers; source-level VM tests and older embedded
   // hosts may not. Room persistence must never break the surrounding gateway
@@ -1465,7 +1440,7 @@ export function scheduleGroupChatServerSync(
       mergeGroupChatSyncJobs(groupChatSyncPendingByConnection.get(id), {
         connectionId: id,
         allowEmpty: Boolean(allowEmpty || coalesced?.allowEmpty),
-        changedRooms: [...new Set([...(coalesced?.changedRooms || []), ...changedRooms])],
+        changedRooms: [...new Set([...(coalesced?.changedRooms || []), ...changedRooms.map(name => groupChatRoomKey(name, all[name]))])],
         deletedRooms: [...new Set([...(coalesced?.deletedRooms || []), ...deletedRooms])]
       })
     )
@@ -1711,6 +1686,10 @@ interface UpdateGroupChatOptions {
   sync?: boolean
 }
 
+/** Number of an edit of the name, members or settings: above every copy this Desktop has read, so a copy that
+ *  no edit reaches any more (its machine is not certain) never undoes it. */
+export const groupChatEdited = (room: GroupChat) => Math.max(0, Number(room.syncRevision || 0)) + 1
+
 /** Mutate one group's room state through the atom + persist the durable part. */
 export function updateGroupChat(
   group: string,
@@ -1780,6 +1759,7 @@ export function setGroupChatHoldDetection(group: string, enabled: boolean) {
   return updateGroupChat(group, (room: GroupChatRoom) => ({
     ...room,
     holdDetection: enabled,
+    syncRevision: groupChatEdited(room),
     ...(enabled ? {} : { holds: {} })
   }))
 }
@@ -1787,11 +1767,7 @@ export function setGroupChatHoldDetection(group: string, enabled: boolean) {
 /** Set or clear a group chat's room picture (small data URL, normalized by
  *  the same pipeline as bot avatars). Persists with the room record. */
 export function setGroupChatImage(group: string, image: null | string | undefined) {
-  updateGroupChat(group, (room: GroupChatRoom) => {
-    room.image = image || null
-
-    return room
-  })
+  updateGroupChat(group, (room: GroupChatRoom) => ({ ...room, image: image || null, syncRevision: groupChatEdited(room) }))
 }
 
 function groupChatEntryId(): string {

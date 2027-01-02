@@ -13,6 +13,7 @@ import {
 } from './realtime-socket-vendors'
 import {
   chunkForCommentary,
+  keepFragment,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   parseAuthFallback,
@@ -195,6 +196,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     try {
       this.mic = await openRealtimeMic(this.vendor.inputSampleRate, {
         onFrame: frame => this.emitFrame(frame),
+        onSwitch: stream => this.handlers.onMicStream?.(stream),
         onTalkOver: () => this.onTalkOver(),
         voicePlaying: () => this.playback.active
       })
@@ -354,7 +356,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       return
     }
 
-    this.eventHandlers[String(event.type ?? '')]?.(event)
+    const type = event?.type
+
+    if (typeof type === 'string' && Object.hasOwn(this.eventHandlers, type)) {
+      this.eventHandlers[type]?.(event)
+    }
   }
 
   private onConfigured(): void {
@@ -402,11 +408,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       ...extra,
       text: speaker === 'user' ? `${text} ` : text
     }
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     this.handlers.onTranscript?.(fragment)
   }
@@ -452,6 +454,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     // Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
     this.toolCalls.responseDone(responseId, String(event.response?.status ?? ''), event.response?.output)
     this.turns.responseDone(responseId)
+    this.playback.endReply()
   }
 
   /** Silence the voice the moment the mic hears the user over it; the server confirms (or not). */

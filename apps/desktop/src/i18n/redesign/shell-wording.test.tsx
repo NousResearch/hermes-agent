@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { providePortalPresentation } from '@/store/shell-presentation'
 
-import { TRANSLATIONS } from '../catalog'
+import { TEST_CATALOGS } from '../catalogs.test-util'
 import { I18nProvider, useI18n } from '../context'
 import { registerAppLocale, resetAppLocaleRegistry, resolveTranslations } from '../registry'
 import { setRuntimeI18nLocale, translateNow } from '../runtime'
@@ -19,38 +19,8 @@ afterEach(() => {
 })
 
 describe('per-shell wording', () => {
-  it('keeps classic on the base catalog and swaps each redesign term', () => {
-    const classic = resolveTranslations('en', 'classic')
-    const redesign = resolveTranslations('en', 'redesign')
-
-    expect(classic).toBe(TRANSLATIONS.en)
-    expect([classic.sidebar.sessions, redesign.sidebar.sessions]).toEqual(['Sessions', 'Chats'])
-    expect([classic.sidebar.nav.artifacts, redesign.sidebar.nav.artifacts]).toEqual(['Artifacts', 'Library'])
-    expect([classic.profiles.title, redesign.profiles.title]).toEqual(['Profiles', 'Agents'])
-    expect([classic.cron.title, redesign.cron.title]).toEqual(['Scheduled jobs', 'Routines'])
-    expect([classic.settings.nav.gateway, redesign.settings.nav.gateway]).toEqual(['Gateways', 'Machines'])
-  })
-
-  // Classic is main's copy verbatim; the redesign's shared-account warning lives in its overlay.
-  it("keeps main's connector and blueprint copy in classic", () => {
-    const classic = resolveTranslations('en', 'classic').connectorsPage
-    const redesign = resolveTranslations('en', 'redesign').connectorsPage
-
-    expect(classic.dialog.disconnectBody).toBe('Hermes stops acting as this account. You can connect again at any time.')
-    expect(classic.accounts.removeBody).toBe('Hermes stops acting as this account. Your other accounts stay connected.')
-    expect(redesign.dialog.disconnectBody).toMatch(/for all agents using the same Nous account/)
-    expect(redesign.accounts.removeBody).toMatch(/for all agents using the same Nous account/)
-    expect(TRANSLATIONS.en.cron.blueprints.scheduleIt).toBe('Schedule it')
-    expect(TRANSLATIONS.en.cron.blueprints.scheduling).toBe('Scheduling...')
-  })
-
-  it('overrides function-valued messages too', () => {
-    expect(resolveTranslations('en', 'classic').profiles.count(2)).toBe('2 profiles')
-    expect(resolveTranslations('en', 'redesign').profiles.count(2)).toBe('2 agents')
-  })
-
   it('gives a translated locale its own wording and an untranslated key the English redesign', () => {
-    expect(TRANSLATIONS.ja.sidebar.sessions).toBe('セッション')
+    expect(TEST_CATALOGS.ja.sidebar.sessions).toBe('セッション')
     expect(resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('チャット')
 
     // A pack-only language starts from English, so it reads the English redesign.
@@ -65,6 +35,18 @@ describe('per-shell wording', () => {
     expect(resolveTranslations('en', 'classic').sidebar.sessions).toBe('Pack wording')
     expect(resolveTranslations('en', 'redesign').sidebar.sessions).toBe('Pack wording')
     expect(resolveTranslations('en', 'redesign').sidebar.nav.artifacts).toBe('Library')
+  })
+
+  it('never says the real-profile switch copies the default browser: the user may have picked another', () => {
+    for (const locale of Object.keys(TEST_CATALOGS) as (keyof typeof TEST_CATALOGS)[]) {
+      for (const shell of ['classic', 'redesign'] as const) {
+        const copy = resolveTranslations(locale, shell).settings.toolsets.browserRealProfile
+
+        expect([copy.description, copy.enabledMessage, copy.prompt.body].join(' '), `${locale} ${shell}`).not.toMatch(
+          /default|standardbrowser|standard-browser|predeterminado|par défaut|既定|默认|預設|по умолчанию|الافتراضي/i
+        )
+      }
+    }
   })
 
   it('re-resolves the runtime translator when the shell flips', () => {

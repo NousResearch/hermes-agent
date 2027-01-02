@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from persistence.authority.admissions import (
     ActiveReplace,
     AdmissionGate,
+    AdmissionHold,
     AdmissionRecord,
     ApiTargetClaim,
     CarrierRewind,
@@ -73,7 +74,10 @@ class AdmitMixin:
 
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
-              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None, resumes_hold: bool = False,
+              inherits_hold_from: str | None = None, hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
+        if hold_result is not None:  # stamped only by the write that creates the row
+            hold_result.held = hold_result.kept = False
         for value in (principal_id, session_id, request_id):
             rows.text(value)
         if intent not in ("queue", "steer", "redirect"):
@@ -102,6 +106,15 @@ class AdmitMixin:
             raise_gate(gate)
             self._run_extras(authority, principal_id, session_id, request_id, replaces, supersedes, api_target, rewrite, hosted, fold)
             authority = state.snapshot
+            held = rows.held_requests(authority, session_id)
+            for previous in (replaces and replaces.admission_id, supersedes, fold and fold.admission_id):
+                if previous is not None and rows.admission(authority, previous)["request_id"] in held:
+                    rows.add_held(authority, session_id, (request_id,))
+            if inherits_hold_from is not None and request_id in rows.held_requests(authority, inherits_hold_from):
+                rows.add_held(authority, session_id, (request_id,))
+            kept = resumes_hold and self._resume_hold(authority, session_id)
+            if hold_result is not None:
+                hold_result.held, hold_result.kept = request_id in rows.held_requests(authority, session_id), kept
             meta = authority["meta"]
             meta["admissions_seq"] = meta.get("admissions_seq", 0) + 1
             admission_id = uuid.uuid4().hex
@@ -169,7 +182,7 @@ class AdmitMixin:
                 active = tuple(row.id for row in transcript.active()) if transcript is not None else ()
                 if active != tuple(rewrite.expected_active_ids):
                     raise RuntimeError("active transcript changed before the replacement could be persisted")
-                messages.replace_transcript(SessionId(rewrite.session_id), [_new_message(m) for m in rewrite.messages], ReplaceMode.PRESERVE_EXISTING_ARCHIVE, reject_active_turn_lease=True)
+                messages.replace_transcript(SessionId(rewrite.session_id), [_new_message(m) for m in rewrite.messages], ReplaceMode.ARCHIVE_DROPPED, reject_active_turn_lease=True)
         except (AuthorityRefusal, *STORE_FAILURES):
             raise
         except Exception as exc:

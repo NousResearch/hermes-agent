@@ -7,7 +7,10 @@ seams; no module mocks, no network.
 import json
 from unittest.mock import patch
 
+import pytest
 
+from tools.connectors.mcp_ops import build_mcp_status_rows
+from tools.connectors.targets import parse_status_filter
 from tools.connectors.tool import MANAGE_CONNECTIONS_SCHEMA, manage_connections
 
 
@@ -52,10 +55,63 @@ def test_status_lists_and_filters_connectors():
     ]
 
 
+class _SeparatorClient(FakeClient):
+    def list_connectors(self, **_):
+        return [
+            {"connector": slug, "enabled": True, "connected": True}
+            for slug in ("googledrive", "one_drive", "microsoft_teams", "business_central", "gmail")
+        ]
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("google drive", ["googledrive"]),
+        ("onedrive", ["one_drive"]),
+        ("one-drive", ["one_drive"]),
+        ("Microsoft Teams", ["microsoft_teams"]),
+        ("business-central", ["business_central"]),
+        ("microsoft_teams", ["microsoft_teams"]),
+        ("zzz", []),
+    ],
+)
+def test_status_query_ignores_separators_and_case_in_connector_slugs(query, expected):
+    out = json.loads(
+        manage_connections(
+            {"action": "status", "kind": "hosted", "query": query},
+            client_factory=lambda: _SeparatorClient(),
+        )
+    )
+    assert [r["connector"] for r in out["connectors"]] == expected
 
 
+def test_status_query_made_only_of_separators_is_a_literal_match():
+    out = json.loads(
+        manage_connections(
+            {"action": "status", "kind": "hosted", "query": "_"},
+            client_factory=lambda: _SeparatorClient(),
+        )
+    )
+    assert [r["connector"] for r in out["connectors"]] == ["one_drive", "microsoft_teams", "business_central"]
+
+
+def test_mcp_status_query_ignores_separators_and_checks_fields_independently():
+    rows = [
+        {"name": "business-central", "transport": "http", "connected": True, "tools": 2},
+        {"name": "ssh", "transport": "stdio", "connected": True, "tools": 1},
+    ]
+    with patch("tools.mcp.manager.get_mcp_status", return_value=rows), patch(
+        "tools.connectors.mcp_ops._get_mcp_servers", return_value={r["name"]: {} for r in rows}
+    ):
+        for query, expected in [
+            ("business central", ["business-central"]),
+            ("business_central", ["business-central"]),
+            ("businesscentral", ["business-central"]),
+            ("business http", []),
+            ("stdio", ["ssh"]),
+        ]:
+            out = build_mcp_status_rows([], parse_status_filter({"kind": "mcp", "query": query})[0])
+            assert [r["name"] for r in out] == expected, query
 
 
 def test_connect_without_connectors_is_a_usage_error():
@@ -110,8 +166,6 @@ def test_mcp_actions_belong_to_mcp_targets_only():
 # ---------------------------------------------------------------------------
 
 
-
-
 # ---------------------------------------------------------------------------
 # reachability: a registered tool nobody enables is a tool nobody can call
 # ---------------------------------------------------------------------------
@@ -142,7 +196,6 @@ def _session_tool_names(enabled_toolsets, *, connectors, disabled_toolsets=None)
     return {d["function"]["name"] for d in defs}
 
 
-
 def test_cli_session_gets_the_tool_outside_a_code_workspace(tmp_path, monkeypatch):
     """The path a plain `hermes` run takes: _get_platform_tools, no git cwd."""
     from tools.toolsets import _get_platform_tools
@@ -152,8 +205,6 @@ def test_cli_session_gets_the_tool_outside_a_code_workspace(tmp_path, monkeypatc
 
     assert "connections" in enabled
     assert "manage_connections" in _session_tool_names(enabled, connectors=True)
-
-
 
 
 def test_tui_and_desktop_sessions_get_the_tool(monkeypatch):

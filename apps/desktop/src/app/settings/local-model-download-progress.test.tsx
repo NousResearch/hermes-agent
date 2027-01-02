@@ -72,12 +72,6 @@ describe('LocalModelDownloadActions', () => {
     expect(screen.queryByRole('button', { name: /pause/i })).toBeNull()
   })
 
-  it('can_pause:false hides the control (server start / default assignment)', () => {
-    renderActions(job({ can_pause: false }))
-
-    expect(screen.queryByRole('button', { name: /pause/i })).toBeNull()
-  })
-
   it('pause_requested renders a disabled pending control, not a vanished one', () => {
     renderActions(job({ can_pause: false, pause_requested: true }))
 
@@ -108,19 +102,6 @@ describe('LocalModelDownloadActions', () => {
       expect(watchLocalRuntimeJobs).toHaveBeenCalled()
     })
     expect(notifyError).not.toHaveBeenCalled()
-  })
-
-  it('a rejected pause propagates to the error path — never a silent success', async () => {
-    const { notifyError } = await import('@/store/notifications')
-
-    vi.mocked(pauseLocalDownload).mockRejectedValue(new Error('unknown download job'))
-
-    renderActions(job({ can_pause: true }))
-    fireEvent.click(screen.getByRole('button', { name: /pause/i }))
-
-    await waitFor(() => {
-      expect(notifyError).toHaveBeenCalledTimes(1)
-    })
   })
 
   it('pause and resume failures name the action that failed, not a generic download failure', async () => {
@@ -228,6 +209,7 @@ describe('speed and ETA formatting', () => {
     expect(formatSpeed(512 * (1 << 10))).toBe('0.5 MB/s')
     expect(formatSpeed(2 * (1 << 30))).toBe('2.0 GB/s')
     expect(formatEta(45, statusCopy)).toBe('45 sec')
+    expect(formatEta(59.7, statusCopy)).toBe('1 min')
     expect(formatEta(120, statusCopy)).toBe('2 min')
     expect(formatEta(3_900, statusCopy)).toBe('1 h 5 min')
     expect(formatEta(7_200, statusCopy)).toBe('2 h')

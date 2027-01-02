@@ -608,11 +608,14 @@ def _serves_profile_prefix(platform_value: str, *, discover: bool) -> bool:
         if discover:
             from hermes_cli.plugins import discover_plugins
             discover_plugins()  # idempotent
+        from gateway.platform_adapter import AdapterFactory
         from gateway.platform_registry import platform_registry
         # A plugin installed only in a secondary registered in that profile's scope (its config read).
         entry = platform_registry.get(platform_value) or platform_registry.loaded_entry_any_scope(platform_value)
         if entry is not None:
             factory = entry.adapter_factory
+            if isinstance(factory, AdapterFactory):  # an SDK platform: one adapter class serves them all
+                return bool(factory.traits.get("serves_profile_prefix"))
             if _declares(factory):
                 return True
             # Lambda factories: the adapter class lives in the factory's module.
@@ -1303,7 +1306,7 @@ def _host_supports_migration() -> Optional[str]:
     return None
 
 
-_BACKEND_FLAGS = ("apply", "restore", "status", "address", "keep_webapp_address", "force_interrupt", "detach",
+_BACKEND_FLAGS = ("apply", "restore", "status", "force_interrupt", "detach",
                   "expect")
 
 
@@ -1350,11 +1353,13 @@ def cmd_migrate(args) -> None:
     sys.exit(0 if apply_migration(plan) else 1)
 
 
-def maybe_auto_migrate_after_update() -> str | None:
+def maybe_auto_migrate_after_update(*, restart_pending: bool = False) -> str | None:
     """``hermes update`` hook: with >= 2 profiles, per-profile gateways present and multiplex off,
     migrate automatically when unblocked (deterministic, never prompts) or print and return the blocker warning.
     ``gateway.auto_multiplex_migration: false`` on the default profile opts out; a secondary behind a
-    service-domain / UNIX-user / HERMES_HOME boundary blocks this path only (the explicit command decides)."""
+    service-domain / UNIX-user / HERMES_HOME boundary blocks this path only (the explicit command decides).
+    *restart_pending* (a gateway still waiting for idle) defers a migration that would otherwise run,
+    because folding the fleet stops the secondaries' live work."""
     from hermes_cli.gateway_migrate_guards import auto_migration_blockers, auto_migration_opted_out
     if _host_supports_migration() is not None or auto_migration_opted_out(_default_home()):
         return None
@@ -1379,6 +1384,10 @@ def maybe_auto_migrate_after_update() -> str | None:
         warning = format_update_warning(plan, auto_blockers)
         _print(warning)
         return "\n".join(warning)
+    if restart_pending:
+        print("  ℹ Multiplex migration check deferred while a gateway restart is pending."
+              f" A later update will check again, or run `{MIGRATE_COMMAND}` once idle.")
+        return None
     print("→ Migrating per-profile gateways onto one multiplexed default gateway...")
     _print(format_plan(plan, dry_run=False))
     apply_migration(plan)

@@ -36,7 +36,8 @@ import {
   $selectedBot,
   $selectedRosterHydrated,
   $selectedRosterKey,
-  focusedMentionProfile
+  focusedMentionProfile,
+  focusedRosterOwner
 } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
@@ -47,7 +48,6 @@ import {
   $botMeta,
   $lastRoster,
   botHandle,
-  botMentionTag,
   botSelectionKey,
   cachedUnionRoster,
   claimDefaultHandles,
@@ -74,10 +74,11 @@ import { hydrateDurableGroupChatRoom } from './group-chat-record'
 import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
-import { displayName } from './labels'
+import { displayName, heldOrRowTitle } from './labels'
+import { buildOfferMentionTags, isRemoteMention, ownMentionForms } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
-import { $activityToasts } from './roster-actions'
+import { $activityToasts, bindRosterReads } from './roster-actions'
 import {
   botChatOwnsWorkspace,
   BotsPane,
@@ -121,6 +122,17 @@ interface ComposerDraftPayload {
 
 /** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
 const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
+
+/** Who the focused chat's agent is. A tab can show another machine's chat while the window's socket
+ *  stays put, so the machine comes from the chat; '' when nothing names it. */
+function focusedMentionOwner() {
+  const owner = focusedRosterOwner($focusedBotOwner.get())
+
+  return {
+    name: owner?.name || focusedMentionProfile(),
+    connectionId: owner?.connectionId || host.state.connectionId?.get?.() || host.activeConnectionId?.() || ''
+  }
+}
 
 export default {
   id: ID,
@@ -168,33 +180,24 @@ export default {
             return []
           }
 
-          const active = focusedMentionProfile()
+          const live = focusedMentionOwner()
           const q = (query || '').toLowerCase()
           const items: MentionCompletionItem[] = []
-
-          const live = {
-            name: active,
-            connectionId: String(host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local')
-          }
 
           const offered = profiles.filter(profile => profile?.name && !isActiveRosterBot(profile, live))
           // Two rows tagging alike (two remote defaults both titled "CoS Bot")
           // cannot share a bare tag — it would resolve to neither. Pin the
           // ambiguous ones to their connection (#103731).
-          const tagCounts = new Map<string, number>()
-
-          for (const profile of offered) {
-            const tag = botMentionTag(profile).toLowerCase()
-            tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1)
-          }
+          const { tagCounts, tagFor } = buildOfferMentionTags(offered)
+          const own = profiles.find(profile => profile?.name && isActiveRosterBot(profile, live))
+          const ownForms = own ? ownMentionForms(own) : []
 
           for (const profile of offered) {
             const handle = botHandle(profile.name, profile)
             const display = displayName(profile, botRosterMeta(profile, $botMeta.get()))
             // Renamed bots complete on their friendly name — the tag is the
-            // renamed slug when one exists, the profile handle otherwise.
-            const tag = botMentionTag(profile)
-
+            // renamed slug when unambiguous on its connection, the profile handle otherwise.
+            const tag = tagFor(profile)
             if (
               q &&
               !tag.toLowerCase().startsWith(q) &&
@@ -204,9 +207,12 @@ export default {
               continue
             }
 
-            const qualified = (tagCounts.get(tag.toLowerCase()) || 0) > 1 && profile.connectionId
+            const remote = isRemoteMention(profile, live.connectionId)
+            // A bare tag that is also the chat's own agent's name means that agent, not this row.
+            const shared = (tagCounts.get(tag.toLowerCase()) || 0) > 1 || (remote && ownForms.includes(tag.toLowerCase()))
+            const qualified = shared && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
-            const source = profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
+            const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
               insert,
               display: insert,
@@ -215,7 +221,7 @@ export default {
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
               // same-named row resolves locally, not to the remote bot.
-              ...(profile.remoteSource ? {} : { handles: [`@${profile.name}`] })
+              ...(remote ? {} : { handles: [`@${profile.name}`] })
             })
           }
 
@@ -367,6 +373,7 @@ export default {
     // duplicate listener per cycle (same survives-disable class as the face
     // clock before its onDispose hook — these kept firing until app restart).
     const unbindProfileListener = bindProfileSync($focusedBotOwner)
+    const unbindRosterReads = bindRosterReads()
     const unbindGatewayListener = host.state.gateway.listen(handleSessionsGatewayTransition)
 
     // The composer's @ picker reads the roster cache synchronously; fill it on
@@ -407,6 +414,7 @@ export default {
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(() => {
         stopGroupChatServerSync()
+        unbindRosterReads()
 
         if (typeof unbindProfileListener === 'function') {
           unbindProfileListener()
@@ -768,7 +776,7 @@ export default {
                   }
 
                   $openBotChat.set({
-                    key: claim.key,
+                    ...claim,
                     openedRegistryId: opened.registryId,
                     openedSessionId: opened.openedId
                   })
@@ -864,14 +872,22 @@ export default {
             // server-side by name), matching either the durable row id or
             // the compression-lineage tip currently on screen.
             const roster = $lastRoster.get()
-            const row = Array.isArray(roster) ? roster.find(bot => botSelectionKey(bot) === activeBot) : null
 
             // The STORED id, which is the id space canonical_session is keyed
             // in. `host.state.activeSessionId` is the runtime id and could
             // never match, so the guard read `host.activeSessionId` — no such
             // property — and silently resolved to null on every turn: /new
             // reset the forever-chat instead of compacting it.
-            if (activeBot && isCanonicalChatOnScreen(row, host.state.focusedStoredSessionId.get())) {
+            const onScreen = host.state.focusedStoredSessionId.get()
+            const claimants = Array.isArray(roster) ? roster.filter(bot => isCanonicalChatOnScreen(bot, onScreen)) : []
+            const owner = focusedRosterOwner($focusedBotOwner.get())
+
+            // After a relaunch the chat is restored with no agent clicked and, being
+            // hidden, no owner on record: the one agent whose chat it is answers.
+            if (
+              claimants.some(bot => botSelectionKey(bot) === activeBot || isActiveRosterBot(bot, owner)) ||
+              (!owner && claimants.length === 1)
+            ) {
               host.notify({
                 kind: 'info',
                 title: 'This chat never resets',
@@ -893,10 +909,7 @@ export default {
             return draft
           }
 
-          const live = {
-            name: focusedMentionProfile(),
-            connectionId: String(host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local')
-          }
+          const live = focusedMentionOwner()
 
           let cached = cachedUnionRoster()
 
@@ -942,9 +955,7 @@ export default {
           const lines = mentionedBots.map(bot => {
             const handle = botHandle(bot.name, bot)
 
-            const title = String(
-              botRosterMeta(bot, $botMeta.get())?.title || bot.ui_meta?.['hermes-bots']?.title || bot.title || ''
-            ).trim()
+            const title = heldOrRowTitle(bot, botRosterMeta(bot, $botMeta.get()))
 
             // message_agent only resolves canonical identities: the relay
             // matches a roster row's handle/profile (± @connection-id), the
@@ -953,8 +964,9 @@ export default {
             // neither resolver accepts — annotate the canonical form instead.
             // The default's canonical form is 'hermes' only while no real
             // 'hermes' profile holds it; then it is 'default' itself.
+            const remote = isRemoteMention(bot, live.connectionId)
             const target =
-              bot.remoteSource && bot.connectionId
+              remote && bot.connectionId
                 ? `${bot.name}@${bot.connectionId}`
                 : botHandle(bot.name, { hermesHandleTaken: bot.hermesHandleTaken })
 
@@ -962,7 +974,7 @@ export default {
             // ('default-this-device') differs from the resolvable handle —
             // otherwise the agent has only the alias to go on and the local
             // path rejects it the same way (#97678).
-            const where = bot.remoteSource
+            const where = remote
               ? ` — on ${bot.connectionLabel || bot.connectionId} (message_agent target: "${target}")`
               : handle !== target
                 ? ` (message_agent target: "${target}")`

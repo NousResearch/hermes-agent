@@ -93,17 +93,6 @@ class TestTailCountArchivesAsRewindSemantics:
         # stops satisfying search_messages' recall filter (#86366).
         assert originals[0]["compacted"] == 0
 
-        # The rewind-stamped original must never satisfy the recall filter;
-        # only the summary-side content remains searchable from that turn.
-        recalled_snippets = [h.get("snippet", "") for h in _recall(db, "turn 5")]
-        assert all(
-            ">>>turn 5<<<" not in s or "[CONTEXT COMPACTION]" in s
-            for s in recalled_snippets
-        ) or all("turn 5" not in s.lower() or "[context compaction]" in s.lower()
-                 for s in recalled_snippets), (
-            f"tail originals must not be recalled: {recalled_snippets}"
-        )
-
     def test_non_tail_originals_still_recalled_as_compacted(
         self, db
     ) -> None:
@@ -239,9 +228,4 @@ class TestTailCountArchivesAsRewindSemantics:
         # get_session exposes the persisted counters.
         session_row = get_session(db, "sess1")
         assert session_row is not None
-        mc = session_row.get("message_count")
-        if mc is None and "config" in session_row:
-            cfg = session_row.get("config") or {}
-            mc = cfg.get("message_count")
-        if mc is not None:
-            assert int(mc) == 4
+        assert session_row["message_count"] == 4

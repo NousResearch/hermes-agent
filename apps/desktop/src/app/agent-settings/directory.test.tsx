@@ -103,6 +103,31 @@ it('lands on the full-page Agents directory instead of auto-redirecting (HADESK-
   expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
 })
 
+it('opens Hermes Market directly on Agents from the directory', () => {
+  render(
+    <MemoryRouter initialEntries={['/profiles']}>
+      <AgentDirectory onClose={vi.fn()} />
+      <Route />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+  fireEvent.click(screen.getByRole('link', { name: 'Browse Hermes Market' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/capabilities?tab=agents')
+})
+
+it('opens the shared AI accounts & keys row on Providers & Keys, not Account & Plan (HADESK-893)', () => {
+  narrow = false
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+      <Route />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Open in Settings' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/settings?tab=providers')
+})
+
 it('lists agents in a narrow window and opens the chosen gateway/profile identity', () => {
   narrow = true
   render(
@@ -448,9 +473,8 @@ describe('Bot Mode roster sections on the Agents page', () => {
       [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
     ])
     // The page's own count is still every agent.
-    expect(
-      window.document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent
-    ).toBe('Your agents3')
+    const heading = screen.getByRole('heading', { name: 'Your agents' })
+    expect(heading.parentElement?.querySelector('.portal-section-meta')?.textContent).toBe('3')
 
     fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: Research` }))
     expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()
@@ -617,44 +641,6 @@ describe('Bot Mode roster sections on the Agents page', () => {
     )
     expect(ops.getAttribute('data-drop-hover')).toBeNull()
   })
-})
-
-it('lays the Agents header out as title, description, then one wrapping actions group', () => {
-  botMode = true
-  const { container } = render(
-    <MemoryRouter>
-      <AgentDirectory onClose={vi.fn()} />
-    </MemoryRouter>,
-    { wrapper: withQueries }
-  )
-
-  const header = container.querySelector<HTMLElement>('.portal-page-header')!
-  const heading = within(header).getByRole('heading', { level: 1 })
-  const description = header.querySelector<HTMLElement>('.portal-page-header-description')!
-  const actions = header.querySelector<HTMLElement>('.portal-page-header-actions')!
-  const group = actions.firstElementChild as HTMLElement
-
-  expect(heading.textContent).toBeTruthy()
-  expect(description.textContent).toBe(
-    'Every agent on this device and the machines you connect. Open one to see and change its settings.'
-  )
-
-  // Three actions opt this header into the wider 760px stack (portal-page-header.css); every other
-  // page header stacks only below 520px so Settings Home and Command Center stay inline on desktop.
-  expect(header.className).toContain('agent-directory-header')
-
-  // Source order is the compact stack's paint order (portal-page-header.css, `portal-header` query):
-  // the H1 takes its own full-width row, the description follows, and the actions come last.
-  expect(heading.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(description.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-
-  // The three actions are one wrappable group, so a very narrow pane breaks them across rows
-  // instead of holding them on the H1's line and crushing the title.
-  expect(group.className).toContain('flex-wrap')
-  expect(within(group).getByRole('button', { name: directoryCopy.addSection })).toBeTruthy()
-  expect(within(group).getByRole('button', { name: directoryCopy.importAgent })).toBeTruthy()
-  expect(within(group).getByRole('button', { name: directoryCopy.createAgent })).toBeTruthy()
-  botMode = false
 })
 
 it('uses the Agents directory’s own wording for its three actions', () => {

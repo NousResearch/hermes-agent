@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from pm import native_build
 
 
@@ -52,3 +54,55 @@ def test_arm64_source_build_runs_the_provider_even_when_tools_look_present(tmp_p
 
     assert calls == [source]
     assert prepared is not None and prepared["PROVIDED_BY"] == "windows-deps.ps1"
+
+
+def _fake_provider(monkeypatch, payload: bytes | None) -> list[list[str]]:
+    """A PowerShell that writes ``payload`` to the -EnvironmentFile path, or nothing if None."""
+    monkeypatch.setattr(native_build.shutil, "which", lambda cmd, path=None: "powershell")
+    calls = []
+
+    def run(argv, *args, **kwargs):
+        calls.append(argv)
+        if payload is not None:
+            Path(argv[argv.index("-EnvironmentFile") + 1]).write_bytes(payload)
+
+    monkeypatch.setattr(native_build, "run_contained", run)
+    return calls
+
+
+def test_unparseable_environment_file_raises_the_controlled_error(tmp_path, monkeypatch):
+    # A provider crash can leave '{bad' behind; a raw JSONDecodeError tells the
+    # user nothing about the step that failed.
+    calls = _fake_provider(monkeypatch, b"{bad")
+
+    with pytest.raises(ValueError) as raised:
+        native_build.prepare_windows_environment(
+            source=tmp_path, state=tmp_path / "state", env={"PATH": "C:\\bin"},
+        )
+
+    assert calls
+    assert type(raised.value) is ValueError
+    assert str(raised.value) == "Windows build dependency provider returned an invalid environment"
+    assert isinstance(raised.value.__cause__, ValueError)
+
+
+def test_missing_environment_file_raises_the_controlled_error(tmp_path, monkeypatch):
+    # The provider can exit without writing its output at all.
+    _fake_provider(monkeypatch, None)
+
+    with pytest.raises(ValueError, match="invalid environment") as raised:
+        native_build.prepare_windows_environment(
+            source=tmp_path, state=tmp_path / "state", env={"PATH": "C:\\bin"},
+        )
+
+    assert isinstance(raised.value.__cause__, FileNotFoundError)
+
+
+def test_well_formed_build_environment_passes_through(tmp_path, monkeypatch):
+    _fake_provider(monkeypatch, b'{"OPENSSL_DIR": "C:\\\\vcpkg\\\\openssl"}')
+
+    prepared = native_build.prepare_windows_environment(
+        source=tmp_path, state=tmp_path / "state", env={"PATH": "C:\\bin"},
+    )
+
+    assert prepared == {"OPENSSL_DIR": "C:\\vcpkg\\openssl"}

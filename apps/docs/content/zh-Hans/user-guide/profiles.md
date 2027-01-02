@@ -68,7 +68,7 @@ hermes profile create work --clone
 hermes profile create backup --clone-all
 ```
 
-复制**所有内容**——配置、API 密钥、人格、记忆、技能、cron 任务、插件。会排除每个智能体自己的历史数据（会话历史、`state.db`、`backups/`、`state-snapshots/`、`checkpoints/`），这些数据属于源智能体且可能达到数十 GB。若要包含历史的完整备份，请使用 `hermes profile export` 或 `hermes backup`。
+复制**所有内容**——配置、API 密钥、人格、记忆、技能、插件。会排除每个智能体自己的历史数据（会话历史、`state.db`、`backups/`、`state-snapshots/`、`checkpoints/`），这些数据属于源智能体且可能达到数十 GB。**cron 任务也不会被克隆**：它们绑定在源智能体及其投递渠道上，继承了它们的克隆会让每个任务运行两次。新智能体从空的 `cron/` 开始。若要包含历史和 cron 任务的完整备份，请使用 `hermes profile export` 或 `hermes backup`。
 
 :::note[OAuth 登录是共享的，而不是复制的]
 Anthropic（Claude Pro/Max）、OpenAI Codex 和 xAI 的 OAuth 登录使用**一次性刷新令牌**——复制一份并不会得到第二个凭证，而是同一个凭证有了两个持有者，第一个刷新它的智能体会让其他所有副本失效。因此 `--clone-all`（以及仪表盘的凭证镜像）不会把这些 OAuth 条目复制到克隆中。新智能体继续从根目录的 `~/.hermes/auth.json` 读取登录，任何智能体中执行的令牌刷新都会写回根目录，所有智能体都保持登录状态。静态 API 密钥照常复制。若要让某个智能体拥有自己独立的 OAuth 登录，请在其中运行 `hermes -p <name> auth add <provider>`。该登录保存在这个智能体自己的 `auth.json` 中（即使根目录还没有该提供商的登录也是如此），此后该智能体使用它而不是根目录的登录；根目录的 `auth.json` 不会被修改。如果登录无法保存，命令会报错，而不会打印 `Added`。
@@ -164,12 +164,14 @@ terminal:
 
 ## 运行 gateway
 
-每个智能体以独立进程运行各自的 gateway，使用各自的 bot token：
+每台机器只运行一个 gateway，由它服务所有智能体。请从默认智能体运行它；它会连接每个智能体各自的 bot token，并保持各智能体的会话、记忆和配置相互独立：
 
 ```bash
-coder gateway start           # 启动 coder 的 gateway
-assistant gateway start       # 启动 assistant 的 gateway（独立进程）
+hermes gateway start          # 主机 gateway：同时服务 default、coder、assistant……
+hermes gateway status
 ```
+
+具名智能体不会拥有独立的 gateway：`coder gateway start` 或 `coder gateway install` 会被拒绝，并提示你改用主机 gateway。如果旧安装仍为每个智能体各运行一个 gateway，可用 `hermes gateway migrate --multiplex` 将它们合并为一个。详情及仍存在的例外见 [同时运行多个 gateway](./multi-profile-gateways.md#no-new-per-profile-gateways)。
 
 ### 不同的 bot token
 
@@ -190,11 +192,10 @@ nano ~/.hermes/profiles/assistant/.env
 ### 持久化服务
 
 ```bash
-coder gateway install         # 创建 hermes-gateway-coder systemd/launchd 服务
-assistant gateway install     # 创建 hermes-gateway-assistant 服务
+hermes gateway install        # 创建 hermes-gateway systemd/launchd 服务（Windows 上为计划任务）
 ```
 
-每个智能体拥有独立的服务名称，各自独立运行。
+这一个服务即服务所有智能体。单独的每智能体服务（`hermes-gateway-<name>`）仅适用于跨多个 UNIX 用户拆分的部署，或位于 `profiles/` 之外的 `HERMES_HOME`，并且需要 `--force`：`hermes -p coder gateway install --force`。
 
 :::note[在官方 Docker 镜像中]
 各智能体的 gateway 由 [s6-overlay](https://github.com/just-containers/s6-overlay)（容器中的 PID 1）监管，因此 `hermes profile create <name>` 会自动在 `/run/hermes-service/gateway-<name>/` 注册 s6 服务槽。`hermes -p <name> gateway start/stop/restart` 会调度到 `s6-svc` 而非直接启动裸进程——崩溃后自动重启，`docker restart` 会保留之前运行的 gateway 集合。详见 [各智能体 gateway 监管](./docker.md#per-profile-gateway-supervision)。
@@ -237,7 +238,7 @@ hermes update
 hermes profile list           # 显示所有 profile 及其状态
 hermes profile show coder     # 显示某个 profile 的详细信息
 hermes profile rename coder dev-bot   # 重命名（更新别名；移除旧名称的网关服务）
-hermes profile export coder   # 导出为 coder.tar.gz
+hermes profile export coder   # 导出到 ~/.hermes/profile-exports/coder-<timestamp>.tar.gz
 hermes profile import coder.tar.gz   # 从归档文件导入
 ```
 

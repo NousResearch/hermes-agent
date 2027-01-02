@@ -474,7 +474,7 @@ test('rail plugin icons stay on the core axis across scrollbar modes, overflow, 
       // Compact (<640px) nav sheet
       await page.setViewportSize({ height: 700, width: 430 })
       await waitForLayoutFrame(page)
-      const compactToggle = page.locator('[data-slot="portal-compact-nav-toggle"]').first()
+      const compactToggle = page.locator('[data-slot="compact-nav-toggle"]').first()
       await expect(compactToggle).toBeVisible()
       await compactToggle.click()
       await expect(page.locator('[data-slot="global-nav"]')).toBeVisible()

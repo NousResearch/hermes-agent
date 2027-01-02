@@ -91,6 +91,12 @@ def _pricing_auth_fingerprint(api_key: str | None) -> str:
     return _PRICING_AUTH_KEY_PREFIX + digest.hexdigest()
 
 
+def cached_nous_row(base_url: str, api_key: str | None, model: str) -> Optional[dict[str, Any]]:
+    """*model*'s row in the unexpired Nous catalog read with this key; never fetches."""
+    key = _strip_v1(base_url.rstrip("/")) + _pricing_auth_fingerprint(api_key)
+    return (_cached_catalog(key) or {}).get(model)
+
+
 def peek_cached_pricing(base_url: str) -> dict[str, dict[str, Any]]:
     """Pricing already cached for *base_url* (with or without ``/v1``), or ``{}``; never fetches.
     Prefers an authenticated catalog, scanning newest first (callers hold no credential) and

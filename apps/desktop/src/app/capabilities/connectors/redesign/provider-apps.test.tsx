@@ -43,7 +43,9 @@ function codexRow(loggedIn: boolean): OAuthProvider {
 const HOSTED = {
   accounts: [],
   accountsLoaded: true,
+  accountsStatus: 'ready',
   listSlugs: new Set(),
+  listPhase: 'ready',
   phase: 'ready',
   policy: { member: undefined, others: [] },
   refetch: vi.fn(),

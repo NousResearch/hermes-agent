@@ -233,33 +233,34 @@ Open WebUI persists OpenAI-compatible connection settings in its own database af
 
 ## Multi-User Setup with Agents [#multi-user-setup-with-profiles]
 
-To run separate Hermes instances per user — each with their own config, memory, and skills — use [agents](../profiles.md). Each agent runs its own API server on a different port and automatically advertises the agent name as the model in Open WebUI.
+To give each user a separate Hermes agent — each with their own config, memory, and skills — use [agents](../profiles.md). One gateway serves every agent on the host: the default agent's API server is the only listener, and each named agent is reached under its own `/p/<agent>/v1` prefix on that port. Each agent advertises its name as the model in Open WebUI.
 
 ### 1. Create agents and configure API servers [#1-create-profiles-and-configure-api-servers]
 
-`API_SERVER_*` are env vars, not YAML config keys, so write them to each agent's `.env`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
+`API_SERVER_*` are env vars, not YAML config keys, so write them to each agent's `.env`. Enable the API server on the **default** agent (it owns the listener, port `8642` by default). Give each named agent only its own `API_SERVER_KEY` — do not set `API_SERVER_ENABLED` or `API_SERVER_PORT` there; the key authenticates that agent's prefix and starts no second listener:
+
+For a fresh setup, generate a separate random key for each agent. If the variables already exist, replace them instead of appending duplicates. Keep these files private.
 
 ```bash
+(
+set -e
+umask 077
 hermes profile create alice
-cat >> ~/.hermes/profiles/alice/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8650
-API_SERVER_KEY=alice-secret
-EOF
-
 hermes profile create bob
-cat >> ~/.hermes/profiles/bob/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8651
-API_SERVER_KEY=bob-secret
-EOF
+for file in ~/.hermes/.env ~/.hermes/profiles/{alice,bob}/.env; do
+  key=$(openssl rand -hex 32)
+  printf '\nAPI_SERVER_KEY=%s\n' "$key" >> "$file"
+done
+printf '\nAPI_SERVER_ENABLED=true\n' >> ~/.hermes/.env
+)
 ```
 
-### 2. Start each gateway
+### 2. Start the gateway [#2-start-each-gateway]
+
+Start (or restart) the one host gateway from the default agent; it serves `alice` and `bob` too:
 
 ```bash
-hermes -p alice gateway &
-hermes -p bob gateway &
+hermes gateway restart
 ```
 
 ### 3. Add connections in Open WebUI
@@ -268,8 +269,8 @@ In **Admin Settings** → **Connections** → **OpenAI API** → **Manage**, add
 
 | Connection | URL | API Key |
 |-----------|-----|---------|
-| Alice | `http://host.docker.internal:8650/v1` | `alice-secret` |
-| Bob | `http://host.docker.internal:8651/v1` | `bob-secret` |
+| Alice | `http://host.docker.internal:8642/p/alice/v1` | `API_SERVER_KEY` from `~/.hermes/profiles/alice/.env` |
+| Bob | `http://host.docker.internal:8642/p/bob/v1` | `API_SERVER_KEY` from `~/.hermes/profiles/bob/.env` |
 
 The model dropdown will show `alice` and `bob` as distinct models. You can assign models to Open WebUI users via the admin panel, giving each user their own isolated Hermes agent.
 

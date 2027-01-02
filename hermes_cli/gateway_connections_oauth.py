@@ -57,9 +57,13 @@ class _Flight:
     redirect_uri: str
     authorize_url: str
     expires_at: float
+    attempt_id: str
+    redeeming: bool = False
 
 
 _flights: dict[str, _Flight] = {}  # state -> flight
+# Bounded receipts for status polls; never expose or retain the callback state as a receipt.
+_completed: dict[str, tuple[str, float]] = {}  # attempt id -> (connection id, expiry)
 _flights_lock = threading.Lock()
 _refresh_locks: dict[str, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
@@ -97,8 +101,10 @@ def status_supports_native_flow(status_body: Any) -> bool:
     return isinstance(flows, list) and NATIVE_FLOW_ID in flows
 
 
-def parse_token_response(body: Any) -> dict:
-    """A remote ``/auth/native/token|refresh`` body as a ``NativeTokenSet``."""
+def parse_token_response(response: httpx.Response) -> dict:
+    """A remote ``/auth/native/token|refresh`` answer as a ``NativeTokenSet``. The login id is in a
+    header; a v1.1.0 remote has it only in the body, an older one nowhere."""
+    body = response.json()
     body = body if isinstance(body, dict) else {}
     access = str(body.get("access_token") or "")
     if not access:
@@ -107,7 +113,9 @@ def parse_token_response(body: Any) -> dict:
         expires_at = float(body.get("expires_at"))
     except (TypeError, ValueError):
         expires_at = 0
+    login = response.headers.get("X-Hermes-Login-Id") or body.get("login_id")
     return {"accessToken": access, "refreshToken": str(body.get("refresh_token") or ""),
+            **({"loginId": login} if login else {}),
             "expiresAt": int(expires_at), "provider": str(body.get("provider") or ""),
             "userId": str(body.get("user_id") or "")}
 
@@ -164,10 +172,12 @@ def _remote_status(base_url: str, headers: dict) -> dict:
 def _gc_flights_locked(now: float) -> None:
     for state in [s for s, f in _flights.items() if f.expires_at <= now]:
         _flights.pop(state, None)
+    for attempt in [a for a, (_, expiry) in _completed.items() if expiry <= now]:
+        _completed.pop(attempt, None)
 
 
 def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provider: str = "") -> dict:
-    """Begin a sign-in for *connection_id*; returns ``{authorizeUrl, redirectUri, expiresAt}``.
+    """Begin a sign-in for *connection_id*; returns ``{attemptId, authorizeUrl, redirectUri, expiresAt}``.
 
     A sign-in already running for the connection is handed back instead of starting a second one:
     the remote keys its PKCE cookie per browser, so a second start would fail the first's callback.
@@ -187,7 +197,8 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
             "Hermes). Update that gateway or connect with a session token.")
     verifier, challenge = generate_pkce_pair()
     state = _b64url(secrets.token_bytes(24))
-    flight = _Flight(connection_id=connection_id, base_url=base_url, verifier=verifier,
+    flight = _Flight(attempt_id=secrets.token_urlsafe(16), connection_id=connection_id,
+                     base_url=base_url, verifier=verifier,
                      redirect_uri=redirect_uri, expires_at=now + LOGIN_TTL_S,
                      authorize_url=build_authorize_url(base_url, challenge=challenge,
                                                        redirect_uri=redirect_uri, state=state,
@@ -201,14 +212,8 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
 
 
 def _flight_view(flight: _Flight) -> dict:
-    return {"authorizeUrl": flight.authorize_url, "redirectUri": flight.redirect_uri,
+    return {"attemptId": flight.attempt_id, "authorizeUrl": flight.authorize_url, "redirectUri": flight.redirect_uri,
             "expiresAt": int(flight.expires_at)}
-
-
-def pending_sign_in(connection_id: str) -> bool:
-    with _flights_lock:
-        _gc_flights_locked(time.time())
-        return any(f.connection_id == connection_id for f in _flights.values())
 
 
 def cancel_sign_in(connection_id: str) -> None:
@@ -229,9 +234,24 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
         flight = _flights.get(state) if state else None
         if flight is not None and connection_id and flight.connection_id != connection_id:
             raise store.ConnectionStoreError("That redirect belongs to another connection's sign-in.")
-        flight = _flights.pop(state, None) if state else None
-    if flight is None:
-        raise OAuthSignInError("This sign-in is unknown or expired. Start it again from Settings → Gateways.")
+        if flight is None or flight.redeeming:
+            raise OAuthSignInError("This sign-in is unknown or expired. Start it again from Settings → Gateways.")
+        # Consume the callback once, but keep the flight pending until the write finishes.
+        flight.redeeming = True
+    succeeded = False
+    try:
+        result = _redeem(flight, code, error, error_description)
+        succeeded = True
+        return result
+    finally:
+        with _flights_lock:
+            if _flights.pop(state, None) is flight and succeeded:
+                _completed[flight.attempt_id] = (flight.connection_id, flight.expires_at)
+                if len(_completed) > _MAX_FLIGHTS:
+                    _completed.pop(next(iter(_completed)))
+
+
+def _redeem(flight: _Flight, code: str, error: str, error_description: str) -> dict:
     if error:
         detail = f" ({error_description})" if error_description else ""
         raise OAuthSignInError(f"The gateway refused the sign-in: {error}{detail}")
@@ -252,7 +272,7 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
         raise OAuthSignInError(f"Could not reach {flight.base_url} to finish signing in: {exc}") from exc
     if response.status_code != 200:
         raise OAuthSignInError(f"{flight.base_url} refused the sign-in code ({response.status_code}).")
-    tokens = parse_token_response(response.json())
+    tokens = parse_token_response(response)
     _store_tokens(flight.connection_id, flight.base_url, tokens)
     return {"connectionId": flight.connection_id, "provider": tokens["provider"], "userId": tokens["userId"]}
 
@@ -286,12 +306,16 @@ def sign_out(connection_id: str) -> None:
 
 
 def sign_in_status(connection_id: str) -> dict:
-    """``{signedIn, provider, userId, expiresAt, pending}``; never a token."""
+    """``{signedIn, provider, userId, expiresAt, pending, pendingAttemptIds, completedAttemptIds}``; never a token."""
     _connection(connection_id)
+    with _flights_lock:
+        _gc_flights_locked(time.time())
+        pending = [f.attempt_id for f in _flights.values() if f.connection_id == connection_id]
+        completed = [a for a, (cid, _) in _completed.items() if cid == connection_id]
     tokens = store.read_tokens(connection_id) or {}
     return {"signedIn": bool(tokens.get("accessToken")), "provider": tokens.get("provider") or "",
             "userId": tokens.get("userId") or "", "expiresAt": tokens.get("expiresAt") or 0,
-            "pending": pending_sign_in(connection_id)}
+            "pending": bool(pending), "pendingAttemptIds": pending, "completedAttemptIds": completed}
 
 
 # ── Access tokens (electron/native-access-token.ts) ──────────────────────────
@@ -361,7 +385,12 @@ def _refresh(connection_id: str, headers: dict, tokens: dict) -> Grant:
         raise NotSignedIn("The gateway ended this sign-in; sign in again.")
     if response.status_code != 200:
         raise OAuthSignInError(f"{base_url} could not renew the sign-in ({response.status_code}).")
-    rotated = parse_token_response(response.json())
+    rotated = parse_token_response(response)
+    # A renewal continues the same login, so a reply that names none (a proxy dropped the header) keeps its id.
+    if tokens.get("loginId"):
+        rotated.setdefault("loginId", tokens["loginId"])
+    elif not rotated.get("loginId"):
+        rotated["legacyKey"] = tokens.get("legacyKey") or hashlib.sha256(tokens["accessToken"].encode()).hexdigest()
     current = _snapshot(connection_id)
     if not current["tokens"]:
         # Signed out, or re-pointed at another gateway meanwhile: this rotation belongs to neither.

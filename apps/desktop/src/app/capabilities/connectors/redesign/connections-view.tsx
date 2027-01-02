@@ -31,13 +31,15 @@ export interface ConnectionsViewProps {
   cards: readonly ConnectorCardModel[]
   controller: McpServersController
   hosted: HostedConnectorsView
-  hostedFailed?: boolean
   loading?: boolean
   notices?: ReactNode
+  /** The page's machine, or this computer's internet, is out of reach. */
+  offline?: boolean
   onAddServer?: () => void
   onCloseCard: () => void
   onConnect: (card: ConnectorCardModel, alias?: string) => Promise<WriteOutcome | void>
-  onDisconnectApp: (card: ConnectorCardModel) => Promise<WriteOutcome>
+  /** Signs out exactly the accounts the confirmation named, by id. */
+  onDisconnectApp: (card: ConnectorCardModel, connectionIds: readonly string[]) => Promise<WriteOutcome>
   onGiveUp: (opId: string) => void
   onOpenCard: (card: ConnectorCardModel) => void
   onOpenPlugins?: (plugin: string) => void
@@ -79,9 +81,9 @@ export function ConnectionsView({
   cards,
   controller,
   hosted,
-  hostedFailed = false,
   loading = false,
   notices,
+  offline = false,
   onAddServer,
   onCloseCard,
   onConnect,
@@ -173,6 +175,12 @@ export function ConnectionsView({
     }
   }
 
+  // "Remove one account instead": stay in the app drawer, whatever page asked for the disconnect.
+  const settleDisconnectInSheet = () => {
+    setDisconnectKey(null)
+    setDisconnectOriginToolsKey(null)
+  }
+
   const openDisconnect = (card: ConnectorCardModel) => {
     setDisconnectOriginToolsKey(toolsCardKey)
     setToolsCardKey(null)
@@ -237,12 +245,16 @@ export function ConnectionsView({
           cards={cards}
           category={activeCategory}
           filter={filter}
+          loading={loading}
           mode={mode}
+          offline={offline}
           onBack={() => setActiveCategory(null)}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
           onOpenCard={openSheet}
           onPrefetch={onPrefetch}
+          onRetryHosted={onRetryHosted}
+          phase={hosted.phase}
         />
       ) : (
         <ConnectionsDirectoryRedesign
@@ -251,10 +263,11 @@ export function ConnectionsView({
           cards={cards}
           filter={filter}
           hideHeader
-          hostedFailed={hostedFailed}
           loading={loading}
+          loadingApps={hosted.phase === 'loading' && hosted.rows.length === 0}
           mode={mode}
           notices={notices}
+          offline={offline}
           onAddServer={onAddServer}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
@@ -262,6 +275,7 @@ export function ConnectionsView({
           onPrefetch={onPrefetch}
           onRetryHosted={onRetryHosted}
           onSelectCategory={setActiveCategory}
+          phase={hosted.phase}
         />
       )}
 
@@ -287,7 +301,8 @@ export function ConnectionsView({
           key={cardKey(activeSheet.card)}
           onClose={closeSheet}
           onConnect={alias => onConnect(activeSheet.card, alias)}
-          onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
+          onDisconnectApp={connectionIds => onDisconnectApp(activeSheet.card, connectionIds)}
+          onDisconnectChooseOne={settleDisconnectInSheet}
           onDisconnectDismiss={dismissDisconnect}
           onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}

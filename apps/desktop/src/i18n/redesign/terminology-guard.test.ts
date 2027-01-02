@@ -24,13 +24,12 @@ import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 
-import { TRANSLATIONS } from '../catalog'
+import { TEST_CATALOGS, TEST_REDESIGN_OVERLAYS } from '../catalogs.test-util'
 import { resolveTranslations } from '../registry'
 import type { BundledLocale } from '../types'
 
 import { enRedesign } from './en'
 
-import { REDESIGN_OVERLAYS } from './index'
 
 /** Every user-visible leaf as `dotted.key → text`; functions render with placeholder arguments. */
 function leaves(tree: unknown, prefix = '', out: Record<string, string> = {}): Record<string, string> {
@@ -72,6 +71,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',
+    'shell.modelMenu.sessionExpired',
+    'shell.modelMenu.sessionExpiredDetail',
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
@@ -80,6 +81,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.tokenTitle',
     'settings.gateway.tokenDesc',
     'settings.gateway.pasteSessionToken',
+    'settings.gateway.useTokenInstead',
     'settings.gateway.incompleteToken',
     'settings.gateway.incompleteTokenTest',
     'settings.gateway.signedOutMessage',
@@ -117,6 +119,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.fieldDescriptions.browser.useRealProfile',
     'settings.fieldDescriptions.memory.userProfileEnabled',
     'settings.memoryLayers.builtinDesc',
+    'settings.memoryLayers.pendingMemory.targetUser',
     'settings.toolsets.browserRealProfile.label',
     'settings.toolsets.browserRealProfile.description',
     'settings.toolsets.browserRealProfile.enabledTitle',
@@ -126,6 +129,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.failedSave',
     'settings.toolsets.browserRealProfile.signinsImported',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.picker.profileLabel',
+    'settings.toolsets.browserRealProfile.picker.profileDescription',
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
@@ -137,6 +142,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // Literal CLI commands, an env var, a URL path, and the Team Gateway product name.
   ...keep(
     'literal command / identifier / product name',
+    'rightSidebar.terminalGatewayUnsupportedSurfaceBody',
     'promptNotices.desktopCommands.exportRemote',
     'promptNotices.desktopCommands.importRemote',
     'profiles.exportNeedsHost',
@@ -144,8 +150,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.webappOauthPaste.placeholder',
     'messaging.relayLink.title',
     'messaging.relayLink.managed',
-    'messaging.relayLink.managedNote',
-    'settings.backup.gatewayDown'
+    'messaging.relayLink.managedNote'
   ),
   // A routine HAS a schedule; "cron" names the expression syntax its input accepts.
   ...keep(
@@ -161,7 +166,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
 const COPY_KEEPS: Record<string, string> = {
   ...keep(
     'browser or user profile',
-    'agentSettingsLayout.summaries.browser',
     'agentSettingsLayout.rows.memory.user_profile_enabled.0',
     'agentSettingsLayout.rows.memory.user_profile_enabled.1'
   ),
@@ -203,7 +207,7 @@ function redesignCopyModules(): Record<string, unknown> {
     routines: routinesCopy('en'),
     settingsHome: settingsHomeCopy('en'),
     settingsPages: settingsPagesCopy('en'),
-    simplifiedAgents: TRANSLATIONS.en.simplifiedAgents,
+    simplifiedAgents: TEST_CATALOGS.en.simplifiedAgents,
     usageStats: usageStatsCopy('en')
   }
 }
@@ -271,8 +275,19 @@ const CLASSIC_KEEPS: Record<string, string> = {
   ...keep(
     'a Hermes Cloud machine, the product noun',
     'settings.connections.kindCloudDesc',
-    'settings.connections.cloudAddHint'
+    'settings.connections.cloudAddHint',
+    'shell.gatewayMenu.cloudMachine',
+    'settings.backup.intro',
+    'settings.backup.transferHelp',
+    'settings.backup.chooseAgent',
+    'settings.backup.newAgentTitle',
+    'settings.backup.machinesNotListed',
+    'settings.backup.noAgentsTitle',
+    'settings.backup.allowAccessTitle',
+    'settings.backup.allowAccessHelp',
+    'settings.backup.allowAccess'
   ),
+
   // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
   'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }
@@ -302,7 +317,7 @@ describe('redesign terminology', () => {
   })
 
   it('takes redesign-only words into classic from nowhere: the overlay is their only source', () => {
-    const offenders = Object.entries(leaves(TRANSLATIONS.en))
+    const offenders = Object.entries(leaves(TEST_CATALOGS.en))
       .filter(([key, text]) => REDESIGN_TERMS.test(text) && !(key in CLASSIC_KEEPS))
       .filter(([key]) => !REDESIGN_ONLY_BASE.some(prefix => key.startsWith(prefix)))
       .map(([key, text]) => `${key}: ${text}`)
@@ -314,15 +329,15 @@ describe('redesign terminology', () => {
   })
 
   it('keeps every classic keep real and still carrying its redesign word', () => {
-    const classic = leaves(TRANSLATIONS.en)
+    const classic = leaves(TEST_CATALOGS.en)
     const stale = Object.keys(CLASSIC_KEEPS).filter(key => !REDESIGN_TERMS.test(classic[key] ?? ''))
 
     expect(stale).toEqual([])
   })
 
   it('restates no base value in any locale overlay: an overlay holds only the wording that differs', () => {
-    const restated = Object.entries(REDESIGN_OVERLAYS).flatMap(([locale, overlay]) =>
-      restatedKeys(overlay, TRANSLATIONS[locale as BundledLocale]).map(key => `${locale}: ${key}`)
+    const restated = Object.entries(TEST_REDESIGN_OVERLAYS).flatMap(([locale, overlay]) =>
+      restatedKeys(overlay, TEST_CATALOGS[locale as BundledLocale]).map(key => `${locale}: ${key}`)
     )
 
     expect(restated).toEqual([])

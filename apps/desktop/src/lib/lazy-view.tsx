@@ -1,9 +1,26 @@
 import { type ComponentType, lazy } from 'react'
 
+import { isChunkLoadError } from './chunk-load-error'
+
 export interface LazyView<P extends object> {
   (props: P): React.JSX.Element
   /** Fetch + evaluate the chunk now; a later render then draws synchronously. */
   preload: () => Promise<ComponentType<P>>
+}
+
+export interface LazyViewOptions {
+  /** Backoff delays before retrying a transient dynamic-import fetch failure. */
+  retryDelaysMs?: readonly number[]
+}
+
+// A fetch can abort mid-flight (brief loopback/Wi-Fi churn on wake or Linux netlink
+// ERR_NETWORK_CHANGED), so a chunk that failed to load is asked for again.
+const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [200, 500]
+
+function wait(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms)
+  })
 }
 
 /**
@@ -14,12 +31,30 @@ export interface LazyView<P extends object> {
  * page sat on a blank frame for at least that long. Here a preloaded (or once-rendered) view
  * renders its component directly; only a genuinely missing chunk goes through `React.lazy`.
  */
-export function lazyView<P extends object>(load: () => Promise<ComponentType<P>>): LazyView<P> {
+export function lazyView<P extends object>(
+  load: () => Promise<ComponentType<P>>,
+  options: LazyViewOptions = {}
+): LazyView<P> {
+  const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS
   let loaded: ComponentType<P> | undefined
   let pending: Promise<ComponentType<P>> | undefined
 
+  const loadWithRetry = async (): Promise<ComponentType<P>> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await load()
+      } catch (error) {
+        if (!isChunkLoadError(error) || attempt >= retryDelaysMs.length) {
+          throw error
+        }
+
+        await wait(retryDelaysMs[attempt]!)
+      }
+    }
+  }
+
   const preload = () =>
-    (pending ??= load().then(
+    (pending ??= loadWithRetry().then(
       component => (loaded = component),
       (error: unknown) => {
         // A failed warm-up (offline Webapp, replaced build) must not poison the next attempt.

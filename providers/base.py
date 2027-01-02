@@ -12,17 +12,45 @@ Those stay on AIAgent.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
+    from hermes_sdk.models import AccountUsage
+    from providers.model import AcpOptions, EnvBuilder
 
 logger = logging.getLogger(__name__)
 
 # Sentinel for "omit temperature entirely" (Kimi: server manages it)
 OMIT_TEMPERATURE = object()
+
+
+def check_default_timeouts(**timeouts: float | None) -> None:
+    """Refuse a declared default timeout that is not a finite, positive number of seconds."""
+    for name, value in timeouts.items():
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"{name} must be a finite, positive number of seconds")
+
+
+def is_ollama_endpoint(base_url: str | None) -> bool:
+    """True only for explicit Ollama signatures (port 11434 or an ``ollama`` host label).
+    Arbitrary localhost may be llama.cpp / vLLM / LM Studio."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    try:  # urlparse raises ValueError on malformed ports ("host:99999"); treat as not-Ollama.
+        parsed = urlparse(raw if "://" in raw else f"//{raw}")
+        if parsed.port == 11434:
+            return True
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return bool(host) and (host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split("."))
 
 
 class PKCESession(Protocol):
@@ -240,12 +268,17 @@ class ProviderProfile:
     # ``refresh_credential(entry) -> Mapping | None``: the credential pool's refresh of a pooled OAuth
     # row — return the rotated fields (``access_token``, ``refresh_token``, ``expires_at_ms`` …) or raise.
     # Both own their own token endpoints; Hermes passes no secrets beyond the pooled row itself.
+    # ``recheck_signed_out(entry) -> bool``: an ``external_process`` provider whose pooled rows only point at a
+    # login another CLI keeps (a config directory) says whether a signed-out (DEAD) row is signed in again. Core
+    # asks before refusing a pool whose every row is out, so a login fixed outside Hermes (``claude auth login``)
+    # rejoins rotation without a manual ``hermes auth reset``. True = back in; False/raise = still out.
     # ``classify_api_error(error, *, status_code, error_code, message, body, model) -> Mapping | None``:
     # consulted by ``agent.error_classifier.classify_api_error`` for THIS provider's failures only, after
     # the generic ``transform_api_error_classification`` plugin hooks and before the built-in pipeline.
     # Return ``{"reason": <FailoverReason name>, ...hint flags}`` to override, ``None`` to decline.
     auth_handler: Callable[[str, Any], Any] | None = None
     refresh_credential: Callable[[Any], Any] | None = None
+    recheck_signed_out: Callable[[Any], Any] | None = field(default=None, kw_only=True)
     classify_api_error: Callable[..., Any] | None = None
 
     # ── Vision support ────────────────────────────────────────
@@ -283,6 +316,14 @@ class ProviderProfile:
     # Read from the catalog Hermes already fetches; when it is unreachable the built-in policy applies.
     prompt_cache_markers_from_catalog: bool = field(default=False, kw_only=True)
 
+    # The prompt-cache spec ("anthropic_spec" | "openai_spec") of a route whose own runtime places the
+    # cache markers, so Hermes' payload carries none: Claude Code behind an external-process provider
+    # asks Anthropic for its own 5m/1h tiers. The prompt-cache clock applies that spec to the route's
+    # marker-less requests, and keeps it on that spec's clock although a ``process://<name>`` base URL
+    # reads as a local host. None: markers on the wire mean Anthropic spec, none OpenAI spec, and a
+    # local URL has no clock expiry. Declare it from the upstream's cache contract, not the model name.
+    prompt_cache_spec: str | None = field(default=None, kw_only=True)
+
     # Private replay carriers use a namespaced '<provider>.native_assistant' type
     # in reasoning_details. Only this profile may receive its matching carrier;
     # other providers (including an unregistered fallback) get ordinary details only.
@@ -298,11 +339,19 @@ class ProviderProfile:
     process_args: tuple = ()             # default argv tail, e.g. ("--mode", "acp")
     process_command_env_vars: tuple = ()  # env overrides for the binary, in priority order
     process_args_env_var: str = ""       # env override for argv (shlex-split)
+    # Whether the CLI can execute tools itself. True refuses text-only side requests and unrouted plugin
+    # session forks: Hermes cannot stop a tool the CLI runs. Set False only when the CLI is launched with
+    # its own tools disabled and Hermes executes every tool call.
+    process_runs_own_tools: bool = field(default=True, kw_only=True)
     # The CLI's own sign-in, as an argv tail after the resolved binary, e.g. ("auth", "login"). Sign-in
     # hints (error copy, cron notices, the Desktop card) show it; empty keeps ``hermes model``. Declared,
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.
     # Keyword-only so a plugin subclass's own positional option keeps its slot.
     login_args: tuple = field(default=(), kw_only=True)
+    use_builtin_acp: bool = field(default=False, kw_only=True)
+    acp_options: AcpOptions | None = field(default=None, kw_only=True)
+    acp_keep_env: tuple[str, ...] = field(default=(), kw_only=True)
+    _acp_env: EnvBuilder | None = field(default=None, init=False, kw_only=True, repr=False, compare=False)
     # The env var naming a separate directory the CLI keeps one login in (e.g. "CLAUDE_CONFIG_DIR"). Declaring
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
@@ -385,26 +434,40 @@ class ProviderProfile:
     # ``setup_reasoning_efforts(model) -> tuple | None``: levels the setup effort picker offers for
     # *model*; ``()`` = no reasoning control, None = the generic ladder gated by models.dev.
     setup_reasoning_efforts: Callable[[str], Any] | None = None
+    # Defaults for ``providers.<name>.request_timeout_seconds`` / ``stale_timeout_seconds``, for a provider that is
+    # slow or queues by design. The user's config and the ``HERMES_*_TIMEOUT`` variables win, and a run budget
+    # still caps the stale one.
+    request_timeout_seconds: float | None = None
+    stale_timeout_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        check_default_timeouts(request_timeout_seconds=self.request_timeout_seconds,
+                               stale_timeout_seconds=self.stale_timeout_seconds)
 
     # ── Hooks (override in subclass for complex providers) ───
 
+    # String-only hooks must not coerce a command-backed key or fall back to
+    # another login. Only hooks accepting the callable itself may opt in.
+    supports_callable_usage_key: ClassVar[bool] = False
+    """Whether `fetch_account_usage` accepts a callable API key."""
+
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None
-    ) -> AccountUsageSnapshot | None:
+    ) -> AccountUsageSnapshot | AccountUsage | None:
         """Return an account-usage snapshot for this provider, if available.
 
         The ``/usage`` command invokes this only when no built-in account
         usage fetcher owns the provider. Implementations may make their
-        provider-specific request and must return an ``AccountUsageSnapshot``
-        or ``None``; exceptions fail open at the dispatch boundary.
+        provider-specific request and must return a ``hermes_sdk.models.AccountUsage``,
+        an ``AccountUsageSnapshot`` or ``None``; exceptions fail open at the dispatch boundary.
         """
         return None
 
     def account_usage_policy(self) -> Mapping[str, Any] | None:
         """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
 
-        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
-        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
+        None (the default) keeps the built-in behavior: background cache refresh and a chip in
+        the model picker. Return a plain ``dict``; unknown keys and bad values are ignored.
         """
         return None
 
@@ -510,7 +573,8 @@ class ProviderProfile:
         return None
 
     def get_usage_cost(self, model: str, usage: Any) -> Any | None:
-        """Optional CostResult from canonical usage; distinguish estimates from invoices."""
+        """Optional ``hermes_sdk.models.UsageCost`` or ``CostResult`` from canonical usage; distinguish
+        estimates from invoices."""
         return None
 
     def get_max_tokens(self, model: str | None) -> int | None:
@@ -625,6 +689,21 @@ class ProviderProfile:
         pip entry point can supply its own transport without any core edit. See
         ``apps/docs/content/en/developer-guide/model-provider-plugin.md``.
         """
+        if self.use_builtin_acp and self.auth_type == "external_process":
+            from agent.acp_client import ACPClient
+
+            if not client_kwargs.get("command"):
+                client_kwargs["command"] = self.process_command
+            if client_kwargs.get("args") is None:
+                client_kwargs["args"] = list(self.process_args)
+            if self.acp_options is not None:
+                from functools import partial
+                from providers.model import acp_environment
+
+                client_kwargs["process_env"] = partial(acp_environment, self)
+                client_kwargs["select_model"] = self.acp_options.select_model
+                client_kwargs["timeout_cap"] = self.acp_options.timeout
+            return ACPClient(**client_kwargs)
         return None
 
     def setup_status(self, **kwargs: Any) -> dict[str, Any] | None:
@@ -677,14 +756,23 @@ class ProviderProfile:
         custom_base = bool(caller_base) and (
             caller_base.rstrip("/") != (self.base_url or "").rstrip("/")
         )
-        if custom_base:
-            url = caller_base.rstrip("/") + "/models"
-        else:
-            url = (self.models_url or "").strip()
-            if not url:
-                if not effective_base:
-                    return None
-                url = effective_base.rstrip("/") + "/models"
+        url = "" if custom_base else (self.models_url or "").strip()
+        if not url:
+            if not effective_base:
+                return None
+            url = effective_base.rstrip("/")
+            # Anthropic-wire bases (``.../anthropic``) are SDK roots: the SDK posts to
+            # ``{base}/v1/messages``, so the catalog is ``{base}/v1/models``; ``{base}/models``
+            # 404s and silently disabled live discovery (MiniMax, #152406). A custom base may be an
+            # OpenAI-compatible relay, so there the protocol the URL itself names decides.
+            wire = self.api_mode
+            if custom_base and wire == "anthropic_messages":
+                from hermes_cli.runtime_provider import _detect_api_mode_for_url
+
+                wire = _detect_api_mode_for_url(url)
+            if wire == "anthropic_messages" and not url.endswith("/v1"):
+                url += "/v1"
+            url += "/models"
 
         import json
         import urllib.request

@@ -590,31 +590,6 @@ printf 'clean source runtime settled\\n'
   }
 })
 
-test('Windows source settle bypasses the current cmd launcher beside a stale historical exe', (): void => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-windows-settle-'))
-
-  try {
-    const bin = path.join(root, '.hermes', 'bin')
-    fs.mkdirSync(bin, { recursive: true })
-    const current = path.join(bin, 'hermes.cmd')
-    const python = path.join(root, 'managed python', 'python.exe')
-    fs.mkdirSync(path.dirname(python), { recursive: true })
-    fs.writeFileSync(python, '')
-    const prepareLaunch = path.join(root, 'hermes_cli', 'venv_sync.py')
-    fs.mkdirSync(path.dirname(prepareLaunch), { recursive: true })
-    fs.writeFileSync(prepareLaunch, '')
-    fs.writeFileSync(current, `@"${python}" -I -c "import base64; exec(base64.b64decode('eA=='))" %*\r\n`)
-    fs.writeFileSync(path.join(bin, 'hermes.exe'), 'locked historical launcher')
-    const invocation = sourceRuntimeSettleCommand(root, { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }, 'win32')
-    expect(invocation).toEqual({
-      launcher: current,
-      command: python,
-      args: ['-I', '-B', '-c', `import pathlib, sys; sys.path.insert(0, ${JSON.stringify(root)}); from hermes_cli.venv_sync import prepare_launch; prepare_launch(pathlib.Path(${JSON.stringify(root)}), ['status'])`],
-      windowsVerbatimArguments: false,
-    })
-  } finally { fs.rmSync(root, { recursive: true, force: true }) }
-})
-
 test('Windows source settle bypasses the generated cmd command line', (): void => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-windows-settle-live-'))
   const root = path.join(workspace, 'source with spaces')

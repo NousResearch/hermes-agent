@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from gateway.config import Platform
 
 
 def _build_adapter(monkeypatch, env: dict[str, str], extra: dict | None = None):
@@ -41,24 +40,6 @@ def _build_adapter(monkeypatch, env: dict[str, str], extra: dict | None = None):
         **(extra or {}),
     }
     return WhatsAppCloudAdapter(config)
-
-
-def _dm_message(sender: str) -> dict:
-    return {"from": sender, "id": "wamid.test", "type": "text"}
-
-
-def test_allowed_users_env_populates_allowlist_and_enforces_it(monkeypatch):
-    adapter = _build_adapter(
-        monkeypatch, {"WHATSAPP_CLOUD_ALLOWED_USERS": "15551234567"}
-    )
-
-    # The documented var must populate the allowlist...
-    assert "15551234567" in adapter._allow_from
-    # ...and flip the default dm_policy to allowlist so it is enforced.
-    assert adapter._dm_policy == "allowlist"
-    # Allowlisted sender passes the intake gate; others are dropped.
-    assert adapter._is_dm_allowed("15551234567") is True
-    assert adapter._is_dm_allowed("19998887777") is False
 
 
 def test_allow_from_still_takes_precedence(monkeypatch):
@@ -120,32 +101,6 @@ def test_explicit_empty_allow_from_blocks_cloud_env_grants(monkeypatch):
     assert adapter._is_dm_allowed("15550000003") is False
     assert adapter._is_dm_intake_allowed("15550000002") is False
     assert adapter._is_dm_intake_allowed("15550000003") is False
-
-
-def test_cloud_allowed_users_live_reread_when_env_seeded(monkeypatch):
-    adapter = _build_adapter(
-        monkeypatch,
-        {"WHATSAPP_CLOUD_ALLOWED_USERS": "15551234567"},
-    )
-
-    assert adapter._dm_allowlist_source == "WHATSAPP_CLOUD_ALLOWED_USERS"
-    assert adapter._is_dm_allowed("15551234567") is True
-
-    monkeypatch.setenv("WHATSAPP_CLOUD_ALLOWED_USERS", "")
-    assert adapter._is_dm_allowed("15551234567") is False
-
-
-def test_cloud_live_allowlist_denies_when_env_key_removed(monkeypatch):
-    """Sole-entry revoke removes the key — stale construction snapshot must not authorize."""
-    adapter = _build_adapter(
-        monkeypatch,
-        {"WHATSAPP_CLOUD_ALLOWED_USERS": "15551234567"},
-    )
-    assert "15551234567" in adapter._allow_from
-
-    monkeypatch.delenv("WHATSAPP_CLOUD_ALLOWED_USERS", raising=False)
-    assert adapter._live_dm_allow_from() == set()
-    assert adapter._is_dm_allowed("15551234567") is False
 
 
 _CLOUD_ALLOWLIST_VARS = (

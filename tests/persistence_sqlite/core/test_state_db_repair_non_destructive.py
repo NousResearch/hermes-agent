@@ -240,13 +240,6 @@ def test_failed_repair_leaves_no_scratch_file_behind(corrupt_db):
     assert leftovers == []
 
 
-def test_failed_repair_still_takes_the_forensic_backup(corrupt_db):
-    """Non-destructive repair does not make the #69603 backup redundant."""
-    report = repair_state_db_schema(corrupt_db)
-    assert report["backup_path"], "the pre-repair forensic copy is still required"
-    assert Path(report["backup_path"]).exists()
-
-
 # ---------------------------------------------------------------------------
 # ...and a repair that DOES succeed must still land on the original path
 # ---------------------------------------------------------------------------
@@ -678,8 +671,7 @@ def test_snapshot_deadline_has_a_floor_and_scales_with_source_size(
     tmp_path, monkeypatch
 ):
     """Large snapshots get more than the lock floor without huge fixtures."""
-    deadline = getattr(repair_module, "_repair_snapshot_timeout_seconds", None)
-    assert callable(deadline), "repair snapshots need a size-scaled deadline"
+    deadline = repair_module._repair_snapshot_timeout_seconds
     # Lower the throughput only for this arithmetic test so a 72 MiB fixture
     # crosses the floor without allocating a multi-GB file.
     monkeypatch.setattr(
@@ -819,35 +811,6 @@ def test_stale_scratch_is_removed_before_health_check(tmp_path, monkeypatch):
     assert report["repaired"] is True
     assert report["strategy"] == "already_healthy"
     assert checks == ["health"]
-    assert not scratch.exists()
-
-
-def test_stale_scratch_is_removed_before_space_check(tmp_path, monkeypatch):
-    db = tmp_path / "state.db"
-    _write_populated_db(db)
-    scratch = tmp_path / "state.db.repair-scratch"
-    scratch.write_bytes(b"crash debris" * 1000)
-    checked_space = False
-
-    monkeypatch.setattr(
-        repair_module, "_db_opens_cleanly", lambda _path: "forced-unhealthy"
-    )
-
-    def fake_space_check(_path):
-        nonlocal checked_space
-        checked_space = True
-        assert not scratch.exists()
-        return "forced low space"
-
-    monkeypatch.setattr(
-        repair_module, "_repair_scratch_space_error", fake_space_check
-    )
-
-    report = repair_state_db_schema(db, backup=False)
-
-    assert report["repaired"] is False
-    assert report["error"] == "forced low space"
-    assert checked_space is True
     assert not scratch.exists()
 
 

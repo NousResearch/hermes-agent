@@ -1,6 +1,7 @@
 """SSH remote execution environment with ControlMaster connection persistence."""
 
 import contextlib
+import functools
 import hashlib
 import logging
 import os
@@ -9,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Iterable
@@ -19,16 +21,50 @@ from terminal_backends.environment_output import _popen_bash
 from terminal_backends.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
-    record_exec_group, resolve_passthrough_env, run_capture, wait_remote_kills)
+    client_env_with, copy_after_begin_marker, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars,
+    posix_exec_command, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture, ssh_connect_timeout,
+    unframe_exec_output, wait_remote_kills)
+from utils.path_safety import has_traversal_component
 from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
+
+_SLOW_JUMP_HINT = " Behind a slow jump host, set ConnectTimeout for this host in your ~/.ssh/config."
 
 # Windows OpenSSH has no Unix-socket ControlMaster: ControlPath/ControlMaster options
 # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
 # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
 _SSH_MULTIPLEX = os.name != "nt"
+
+
+def _drop_login_shell_preamble(proc: subprocess.Popen) -> None:
+    """Point ``proc.stdout`` at a pipe fed from ssh's stdout minus everything before the script's
+    begin line: the remote login shell's startup output and ssh's own notices (merged stderr).
+    A real pipe fd, so the select()-based drains and the process registry read it unchanged."""
+    source = proc.stdout
+    try:
+        source_fd = source.fileno()  # ty: ignore[missing-union-attribute]
+    except (AttributeError, OSError, ValueError):
+        return  # an in-memory stream (no OS pipe) has no login shell in front of it
+    read_fd, write_fd = os.pipe()
+    proc.stdout = open(read_fd, encoding="utf-8", errors="replace")  # windows-footgun: ok — a pipe like _popen_bash's own, not a file
+
+    def _write(data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(write_fd, view):]
+
+    def _pump() -> None:
+        try:
+            copy_after_begin_marker(lambda: os.read(source_fd, 65536), _write)
+        except (OSError, ValueError):
+            pass  # the reader closed its end, or ssh's pipe was closed under us
+        finally:
+            os.close(write_fd)
+            with contextlib.suppress(OSError):
+                source.close()  # ty: ignore[missing-union-attribute]
+
+    threading.Thread(target=_pump, name="ssh-stdout-preamble", daemon=True).start()
 
 
 def _ensure_ssh_available() -> None:
@@ -90,6 +126,28 @@ def _open_control_dir() -> tuple[Path, bool]:
     return Path(tempfile.mkdtemp(prefix="hssh-", dir=min(roots, key=len))), True
 
 
+_CONTROL_SOCKET_LOCK = threading.Lock()
+_CONTROL_SOCKET_REFS: dict[str, int] = {}
+
+
+def _acquire_control_socket_ref(socket_path: Path) -> None:
+    key = str(socket_path)
+    with _CONTROL_SOCKET_LOCK:
+        _CONTROL_SOCKET_REFS[key] = _CONTROL_SOCKET_REFS.get(key, 0) + 1
+
+
+def _release_control_socket_ref(socket_path: Path) -> bool:
+    """Decrement refcount for *socket_path*; return True when the last holder released it."""
+    key = str(socket_path)
+    with _CONTROL_SOCKET_LOCK:
+        remaining = _CONTROL_SOCKET_REFS.get(key, 0) - 1
+        if remaining > 0:
+            _CONTROL_SOCKET_REFS[key] = remaining
+            return False
+        _CONTROL_SOCKET_REFS.pop(key, None)
+        return True
+
+
 class SSHEnvironment(BaseEnvironment):
     """Run commands on a remote machine over SSH.
 
@@ -125,17 +183,22 @@ class SSHEnvironment(BaseEnvironment):
         # limit (raw user@host:port + SSH's 16-byte suffix under a deep $TMPDIR exceeds it), and
         # stability across reconnects keeps ControlMaster reuse working. A probe gets its own
         # per-instance socket so its cleanup() can never close the agent's shared master.
-        socket_key = f"{user}@{host}:{port}"
+        socket_key = f"{user}@{host}:{port}:{key_path or ''}"
         if probe_only:
             socket_key = f"{socket_key}:probe:{self._session_id}"
         _socket_id = hashlib.sha256(socket_key.encode()).hexdigest()[:16]
         self.control_socket = self.control_dir / f"{_socket_id}.sock"
+        _acquire_control_socket_ref(self.control_socket)
+        self._socket_ref_held = True
         self._sync_manager = None  # cleanup() reads it; set before anything below can raise
         self._pending_remote_kills: list[subprocess.Popen] = []  # cleanup() lets these land first
         try:
             _ensure_ssh_available()
             self._establish_connection()
         except BaseException:
+            if self._socket_ref_held:
+                self._socket_ref_held = False
+                _release_control_socket_ref(self.control_socket)
             if self._owns_control_dir:  # no instance survives to clean up this private fallback
                 shutil.rmtree(self.control_dir, ignore_errors=True)
             raise
@@ -170,10 +233,20 @@ class SSHEnvironment(BaseEnvironment):
         siblings = sorted(plain.parent.glob(f"{plain.stem[:8]}*.sock")) if plain.parent.is_dir() else []
         return [plain, *(s for s in siblings if s != plain)]
 
+    @property
+    def _target(self) -> str:
+        """``user@host`` when a login user is set, else ``host`` (lets ``~/.ssh/config`` supply ``User``)."""
+        return f"{self.user}@{self.host}" if self.user else self.host
+
     def _target_flags(self, port_flag: str) -> list:
         """Port/key flags shared by ssh (``-p``) and scp (``-P``)."""
         flags = [port_flag, str(self.port)] if self.port != 22 else []
-        return flags + (["-i", self.key_path] if self.key_path else [])
+        return flags + (["-o", "IdentitiesOnly=yes", "-i", self.key_path] if self.key_path else [])
+
+    @functools.cached_property
+    def _connect_budget(self) -> tuple[list[str], int]:
+        """ConnectTimeout options and the seconds they allow: 10, or what the user's ssh config sets."""
+        return ssh_connect_timeout([*self._target_flags("-p"), "--", self._target], default=10)
 
     def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = ()) -> list:
         send_env = tuple(sorted(send_env))
@@ -181,7 +254,7 @@ class SSHEnvironment(BaseEnvironment):
         if _SSH_MULTIPLEX:
             cmd.extend(["-o", f"ControlPath={self._control_socket_for(send_env)}",
                         "-o", "ControlMaster=auto", "-o", "ControlPersist=300"])
-        cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"])
+        cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", *self._connect_budget[0]])
         # A peer that stops answering (NAT/firewall idle expiry, a suspended host) is dropped after
         # ~45 s instead of every command riding the dead master until its own timeout; the probes
         # also keep NAT mappings from idling out. Same values as the Desktop SSH tunnel.
@@ -190,12 +263,17 @@ class SSHEnvironment(BaseEnvironment):
         cmd.extend(arg for name in send_env for arg in ("-o", f"SendEnv={name}"))
         cmd.extend(self._target_flags("-p"))
         cmd.extend(extra_args or [])
-        cmd.append(f"{self.user}@{self.host}")
+        cmd.extend(["--", self._target])
         return cmd
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
-        """Run one remote shell command over the multiplexed connection, capturing output."""
-        return run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
+        """Run one remote shell command over the multiplexed connection, capturing only its own
+        stdout (``posix_exec_command``: whatever the login shell prints while starting is cut).
+        *timeout* allows for a 10 s connect; a longer ConnectTimeout gets the difference on top."""
+        timeout += max(0, self._connect_budget[1] - 10)
+        result = run_capture(self._build_ssh_command() + [posix_exec_command(remote_cmd)], timeout=timeout)
+        result.stdout = unframe_exec_output(result.stdout or "")
+        return result
 
     def _run_ssh_checked(self, remote_cmd: str, timeout: float, reason: str, subject: str) -> None:
         result = self._run_ssh(remote_cmd, timeout=timeout)
@@ -207,16 +285,17 @@ class SSHEnvironment(BaseEnvironment):
             result = self._run_ssh("echo 'SSH connection established'", timeout=15)
         except subprocess.TimeoutExpired:
             raise EnvironmentConnectionError(
-                f"SSH connection to {self.user}@{self.host} timed out",
+                f"SSH connection to {self._target} timed out",
                 retry_hint=(f"Check that {self.host} is up and reachable on port {self.port} "
-                            "and that sshd is running, then retry."))
+                            "and that sshd is running, then retry." + _SLOW_JUMP_HINT))
         if result.returncode != 0:
             error_msg = result.stderr.strip() or result.stdout.strip()
             raise EnvironmentConnectionError(
                 f"SSH connection failed: {error_msg}",
                 retry_hint=(f"Check that {self.host} is up, sshd is running on port {self.port}, and "
-                            f"{self.user} can log in with the configured key, then retry — "
-                            "the connection is re-established automatically."))
+                            f"{self.user or 'your SSH user'} can log in with the configured key, then retry — "
+                            "the connection is re-established automatically."
+                            + (_SLOW_JUMP_HINT if "timed out" in error_msg else "")))
 
     def _detect_remote_home(self) -> str:
         """Detect the remote user's home directory."""
@@ -226,7 +305,9 @@ class SSHEnvironment(BaseEnvironment):
                 logger.debug("SSH: remote home = %s", result.stdout.strip())
                 self._remote_home_detected = True
                 return result.stdout.strip()
-        return "/root" if self.user == "root" else f"/home/{self.user}"
+        if self.user == "root":
+            return "/root"
+        return f"/home/{self.user}" if self.user else "~"
 
     def _ensure_remote_dirs(self) -> None:
         """Create base ~/.hermes directory tree on remote in one SSH call."""
@@ -238,10 +319,10 @@ class SSHEnvironment(BaseEnvironment):
         """Upload a single file via scp over ControlMaster."""
         self._run_ssh(f"mkdir -p {shlex.quote(str(Path(remote_path).parent))}", timeout=10)
         scp_cmd = ["scp"] + (["-o", f"ControlPath={self.control_socket}"] if _SSH_MULTIPLEX else [])
-        scp_cmd += self._target_flags("-P") + [host_path, f"{self.user}@{self.host}:{remote_path}"]
+        scp_cmd += self._target_flags("-P") + ["--", host_path, f"{self._target}:{remote_path}"]
         result = run_capture(scp_cmd, timeout=30)
         if result.returncode != 0:
-            raise _sync_error(f"scp failed: {result.stderr.strip()}", f"File sync to {self.user}@{self.host}")
+            raise _sync_error(f"scp failed: {result.stderr.strip()}", f"File sync to {self._target}")
 
     def _ssh_bulk_upload(self, files: list[tuple[str, str]]) -> None:
         """Upload many files in one tar-over-SSH stream: local ``tar c`` piped through one SSH
@@ -263,7 +344,8 @@ class SSHEnvironment(BaseEnvironment):
                     rel_remote = os.path.relpath(remote_path, base)
                 except ValueError as exc:
                     raise RuntimeError(f"remote path {remote_path!r} is not under sync base {base!r}") from exc
-                if rel_remote == "." or rel_remote.startswith("../"):
+                # By component: relpath uses host separators, so an escape is ``..\`` on Windows.
+                if rel_remote == "." or has_traversal_component(rel_remote):
                     raise RuntimeError(f"remote path {remote_path!r} escapes sync base {base!r}")
                 staged = os.path.join(staging, rel_remote)
                 os.makedirs(os.path.dirname(staged), exist_ok=True)
@@ -276,7 +358,8 @@ class SSHEnvironment(BaseEnvironment):
 
             # --no-overwrite-dir keeps tar from stamping the staging dir's mode onto
             # existing dirs (e.g. /home/<user>); a umask-002 0775 home breaks sshd StrictModes.
-            ssh_cmd = self._build_ssh_command() + [f"tar xf - --no-overwrite-dir -C {shlex.quote(base)}"]
+            ssh_cmd = self._build_ssh_command() + [
+                posix_exec_command(f"tar xf - --no-overwrite-dir -C {shlex.quote(base)}", frame="none")]
             tar_proc = subprocess.Popen(["tar", "-chf", "-", "-C", staging, "."], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
@@ -319,17 +402,37 @@ class SSHEnvironment(BaseEnvironment):
         # Live sockets inside .hermes (gateway.sock and friends) cannot be archived: tar prints
         # "socket ignored" and some builds exit 2, which failed every sync-back and left a
         # multi-GB temp tar behind on each retry. Exclude them up front.
-        ssh_cmd = self._build_ssh_command() + [
-            f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"]
-        with open(dest, "wb") as f:
-            result = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
-        if result.returncode != 0:
-            stderr = result.stderr.decode(errors="replace").strip()
+        # frame="begin": the archive starts after the begin line, so login-shell output never lands in it.
+        ssh_cmd = self._build_ssh_command() + [posix_exec_command(
+            f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}", frame="begin")]
+        with open(dest, "wb") as f, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(ssh_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+            stdout = proc.stdout
+            assert stdout is not None  # spawned with stdout=PIPE
+            timed_out = threading.Event()
+            watchdog = threading.Timer(120, lambda: (timed_out.set(), proc.kill()))
+            watchdog.start()
+            try:
+                copy_after_begin_marker(lambda: stdout.read(65536), f.write)
+                returncode = proc.wait(timeout=10)  # stdout hit EOF: ssh is exiting (the watchdog bounds the copy)
+            except BaseException:  # a failed write (disk full) or timeout: never leave ssh running behind us
+                proc.kill()
+                proc.wait(timeout=10)
+                raise
+            finally:
+                watchdog.cancel()
+                stdout.close()
+            if timed_out.is_set():
+                raise subprocess.TimeoutExpired(ssh_cmd, 120)
+            err.seek(0)
+            stderr_raw = err.read()
+        if returncode != 0:
+            stderr = stderr_raw.decode(errors="replace").strip()
             # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
             # nothing else was reported — anchored to the diagnostic suffix so a filename merely
             # containing "socket ignored" cannot sneak through. Every other status still fails.
             diagnostic_lines = [line for line in stderr.splitlines() if line.strip()]
-            tolerated = result.returncode == 2 and bool(diagnostic_lines) and all(
+            tolerated = returncode == 2 and bool(diagnostic_lines) and all(
                 line.endswith(": socket ignored") for line in diagnostic_lines)
             if not tolerated:
                 raise _sync_error(f"SSH bulk download failed: {stderr}",
@@ -356,9 +459,16 @@ class SSHEnvironment(BaseEnvironment):
         )
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
         script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
+        # One line for any login shell; on a POSIX host the output also starts after the begin line
+        # (the Windows drain polls the ssh pipe handle itself, so there it stays as ssh wrote it).
+        preamble = os.name != "nt"
+        runner = "bash -l -c" if login else "bash -c"
+        cmd = self._build_ssh_command(send_env=values) + [
+            posix_exec_command(script, runner=runner, frame="begin" if preamble else "none")]
         client_env = client_env_with(values)
         proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        if preamble:
+            _drop_login_shell_preamble(proc)
         proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
         return proc
 
@@ -369,7 +479,8 @@ class SSHEnvironment(BaseEnvironment):
         trip (``launch_remote_kill``); the base ``_force_kill_process`` (hard exit) lands here too."""
         pidfile = getattr(proc, "_hermes_exec_pidfile", None)
         if pidfile:
-            argv = self._build_ssh_command() + [shlex.join(bash_argv(exec_group_kill_script(pidfile)))]
+            argv = self._build_ssh_command() + [posix_exec_command(exec_group_kill_script(pidfile), runner="bash -c",
+                                                                   frame="none")]
             killer = launch_remote_kill(argv, label="ssh-remote-kill")
             if killer is not None:
                 self._pending_remote_kills = [*(p for p in self._pending_remote_kills if p.poll() is None), killer]
@@ -393,11 +504,17 @@ class SSHEnvironment(BaseEnvironment):
         # first (bounded once for all of them; they were launched concurrently).
         wait_remote_kills(self._pending_remote_kills)
         self._pending_remote_kills = []
+        close_shared = True
+        if getattr(self, "_socket_ref_held", False):
+            self._socket_ref_held = False
+            close_shared = _release_control_socket_ref(self.control_socket)
+        if not close_shared:
+            return
         for socket in self._control_sockets():
             if not socket.exists():
                 continue
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", f"{self.user}@{self.host}"]
+                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", "--", self._target]
                 subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
             with contextlib.suppress(OSError):
                 socket.unlink()

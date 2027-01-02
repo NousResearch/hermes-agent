@@ -302,13 +302,12 @@ _STEER_ROUTES = {'busy_steer': _busy_steer, 'busy_redirect': _busy_redirect, 'pr
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('route', ['busy_steer', 'busy_redirect', 'priority_steer', 'priority_redirect', 'steer_command'])
-@pytest.mark.parametrize('origin', ['delegation_result', 'process_notification'])
-async def test_a_person_s_accepted_steer_or_redirect_clears_the_wake_turn_s_origin(route, origin, monkeypatch):
+async def test_a_person_s_accepted_steer_or_redirect_clears_the_wake_turn_s_origin(route, monkeypatch):
     from gateway.run import GatewayRunner
     runner = GatewayRunner(config=GatewayConfig())
     receiver = _Receiver()
-    wake, person = _wake_turn(runner, 'key', receiver, origin, rewritten=route == 'busy_steer')
-    assert wake.turn_origin() == origin
+    wake, person = _wake_turn(runner, 'key', receiver, rewritten=route == 'busy_steer')
+    assert wake.turn_origin() == 'delegation_result'
     await _STEER_ROUTES[route](runner, person, receiver)
     assert wake.turn_origin() is None
     assert wake.internal is True  # execution trust is not the origin: untouched

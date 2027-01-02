@@ -10,6 +10,8 @@ import asyncio
 import json
 import threading
 import time
+import urllib.parse
+from pathlib import Path
 
 import httpx
 import pytest
@@ -71,6 +73,7 @@ def _other_gateway(seen: dict) -> Starlette:
                              "expires_at": int(time.time()) + 900, "provider": "nous", "user_id": "u1"})
 
     return Starlette(routes=[
+        Route("/api/ops/import", echo, methods=["POST"]),
         Route("/api/profiles", echo), Route("/page", page), Route("/cached", cached),
         Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite), Route("/forged", forged),
         Route("/auth/native/refresh", refresh, methods=["POST"])])
@@ -104,6 +107,135 @@ def test_a_saved_connection_is_reached_with_its_saved_credential_and_never_the_b
     for header in ("cookie", "authorization", "x-forwarded-for", "origin", "referer"):
         assert header not in sent, header
     assert "set-cookie" not in reached.headers
+
+
+@pytest.mark.parametrize("pin, expected", [
+    (None, 200), ("https://one.example", 200), ("HTTPS://ONE.example:443///?old=1#view", 200),
+    ("https://two.example", 409), ("http://one.example", 409), ("https://one.example:8443", 409),
+    ("https://one.example/prefix", 409), ("not a URL", 409),
+])
+def test_transfer_pin_only_narrows_the_relay_route(webapp, monkeypatch, pin, expected):
+    async def resolve(_state, connection_id, **_kwargs):
+        return webapp_relay_target.Target(connection_id, "One", "https://one.example",
+                                          {"X-Hermes-Session-Token": TOKEN})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    headers = {} if pin is None else {"X-Hermes-Transfer-Url": pin}
+    response = webapp.browser.post(f"/api/relay/{webapp.id}/api/ops/import", headers={**_ORIGIN, **headers}, json={})
+    requests = webapp.seen.get("requests", [])
+    if expected == 409:
+        assert requests == []
+        assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+    else:
+        assert len(requests) == 1
+        assert "x-hermes-transfer-url" not in requests[0]
+    assert response.status_code == expected
+
+
+_TRANSFER_CASES = json.loads((Path(__file__).parents[1] / "fixtures/transfer-destinations.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("address, canonical", _TRANSFER_CASES)
+def test_desktop_transfer_address_corpus(webapp, monkeypatch, address, canonical):
+    async def resolve(_state, connection_id, **_kwargs):
+        return webapp_relay_target.Target(connection_id, "One", address)
+
+    sent = []
+
+    def upstream(request):
+        sent.append(request.url)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    path = f"/api/relay/{webapp.id}/api/profiles"
+    pin = {"X-Hermes-Transfer-Url": canonical}
+    assert webapp.browser.get(path, headers=pin).status_code == 200
+    assert len(sent) == 1
+    assert webapp_relay_proxy._transfer_base(address) == canonical
+    sent.clear()
+    address = "https://changed.example"
+    assert webapp.browser.get(path, headers=pin).status_code == 409
+    assert not sent
+
+
+@pytest.mark.parametrize("address, pin", [
+    (r"https://gateway.test\prefix", "https://gateway.test/prefix"),
+    ("https://%65xample.com", "https://example.com/"),
+    ("https://other.example/a\x01b", "https://other.example/a%01b"),
+    ("https://example.com:8443/A^B", "https://example.com:8443/A%5EB"),
+    ("http://127.1", "http://127.0.0.1/"),
+    ("https://%65xample.com", None),
+])
+def test_saved_transfer_dispatch_uses_the_checked_route(webapp, monkeypatch, address, pin):
+    from hermes_cli import gateway_connections
+
+    saved, _ = gateway_connections.save_connection(
+        {"kind": "remote", "label": "Source", "url": address, "authMode": "token", "token": TOKEN})
+    sent = []
+
+    def upstream(request):
+        url = request.url
+        sent.append((url.scheme, url.host, url.port, url.raw_path))
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    headers = {**_ORIGIN, "X-Hermes-Transfer-Url": pin} if pin else _ORIGIN
+    result = webapp.browser.post(f"/api/relay/{saved['id']}/api/ops/import", headers=headers, json={})
+    assert result.status_code == 200
+    expected = httpx.URL((pin or address).rstrip("/") + "/api/ops/import")
+    assert sent == [(expected.scheme, expected.host, expected.port, expected.raw_path)]
+
+
+def test_pinned_url_construction_error_refuses_before_sending(webapp, monkeypatch):
+    client = webapp_relay_proxy.relay_client(webapp.server.app.state)
+
+    def invalid_url(*args, **kwargs):
+        raise httpx.InvalidURL("invalid route")
+
+    monkeypatch.setattr(client, "build_request", invalid_url)
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client", lambda _state: client)
+    response = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers={"X-Hermes-Transfer-Url": OTHER})
+    assert response.status_code == 409
+    assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+    assert not webapp.seen.get("requests")
+
+
+def test_transfer_pin_is_rechecked_after_refresh(webapp, monkeypatch):
+    async def resolve(_state, connection_id, *, rejected=None, **_kwargs):
+        if rejected is not None:
+            return webapp_relay_target.Target(connection_id, "Two", "https://two.example",
+                                              {"Authorization": "Bearer fresh"})
+        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale"})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    response = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers={"X-Hermes-Transfer-Url": OTHER})
+    assert len(webapp.seen["requests"]) == 1
+    assert response.status_code == 409
+    assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+
+
+@pytest.mark.parametrize(("failure", "code", "refresh"), [
+    (webapp_relay_target.Asleep, "machine_asleep", False),
+    (webapp_relay_target.SignInRequired, "cloud_signin_required", False),
+    (webapp_relay_target.SignInRequired, "cloud_signin_required", True),
+    (webapp_relay_target.Unreachable, "relay_reconnect", False),
+    (webapp_relay_target.Unreachable, "relay_reconnect", True),
+])
+def test_relay_refusals_keep_resolution_diagnostics_private(webapp, monkeypatch, failure, code, refresh):
+    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
+        if refresh and rejected is None:
+            return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale"})
+        raise failure("internal diagnostic")
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert answer.status_code == 409
+    assert answer.headers[webapp_relay_proxy.RELAY_REFUSAL_HEADER] == answer.json()["error"] == code
+    assert answer.json()["connection_id"] == webapp.id
+    assert answer.json()["detail"] and "internal diagnostic" not in answer.text
 
 
 def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gateway(webapp, monkeypatch):
@@ -155,22 +287,62 @@ def test_a_machines_own_409_with_the_refusal_body_is_relayed_without_the_relays_
     assert webapp_relay_proxy.RELAY_REFUSAL_HEADER.lower() not in {k.lower() for k in relayed.headers}
 
 
-def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):
-    """When the remote rejects a cached pass with 401 and the forced re-mint is refused for scope,
-    the relay answers ``409 cloud_signin_required`` instead of generic ``relay_reconnect``."""
-    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
-        if rejected is not None:
-            raise webapp_relay_target.SignInRequired("Insufficient scope")
-        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale-pass"})
-
-    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
-    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
-    assert answer.status_code == 409 and answer.json()["error"] == "cloud_signin_required"
-
-
 def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):
     assert webapp.browser.get("/api/relay/nope/api/profiles").status_code == 404
     assert webapp.browser.get("/api/relay/local/api/profiles").status_code == 404
+
+
+def _relay_raw_path(webapp, monkeypatch, rest: str) -> tuple[int, list[str]]:
+    """GET *rest* through the relay with its raw path exactly as given (a client would tidy it first):
+    the status, and the raw path of every request the relay sent."""
+    raw = f"/api/relay/{webapp.id}{rest}"
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": urllib.parse.unquote(raw), "raw_path": raw.encode(), "query_string": b"", "root_path": "",
+             "server": ("localhost", 80), "client": ("127.0.0.1", 50000),
+             "headers": [(b"host", b"localhost"), *((k.lower().encode(), v.encode()) for k, v in _SESSION.items())]}
+    sent: list[dict] = []
+    reached: list[str] = []
+
+    def record(request):
+        reached.append(request.url.raw_path.decode())
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))  # the relay streams it unread
+
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(record)))
+    messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
+
+    async def receive():
+        return next(messages, {"type": "http.disconnect"})
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(webapp.server.app(scope, receive, send))
+    return next(m["status"] for m in sent if m["type"] == "http.response.start"), reached
+
+
+@pytest.mark.parametrize("rest", [
+    "/x/../api/profiles", "/./api/profiles", "/../api/profiles", "/x/%2e%2e/api/profiles", "/%2E/api/profiles",
+    "/x/.%2e/api/profiles", "/x/../api/relay/second/api/profiles", "/./api/relay/second/api/profiles",
+    # Separators the far side may decode, or read as "/", before it routes.
+    "/..%2fapi/profiles", "/x%2F..%2Fapi/profiles", "/..%5capi/profiles", "/x\\..\\api/profiles",
+    "/%2fapi/profiles", "/api/%72elay/second/api/profiles", "/api/relay%2Fsecond/api/profiles",
+    # The client drops a fragment, so the segment before it is the last one.
+    "/..#",
+])
+def test_a_relayed_path_that_names_another_route_once_resolved_is_not_sent(webapp, monkeypatch, rest):
+    """The HTTP client resolves literal dot segments before it sends, and the far side may decode the
+    path before it routes: the path checked here (not another relay, under the connection's base URL)
+    would not be the path the saved credential goes to."""
+    assert _relay_raw_path(webapp, monkeypatch, rest) == (400, [])
+
+
+@pytest.mark.parametrize("rest", [
+    "/api/mcp/servers/owner%2Fname/tools", "/api/sessions/a%23b", "/api/sessions/a..b", "/api/sessions/...",
+    "/api/sessions/100%25", "/api/sessions/a%5Cb",
+])
+def test_an_encoded_character_inside_an_id_is_relayed_as_it_came(webapp, monkeypatch, rest):
+    assert _relay_raw_path(webapp, monkeypatch, rest) == (200, [rest])
 
 
 def test_a_credential_the_gateway_refuses_asks_for_an_update_instead_of_this_gateways_sign_in(webapp):
@@ -352,6 +524,24 @@ def test_a_relayed_socket_opens_only_with_this_gateways_relay_ticket(live_other)
                 ws.receive_text()
         assert refused.value.code == 4401, query
     assert seen["dials"] == []
+
+
+def test_a_relayed_socket_path_with_an_encoded_dot_segment_reaches_no_connection(live_other, monkeypatch):
+    webapp, connection_id, _seen, _stop = live_other
+    resolved: list[str] = []
+    resolve = webapp_relay_proxy._resolve
+
+    async def recording(state, connection, **kwargs):
+        resolved.append(connection)
+        return await resolve(state, connection, **kwargs)
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", recording)
+    url = f"ws://localhost/api/relay/{connection_id}/..%2fapi/pty?relay_ticket={_relay_ticket(webapp.browser)}"
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with webapp.browser.websocket_connect(url, headers=_ORIGIN) as ws:
+            ws.receive_text()
+    assert refused.value.code == 4401  # 4403 is the far side's answer to a dial
+    assert resolved == []  # resolving may wake a sleeping machine or refresh its sign-in
 
 
 def test_removing_a_connection_closes_its_relayed_socket(live_other):

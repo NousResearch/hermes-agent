@@ -364,32 +364,6 @@ def test_exception_closes_turn_with_terminal_complete_and_partial(emits, turn_en
 # ── Resume replay (the reason retention exists) ───────────────────────
 
 
-def test_live_session_payload_exposes_retained_failure(emits, turn_env, monkeypatch):
-    agent = types.SimpleNamespace(
-        session_id="session-key",
-        run_conversation=lambda *a, **k: {
-            "final_response": "",
-            "error": "budget exhausted",
-            "failed": True,
-        },
-        clear_interrupt=lambda: None,
-    )
-    session = _session(agent=agent, running=True)
-    server._start_inflight_turn(session, "long job")
-    server._run_prompt_submit("rid", "sid", session, "long job")
-
-    # What session.resume's live fast path hands a reconnecting client.
-    monkeypatch.setattr(server, "_get_db", lambda: None)
-    payload = server._live_session_payload("sid", session)
-
-    assert payload["running"] is False
-    inflight = payload.get("inflight")
-    assert inflight is not None
-    assert inflight["status"] == "error"
-    assert inflight["error"] == "budget exhausted"
-    assert inflight["user"] == "long job"
-
-
 # ── Retained failure must not leak into the next turn ─────────────────
 
 

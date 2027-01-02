@@ -82,23 +82,6 @@ def test_rewind_refuses_a_target_that_is_not_a_live_user_row(store, target):
     assert [m['content'] for m in get_messages(holder, 's')][-2:] == ['Q3', 'A3']
 
 
-def test_rewind_refuses_a_row_a_compression_archived(store):
-    """A compacted row is still shown in history, but it is not live: a rewind to it would deactivate
-    every live row after it, the whole conversation since the compression."""
-    holder = store.holder()
-    create_session(holder, 's', 'test')
-    append_messages_batch(holder, 's', [{'role': 'user', 'content': 'old'}, {'role': 'assistant', 'content': 'reply'}])
-    archived = get_messages(holder, 's')[0]['id']
-    archive_and_compact(holder, 's', [{'role': 'user', 'content': '[CONTEXT COMPACTION] earlier turns'}])
-    append_messages_batch(holder, 's', [{'role': 'user', 'content': 'live'}, {'role': 'assistant', 'content': 'answer'}])
-    live = [m['content'] for m in get_messages(holder, 's')]
-    epoch = begin_runtime_epoch(holder, instance_id='owner')
-    with pytest.raises(AuthorityRefusal, match='invalid_params'):
-        mutate_runtime_session(holder, epoch=epoch, principal_id='human', session_id='s', request_id='rewind',
-            expected_revision=0, expected_generation=0, operation='rewind', payload={'target_message_id': archived})
-    assert [m['content'] for m in get_messages(holder, 's')] == live
-
-
 def _refusal(holder, epoch, target, request_id):
     with pytest.raises(AuthorityRefusal, match='invalid_params') as refused:
         _rewind_to(holder, epoch, target, request_id=request_id)

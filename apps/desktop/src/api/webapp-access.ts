@@ -18,6 +18,9 @@ export interface WebAccessStatus {
     url: null | string
   }
   lan_address: null | string
+  /** The address Nous sign-in is registered for, once this computer no longer has it: sign-in from other
+   *  devices fails until a Start registers the new one. Absent from an older backend. */
+  lost_lan_origin?: null | string
   /** Who the configured web app serves; `local` is a loopback bind, reachable from this computer only. */
   mode: 'local' | null | WebAccessMode
   nous_signed_in: boolean

@@ -163,9 +163,11 @@ def _require(getter: Callable, conn: sqlite3.Connection, ident, label: str):
 
 def _run_aux(board: Optional[str], module: str, fn: str, task_id: str, author: Optional[str]) -> Any:
     """Run a slow auxiliary-LLM task helper (``hermes_cli.<module>.<fn>``) with the board pinned;
-    the module is imported lazily so a missing aux client can't break plugin load."""
+    the module is imported lazily so a missing aux client can't break plugin load. A person pressed
+    the button on this card, so a card held for them is released."""
     def _run():
-        return getattr(importlib.import_module(f"hermes_cli.{module}"), fn)(task_id, author=(author or None))
+        run = getattr(importlib.import_module(f"hermes_cli.{module}"), fn)
+        return run(task_id, author=(author or None), allow_loop_parked=True)
     return _with_board_pinned(board, _run)
 
 
@@ -233,6 +235,21 @@ def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None,
     # start; after a retry the run clock must tick from the fresh run).
     d["current_run_started_at"] = current_run_started_at
     return d
+
+
+# What a board card draws. Everything else about a task comes from ``GET /tasks/{id}``.
+_COMPACT_CARD_FIELDS = (
+    "id", "title", "status", "assignee", "priority", "tenant", "created_at", "started_at", "last_heartbeat_at",
+    "block_kind")
+
+
+def _compact_card(task: kanban_db.Task, latest_summary: Optional[str], **rollups: Any) -> dict[str, Any]:
+    """The drawn part of one card, empty fields left out. ``body`` is a preview, sent only when it is the
+    text the card shows (no run summary yet)."""
+    card = {name: getattr(task, name) for name in _COMPACT_CARD_FIELDS}
+    text = "latest_summary" if latest_summary else "body"
+    card[text] = (latest_summary or task.body or "").strip()[:_CARD_SUMMARY_PREVIEW_CHARS]
+    return {k: v for k, v in {**card, **rollups}.items() if v}
 
 
 def _attachment_dict(a: kanban_db.Attachment) -> dict[str, Any]:
@@ -332,14 +349,20 @@ def _link_tasks(conn: sqlite3.Connection, links: dict[str, list[str]]) -> list[d
 
 # --- GET /board -------------------------------------------------------------
 
+_CARDS_Q = Query(None, description="'compact': only what a card draws; anything else: every task field")
+
+
 def get_board(
     tenant: Optional[str] = Query(None, description="Filter to a single tenant"),
     include_archived: bool = Query(False),
     board: Optional[str] = _BOARD_Q,
     workflow_template_id: Optional[str] = Query(None, description="Restrict to tasks using this workflow template id"),
-    current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key")):
+    current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key"),
+    cards: Optional[str] = _CARDS_Q):
     """Full board grouped by status column; omitting ``board`` uses the active board
-    (``HERMES_KANBAN_BOARD`` env → on-disk ``current`` pointer → ``default``)."""
+    (``HERMES_KANBAN_BOARD`` env → on-disk ``current`` pointer → ``default``).
+    ``cards=compact`` is opt-in and echoed back, so a client can tell it from an older gateway's full answer."""
+    compact = cards == "compact"
     with _board_conn(board) as (board, conn):
         tasks = kanban_db.list_tasks(
             conn, tenant=tenant, include_archived=include_archived,
@@ -370,6 +393,12 @@ def get_board(
         run_start_map = kanban_db.current_run_started_ats(conn, [t.id for t in tasks])
         for t in tasks:
             full = summary_map.get(t.id)
+            if compact:
+                columns[t.status if t.status in columns else "todo"].append(_compact_card(
+                    t, full, current_run_started_at=run_start_map.get(t.id), link_counts=link_counts.get(t.id),
+                    comment_count=comment_counts.get(t.id), progress=progress.get(t.id),
+                    warnings=_warnings_summary_from_diagnostics(diagnostics_per_task.get(t.id) or [])))
+                continue
             d = _task_dict(t, latest_summary=(full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None),
                            current_run_started_at=run_start_map.get(t.id))
             d["link_counts"] = link_counts.get(t.id, {"parents": 0, "children": 0})
@@ -382,7 +411,8 @@ def get_board(
         # history, so order it newest-completed-first. Two stable sorts compose
         # into the "completed_at DESC NULLS LAST, id DESC" SQL key.
         columns["done"].sort(key=lambda d: d["id"], reverse=True)
-        columns["done"].sort(key=lambda d: (d["completed_at"] is None, -(d["completed_at"] or 0)))
+        completed = {t.id: t.completed_at for t in tasks}
+        columns["done"].sort(key=lambda d: (completed[d["id"]] is None, -(completed[d["id"]] or 0)))
 
         # Queue columns keep list_tasks' dispatch order (priority DESC, created_at ASC).
         tenants = [r["tenant"] for r in conn.execute("SELECT DISTINCT tenant FROM tasks WHERE tenant IS NOT NULL ORDER BY tenant")]
@@ -395,7 +425,8 @@ def get_board(
         assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
-            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time())}
+            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            **({"cards": "compact"} if compact else {})}
 
 
 _read_board = coalesced_read(get_board)
@@ -408,6 +439,7 @@ async def get_board_endpoint(
     board: Optional[str] = _BOARD_Q,
     workflow_template_id: Optional[str] = Query(None, description="Restrict to tasks using this workflow template id"),
     current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key"),
+    cards: Optional[str] = _CARDS_Q,
 ):
     # Resolve selection before keying so a board switch cannot join an older read.
     return await _read_board(
@@ -416,6 +448,7 @@ async def get_board_endpoint(
         board=board or kanban_db.get_current_board(),
         workflow_template_id=workflow_template_id,
         current_step_key=current_step_key,
+        cards=cards,
     )
 
 
@@ -524,10 +557,16 @@ async def upload_task_attachment(
     """Store an upload under ``attachments_root(board)/<task_id>/`` (sanitised,
     collision-resolved name; ``_safe_attachment_name`` ValueError → 400) and record it."""
     with _board_conn(board) as (board, conn), _value_error_400():
-        _require_task(conn, task_id)
+        task = _require_task(conn, task_id)
         safe_name = _safe_attachment_name(file.filename or "")
-        dest_dir = kanban_db.task_attachments_dir(task_id, board=board)
+        # The configured root may be a link, but the task directory must be a direct child.
+        root = kanban_db.attachments_root(board=board).resolve()
+        dest_dir = root / task.id
+        if task.id in {"", ".", ".."} or dest_dir.name != task.id or dest_dir.is_symlink():
+            raise ValueError("invalid task attachment directory")
         dest_dir.mkdir(parents=True, exist_ok=True)
+        if dest_dir.resolve() != dest_dir:
+            raise ValueError("invalid task attachment directory")
         dest_path = _collision_free_path(dest_dir, safe_name)  # foo.pdf → foo (1).pdf …
         total = 0  # stream in chunks with a hard size cap so one upload can't fill the disk
         try:
@@ -570,7 +609,7 @@ def download_attachment(attachment_id: int, board: Optional[str] = Query(None)):
 @router.delete("/attachments/{attachment_id}")
 def remove_attachment(attachment_id: int, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn):
-        if kanban_db.delete_attachment(conn, attachment_id) is None:
+        if kanban_db.delete_attachment(conn, attachment_id, board=board) is None:
             raise HTTPException(status_code=404, detail="attachment not found")
         return {"ok": True, "id": attachment_id}
 
@@ -629,7 +668,8 @@ def _drag_to(conn, task_id: str, s: str) -> bool:
     ``review_reopened`` event) instead of a raw write; ``triage`` needs no current-state query."""
     current = kanban_db.get_task(conn, task_id) if s != "triage" else None
     if s == "ready" and current and current.status in ("blocked", "scheduled"):
-        return kanban_db.unblock_task(conn, task_id)
+        # A person moved this card; the bulk route has already refused a held one.
+        return kanban_db.unblock_task(conn, task_id, allow_loop_parked=True)
     if current is not None and current.status == "review":
         return kanban_db.reopen_review_task(conn, task_id)
     return _set_status_direct(conn, task_id, s)
@@ -689,7 +729,7 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
     if s == "archived":
         ok = kanban_db.archive_task(conn, task_id)
     else:
-        with _map_errors(400, _StatusRejected, ValueError):
+        with _map_errors(400, _StatusRejected, ValueError, kanban_db.ArtifactPreservationError):
             ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
         if s == "review" and ok and review_assignee_deferred and not payload.assignee:
             ok = kanban_db.assign_task(conn, task_id, None)
@@ -881,7 +921,9 @@ def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str],
         entry.update(ok=False, error="archive refused")
     if payload.status is not None and not payload.archive:
         s = payload.status
-        if not _apply_status(conn, tid, s, payload, f"unknown status {s!r}"):
+        if held := kanban_db.bulk_move_refusal(conn, tid, s):
+            entry.update(ok=False, error=held)
+        elif not _apply_status(conn, tid, s, payload, f"unknown status {s!r}"):
             entry.update(ok=False, error=_open_parent_refusal(conn, tid, s) or f"transition to {s!r} refused")
     if payload.assignee is not None:
         try:
@@ -1306,8 +1348,9 @@ def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_
     task never spawned. On-disk log rotates at 2 MiB with one ``.log.1`` kept."""
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
+    with _value_error_400():
+        log_path = kanban_db.worker_log_path(task_id, board=board)
     content = kanban_db.read_worker_log(task_id, tail_bytes=tail, board=board)
-    log_path = kanban_db.worker_log_path(task_id, board=board)
     size = log_path.stat().st_size if log_path.exists() else 0
     return {
         "task_id": task_id, "path": str(log_path), "exists": content is not None,

@@ -8,17 +8,40 @@ the terminal's key rules, are ``tools.user_device.binding``.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
-from typing import Any, Callable, Optional, Protocol
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Optional, Protocol
+
+
+@dataclass(frozen=True)
+class MachineShell:
+    """One named-machine call: shared SSH environment, caller-specific state."""
+
+    env_task: str
+    chain: tuple[str, ...]
+    cwd: str
+    record_cwd: Callable[[str, str], None]
+
+
+current_machine_shell: contextvars.ContextVar[Optional[MachineShell]] = contextvars.ContextVar(
+    "current_machine_shell", default=None)
+
+
+def machine_shell_chain(task_id: Optional[str]) -> tuple[str, ...]:
+    shell = current_machine_shell.get()
+    return shell.chain if shell and shell.env_task == task_id else ()
 
 
 class DeviceRequestError(Exception):
     """A ``device.*`` request the app refused or could not run (``code`` from the wire: 4403
-    refused, 4404 another device, 4500 could not run; 0 when nothing answered)."""
+    refused, 4404 another device, 4500 could not run; 0 when nothing answered). ``outcome_unknown``: the
+    request was handed to the connection and no answer came back, so it may have run."""
 
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, *, outcome_unknown: bool = False) -> None:
+        self.outcome_unknown = outcome_unknown
         self.code = code
         self.message = message
         super().__init__(f"{code}: {message}")
@@ -76,8 +99,10 @@ class DeviceRoute(Protocol):
                 cancelled: Callable[[], bool] = ...) -> dict: ...
 
 
-# How a ``device.exec`` the app never ran begins (refused, no grant, nothing answered): never a process's output.
+# How a ``device.exec`` the app never ran begins (refused, no grant, not connected): never a process's output.
 NOT_RUN_PREFIX = "[the user's computer did not run this"
+# A ``device.exec`` that was sent and never answered: it may have run.
+UNANSWERED_PREFIX = "[no answer from the user's computer; this may have run"
 _RENEW_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
 
 
@@ -106,9 +131,13 @@ class CallGrant:
     work runs on the route's standing grant instead."""
 
     def __init__(self, grant: str,
-                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None) -> None:
+                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None,
+                 route: Optional[DeviceRoute] = None, *, owner_task_id: Optional[str] = None) -> None:
+        self.owner_task_id = owner_task_id
+        self.background_id: Optional[str] = None
         self.grant = grant
         self.active = True
+        self.route = route  # what an approval card checks live (approval.boundary._device_availability)
         self._reauthorize = reauthorize
 
     def current(self) -> Optional[str]:
@@ -127,6 +156,19 @@ class CallGrant:
 
 
 current_call: contextvars.ContextVar[Optional[CallGrant]] = contextvars.ContextVar("user_device_call", default=None)
+
+#: False while a closing chat cleans up: device work then runs on a grant already held, or not at all.
+may_ask_user: contextvars.ContextVar[bool] = contextvars.ContextVar("user_device_may_ask", default=True)
+
+
+@contextlib.contextmanager
+def without_asking_user() -> Iterator[None]:
+    token = may_ask_user.set(False)
+    try:
+        yield
+    finally:
+        may_ask_user.reset(token)
+
 
 _registry_lock = threading.Lock()
 _env_routes: dict[str, DeviceRoute] = {}

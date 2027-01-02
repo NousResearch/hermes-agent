@@ -11,7 +11,7 @@ created. Outside a frozen worker this is ``save_config``'s ordinary ``merge_exis
 from __future__ import annotations
 
 import copy
-from typing import Any
+from typing import Any, Optional
 
 
 def merge_partial_save(raw: dict, override: dict) -> dict:
@@ -30,12 +30,32 @@ def merge_partial_save(raw: dict, override: dict) -> dict:
     return result
 
 
-def rebase_for_save(config: dict[str, Any], live_raw: dict[str, Any], merge_existing: bool) -> dict[str, Any]:
+# An ``edit_base`` value for a top-level key the caller found absent from the live file.
+ABSENT = object()
+
+
+def rebase_for_save(config: dict[str, Any], live_raw: dict[str, Any], merge_existing: bool,
+                    edit_base: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """*config* as ``save_config`` should write it over *live_raw*.
+
+    In a frozen worker the caller's edits are taken relative to ``load_config()`` (the snapshot),
+    except for the top-level keys in *edit_base*: the caller read those from the LIVE file
+    (``ABSENT`` = not there), so that value is their base. Without it, re-adding an entry the
+    snapshot carried but the operator has since removed looks like no edit and is dropped."""
     from hermes_cli import config as _config
 
     snapshot = _config._worker_config_snapshot()
     if snapshot is not None:
-        return _three_way(live_raw or {}, config, _config.load_config(), _frozen_for_deletion(snapshot))
+        base, frozen = _config.load_config(), _frozen_for_deletion(snapshot)
+        if edit_base:
+            frozen = dict(frozen) if isinstance(frozen, dict) else {}
+            for key, value in edit_base.items():
+                if value is ABSENT:
+                    base.pop(key, None)
+                    frozen.pop(key, None)
+                else:
+                    base[key] = frozen[key] = copy.deepcopy(value)
+        return _three_way(live_raw or {}, config, base, frozen)
     if merge_existing and live_raw:
         return merge_partial_save(live_raw, config)
     return config

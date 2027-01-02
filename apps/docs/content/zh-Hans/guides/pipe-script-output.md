@@ -47,6 +47,12 @@ hermes send --list telegram
 
 ---
 
+在 WhatsApp 群中提及成员时，每人使用一个 `--mention`，并在正文中写入对应的 `@号码`。仅写文本不会触发原生提及。此参数仅限 WhatsApp。
+
+```bash
+hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"
+```
+
 ## 参数参考
 
 | 标志 | 说明 |
@@ -203,7 +209,7 @@ hermes send --list --json
 | 带 `--deliver` 的 `cron` 任务 | ✅ | ✅ | 否 | 定时 agent 任务 |
 | `send_message` agent 工具 | ✅ | ✅ | 否 | agent 循环内部 |
 
-`hermes send` 有意保持最简接口。如果需要 agent 决定说什么，请在对话或 cron 任务中使用 `send_message` 工具。如果需要定时运行并生成 LLM 内容，请使用带 `deliver='telegram:...'` 的 `cronjob(action='create', prompt=...)`。如果只需要管道传输原始字符串，直接用 `hermes send`。
+`hermes send` 有意保持最简接口。如果需要 agent 决定说什么，请在对话或 cron 任务中使用 `send_message` 工具。如果需要定时运行并生成 LLM 内容，请使用带 `deliver='telegram:...'` 的 `cronjob_manage(action='create', prompt=...)`。如果只需要管道传输原始字符串，直接用 `hermes send`。
 
 ---
 

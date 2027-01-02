@@ -1,18 +1,21 @@
 """Live words for an STT provider with no live wire: re-transcribe the growing utterance.
 
-A provider without a streaming socket (local faster-whisper, a ``local_command``, batch-only cloud
+A provider without a streaming socket (the local model, a ``local_command``, batch-only cloud
 APIs) still gets words on screen while the user speaks: :class:`RetranscribeSession` buffers the
-utterance and, at most every ``PREVIEW_INTERVAL_S``, transcribes everything heard so far with the
-configured batch provider and reports it as a partial. The partials are display-only:
+audio and, at most every ``PREVIEW_INTERVAL_S``, transcribes its current window with the configured
+batch provider and reports all words so far as a partial. The partials are display-only:
 ``finalize`` returns a failed envelope on purpose, so the caller keeps the recorded clip and
 transcribes it exactly as it does without a preview. The text sent to the agent never changes.
 
 Runs are serialized on the session's worker (one in flight; the next one takes the newest buffer),
-a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` the preview stops
-refreshing and keeps no more audio (each run re-reads the whole utterance, so a long take would grow
-quadratically). The provider is the one checked when the preview opened: before each run the gate
-is re-read, and a profile now routing to another provider (a paid API in place of local Whisper)
-ends the preview instead of re-billing the audio.
+and a run that finishes after cancel is dropped. A run re-reads at most ``PREVIEW_MAX_AUDIO_S`` of
+audio: when the utterance outgrows that window, the window's words are kept and a fresh window
+starts, so a long take keeps showing words at a cost that grows linearly, not quadratically. A
+failed run (for TinyASR also one whose language has no model on disk yet) changes no shown words.
+The provider is the one checked when the preview opened: before each run the gate is re-read, and a
+profile now routing to another provider (a paid API in place of the local model) ends the preview
+instead of re-billing the audio. A run transcribes with the provider and config its gate check
+admitted, never a second read a switch could land in between.
 Nothing is sent before the take holds speech (Whisper reads silence as "You" / "Thank you"), and a
 cut-off clip's trailing non-word tokens ("// //", "...") are dropped from the shown text.
 
@@ -96,16 +99,26 @@ class RetranscribeSession(StreamingSession):
         self.stats = {"runs": 0, "audio_s": 0.0, "compute_s": 0.0, "spoken_s": 0.0}
 
     def _session(self) -> dict[str, Any]:
-        heard = bytearray()
+        heard = bytearray()  # the current window: at most PREVIEW_MAX_AUDIO_S
+        kept = ""  # the words of the windows already closed
+        shown = ""  # the current window's latest words
         spoken = 0
         sent = 0
         spoke = False
         checked = 0
-        # Past the cap, or once the gate no longer admits this provider: drain, keep and send nothing.
+        # Once the gate no longer admits this provider: drain, keep and send nothing.
         over = False
         cap = PREVIEW_MAX_AUDIO_S * _BYTES_PER_S
         due = time.monotonic() + self._interval
         tmp = Path(tempfile.mkdtemp(prefix="stt-preview-"))
+
+        def run(pcm: bytes) -> None:
+            nonlocal shown
+            text = self._retranscribe(pcm, tmp / f"take-{self.stats['runs']}.wav")
+            if text is not None:
+                shown = text
+                self._set_partial(_joined(kept, shown))
+
         try:
             while True:
                 chunk, ended = self._drain(self._take_audio(block=True, timeout=0.05))
@@ -116,11 +129,21 @@ class RetranscribeSession(StreamingSession):
                     return self._error(PREVIEW_ONLY)
                 if over:
                     continue
-                if len(heard) + len(chunk) > cap:
-                    over = True
-                    heard.clear()
-                    continue
+                if heard and len(heard) + len(chunk) > cap:
+                    # Close the full window: its words (brought up to date by one last run over the
+                    # window) stay on screen, and the next window starts with this chunk.
+                    if spoke and len(heard) > sent:
+                        if not self._still_allowed():
+                            over = True
+                            heard.clear()
+                            continue
+                        run(bytes(heard))
+                    kept, shown = _joined(kept, shown), ""
+                    heard, sent, spoke, checked = bytearray(), 0, False, 0
                 heard += chunk
+                if len(heard) > cap:  # one drained backlog longer than a window: keep its newest part
+                    del heard[:len(heard) - (int(cap) & ~1)]  # whole s16 samples
+                    sent, spoke, checked = 0, False, 0
                 if not spoke and len(heard) - checked >= _WINDOW_BYTES:
                     spoke = has_speech(bytes(heard[checked:]))
                     checked = len(heard) - (len(heard) - checked) % _WINDOW_BYTES
@@ -131,7 +154,7 @@ class RetranscribeSession(StreamingSession):
                         heard.clear()
                         continue
                     sent = len(heard)
-                    self._retranscribe(bytes(heard), tmp / f"take-{self.stats['runs']}.wav")
+                    run(bytes(heard))
                     # Measured from the end of the run: a slow provider never queues a backlog.
                     due = time.monotonic() + self._interval
         finally:
@@ -153,7 +176,8 @@ class RetranscribeSession(StreamingSession):
             pending += more or b""
         return bytes(pending), more is None
 
-    def _retranscribe(self, pcm: bytes, path: Path) -> None:
+    def _retranscribe(self, pcm: bytes, path: Path) -> Optional[str]:
+        """The window's words as shown, or None when the run failed or the session was cancelled."""
         with wave.open(str(path), "wb") as out:
             out.setnchannels(1)
             out.setsampwidth(2)
@@ -166,7 +190,12 @@ class RetranscribeSession(StreamingSession):
         self.stats["audio_s"] += len(pcm) / _BYTES_PER_S
         self.stats["compute_s"] += time.monotonic() - started
         if result.get("success") and not self._cancelled.is_set():
-            self._set_partial(shown_text(str(result.get("transcript") or "")))
+            return shown_text(str(result.get("transcript") or ""))
+        return None
+
+
+def _joined(kept: str, shown: str) -> str:
+    return " ".join(part for part in (kept, shown) if part)
 
 
 def _opted_in(stt_config: dict[str, Any], purpose: StreamPurpose,
@@ -177,13 +206,16 @@ def _opted_in(stt_config: dict[str, Any], purpose: StreamPurpose,
 
 
 def preview_available(stt_config: Optional[dict[str, Any]] = None, purpose: StreamPurpose = "dictation",
-                      voice_config: Optional[dict[str, Any]] = None) -> bool:
-    """Would :func:`open_preview_session` open? (No connection, no transcription.)"""
+                      voice_config: Optional[dict[str, Any]] = None, *, provider: Optional[str] = None) -> bool:
+    """Would :func:`open_preview_session` open? (No connection, no transcription.) ``provider`` is
+    one the caller already resolved: the opt-in rules applied are that provider's, not a second
+    resolution's (autodetect can answer differently from one read to the next)."""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
     if not tt.is_stt_enabled(cfg) or streaming_available(cfg, purpose):
         return False
-    provider = tt._get_provider(cfg)
+    if provider is None:
+        provider = tt._get_provider(cfg)
     if provider == "none":
         return False
     if provider in LOCAL_PROVIDERS:
@@ -197,15 +229,23 @@ def open_preview_session(on_partial: Optional[PartialCallback] = None,
     """Start a re-transcribe preview for the active profile's provider, or None."""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
-    if not preview_available(cfg, purpose):
-        return None
     provider = tt._get_provider(cfg)
+    if not preview_available(cfg, purpose, provider=provider):
+        return None
+    checked = [cfg]
 
     def still_allowed() -> bool:
         # Re-read per run: the profile may have moved to a provider this preview never admitted.
-        now = tt._load_stt_config() if stt_config is None else stt_config
-        return tt._get_provider(now) == provider and preview_available(now, purpose)
+        checked[0] = tt._load_stt_config() if stt_config is None else stt_config
+        return tt._get_provider(checked[0]) == provider and preview_available(checked[0], purpose, provider=provider)
 
-    session = RetranscribeSession(provider, on_partial, still_allowed=still_allowed)
+    def transcribe(path: str) -> dict[str, Any]:
+        # The session runs this right after a passing still_allowed() on the same worker: transcribe
+        # with what that check admitted, not a fresh read a provider switch could land in between.
+        # A partial never downloads a model: a guess from the first words may name the wrong language.
+        with tt.tinyasr.downloads_off():
+            return tt.transcribe_audio(path, source="live_preview", route=(provider, checked[0]))
+
+    session = RetranscribeSession(provider, on_partial, transcribe=transcribe, still_allowed=still_allowed)
     session.start()
     return session

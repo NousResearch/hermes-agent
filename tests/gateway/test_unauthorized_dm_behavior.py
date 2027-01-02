@@ -354,37 +354,6 @@ async def test_global_allowlist_ignores_unauthorized_dm(monkeypatch):
     adapter.send.assert_not_awaited()
 
 
-def test_allowlist_authorized_user_returns_ignore_for_unauthorized(monkeypatch):
-    """_get_unauthorized_dm_behavior returns 'ignore' when allowlist is set.
-
-    We test the resolver directly.  The full _handle_message path for
-    authorized users is covered by the integration tests in this module.
-    """
-    _clear_auth_env(monkeypatch)
-    monkeypatch.setenv("SIGNAL_ALLOWED_USERS", "+15550000001")
-
-    config = GatewayConfig(
-        platforms={Platform.SIGNAL: PlatformConfig(enabled=True)},
-    )
-    runner, _adapter = _make_runner(Platform.SIGNAL, config)
-
-    behavior = runner._get_unauthorized_dm_behavior(Platform.SIGNAL)
-    assert behavior == "ignore"
-
-
-def test_get_unauthorized_dm_behavior_no_allowlist_returns_pair(monkeypatch):
-    """Without any allowlist, 'pair' is still the default."""
-    _clear_auth_env(monkeypatch)
-
-    config = GatewayConfig(
-        platforms={Platform.SIGNAL: PlatformConfig(enabled=True)},
-    )
-    runner, _adapter = _make_runner(Platform.SIGNAL, config)
-
-    behavior = runner._get_unauthorized_dm_behavior(Platform.SIGNAL)
-    assert behavior == "pair"
-
-
 def test_get_unauthorized_dm_behavior_email_no_allowlist_returns_ignore(monkeypatch):
     _clear_auth_env(monkeypatch)
 

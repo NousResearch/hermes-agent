@@ -1,9 +1,11 @@
 // Appearance → Text direction. Auto is the shipped per-block first-strong
-// behavior and must leave the DOM exactly as it was; RTL/LTR stamp one `dir`
-// on each chat prose surface and both composers, replacing the list/quote
-// boxes' `dir="auto"` vote, while inline code keeps its own `dir="ltr"`.
-// jsdom neither resolves `dir` nor applies styles.css, so these pin the
-// attribute contract; the stylesheet half is checked in real Chromium.
+// behavior: each prose block, list/quote box and table cell resolves a
+// concrete ltr/rtl from its own text (the markdown root stays attribute-free
+// so chat chrome keeps its LTR layout), user lines use `dir="auto"`, and
+// neutral blocks carry no dir. RTL/LTR stamp one explicit `dir` on the root,
+// each block and both composers; inline code keeps its own `dir="ltr"`. jsdom
+// neither resolves `dir` nor applies styles.css, so these test the attribute
+// contract; the stylesheet half is checked in real Chromium.
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import { act, cleanup, render, screen } from '@testing-library/react'
@@ -139,29 +141,30 @@ function composerEditor(container: HTMLElement) {
   return editor!
 }
 
-// Every `dir` in a rendered subtree, so "Auto adds nothing" is one comparison.
-function dirAttributes(container: HTMLElement) {
-  return [...container.querySelectorAll('[dir]')].map(el => `${el.tagName.toLowerCase()}=${el.getAttribute('dir')}`)
-}
-
 describe('Text direction: Auto', () => {
-  it('keeps the native first-strong DOM: only list/quote boxes vote, code opts out', async () => {
+  it('resolves prose blocks and user lines per block; code opts out LTR', async () => {
     const { blockquote, code, list, quote, root, userText, view } = await renderThread()
 
     expect($textDirection.get()).toBe('auto')
-    expect(root.hasAttribute('dir')).toBe(false)
-    expect(quote.hasAttribute('dir')).toBe(false)
-    expect(userText.hasAttribute('dir')).toBe(false)
-    expect(list.getAttribute('dir')).toBe('auto')
-    expect(blockquote.getAttribute('dir')).toBe('auto')
+    // The markdown root stays attribute-free: Auto resolves per block, so chat
+    // chrome and the surrounding layout keep their LTR direction.
+    expect(root.getAttribute('dir')).toBeNull()
+    // The Latin-majority quote resolves LTR; the Arabic-led list resolves RTL.
+    expect(quote.getAttribute('dir')).toBe('ltr')
+    expect(userText.getAttribute('dir')).toBe('auto')
+    expect(list.getAttribute('dir')).toBe('rtl')
+    expect(blockquote.getAttribute('dir')).toBe('ltr')
     expect(code.getAttribute('dir')).toBe('ltr')
-    expect(new Set(dirAttributes(view.container))).toEqual(new Set(['ol=auto', 'blockquote=auto', 'code=ltr']))
+    // Every stamped direction is a real resolution, never an empty attribute.
+    for (const node of view.container.querySelectorAll('[dir]')) {
+      expect(['auto', 'ltr', 'rtl']).toContain(node.getAttribute('dir'))
+    }
   })
 
-  it('leaves the composer attribute-free and stores nothing', () => {
+  it('gives the composer dir="auto" and stores nothing', () => {
     const { container } = render(<ComposerHarness />)
 
-    expect(composerEditor(container).hasAttribute('dir')).toBe(false)
+    expect(composerEditor(container).getAttribute('dir')).toBe('auto')
     expect(window.localStorage.getItem('hermes.desktop.textDirection')).toBeNull()
   })
 
@@ -188,8 +191,8 @@ describe.each<Exclude<TextDirection, 'auto'>>(['rtl', 'ltr'])('Text direction: %
     expect(list.getAttribute('dir')).toBe(direction)
     expect(blockquote.getAttribute('dir')).toBe(direction)
     expect(userText.getAttribute('dir')).toBe(direction)
-    // Paragraphs inherit from the root rather than carrying their own vote.
-    expect(quote.hasAttribute('dir')).toBe(false)
+    // Blocks carry the explicit choice themselves, replacing their Auto vote.
+    expect(quote.getAttribute('dir')).toBe(direction)
     expect(code.getAttribute('dir')).toBe('ltr')
     // Presentation only: the text itself carries no injected bidi controls.
     expect(quote.textContent).toBe(QUOTE)
@@ -204,6 +207,6 @@ describe.each<Exclude<TextDirection, 'auto'>>(['rtl', 'ltr'])('Text direction: %
     expect(window.localStorage.getItem('hermes.desktop.textDirection')).toBe(direction)
 
     act(() => setTextDirection('auto'))
-    expect(composerEditor(container).hasAttribute('dir')).toBe(false)
+    expect(composerEditor(container).getAttribute('dir')).toBe('auto')
   })
 })

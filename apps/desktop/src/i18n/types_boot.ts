@@ -38,11 +38,18 @@ export interface BootTranslations {
     desktopBootFailed: string
     gatewayConnectionLost: string
     gatewayConnectionLostDetail: string
+    machineUpdating: (machine: string) => string
+    machineUpdatingDetail: string
+    /** The machine's gateway was stopped there on purpose; the machine is empty when it has no name. */
+    gatewayStopped: (machine: string) => string
+    gatewayStoppedDetail: string
+    startStoppedGateway: string
     reconnectNow: string
     connectionSettings: string
     gatewaySignInRequired: string
     gatewaySignInRequiredDetail: string
     signInAgain: string
+    machineSignedOut: (machine: string) => string
     ipcBridgeUnavailable: string
   }
   causes: {
@@ -52,6 +59,7 @@ export interface BootTranslations {
     diskFull: string
     portInUse: string
     installMissing: string
+    savedState: string
   }
   failure: {
     title: string
@@ -70,6 +78,8 @@ export interface BootTranslations {
     repairHint: string
     bundledReinstallHint: string
     reinstallApp: string
+    savedStateGuide: string
+    savedStateHint: string
     remoteSignInHint: (signInLabel: string) => string
     signOutAndSignIn: string
     remoteFailureHint: string
@@ -110,5 +120,16 @@ export interface BootTranslations {
     confirmKeepWaiting: string
     confirmStart: string
     startAnywayRefused: string
+  }
+  /** One-time notice after Hermes recovered from a renderer death or an abnormal last exit. */
+  crashNotice: {
+    rendererTitle: string
+    rendererMessage: (reason: string) => string
+    killedHint: string
+    uncleanTitle: string
+    uncleanMessage: string
+    nextSteps: string
+    openLogs: string
+    getHelp: string
   }
 }

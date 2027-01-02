@@ -180,6 +180,8 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     # tree; tests must discover the checkout's plugins/ (get_bundled_plugins_dir), not a
     # different release's.
     "HERMES_BUNDLED_PLUGINS",
+    "HERMES_BUNDLED_AGENT_CATALOG",
+    "HERMES_BUNDLED_PLUGIN_CATALOG",
     "HERMES_DEV",
     "HERMES_CONTAINER",
     "HERMES_EPHEMERAL_SYSTEM_PROMPT",
@@ -209,6 +211,11 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     "HERMES_DELEGATED_CHILD_CONTEXT",
     "HERMES_TURN_LINEAGE",
     "HERMES_TENANT",
+    # Test-runner quarantine selection applies at pytest collection time (before fixtures);
+    # blank inside tests so nested runner/pytest subprocesses never inherit the outer CI lane's filter.
+    "HERMES_TEST_QUARANTINE_MODE",
+    "HERMES_TEST_QUARANTINE_MANIFEST",
+    "HERMES_TEST_QUARANTINE_IDS",
     # Honcho host selection changes which nested config block wins. A local
     # shell override leaked "myhost" into the full suite and flipped 20
     # otherwise-unrelated config tests away from the default "hermes" host.

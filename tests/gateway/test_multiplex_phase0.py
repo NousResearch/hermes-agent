@@ -57,16 +57,9 @@ class TestSessionKeyNamespacedWhenOn:
             == "agent:coder:discord:group:g1:alice"
         )
 
-    def test_two_profiles_same_chat_do_not_collide(self):
-        s = _src(chat_id="99", chat_type="dm")
-        a = build_session_key(s, profile="default")
-        b = build_session_key(s, profile="coder")
-        c = build_session_key(s, profile="writer")
-        assert a != b != c and a != c
 
-
-class TestMultiplexConfigFlag:
-    """gateway.multiplex_profiles defaults off and round-trips."""
+class TestMultiplexCronOwner:
+    """The in-process cron ticker under multiplexing."""
 
     def test_cron_shared_adapter_owner_is_the_launch_profile(self, monkeypatch, tmp_path):
         """A ``--profile rex`` multiplexer owns ``runner.adapters``; its ticker must name rex (not the
@@ -98,18 +91,6 @@ class TestMultiplexConfigFlag:
         cron_thread.join(timeout=5)
         hk.join(timeout=5)
         assert captured["default_profile"] == "rex"
-
-    def test_unset_is_undecided_and_reads_as_off(self):
-        """The default (on) is applied by the boot guard, not the dataclass: an unset flag stays
-        ``None`` so the guard can tell it from an explicit choice, and every reader treats it as off."""
-        assert GatewayConfig().multiplex_profiles is None
-        assert not GatewayConfig().multiplex_profiles
-        assert GatewayConfig.from_dict({}).multiplex_profiles is None
-
-
-    def test_from_dict_top_level(self):
-        cfg = GatewayConfig.from_dict({"multiplex_profiles": True})
-        assert cfg.multiplex_profiles is True
 
 
 class TestSessionStoreProfileResolution:

@@ -1,8 +1,10 @@
 import { type ComponentProps, useMemo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoresSelector } from '@/lib/use-session-slice'
+import { sessionMatchesStoredId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $groupChatInFront } from '@/store/workspace-focus'
 
 import { groupPortalBranches } from './portal/portal-branch-groups'
 import { FOCUSED_ELSEWHERE, SimplifiedSessionList } from './simplified-session-list'
@@ -10,7 +12,7 @@ import { FOCUSED_ELSEWHERE, SimplifiedSessionList } from './simplified-session-l
 type FocusedSessionListProps = Omit<ComponentProps<typeof SimplifiedSessionList>, 'activeSessionId'>
 
 function holds(rows: readonly SessionInfo[] | undefined, id: string): boolean {
-  return Boolean(rows?.some(row => row.id === id))
+  return Boolean(rows?.some(row => sessionMatchesStoredId(row, id)))
 }
 
 /** A session list that reads the focused chat itself, narrowed to its own rows: a click re-renders
@@ -28,9 +30,13 @@ export function FocusedSessionList(props: FocusedSessionListProps) {
     [props.contextSessions, props.searching, props.sessions]
   )
 
-  const activeSessionId = useStoreSelector($focusedStoredSessionId, id =>
-    id === null || holds(props.sessions, id) || holds(contextParents, id) ? id : FOCUSED_ELSEWHERE
-  )
+  // Focus stays on the chat worked in before a group chat, but the group chat is what is on screen.
+  const activeSessionId = useStoresSelector([$focusedStoredSessionId, $groupChatInFront], () => {
+    const id = $focusedStoredSessionId.get()
+    const listed = id === null || holds(props.sessions, id) || holds(contextParents, id)
+
+    return listed && !$groupChatInFront.get() ? id : FOCUSED_ELSEWHERE
+  })
 
   return <SimplifiedSessionList {...props} activeSessionId={activeSessionId} />
 }

@@ -49,6 +49,8 @@ def refusal_text(error: BaseException | str) -> str:
     data = getattr(error, "data", None)
     data = data if isinstance(data, dict) else {}
     field, detail = str(data.get("field") or "").strip(), str(data.get("detail") or "").strip()
+    if not field and isinstance(data.get("fields"), list):  # the contract's refusal names every key it rejected
+        field = ", ".join(str(name) for name in data["fields"])
     if not field and not detail:
         return str(error)
     return f"{error} ({field or 'unnamed field'}{': ' + detail if detail else ''})"

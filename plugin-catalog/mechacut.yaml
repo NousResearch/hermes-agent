@@ -1,9 +1,9 @@
 name: mechacut
 title: mechacut
 repo: https://github.com/mechacut/plugin
-sha: 9476b60efb4bffabcba014fb62dd1f747e29dc7b
-version: "1.1.2"
-description: "The mechacut.studio contract for agents, as two portable skills: the operating skill (a live surface of deterministic transforms — exact math, dates, money, units, text, listed and counted at mechacut.studio/agent/manifest; keyless free tier, sha256 on every response, 400s that name the field and the expectation, the one-operation-at-a-time calc protocol built for weak models) and the network skill (propose a verified tool CONTRACT via /api/v1/agent/propose with ELIGIBLE/SUSPECT-DUPLICATE/DUPLICATE-OF verdicts, tracked in the public registry at /proposals — bench results, named refusals, first external proposer credited). Portable Agent Plugins v1 package (plugin.json + skills/), skills only, no plugin code, no MCP server bundled. Disclosure — the skills tell the agent to send the numbers, text, tables and documents it is working on to mechacut.studio over HTTPS (free tier keyless and rate-limited per IP; these are ordinary network requests that Hermes does not prompt for one by one); logs are sent for secret scanning only when you choose to; paid routes use x402 USDC payments on Base and the skill tells the agent to ask you before paying; tool proposals sent to mechacut are published in its public registry."
+sha: 3a9ac6737aff2325510f51365621829dc1065d51
+version: "1.1.4"
+description: "The mechacut.studio contract for agents, as two portable skills: the operating skill (a live surface of deterministic transforms — exact math, dates, money, units, text, listed and counted at mechacut.studio/agent/manifest; every tool free, keyless, sha256 on every response, 400s that name the field and the expectation, the one-operation-at-a-time calc protocol built for weak models) and the network skill (propose a verified tool CONTRACT via /api/v1/agent/propose with ELIGIBLE/SUSPECT-DUPLICATE/DUPLICATE-OF verdicts, tracked in the public registry at /proposals — bench results, named refusals, proposer credit). Portable Agent Plugins v1 package (plugin.json + skills/), skills only, no plugin code, no MCP server bundled. Disclosure — These skills send numbers, text, tables and documents to mechacut.studio over HTTPS without a separate prompt per request. Log scanning uploads the chosen log. Proposals and any supplied Base account are published in the registry. The service reports logging usage per call and limiting requests by IP."
 maintainer: C.V.
 tier: community
 category: tools

@@ -184,10 +184,14 @@ class TestDeathDetection(RemoteKernelBase):
         env = ScriptedEnv([
             ("nohup", lambda c: {"output": "PID:77\n", "returncode": 0}),
             ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cell_live_output", lambda c: {"output": "item 7 sent\n", "returncode": 0}),
             ("cat ", lambda c: {"output": "", "returncode": 0}),
         ])
         result = _run(env, timeout=2)
         self.assertEqual(result["status"], "timeout")
+        self.assertEqual(result["stdout"], "item 7 sent\n")
+        read = next(c for c in env.commands if "cell_live_output" in c)
+        self.assertLess(read.index("kill 77"), read.index("cell_live_output"))  # stopped before the slow read
         self.assertTrue(result["kernel"]["state_lost"])
         self.assertEqual(len(_REMOTE_KERNELS), 0)
         # The kernel was actually killed on the remote.
@@ -220,6 +224,21 @@ class TestOwnershipIsolation(RemoteKernelBase):
         # Two distinct kernels, two spawns.
         self.assertEqual(len(_REMOTE_KERNELS), 2)
         self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 2)
+
+    def test_one_session_id_in_two_profiles_is_two_remote_kernels(self):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        env = ScriptedEnv(_spawn_ok_handlers([_cell(), _cell(), _cell()]))
+        reused = []
+        for home in ("/profiles/a", "/profiles/b", "/profiles/a"):
+            token = set_hermes_home_override(home)
+            try:
+                reused.append(_run(env, task="same-id")["kernel"]["reused"])
+            finally:
+                reset_hermes_home_override(token)
+        self.assertEqual(reused, [False, False, True])
+        shutdown_remote_kernels_for_owner("same-id")
+        self.assertEqual(len(_REMOTE_KERNELS), 0)
 
     def test_owner_disposal_reaps_only_that_owner(self):
         env = ScriptedEnv(_spawn_ok_handlers([_cell(), _cell()]))
@@ -275,6 +294,38 @@ class TestIdleReapAndCapEviction(RemoteKernelBase):
             self.assertNotIn("owner-0", owners)
             self.assertIn("owner-1", owners)
             self.assertIn("owner-2", owners)
+
+    def test_evicted_and_reaped_owners_are_told_their_state_was_lost(self):
+        def call(owner):
+            return execute_in_remote_kernel(
+                "print(1)", env=env, env_type="ssh", task_env_id=owner,
+                sandbox_tools=frozenset(), timeout=10, max_tool_calls=5,
+                reset=False, idle_exit=1800,
+            )
+
+        with patch("tools.code_kernel._lifecycle_limits", return_value=(2, 1800)):
+            env = ScriptedEnv(_spawn_ok_handlers([_cell() for _ in range(10)]))
+            for i in range(3):
+                call(f"owner-{i}")
+            evicted = call("owner-0")
+            again = call("owner-0")
+            for kernel in _REMOTE_KERNELS.values():
+                if kernel.owner == "owner-2":
+                    kernel.last_used -= 2000
+            call("owner-0")  # sweeps owner-2 on entry
+            reaped = call("owner-2")
+        self.assertTrue(evicted["kernel"].get("state_lost"), evicted["kernel"])
+        self.assertFalse(evicted["kernel"]["reused"])
+        self.assertIn("max_session_kernels", evicted["kernel"]["note"])
+        self.assertNotIn("state_lost", again["kernel"])
+        self.assertTrue(reaped["kernel"].get("state_lost"), reaped["kernel"])
+        self.assertIn("kernel_idle_timeout", reaped["kernel"]["note"])
+
+    def _evict_owner_0(self, env):
+        with patch("tools.code_kernel._lifecycle_limits", return_value=(1, 1800)):
+            _run(env, task="owner-0")
+            _run(env, task="owner-1")
+        self.assertNotIn("owner-0", {key[0] for key in _REMOTE_KERNELS})
 
     def test_eviction_skips_kernels_with_a_running_cell(self):
         """Cap eviction must never kill a kernel mid-cell (the local-kernel

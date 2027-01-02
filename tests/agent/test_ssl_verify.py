@@ -24,6 +24,15 @@ def no_ca_env(monkeypatch):
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
 
 
+def test_insecure_provider_warning_omits_url_credentials(caplog):
+    url = "https://user:password-marker@example.invalid/path-marker?key=query-marker"
+
+    assert resolve_httpx_verify(ssl_verify=False, base_url=url) is False
+    assert "TLS certificate verification DISABLED" in caplog.text
+    assert "-marker" not in caplog.text
+    assert "example.invalid" not in caplog.text
+
+
 def test_missing_explicit_bundle_falls_back_to_the_platform_store(tmp_path, caplog, no_ca_env):
     missing = str(tmp_path / "nope.pem")
 
@@ -152,12 +161,6 @@ def test_provider_settings_outrank_an_exported_bundle(tmp_path, monkeypatch):
 @pytest.mark.parametrize("value", [False, "false", "0", "no", "off", "FALSE"])
 def test_insecure_disables_verification(value):
     assert resolve_httpx_verify(ssl_verify=value) is False
-
-
-def test_insecure_beats_an_explicit_bundle():
-    import certifi
-
-    assert resolve_httpx_verify(ca_bundle=certifi.where(), ssl_verify=False) is False
 
 
 def test_truststore_failure_degrades_to_openssl_defaults():

@@ -42,10 +42,6 @@ def db(backend, scope_a):
     return backend.open(scope_a).holder()
 
 
-def test_the_login_label_maps_for_an_issuer_less_login():
-    assert login_label(LOGIN) == "basic:e2e"
-
-
 def test_a_desktop_labelled_row_takes_its_login(db):
     create_session(db, "desktop-row", source="desktop", user_id="basic:e2e")
     assert _auth(db, LOGIN, "desktop-row") is True

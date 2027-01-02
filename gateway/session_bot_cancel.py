@@ -52,14 +52,26 @@ async def _cancel(connection, params):
             record['retry'] = {**(record.get('retry') or {}), 'identity': _retry_identity(key), 'refused': 'cancelled'}
         status = 'finished'
         if live:
-            answer = await connection.cancel(SessionRef(authority.profile_id, record['session_id']),
-                                             {'admission_id': current})
+            ref = SessionRef(authority.profile_id, record['session_id'])
+            answer = await connection.cancel(ref, {'admission_id': current})
             status = 'stopping'  # a running turn was told to stop; its receipt reports how it ended
             if answer['status'] == 'terminal':
                 status = 'cancelled' if answer.get('outcome') == 'cancelled' else 'finished'
+            elif answer['status'] == 'started' and _returned(authority, ref, answer['execution_generation']):
+                status = 'finished'  # its turn already returned: the Stop had nothing left to stop
         elif withdrawn:
             status = 'cancelled'  # its first attempt failed; the retry it was owed never starts
         record.update(_delivery_result(authority, record))
         await write_receipt(home, record)
         remember_receipt(authority, home, record)
         return {'delivery_id': key, 'status': status, 'receipt_status': record['status']}
+
+
+def _returned(authority, ref, generation):
+    """The started claim already returned (``SessionAuthority._execution_returned``, which the Stop
+    above also read): it only settles now, as it finished."""
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        return authority._execution_returned(ref, generation)

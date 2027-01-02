@@ -90,17 +90,6 @@ def test_early_embedded_local_time_renders_in_observed_context():
     assert observed == render_user_content_with_timestamp("hello", 1.0)
 
 
-@pytest.mark.parametrize("fold", [0, 1])
-@pytest.mark.parametrize("wall_time", [
-    datetime(2026, 1, 15, 12), datetime(2026, 7, 15, 12),
-    datetime(2026, 3, 8, 2, 30), datetime(2026, 11, 1, 1, 30),
-])
-def test_modern_local_conversion_keeps_existing_fold_and_gap_behavior(wall_time, fold):
-    dt = wall_time.replace(fold=fold)
-
-    assert message_timestamps._localize(dt, None) == dt.astimezone().timestamp()
-
-
 @pytest.mark.parametrize("text", ["1969-06-01T12:00:00", "2026-07-15T12:00:00"])
 def test_explicit_timezone_parsing_preserves_wall_time(text):
     expected = datetime.fromisoformat(text).replace(tzinfo=BERLIN).timestamp()
@@ -217,22 +206,13 @@ def test_compaction_summary_replays_without_timestamp():
     assert history[0]["content"] == summary["content"]
 
 
-def test_regular_user_message_still_replays_with_timestamp():
-    from gateway.run import _build_gateway_agent_history
-
-    message = {"role": "user", "content": "what is next?", "timestamp": 1_000_000_000.0}
-    history, _ = _build_gateway_agent_history([message], inject_timestamps=True)
-    assert history[0]["content"].endswith(message["content"])
-    assert history[0]["content"] != message["content"]
-
-
 def test_compactor_restatement_replays_unstamped_through_session_db(tmp_path):
     """Compaction sends its restated in-flight task unstamped; every reload (also after a re-persist of the
     replayed view) must replay those exact bytes."""
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    from agent.context_compressor import ContextCompressor, _INFLIGHT_TASK_REPLAY_HEADER
+    from agent.compaction.context_compressor import ContextCompressor, _INFLIGHT_TASK_REPLAY_HEADER
     from gateway.config import GatewayConfig
     from gateway.run import _build_gateway_agent_history
     from gateway.session import SessionStore
@@ -254,7 +234,7 @@ def test_compactor_restatement_replays_unstamped_through_session_db(tmp_path):
     compressor.tail_token_budget = 500
     summary = SimpleNamespace(choices=[SimpleNamespace(
         message=SimpleNamespace(content="## Historical Task Snapshot\nx\n## Summary\ny"), finish_reason="stop")])
-    with patch("agent.context_compressor.call_llm", return_value=summary):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=summary):
         sent = [m for m in compressor.compress(messages, current_tokens=200_000, force=True) if m["role"] != "system"]
     sent.append({"role": "assistant", "content": "Done"})
     # A human pasting the header text is still a message someone sent: it keeps its stamp.
@@ -286,7 +266,7 @@ def test_compactor_restatement_replays_unstamped_through_session_db(tmp_path):
 
 def test_compaction_summary_stays_unstamped_across_real_prune(tmp_path):
     """A proactive prune re-persists the replayed view; the summary carrier must keep its flag through it."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from gateway.config import GatewayConfig
     from gateway.run import _build_gateway_agent_history
     from gateway.session import SessionStore

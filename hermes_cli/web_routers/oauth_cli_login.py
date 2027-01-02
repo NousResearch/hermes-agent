@@ -40,6 +40,7 @@ from fastapi import HTTPException
 from agent.memory_provider import spawn_context_thread
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers._common import sign_in_error
 from hermes_cli.web_server_oauth import _new_oauth_session, _oauth_sessions_lock, _start_poller
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -52,6 +53,7 @@ PRIMARY = "primary"   # the profile's own login, not a pool row
 NEW = "new"           # a fresh login directory joining the pool
 _EXPIRES_IN = 15 * 60
 _OUTPUT_CAP = 16_384
+_LAST_OUTPUT_WAIT = 3.0  # bounded: a helper the CLI left running can hold its output open
 # The managed login directories live here, per provider, under the owning profile's home.
 LOGIN_DIRS = "cli-logins"
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
@@ -114,11 +116,6 @@ def _browser_recorder(workdir: Path) -> tuple[str, Path]:
     return str(script), record
 
 
-def _pool_entry(provider_id: str, entry_id: str):
-    from agent.credential_pool import load_pool
-    return next((e for e in load_pool(provider_id).entries() if e.id == entry_id), None)
-
-
 def _target(prof, provider_id: str, account: str) -> tuple[Optional[str], bool]:
     """``(login_dir, created)`` for the account being signed in, under the caller's profile scope."""
     if account == PRIMARY:
@@ -130,8 +127,10 @@ def _target(prof, provider_id: str, account: str) -> tuple[Optional[str], bool]:
         root.mkdir(parents=True, exist_ok=True)
         # Atomic: two adds started together each get their own folder.
         return tempfile.mkdtemp(prefix="account-", dir=root), True
-    entry = _pool_entry(provider_id, account)
-    login_dir = str((entry.extra or {}).get("login_dir") or "") if entry is not None else ""
+    from agent.credential_pool.logins import ExternalLogins
+
+    login = ExternalLogins(provider_id).find(account)
+    login_dir = login.login_dir if login is not None else ""
     if not login_dir or not os.path.isdir(login_dir):
         raise HTTPException(404, "That account has no sign-in folder Hermes can use")
     return login_dir, False
@@ -188,9 +187,10 @@ async def start(provider_id: str, profile: Optional[str], account: Optional[str]
 
     fields = await asyncio.to_thread(_begin)
     sid, sess = _new_oauth_session(provider_id, FLOW, profile=profile)
+    reader = spawn_context_thread(_read_output, args=(sess,), name=f"cli-login-out-{sid[:6]}")
     with _oauth_sessions_lock:
-        sess.update(fields, expires_at=time.time() + _EXPIRES_IN)
-    spawn_context_thread(_read_output, args=(sess,), name=f"cli-login-out-{sid[:6]}").start()
+        sess.update(fields, expires_at=time.time() + _EXPIRES_IN, _reader=reader)
+    reader.start()
     _start_poller(_wait_for_exit, sid, prefix="cli-login")
     return {"session_id": sid, "flow": FLOW, "account": account, "expires_in": _EXPIRES_IN, "poll_interval": 1}
 
@@ -230,8 +230,10 @@ def refresh(sess: dict[str, Any]) -> None:
 def poll_fields(sess: dict[str, Any]) -> dict[str, Any]:
     """The cli_login keys of a /poll body. Caller holds ``_oauth_sessions_lock``."""
     refresh(sess)
-    return {"account": sess.get("account"), "auth_url": sess.get("auth_url"), "callback_url": sess.get("callback_url"),
-            "cli_message": _last_line(sess.get("_reply") or "") or None}
+    # A failed CLI's pages are dead, and its outcome may still wait for its last output: offer none meanwhile.
+    urls = {} if sess["_proc"].returncode else sess
+    return {"account": sess.get("account"), "auth_url": urls.get("auth_url"), "callback_url": urls.get("callback_url"),
+            "cli_message": sign_in_error(_last_line(sess.get("_reply") or "")) or None}
 
 
 def submit(sess: dict[str, Any], code: str) -> dict[str, Any]:
@@ -288,6 +290,8 @@ def _wait_for_exit(session_id: str) -> None:
                 break
         close(sess)
         release_process_group_once_empty(proc.pid, proc=proc)
+        if returncode:  # its last line is the error message, and the reader may not have stored it yet
+            sess["_reader"].join(_LAST_OUTPUT_WAIT)
         if sess.get("cancelled"):
             outcome = {"status": "cancelled"}
         elif returncode == 0:
@@ -307,7 +311,7 @@ def _wait_for_exit(session_id: str) -> None:
 
 def _finish(sess: dict[str, Any]) -> dict[str, Any]:
     """The CLI exited 0: a new directory joins the pool, a signed-out row rejoins rotation."""
-    from agent.credential_pool import STATUS_DEAD, load_pool
+    from agent.credential_pool.logins import ExternalLogins
 
     provider, account = sess["provider"], sess["account"]
     with _profile_scope(sess.get("profile")):
@@ -317,10 +321,10 @@ def _finish(sess: dict[str, Any]) -> dict[str, Any]:
         if account == NEW:
             return _add_account(provider, sess["_login_dir"])
         if account != PRIMARY:
-            pool = load_pool(provider)
-            entry = next((e for e in pool.entries() if e.id == account), None)
-            if entry is not None and entry.last_status == STATUS_DEAD:
-                pool.reset_status(entry.id)
+            logins = ExternalLogins(provider)
+            login = logins.find(account)
+            if login is not None and login.state == "signed_out":
+                logins.reinstate(login.id)
     return {"status": "approved"}
 
 
@@ -331,10 +335,11 @@ def _add_account(provider: str, login_dir: str) -> dict[str, Any]:
 
 
 def _add_account_locked(provider: str, login_dir: str) -> dict[str, Any]:
-    from agent.credential_pool import load_pool
+    from agent.credential_pool.logins import ExternalLogins
     from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
 
-    before = {e.id for e in load_pool(provider).entries()}
+    logins = ExternalLogins(provider)
+    before = {login.id for login in logins.logins()}
     # ``keep_profile_login``: this adds ANOTHER account, so a handler whose first row would replace the profile's
     # own login keeps that login in the pool too.
     args = argparse.Namespace(provider=provider, api_key=login_dir, label=None, priority=None, auth_type=None,
@@ -344,14 +349,13 @@ def _add_account_locked(provider: str, login_dir: str) -> dict[str, Any]:
             return {"status": "error", "error_message": f"{provider} cannot add accounts (no auth_handler)"}
     except SystemExit as exc:
         return {"status": "error", "error_message": str(exc.code or "The account was not added.")}
-    pool = load_pool(provider)
-    new = [e for e in pool.entries() if e.id not in before]
+    new = [login for login in logins.logins() if login.id not in before]
     # The handler may pool the profile's own login first (``keep_profile_login``): the added account is the row
     # that records this folder, else the only new row.
-    added = next((e for e in new if (e.extra or {}).get("login_dir") == login_dir), None)
+    added = next((login for login in new if login.login_dir == login_dir), None)
     if added is None and len(new) == 1:
         added = new[0]
-        pool.set_extra(added.id, login_dir=login_dir)
+        logins.record_login_dir(added.id, login_dir)
     if added is None:
         return {"status": "error", "error_message": "The account was not added."}
     return {"status": "approved", "entry_id": added.id}
@@ -359,25 +363,11 @@ def _add_account_locked(provider: str, login_dir: str) -> dict[str, Any]:
 
 def account_rows(provider_id: str) -> list[dict[str, Any]]:
     """The profile's pooled accounts for ``provider_id`` with their state, under the caller's scope."""
-    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
+    from agent.credential_pool.logins import ExternalLogins
 
-    pool = load_pool(provider_id)
-    current = pool.peek()
-    now = time.time()
-    rows = []
-    for entry in pool.entries():
-        reset = float(entry.last_error_reset_at or 0)
-        if entry.last_status == STATUS_DEAD:
-            state = "signed_out"
-        elif entry.last_status == STATUS_EXHAUSTED and reset > now:
-            state = "rate_limited"
-        else:
-            state = "active" if current is not None and current.id == entry.id else "ready"
-        login_dir = str((entry.extra or {}).get("login_dir") or "")
-        rows.append({"id": entry.id, "label": entry.label, "state": state,
-                     "reset_at": reset if state == "rate_limited" else None,
-                     "can_sign_in": bool(login_dir) and os.path.isdir(login_dir)})
-    return rows
+    return [{"id": login.id, "label": login.label, "state": login.state, "reset_at": login.reset_at,
+             "can_sign_in": bool(login.login_dir) and os.path.isdir(login.login_dir)}
+            for login in ExternalLogins(provider_id).logins()]
 
 
 def remove_account(provider_id: str, entry_id: str) -> bool:

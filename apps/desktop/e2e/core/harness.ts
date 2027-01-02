@@ -26,6 +26,7 @@ import { resolveElectronBinary } from '../electron-binary'
 import { stopSandboxGatewayDaemons } from '../run-tmp-reaper'
 import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
 
+import { installLoopbackNavigationRetry } from './loopback-navigation'
 import { type ProcInfo, sandboxProcessesOf } from './process-census'
 import { type ScriptedProvider, startScriptedProvider } from './provider'
 
@@ -88,7 +89,8 @@ export function createCoreSandbox(label: string): CoreSandbox {
       stopSandboxGatewayDaemons(root, hermesHome)
 
       if (!process.env.HERMES_E2E_CORE_KEEP) {
-        fs.rmSync(root, { recursive: true, force: true })
+        // Windows keeps a killed process's files locked for a moment (EPERM).
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
       }
     }
   }
@@ -210,6 +212,19 @@ export function webappLaunchLink(sandbox: CoreSandbox, profile?: string): string
   return link!
 }
 
+/**
+ * Launch Chromium for core E2E journeys with loopback `net::ERR_NETWORK_CHANGED` navigation retries
+ * installed on every context and page it creates (including popups).
+ */
+export async function launchCoreChromium(options: Parameters<typeof chromium.launch>[0] = {}): Promise<Browser> {
+  const launchOptions =
+    options.channel || options.executablePath !== undefined
+      ? options
+      : { ...options, executablePath: process.env.HERMES_E2E_CHROMIUM || undefined }
+
+  return installLoopbackNavigationRetry(await chromium.launch(launchOptions))
+}
+
 /** One Webapp journey: a sandbox gateway serving the built renderer to a fresh Chromium, the model scripted. */
 export async function withWebapp(
   label: string,
@@ -232,7 +247,7 @@ export async function withWebapp(
   let browser: Browser | null = null
 
   try {
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     await body(sandbox, provider, browser)
   } finally {
     await browser?.close().catch(() => undefined)

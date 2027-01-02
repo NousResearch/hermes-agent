@@ -238,8 +238,12 @@ def _finalize_wav_output(wav_path: str, output_path: str) -> str:
     if not ffmpeg:
         os.rename(wav_path, output_path)
         return output_path
-    _ffmpeg_run(ffmpeg, ["-i", wav_path, "-y", "-loglevel", "error", output_path],
-                check=True, capture=False)
+    # ffmpeg's own choice for ``.ogg`` is Vorbis (or FLAC without libvorbis), which no voice bubble plays.
+    opus = _OPUS_VOICE_ARGS if output_path.lower().endswith(".ogg") else []
+    target = ["-y", "-loglevel", "error", output_path]
+    if not opus or _ffmpeg_run(ffmpeg, ["-i", wav_path, *opus, *target]).returncode:
+        # An ffmpeg without libopus still gives a playable file; delivery reads the codec before marking it voice.
+        _ffmpeg_run(ffmpeg, ["-i", wav_path, *target], check=True, capture=False)
     _remove_quietly(wav_path)
     return output_path
 
@@ -307,6 +311,27 @@ def _sniff_audio_container(path: str) -> str:
         return "unknown"
 
 
+def _sniff_ogg_codec(path: str) -> Optional[str]:
+    """Codec inside an Ogg container ('opus', 'vorbis', 'flac', ...) or None when unknown."""
+    from speech.audio_container import sniff_ogg_codec
+    try:
+        with open(path, "rb") as fh:
+            return sniff_ogg_codec(fh.read(1024))
+    except OSError:
+        return None
+
+
+def _ensure_opus_codec(file_str: str) -> Optional[str]:
+    """Re-encode a voice-bound ``.ogg`` that holds another known codec to Opus in place; the codec it
+    holds afterwards (the old one when ffmpeg cannot convert it), None when unknown and left alone."""
+    codec = _sniff_ogg_codec(file_str)
+    if codec in (None, "opus"):
+        return codec
+    logger.info("TTS wrote Ogg/%s for a voice reply (%s): converting to Ogg/Opus", codec, file_str)
+    from gateway.platforms.base import transcode_to_ogg_opus
+    return "opus" if transcode_to_ogg_opus(file_str, bitrate="48k", timeout=30, output_path=file_str) else codec
+
+
 def _repair_ogg_container(file_str: str) -> str:
     """Ensure a ``.ogg`` path really holds Ogg: transcode in place, else rename to the sniffed
     real extension so platforms get an honest file instead of a 0-second voice bubble."""
@@ -340,7 +365,8 @@ def _concat_audio_files(audio_paths: list[str], output_path: str, *, voice_compa
             shutil.copyfile(audio_paths[0], output_path)
         return output_path
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
+    # The concat demuxer decodes every chunk with the first one's codec: mixed Ogg codecs come out garbled.
+    if not ffmpeg or len({_sniff_ogg_codec(p) for p in audio_paths}) > 1:
         return None
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)

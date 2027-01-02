@@ -29,6 +29,23 @@ interface TextRange {
 const containsIndex = (ranges: TextRange[], index: number) =>
   ranges.some(range => index >= range.start && index < range.end)
 
+/** `containsIndex` for a scan that asks in ascending order: each range is
+ *  visited once for the whole scan instead of once per question. */
+export function ascendingContains(ranges: readonly TextRange[]): (index: number) => boolean {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start)
+  let next = 0
+  let coveredTo = 0
+
+  return index => {
+    while (next < sorted.length && sorted[next]!.start <= index) {
+      coveredTo = Math.max(coveredTo, sorted[next]!.end)
+      next += 1
+    }
+
+    return index < coveredTo
+  }
+}
+
 /** A backtick run preceded by an odd number of backslashes is escaped prose, not
  *  a code delimiter (`\`` reads literally). */
 function isEscaped(text: string, index: number) {
@@ -81,28 +98,37 @@ function fencedCodeRanges(text: string) {
 /** Markdown inline code spans outside fences, including an unfinished span while
  *  the user is still composing one. Runs pair up by matching backtick length, so
  *  `` `a ` b` `` stays one span. */
-function inlineCodeRanges(text: string, fenced: TextRange[]) {
+function inlineCodeRanges(text: string, fenced: TextRange[], unfinished: boolean) {
   const ranges: TextRange[] = []
+  const inFence = ascendingContains(fenced)
 
   const markers = Array.from(text.matchAll(/`+/g)).filter(marker => {
     const index = marker.index ?? 0
 
-    return !containsIndex(fenced, index) && !isEscaped(text, index)
+    return !inFence(index) && !isEscaped(text, index)
   })
 
   let markerIndex = 0
 
   while (markerIndex < markers.length) {
     const opening = markers[markerIndex]
+    let closingIndex = markerIndex + 1
 
-    const closingIndex = markers.findIndex(
-      (candidate, index) => index > markerIndex && candidate[0].length === opening[0].length
-    )
+    // The next opening is past this span's close, so no marker is scanned twice.
+    while (closingIndex < markers.length && markers[closingIndex][0].length !== opening[0].length) {
+      closingIndex += 1
+    }
 
-    if (closingIndex === -1) {
-      ranges.push({ end: text.length, start: opening.index ?? 0 })
+    if (closingIndex === markers.length) {
+      if (unfinished) {
+        ranges.push({ end: text.length, start: opening.index ?? 0 })
 
-      break
+        break
+      }
+
+      markerIndex += 1
+
+      continue
     }
 
     const closing = markers[closingIndex]
@@ -115,13 +141,22 @@ function inlineCodeRanges(text: string, fenced: TextRange[]) {
 }
 
 /** The spans of `text` Markdown renders as code — fenced blocks plus inline
- *  spans. A URL inside one is verbatim payload (a stack trace, a log line, a
- *  command), not prose to chip, so the recognizer must leave it alone. */
-function markdownCodeRanges(text: string) {
+ *  spans. A URL or path inside one is verbatim payload (a stack trace, a log
+ *  line, a command), not prose to chip, so a recognizer must leave it alone.
+ *  A span the user has yet to close counts, unless `unfinished` is false: in a
+ *  finished message a lone backtick is a literal character. */
+export function markdownCodeRanges(text: string, { unfinished = true } = {}) {
   const fenced = fencedCodeRanges(text)
 
-  return [...fenced, ...inlineCodeRanges(text, fenced)]
+  return [...fenced, ...inlineCodeRanges(text, fenced, unfinished)]
 }
+
+/** The code spans of `text` as it reads right after `before`, in `text`'s own offsets. */
+export const codeRangesAfter = (before: string, text: string): TextRange[] =>
+  markdownCodeRanges(before + text).map(({ end, start }) => ({
+    end: end - before.length,
+    start: start - before.length
+  }))
 
 /** True when a `[` that nothing has closed precedes the `]` at `index` on the
  *  same line, so the `](` there really ends a link label. Brackets pair by
@@ -202,8 +237,12 @@ export const hasHttpUrlHost = (url: string) => {
 
 /** Rewrite bare links in `text` as `@url:` directives, leaving links that are
  *  already part of a directive alone. Returns `text` unchanged when there are
- *  none. */
-export function linkifyUrls(text: string) {
+ *  none. `before` is the draft in front of `text`, which may have opened code. */
+export function linkifyUrls(text: string, before = '') {
+  if (!text.includes('://')) {
+    return text
+  }
+
   REF_RE.lastIndex = 0
 
   // URLs inside an existing `@url:` directive, a Markdown code span, or a
@@ -211,23 +250,31 @@ export function linkifyUrls(text: string) {
   // a reference, code is verbatim payload the user pasted (a stack trace, a
   // command, a log line), and a link destination is the href of a link the
   // user wrote.
-  const protectedRanges = Array.from(text.matchAll(REF_RE)).map(match => {
+  const directives = Array.from(text.matchAll(REF_RE)).map(match => {
     const start = match.index ?? 0
 
     return { end: start + match[0].length, start }
   })
 
-  protectedRanges.push(...markdownCodeRanges(text))
-  protectedRanges.push(...markdownLinkDestinationRanges(text))
+  const isProtected = ascendingContains([
+    ...directives,
+    ...codeRangesAfter(before, text),
+    ...markdownLinkDestinationRanges(text)
+  ])
 
   let out = ''
   let cursor = 0
 
   for (const match of text.matchAll(URL_RE)) {
     const start = match.index ?? 0
+
+    if (isProtected(start)) {
+      continue
+    }
+
     const { url } = splitUrlTail(match[0])
 
-    if (!hasHttpUrlHost(url) || containsIndex(protectedRanges, start)) {
+    if (!hasHttpUrlHost(url)) {
       continue
     }
 
@@ -293,16 +340,17 @@ export function selectionLinkLabel(editor: HTMLElement): string | null {
 }
 
 /** Markdown link for a paste-over-selection: the label the user selected, the
- *  URL they pasted. Square brackets in the label are escaped so the link
- *  survives markdown parsing downstream. */
+ *  URL they pasted. Escape backslashes and square brackets together so a
+ *  literal backslash cannot change which brackets Markdown treats as delimiters. */
 export function markdownLinkFor(label: string, url: string): string {
-  return `[${label.replace(/([[\]])/g, '\\$1')}](${url})`
+  return `[${label.replace(/[\\[\]]/g, '\\$&')}](${url})`
 }
 
 /** A plain space finishing a typed link commits it as a chip (followed by
  *  whatever punctuation ended it, then the space). Returns whether it ran, so a
- *  keydown handler can fall through on anything else. */
-export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>) {
+ *  keydown handler can fall through on anything else. `beforeEdit` runs once a
+ *  link is found, before the editor changes. */
+export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>, beforeEdit?: () => void) {
   if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) {
     return false
   }
@@ -354,6 +402,7 @@ export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>) {
   }
 
   fragment.append(document.createTextNode(' '))
+  beforeEdit?.()
 
   return replaceBeforeCaret(editor, token.length, fragment)
 }

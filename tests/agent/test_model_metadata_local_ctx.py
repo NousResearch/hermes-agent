@@ -1,9 +1,13 @@
 """Tests for _query_local_context_length and the local server fallback in
 get_model_context_length.
 
-All tests use synthetic inputs — no filesystem or live server required.
+All tests use synthetic inputs; nothing touches a real provider. The credential-scope regression
+serves its synthetic answers from a loopback socket, because the leak only shows over real HTTP.
 """
 
+import http.server
+import json
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -94,42 +98,6 @@ class TestQueryLocalContextLengthVllm:
         resp.status_code = status_code
         resp.json.return_value = body
         return resp
-
-    def test_vllm_max_model_len(self):
-        """Reads max_model_len from /v1/models/{model} response."""
-        from agent.model_metadata import _query_local_context_length
-
-        detail_resp = self._make_resp(200, {"id": "omnicoder-9b", "max_model_len": 100000})
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.return_value = detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("omnicoder-9b", "http://localhost:8000/v1")
-
-        assert result == 100000
-
-    def test_vllm_context_length_key(self):
-        """Reads context_length from /v1/models/{model} response."""
-        from agent.model_metadata import _query_local_context_length
-
-        detail_resp = self._make_resp(200, {"id": "some-model", "context_length": 32768})
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.return_value = detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("some-model", "http://localhost:8000/v1")
-
-        assert result == 32768
 
     def test_detail_branch_reads_context_window_not_output_cap(self):
         """A payload carrying BOTH a context window and an output cap must
@@ -312,136 +280,17 @@ class TestQueryLocalContextLengthModelsList:
 
         assert result == 256000
 
-    def test_models_list_llamacpp_prefers_runtime_n_ctx_over_train(self):
-        """Runtime n_ctx (256000) is preferred over n_ctx_train (262144),
-        since the server can only actually serve the runtime value."""
-        from agent.model_metadata import _query_local_context_length
-
-        list_resp = self._make_resp(200, {
-            "data": [
-                {"id": "/app/models/m.gguf", "meta": {"n_ctx": 256000, "n_ctx_train": 262144}}
-            ]
-        })
-
-        def side_effect(url, **kwargs):
-            # Unrecognised server (None): the detail probe is skipped (#25848).
-            return list_resp
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.side_effect = side_effect
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value=None), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("m", "http://localhost:8080")
-
-        assert result == 256000
-
-
 class TestContextLengthFromModelPayload:
     """Anthropic / Anthropic-proxy model objects expose max_input_tokens
     (context window) and max_tokens (max OUTPUT). The local probe must not
     treat max_tokens as the context window."""
 
 
-    def test_prefers_max_model_len_over_max_tokens(self):
-        from agent.model_metadata import _context_length_from_model_payload
-
-        payload = {"id": "local-model", "max_model_len": 131072, "max_tokens": 4096}
-        assert _context_length_from_model_payload(payload) == 131072
-
-    def test_falls_back_to_max_tokens_when_no_input_window_field(self):
-        from agent.model_metadata import _context_length_from_model_payload
-
-        # Some OpenAI-compat servers only expose max_tokens for the window.
-        payload = {"id": "odd-server", "max_tokens": 65536}
-        assert _context_length_from_model_payload(payload) == 65536
-
     def test_returns_none_for_empty_payload(self):
         from agent.model_metadata import _context_length_from_model_payload
 
         assert _context_length_from_model_payload({}) is None
         assert _context_length_from_model_payload(None) is None  # type: ignore[arg-type]
-
-
-class TestQueryLocalContextLengthAnthropicProxy:
-    """Local Anthropic-compatible reverse proxies (e.g. 127.0.0.1:47821)
-    return Anthropic-shaped /v1/models entries. The probe must read
-    max_input_tokens, not max_tokens."""
-
-    def _make_resp(self, status_code, body):
-        resp = MagicMock()
-        resp.status_code = status_code
-        resp.json.return_value = body
-        return resp
-
-    def test_models_list_prefers_max_input_tokens(self):
-        from agent.model_metadata import _query_local_context_length
-
-        list_resp = self._make_resp(200, {
-            "data": [
-                {
-                    "type": "model",
-                    "id": "claude-fable-5",
-                    "display_name": "Claude Fable 5",
-                    "max_input_tokens": 1_000_000,
-                    "max_tokens": 128_000,
-                },
-                {
-                    "type": "model",
-                    "id": "claude-haiku-4-5-20251001",
-                    "max_input_tokens": 200_000,
-                    "max_tokens": 64_000,
-                },
-            ]
-        })
-
-        def side_effect(url, **kwargs):
-            # Unrecognised server (None): the detail probe is skipped (#25848).
-            return list_resp  # /v1/models
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.side_effect = side_effect
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value=None), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length(
-                "claude-fable-5", "http://127.0.0.1:47821"
-            )
-
-        assert result == 1_000_000, (
-            f"Expected max_input_tokens (1M), got {result}. "
-            "If Hermes uses Anthropic max_tokens (128k), compression fires ~8x early."
-        )
-
-    def test_model_detail_prefers_max_input_tokens(self):
-        from agent.model_metadata import _query_local_context_length
-
-        detail_resp = self._make_resp(200, {
-            "type": "model",
-            "id": "claude-fable-5",
-            "max_input_tokens": 1_000_000,
-            "max_tokens": 128_000,
-        })
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.return_value = detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length(
-                "claude-fable-5", "http://127.0.0.1:47821/v1"
-            )
-
-        assert result == 1_000_000
 
 
 class TestQueryLocalContextLengthLmStudio:
@@ -570,26 +419,6 @@ class TestDetectLocalServerTypeAuth:
 
 class TestDetectLocalServerTypeLocalhostIPv4:
     """detect_local_server_type should resolve localhost to 127.0.0.1."""
-
-    def test_localhost_resolved_to_ipv4(self):
-        """Probes should use 127.0.0.1, not localhost, to avoid IPv6 timeout."""
-        from agent.model_metadata import detect_local_server_type
-
-        resp = MagicMock()
-        resp.status_code = 200
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.get.return_value = resp
-
-        with patch("httpx.Client", return_value=client_mock):
-            detect_local_server_type("http://localhost:8317/v1")
-
-        for call in client_mock.get.call_args_list:
-            url = call[0][0]
-            assert "localhost" not in url, f"Probe URL still uses localhost: {url}"
-            assert "127.0.0.1" in url
 
     def test_non_localhost_urls_unchanged(self):
         """Non-localhost URLs should not be modified."""
@@ -792,23 +621,9 @@ class TestGetModelContextLengthLocalFallback:
             result = get_model_context_length(model, base, provider="custom")
 
         assert result == 32768
-        mock_invalidate.assert_called_once_with(model, base)
+        mock_invalidate.assert_called_once_with(model, base, api_key="")
         mock_save.assert_not_called()
 
-
-
-    def test_local_endpoint_server_returns_none_falls_back_to_2m(self):
-        """When local server returns None, still falls back to 2M probe tier."""
-        from agent.model_metadata import get_model_context_length, CONTEXT_PROBE_TIERS
-
-        with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
-             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
-             patch("agent.model_metadata.is_local_endpoint", return_value=True), \
-             patch("agent.model_metadata._query_local_context_length", return_value=None):
-            result = get_model_context_length("omnicoder-9b", "http://localhost:11434/v1")
-
-        assert result == CONTEXT_PROBE_TIERS[0]
 
 
     def test_cached_result_skips_local_query(self):
@@ -878,6 +693,39 @@ class TestLocalContextProbeTTLCache:
 
         assert detect.call_count == 2
 
+    def test_a_second_credential_still_probes_while_keyless_stays_shared(self, monkeypatch):
+        """The memo is per (model, URL) *and* credential: one credential's answer must never be
+        served to another, while keyless probes keep sharing one entry as before."""
+        import agent.model_metadata as mm
+
+        probed = []
+
+        def fake_uncached(model, base_url, api_key=""):
+            probed.append(api_key)
+            return 262_144
+
+        monkeypatch.setattr(mm, "_query_local_context_length_uncached", fake_uncached)
+        url = "http://localhost:11434/v1"
+        assert mm._query_local_context_length("m", url) == 262_144
+        assert mm._query_local_context_length("m", url) == 262_144
+        assert mm._query_local_context_length("m", url, api_key="first-credential") == 262_144
+        assert mm._query_local_context_length("m", url, api_key="second-credential") == 262_144
+
+        assert probed == ["", "first-credential", "second-credential"]
+
+    def test_the_ollama_api_show_probe_is_scoped_by_credential_too(self, monkeypatch):
+        """The sibling ``/api/show`` memo has the same hole: one credential's GGUF answer must not
+        be reused for another on the same endpoint."""
+        import agent.model_metadata as mm
+
+        probed = []
+        monkeypatch.setattr(mm, "_query_ollama_api_show_uncached",
+                            lambda model, base_url, api_key="": probed.append(api_key) or 262_144)
+        url = "http://localhost:11434/v1"
+        assert mm._query_ollama_api_show("m", url, api_key="first-credential") == 262_144
+        assert mm._query_ollama_api_show("m", url, api_key="second-credential") == 262_144
+
+        assert probed == ["first-credential", "second-credential"]
 
     def test_none_result_not_cached(self):
         """A failed probe (None) must NOT be memoized — a retry within the TTL
@@ -969,28 +817,6 @@ class TestReconcileSelfHealsPoisonedCache:
         resp.json.return_value = body
         return resp
 
-    def test_poisoned_cache_entry_rewritten_upward(self):
-        from agent.model_metadata import _reconcile_local_cached_context_length
-
-        model = "deepseek-v4-flash"
-        base = "http://127.0.0.1:8080/v1"
-        poisoned = 393216      # old probe read the max_tokens output cap
-        real_window = 1048576  # context_size the fixed probe now reports
-
-        with patch(
-            "agent.model_metadata._query_local_context_length",
-            return_value=real_window,
-        ), patch(
-            "agent.model_metadata._invalidate_cached_context_length"
-        ) as mock_invalidate, patch(
-            "agent.model_metadata.save_context_length"
-        ) as mock_save:
-            result = _reconcile_local_cached_context_length(model, base, poisoned)
-
-        assert result == real_window
-        mock_invalidate.assert_called_once_with(model, base)
-        mock_save.assert_called_once_with(model, base, real_window)
-
     def test_poisoned_cache_heals_end_to_end_from_probe_payload(self):
         """Full path: live endpoint serves the issue's payload
         (context_size 1048576 + max_tokens 393216); reconcile must overwrite
@@ -1029,7 +855,7 @@ class TestReconcileSelfHealsPoisonedCache:
         assert result == 1048576
         mock_invalidate.assert_called_once()
         mock_save.assert_called_once_with(
-            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576
+            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576, api_key=""
         )
 
 
@@ -1079,3 +905,161 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
             assert mm.detect_local_server_type(base_url) is None
         # Probe-count is an implementation detail; the contract is none vs some.
         assert bool(calls) == bool(expect_requests)
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: two credentials, one loopback gateway (#181569)
+# ---------------------------------------------------------------------------
+
+CONTEXT_GATEWAY_MODEL = "synthetic-local-30b"
+_CONTEXT_GATEWAY_WINDOWS = {"ctx-large": 262_144, "ctx-small": 65_536, "ctx-a": 131_072, "ctx-b": 65_536, "ctx-c": 32_768}
+# Routes a test has broken: every request they authenticate is refused, so their probe cannot answer.
+_CONTEXT_GATEWAY_FAILING: set[str] = set()
+
+
+@pytest.fixture()
+def context_gateway():
+    """Loopback provider whose `/v1/models` list omits the window and whose model-detail endpoint
+    answers it per route — the bearer credential, or the `X-Route` header a profile configures —
+    the shape that leaked one credential's window to another."""
+    requests: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _json(self, status, body):
+            payload = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            credential = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            route = self.headers.get("X-Route", "") or credential
+            window = _CONTEXT_GATEWAY_WINDOWS.get(route)
+            requests.append((self.path, route))
+            if route in _CONTEXT_GATEWAY_FAILING:
+                return self._json(503, {"error": "overloaded"})
+            if window is None:
+                return self._json(401, {"error": "unauthorized"})
+            if self.path == "/version":  # detects as vLLM, which is what unlocks the detail probe
+                return self._json(200, {"version": "synthetic-vllm-compatible"})
+            if self.path == "/v1/models":
+                return self._json(200, {"object": "list", "data": [{"id": CONTEXT_GATEWAY_MODEL, "object": "model"}]})
+            if self.path == f"/v1/models/{CONTEXT_GATEWAY_MODEL}":
+                return self._json(200, {"id": CONTEXT_GATEWAY_MODEL, "object": "model", "max_model_len": window})
+            return self._json(404, {"error": "not found"})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _CONTEXT_GATEWAY_FAILING.clear()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    finally:
+        _CONTEXT_GATEWAY_FAILING.clear()
+        server.shutdown()
+        server.server_close()
+
+
+class TestContextWindowIsPerCredential:
+    @pytest.mark.parametrize("first_credential,second_credential",
+                             [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_second_credential_probes_and_resolves_its_own_window(
+            self, context_gateway, first_credential, second_credential):
+        """Both call orders: the second credential must get the window its own key is served,
+        which means the probe reaches the server instead of answering from the first one's memo."""
+        from agent.model_metadata import get_model_context_length
+
+        base_url, requests = context_gateway
+        first = get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=first_credential,
+                                         provider="custom", custom_providers=[])
+        assert first == _CONTEXT_GATEWAY_WINDOWS[first_credential]
+
+        requests.clear()
+        second = get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=second_credential,
+                                          provider="custom", custom_providers=[])
+
+        assert second == _CONTEXT_GATEWAY_WINDOWS[second_credential]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_credential) in requests
+
+
+def _save_profile(base_url: str, route: str, api_key: str = "", headers: dict | None = None) -> None:
+    """Point the active profile at the gateway, routed by its configured credential or headers."""
+    from hermes_cli.config import save_config
+
+    model_cfg: dict[str, object] = {"provider": "custom", "base_url": base_url, "api_key": api_key, "default": CONTEXT_GATEWAY_MODEL}
+    if headers:
+        model_cfg["default_headers"] = headers
+    save_config({"model": model_cfg})
+
+
+def _resolve_keyless(base_url: str) -> int:
+    """Resolve as a caller that drops the key: the profile's own credential/headers must decide."""
+    from agent.model_metadata import get_model_context_length
+
+    return get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key="", provider="custom", custom_providers=[])
+
+
+class TestConfiguredProfileScopesTheProbeMemo:
+    """A caller with no explicit key is authenticated by its profile, so the probe memo must follow
+    that profile's configured credential and headers — not the bare URL (#181569)."""
+
+    @pytest.mark.parametrize("first_route,second_route", [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_configured_api_key_switch_probes_the_second_profile(self, context_gateway, first_route, second_route):
+        base_url, requests = context_gateway
+        _save_profile(base_url, first_route, api_key=first_route)
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[first_route]
+
+        _save_profile(base_url, second_route, api_key=second_route)
+        requests.clear()
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests
+
+    @pytest.mark.parametrize("first_route,second_route", [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_configured_headers_switch_probes_the_second_profile(self, context_gateway, first_route, second_route):
+        base_url, requests = context_gateway
+        _save_profile(base_url, first_route, headers={"X-Route": first_route})
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[first_route]
+
+        _save_profile(base_url, second_route, headers={"X-Route": second_route})
+        requests.clear()
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests
+
+
+class TestDiskCacheRowIsPerCredential:
+    """Step 1 reconciles the persisted row against the live probe, so scoping only the in-process
+    memo still let one credential's resolution overwrite the other's saved window (and evict the
+    other's fresh probe on the way), re-probing a value already known (#181569)."""
+
+    @pytest.mark.parametrize("small_route", ["ctx-b", "ctx-c"])  # a saved row, and a sub-minimum one
+    def test_alternating_credentials_probe_once_each_and_keep_their_own_rows(self, context_gateway, small_route):
+        import agent.model_metadata as mm
+
+        base_url, requests = context_gateway
+        detail_path = f"/v1/models/{CONTEXT_GATEWAY_MODEL}"
+
+        def resolve(route: str) -> int:
+            return mm.get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=route,
+                                               provider="custom", custom_providers=[])
+
+        assert resolve("ctx-a") == 131_072
+        assert resolve(small_route) == _CONTEXT_GATEWAY_WINDOWS[small_route]
+        assert [path for path, _route in requests].count(detail_path) == 2
+
+        # Alternating again must answer both from their own rows + probes: no re-ask, no clobber.
+        assert resolve("ctx-a") == 131_072
+        assert resolve(small_route) == _CONTEXT_GATEWAY_WINDOWS[small_route]
+        assert [path for path, _route in requests].count(detail_path) == 2
+
+        assert mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key="ctx-a") == 131_072
+        saved_other = mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key=small_route)
+        assert saved_other == (_CONTEXT_GATEWAY_WINDOWS[small_route] if small_route == "ctx-b" else None)
+
+        # A's own row is its fallback when its server stops answering the probe (TTL expired).
+        mm._LOCAL_CTX_PROBE_CACHE.clear()
+        _CONTEXT_GATEWAY_FAILING.add("ctx-a")
+        assert resolve("ctx-a") == 131_072

@@ -1,4 +1,4 @@
-/* Overview (Figma M0/M1/M5/M6): one centred, scrollable column. Every colour, size, weight and
+/* Overview (Figma M0/M1/M5/M6): one top-aligned, scrollable column. Every colour, size, weight and
    radius reads a token; the two durations are named here because the language tokens the UI's own
    motion (120–240ms), while M6 specifies these status rhythms. Rows are 36px, labels hang from the
    same x as the row content, and only card fills extend wider: a card bleeds by the pane's inline
@@ -58,6 +58,12 @@
   inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
 }
 
+:root[data-shell='portal']
+  [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+  > .portal-panel-floating-tools {
+  right: max(0.75rem, var(--zone-controls-reach));
+}
+
 .portal-overview-inner {
   display: flex;
   width: 100%;
@@ -65,7 +71,6 @@
   flex-shrink: 0;
   flex-direction: column;
   gap: 1.5rem;
-  margin-block: auto;
 }
 
 /* ── Agent header, stacked and centred ─────────────────────────────────────────────────────── */

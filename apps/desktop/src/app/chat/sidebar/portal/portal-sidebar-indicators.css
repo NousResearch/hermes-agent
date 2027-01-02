@@ -186,7 +186,7 @@
 
 /* A collapsed project's roll-up gives way to its name below this floor and clips at its end, where
    the least urgent part sits ("1 needs you" leads); the row's accessible name carries all of it. */
-.portal-project-row:has(> .portal-collapsed-rollup--project) > .portal-project-name {
+.portal-project-row:has(.portal-collapsed-rollup--project) > .portal-project-name {
   min-width: 3rem;
 }
 
@@ -241,6 +241,19 @@
 .portal-subagent-popover[data-positioned='true'] {
   opacity: 1;
   transform: none;
+}
+
+.portal-subagent-popover-title {
+  display: -webkit-box;
+  flex-shrink: 0;
+  padding: 0.625rem 0.875rem 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
 }
 
 .portal-subagent-popover-status {

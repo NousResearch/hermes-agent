@@ -3,7 +3,7 @@
 ``_process_voice_input`` awaits WAV conversion and STT, then the gateway callback reads the guild's
 binding as it is at that moment. A ``/voice join`` from another text channel during transcription
 rewrote the binding, and the old utterance became a turn in the new conversation, with its prompt,
-skills and replies. The listen loop transcribes a poll batch serially, so a later utterance of the
+skills and replies. Utterances of one poll batch can wait for each other, so a later one of the
 same batch must keep the binding of the batch, not one set during an earlier utterance's STT.
 Speech the receiver still buffers when the binding moves is dropped too: a poll or leave flush
 after the move must not stamp it with the new binding. A programmatic ``join_voice_channel`` while
@@ -56,7 +56,7 @@ async def test_transcribed_utterance_keeps_its_captured_binding(bound_after: int
     adapter._reset_voice_timeout = MagicMock()
     started, release = threading.Event(), threading.Event()
 
-    def transcribe(_path: str) -> dict[str, object]:
+    def transcribe(_path: str, **_kw: object) -> dict[str, object]:
         started.set()
         release.wait(5)
         return {"success": True, "transcript": "what broke on the ingest box"}

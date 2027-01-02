@@ -5,13 +5,14 @@ import { useEffect, useState } from 'react'
  *  one frame reads as a glitch, not as progress (HADESK-620). */
 export const SESSION_LOADING_DELAY_MS = 150
 
-/** True only once `active` has held for `delayMs`.
+/** True once `active` has held for `delayMs`. Pass a target key when one
+ *  pending chat can replace another without an idle frame.
  *
  *  A fast switch clears `active` before the timer fires and never paints the
  *  loader. Dropping `active` also resets the reveal, so the next switch starts
  *  its own quiet window instead of inheriting the previous reveal. */
-export function useDelayedLoading(active: boolean, delayMs: number = SESSION_LOADING_DELAY_MS): boolean {
-  const [revealed, setRevealed] = useState(false)
+export function useDelayedLoading(active: boolean | string, delayMs: number = SESSION_LOADING_DELAY_MS): boolean {
+  const [revealed, setRevealed] = useState<boolean | string>(false)
 
   useEffect(() => {
     setRevealed(false)
@@ -20,10 +21,10 @@ export function useDelayedLoading(active: boolean, delayMs: number = SESSION_LOA
       return
     }
 
-    const timer = window.setTimeout(() => setRevealed(true), delayMs)
+    const timer = window.setTimeout(() => setRevealed(active), delayMs)
 
     return () => window.clearTimeout(timer)
   }, [active, delayMs])
 
-  return active && revealed
+  return Boolean(active) && revealed === active
 }

@@ -1,6 +1,6 @@
 """The physical admin capability: file-level operations outside the contracts.
 
-The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
+The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``, ``schema_version_of``, ``table_names_of``, ``state_compat_facts``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
 """
 
 from __future__ import annotations
@@ -111,6 +111,10 @@ class StoreAdmin(Protocol):
         """The integrity check's answer, ``"ok"`` for a sound file."""
         ...
 
+    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100, quick: bool = True) -> tuple[str, ...]:
+        """Every problem the integrity check reports, up to ``limit``: ``("ok",)`` for a sound file, else one entry per problem, or the single answer ``integrity_check`` gives when the check could not run or finish. ``quick=False`` also compares every index with its table."""
+        ...
+
     def journal_mode(self) -> Optional[str]:
         """The store's journal mode on disk."""
         ...
@@ -141,6 +145,14 @@ class StoreAdmin(Protocol):
 
     def optimize_fts_storage(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None, vacuum: bool = True) -> dict[str, Any]:
         """Rebuild the search index storage; ``progress_cb`` is called between its transactions, never inside one."""
+        ...
+
+    def fts_rebuild_interrupted(self) -> bool:
+        """Whether a rebuild started by ``rebuild_fts_indexes`` has not finished."""
+        ...
+
+    def rebuild_fts_indexes(self, *, restart: bool = True, expected_identity: Optional[tuple[int, int]] = None, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
+        """Rebuild every search index from the stored messages in short transactions while the store stays in use (an older layout moves to the current one on the way); ``restart=False`` resumes an interrupted rebuild from its saved progress. ``StoreReplaced`` when the file is not ``expected_identity`` (device, inode); ``StoreContention`` when another process holds the rebuild authority or the store's own index recovery is pending. Returns ``optimize_fts_storage``'s answer."""
         ...
 
     def fts_layout_drift(self) -> list[str]:
@@ -222,6 +234,21 @@ class StoreAdmin(Protocol):
     @staticmethod
     def has_runtime_ledger_table(path: Path) -> bool:
         """Whether the file at ``path`` holds the runtime admission ledger table, rows or not, read on a read-only connection that never modifies the file; read errors raise the typed store errors (``CorruptStoreError`` for a file that is not a database)."""
+        ...
+
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The schema version recorded in the file at ``path``, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; None when the file records no version or a value that is not an integer. A missing, locked or unreadable file, or one without the version table, raises the typed store errors."""
+        ...
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The names of the tables the file at ``path`` holds, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; a missing, locked or unreadable file raises the typed store errors."""
+        ...
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Saved-state compatibility facts of the file at ``path`` (``declared``, ``schema_version``, ``writer_raw``, ``runtime_epoch``), read on one read-only connection waiting at most ``timeout_s`` seconds for a lock. Absent legacy tables yield empty markers and ``None`` values without creating or migrating the file; a missing, locked or unreadable file raises the typed store errors."""
         ...
 
     def change_stamp(self) -> Optional[int]:

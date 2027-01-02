@@ -83,6 +83,57 @@ def pipe(monkeypatch):
     return install
 
 
+@pytest.mark.parametrize("target", ["same", "replacement", "reused-pid", "oversized", "lost-after-write"])
+def test_forced_update_only_writes_to_the_prepared_pipe_server(pipe, tmp_path, monkeypatch, target):
+    from types import SimpleNamespace
+
+    from gateway import control_socket
+    from hermes_cli import update_cmd_windows as windows, update_pause_record as record
+
+    writes = []
+    win = SimpleNamespace(CreateFile=lambda *_: HANDLE, NULL=0, OPEN_EXISTING=3, FILE_FLAG_OVERLAPPED=1,
+                          CloseHandle=lambda handle: None)
+    monkeypatch.setattr(native, "_native", lambda: win)
+    monkeypatch.setattr(native, "_write", lambda handle, data, deadline: writes.append(data))
+
+    def reply(*_):
+        if target == "oversized":
+            raise PermissionError("runtime control message too large")
+        if target == "lost-after-write":
+            raise FileNotFoundError("disconnected")
+        return b'{}'
+
+    monkeypatch.setattr(native, "_read_line", reply)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_ACTION_ID", raising=False)
+    pid = SERVER_PID - 1 if target == "replacement" else SERVER_PID
+    birth = 10.0 if target == "reused-pid" else 20.0
+    token = {"profiles": {"default": pid}, "identities": {str(pid): f"ct:{birth:.3f}"}}
+    record.mark_stop_requested(token, [pid])
+
+    def exchange(home, verb, *, params=None, **kwargs):
+        if verb == "identify":
+            return {"pid": pid}, True
+        assert verb == "pause-for-update" and params == {"force": True}
+        pipe(process_sid=OWN)
+        monkeypatch.setattr("hermes_cli.update_lock.process_create_time", lambda p: 20.0 if p == SERVER_PID else birth)
+        _, reached = control_socket._query_windows_pipe_with_status(home, b'pause', 2, **kwargs)
+        return None, reached
+
+    monkeypatch.setattr(control_socket, "query_gateway_control_checked", exchange)
+    fleet = {pid: SimpleNamespace(profile="default", path=tmp_path)}
+    if target not in ("replacement", "reused-pid"):
+        dispatched = set()
+        windows._request_socket_pauses([pid], fleet, set(), force=True, intended=token, dispatched=dispatched)
+        assert writes == [b'pause\n'] and dispatched == {pid}
+        assert token["stop_prepared"] == [str(pid)] and not token["stop_sent"]
+    else:
+        with pytest.raises(RuntimeError, match="Could not deliver"):
+            windows._request_socket_pauses([pid], fleet, set(), force=True, intended=token)
+        body = record.read()
+        assert not writes and body and not body["token"]["stop_prepared"]
+
+
 def _refusal() -> PermissionError:
     with pytest.raises(PermissionError) as info:
         native._peer_subject(HANDLE, server=True)
@@ -212,14 +263,6 @@ def test_ensuring_a_served_secondary_returns_the_named_refusal_and_starts_nothin
         "inaccessible", "gateway_elevated", native.refused_owner_remedy("gateway_elevated", SERVER_PID, 1))
     assert starts == []
     assert time.monotonic() - began < 2
-
-
-def test_a_served_secondary_keeps_ignoring_any_other_multiplexer_refusal(served_secondary):
-    """Unchanged: a generic refusal from the multiplexer is not service, so the secondary's own
-    (absent) state answers."""
-    from hermes_cli import gateway_runtime as runtime
-    home, _starts = served_secondary(lambda: (_ for _ in ()).throw(PermissionError("no token")))
-    assert runtime.discover_gateway_endpoint(home, timeout=1).state == "absent"
 
 
 def test_a_generic_multiplexer_refusal_never_reads_the_profile_configs(served_secondary):

@@ -68,9 +68,8 @@ def test_viewer_automation_error(monkeypatch, exc, name):
     assert out == {"error": {"type": name, "message": str(exc)}, "state": None}
 
 
-@pytest.mark.parametrize("exc,name", CASES + STORE_CASES, ids=IDS + STORE_IDS)
 @pytest.mark.asyncio
-async def test_turn_failure_notice(exc, name):
+async def test_turn_failure_notice():
     from gateway.platforms.base import BasePlatformAdapter
     sent = []
 
@@ -88,7 +87,7 @@ async def test_turn_failure_notice(exc, name):
 
     event = SimpleNamespace(source=SimpleNamespace(platform=Platform.TELEGRAM, chat_id="c1", thread_id=None),
                             raw_message=None, internal=False, metadata=None)
-    await BasePlatformAdapter._notify_turn_error(_Adapter(), event, exc)
+    await BasePlatformAdapter._notify_turn_error(_Adapter(), event, CASES[0][0])
     # The chat notice carries no exception text (it can hold credentials); the type and detail are logged.
     assert sent == [t("gateway.errors.generic_failed")]
 

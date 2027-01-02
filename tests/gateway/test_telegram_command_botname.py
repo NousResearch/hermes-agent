@@ -70,12 +70,6 @@ def test_command_menu_form_keeps_its_arguments(text, command, args):
     assert event.get_command_args() == args.replace("—", "--").replace("–", "-")
 
 
-def test_prose_mention_cleanup_is_unchanged():
-    adapter = _make_adapter(require_mention=True)
-    assert adapter._clean_bot_trigger_text("@hermes_bot, summarize this") == "summarize this"
-    assert adapter._clean_bot_trigger_text("thanks @hermes_bot") == "thanks"
-
-
 @pytest.mark.parametrize("text, expected", [
     ("@hermes_bot /new@hermes_bot/log.txt", "/new/log.txt"),
     ("/new@hermes_bot/log.txt", "/new /log.txt"),

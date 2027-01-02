@@ -18,7 +18,10 @@ vi.mock('@/app/session/routed-draft-owner', () => ({
 
 import { useRouteResume } from './use-route-resume'
 
-vi.mock('@/store/session-states', () => ({ markSelectionRestore: vi.fn() }))
+vi.mock('@/store/session-states', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  markSelectionRestore: vi.fn()
+}))
 
 interface HarnessProps {
   activeSessionId: null | string

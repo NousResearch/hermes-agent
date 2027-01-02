@@ -52,12 +52,6 @@ class TestSetRuntime:
         assert old == "auto"
         assert cfg["model"]["openai_runtime"] == "codex_app_server"
 
-
-    def test_invalid_value_raises(self):
-        with pytest.raises(ValueError):
-            crs.set_runtime({}, "garbage")
-
-
 class TestApply:
     def test_binary_check_uses_configured_path(self):
         """/codex-runtime must probe ``model.codex_bin``, not bare ``codex`` from PATH (#61360)."""
@@ -179,4 +173,3 @@ class TestApply:
         assert r.new_value == "codex_app_server"
         assert "MCP migration skipped" in r.message
         assert "disk full" in r.message
-

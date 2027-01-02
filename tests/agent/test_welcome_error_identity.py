@@ -58,8 +58,8 @@ def test_named_errors_do_not_offer_anonymous_recovery(api_key, base_url, case):
 def guard_for(agent):
     from agent.turn_api_call import nous_rate_limit_guard
     return nous_rate_limit_guard(
-        agent, _retry=None, api_messages=[], messages=[], conversation_history=[],
-        active_system_prompt="system", retry_count=0, compression_attempts=0, api_call_count=0,
+        agent, _retry=None, messages=[], conversation_history=[],
+        retry_count=0, compression_attempts=0, api_call_count=0,
     )
 
 

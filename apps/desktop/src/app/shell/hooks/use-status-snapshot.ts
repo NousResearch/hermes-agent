@@ -3,9 +3,10 @@ import { useEffect, useState } from 'react'
 import { getStatus } from '@/hermes'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
+import { refreshFreeTierStatus, resetFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
-import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
+import { $desktopOnboarding } from '@/store/onboarding'
+import { dismissReadinessNotices, isLocalRuntimeUnavailable, settleReadinessNotices } from '@/store/readiness-notices'
 import { $currentModel } from '@/store/session'
 import { hasMessagingGatewayPlatform, setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
@@ -90,7 +91,8 @@ export function useStatusSnapshot(
     // The free-tier verdict belongs to one profile too. Drop it on a real switch
     // only: a flap on the same scope keeps the last answer (refreshFreeTierStatus).
     if (freeTierScope !== undefined && freeTierScope !== gatewayScope) {
-      $freeTierStatus.set(null)
+      resetFreeTierStatus()
+      dismissReadinessNotices()
     }
 
     freeTierScope = gatewayScope
@@ -177,7 +179,12 @@ export function useStatusSnapshot(
         // became unconfigured. Keep the last authoritative result instead
         // of flashing "Inference not ready" during a gateway flap.
         publishInferenceStatus(inference)
-        settleLocalRuntimeNotice(inference)
+
+        // Keeping the app open skips onboarding, so no onboarding round clears its notice, or raises the one a
+        // round in the boot grace could not.
+        const { configured, requested } = $desktopOnboarding.get()
+        settleReadinessNotices(inference, configured === true && !requested)
+
         setFreeTierRoute(inference.freeTier)
       }
     }

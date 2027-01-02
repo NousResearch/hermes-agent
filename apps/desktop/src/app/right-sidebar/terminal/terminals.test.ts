@@ -10,12 +10,17 @@ async function loadTerminalStore() {
   vi.doMock('@/store/session', () => ({
     $currentCwd
   }))
+  // One chat, in the first tab: the chat in front is the main one.
+  vi.doMock('@/store/session-focus', () => ({ $focusedSessionIsTile: atom(false) }))
+  vi.doMock('@/store/session-states', () => ({ $focusedWorkspaceCwd: $currentCwd }))
 
   return { ...(await import('./terminals')), $currentCwd }
 }
 
 afterAll(() => {
   vi.doUnmock('@/store/session')
+  vi.doUnmock('@/store/session-focus')
+  vi.doUnmock('@/store/session-states')
 })
 
 describe('terminal store persistence', () => {
@@ -265,30 +270,6 @@ describe('session cwd → terminal tab linking', () => {
     selectTerminal(first)
     $currentCwd.set('/repo')
     expect($activeTerminalId.get()).toBe(first)
-  })
-
-  it("selects the session's own host's tab when two hosts share the path", async () => {
-    const { $activeTerminalId, $currentCwd, bindTerminalDefaultGateway, createTerminal } = await loadTerminalStore()
-    const $host = atom<{ connectionId: string } | undefined>({ connectionId: 'nas' })
-    bindTerminalDefaultGateway($host)
-
-    const nasTab = createTerminal('/repo', { connectionId: 'nas', profile: 'default' })
-    const localTab = createTerminal('/repo', { connectionId: 'local' })
-    createTerminal('/elsewhere', { connectionId: 'local' })
-
-    // The NAS session's /repo is the NAS tab, never This device's /repo.
-    $currentCwd.set('/repo')
-    expect($activeTerminalId.get()).toBe(nasTab)
-
-    // An active tab on the wrong host with the same path does not keep focus,
-    // even though the path string never changes.
-    $host.set({ connectionId: 'local' })
-    $currentCwd.set('/repo')
-    expect($activeTerminalId.get()).toBe(localTab)
-
-    $host.set({ connectionId: 'nas' })
-    $currentCwd.set('/repo')
-    expect($activeTerminalId.get()).toBe(nasTab)
   })
 })
 

@@ -61,7 +61,7 @@ _GIT_TIMEOUT = 2.5
 # Per-model steering toward the `patch` edit format each family was trained on (unknown
 # families get nothing). GPT/Codex get V4A for ALL edits incl. single-file: codex-rs ships
 # apply_patch as its ONLY editor. Anthropic and most open-weight coders were RL'd on str_replace
-# editors. Substrings match the model id; aligned with TOOL_USE_ENFORCEMENT_MODELS.
+# editors. Substrings match the model id; aligned with FOLLOW_THROUGH_MODELS.
 _EDIT_FORMAT_GUIDANCE: dict[str, tuple[tuple[str, ...], str]] = {
     "patch": (
         ("gpt", "codex"),

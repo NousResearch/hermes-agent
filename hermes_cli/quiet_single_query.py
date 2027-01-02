@@ -194,6 +194,7 @@ def continue_quiet_notify_completions(
     run_turn: Callable[[str], Any],
     *,
     owns_event=None,
+    include_delegations: bool = True,
     max_rounds: int = _MAX_QUIET_NOTIFY_ROUNDS,
     linger_budget: float | None = None,
 ) -> Any:
@@ -203,7 +204,9 @@ def continue_quiet_notify_completions(
     loop shares ONE linger budget (default: ``terminal.oneshot_completion_wait_seconds``) — a
     process that times out is waited on no further this run: after the current round's drained
     texts run, the loop stops (the finalize linger still covers it once, bounded, via the
-    budget handshake below).
+    budget handshake below). ``include_delegations=False`` (passed by a gateway-backed viewer)
+    leaves queued delegation results and the ledger replay to the gateway that owns them; local
+    process completions are still drained.
     """
     from terminal_backends.process_registry import process_registry
     from agent.subagents.background import claim_event_delivery, complete_event_delivery
@@ -216,7 +219,9 @@ def continue_quiet_notify_completions(
     for _ in range(max_rounds):
         wait = process_registry.wait_for_pending_completions(None, timeout=max(deadline - time.monotonic(), 0.0))
         drained = []
-        for event, text in process_registry.drain_notifications(session_key=key, owns_event=owns_event):
+        for event, text in process_registry.drain_notifications(
+            session_key=key, owns_event=owns_event, include_delegations=include_delegations,
+        ):
             # Durable async_delegation events carry a delivery ledger: without the
             # claim/complete handshake the row stays delivery_state='pending' and
             # restore_undelivered_completions re-queues it on the next process start,

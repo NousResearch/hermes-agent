@@ -51,6 +51,19 @@ it('forwards kickoff identity to queue admission and leaves idle targets alone',
   expect(enqueue).toHaveBeenCalledTimes(1)
 })
 
+it('keeps the resume reference with its own files until drain but drops it on a user rewrite', () => {
+  const file = { id: 'note', kind: 'file' as const, label: 'note', refText: '@file:note' }
+  const input = { id: 'resume', sessionId: 'runtime-a', text: 'expanded', goalResume: 'round', attachments: [file] }
+
+  expect(queueKickoffIfSessionBusy(input)).toBe('queued')
+  queue.enqueueQueuedPrompt('stored-a', { text: input.text, attachments: [] })
+  const drain = () => queue.compileQueuedDrainBatch(queue.getQueuedPrompts('stored-a'), input.id)
+  expect(drain()).toMatchObject({ attachments: [file], goalResume: 'round', transportText: input.text })
+  queue.updateQueuedPromptText('stored-a', input.id, 'my words')
+  expect(drain()?.goalResume).toBeUndefined()
+  expect(drain()?.transportText).toBe('my words\n\nexpanded')
+})
+
 it('keeps caller-provided and generated slash IDs when a busy target queues the expanded skill', async () => {
   const enqueue = vi.spyOn(queue, 'enqueueQueuedPrompt')
   const generatedId = 'a6c67295-d5e0-4edb-b6f0-8aeb144efb77'
@@ -67,7 +80,6 @@ it('keeps caller-provided and generated slash IDs when a busy target queues the 
       getRoutedStoredSessionId: () => 'stored-a',
       getRuntimeIdForStoredSession: () => 'runtime-a',
       requestGateway: vi.fn(async () => ({ type: 'skill', name: 'work', message: 'expanded skill' })) as GatewayRequest,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText,
       appendSessionTextMessage: vi.fn(),
@@ -75,6 +87,7 @@ it('keeps caller-provided and generated slash IDs when a busy target queues the 
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })

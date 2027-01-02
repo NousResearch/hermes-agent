@@ -13,26 +13,34 @@ import type { SessionInfo } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
+import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $hermesStarting } from '@/store/boot'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
-import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
-import { knownSessionOwner } from '@/store/session'
+import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayName } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
-import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
+import { $newSessionAgent, claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
 import { agentMachine } from '../../agent-settings/landing'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 import { tileOwnerRoute } from '../session-tile-owner'
 
+import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
+  $frontWorkspaceAgent,
   newSessionSplitTarget,
   rankNewSessionAgents,
+  sidebarNewChatOpensNewTab,
   startSimplifiedAgentSession
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
@@ -81,6 +89,12 @@ function NewSessionSplitSource({
   )
 }
 
+/** The modifier keys a click carries; the shortcut path has none. */
+interface ClickModifiers {
+  ctrlKey?: boolean
+  metaKey?: boolean
+}
+
 export function SimplifiedNewSession({
   hidden = false,
   sessions,
@@ -103,10 +117,11 @@ export function SimplifiedNewSession({
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const defaultRoute = useStore($defaultProfileRoute)
+  const registry = useStore($connectionsRegistry)
 
   // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
   // button (and its picker's every agent item) alone.
-  const viewedAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
+  const chatAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
     const focusedSessionId = $focusedStoredSessionId.get()
     // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
     const viewedOwner = focusedSessionId
@@ -122,8 +137,15 @@ export function SimplifiedNewSession({
       profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
     })
   })
+  const workspaceAgent = useStore($frontWorkspaceAgent)
+  const viewedAgent = workspaceAgent ? agentKey(workspaceAgent) : chatAgent
   const bindings = useStore($bindings)
-  const shortcut = bindingsFor('session.new', bindings)[0]
+  // session.new always takes main. Advertise it only when the plain click does too.
+  const stacks = useStoresSelector(
+    [$showsAdvancedChrome, $hermesStarting, $activeSessionId, $selectedStoredSessionId],
+    () => sidebarNewChatOpensNewTab({})
+  )
+  const shortcut = onSplit && stacks ? undefined : bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
   const splitButton = useRef<HTMLDivElement>(null)
   const [pickerWidth, setPickerWidth] = useState<number>()
@@ -150,9 +172,27 @@ export function SimplifiedNewSession({
 
   // The button's own target: the agent of the chat being viewed (so, after a pick, the agent just
   // used), else the most recently used one.
-  const selected = agents.find(agent => agentKey(agent) === viewedAgent) ?? ranked[0]
+  const viewed = agents.find(agent => agentKey(agent) === viewedAgent)
 
-  const targetLabel = selected ? `${selected.label} · ${selected.gateway}` : c.newSessionIn
+  const followed = viewed ?? ranked[0]
+
+  // A group chat in front names the agent exactly. The roster only labels it: a machine it does not
+  // list must not turn into another agent.
+  const selected = workspaceAgent
+    ? {
+        label: viewed?.label ?? defaultAgentDisplayName(workspaceAgent.profile),
+        gateway: viewed?.gateway ?? gatewayLabel(workspaceAgent.connectionId, registry, localMachineTitle(t)),
+        ...workspaceAgent
+      }
+    : followed
+
+  useEffect(() => {
+    $newSessionAgent.set(followed ?? null)
+
+    return () => $newSessionAgent.set(null)
+  }, [followed])
+
+  const targetLabel = selected ? qualifiedAgentLabel(selected.label, selected.gateway) : c.newSessionIn
 
   function changeOpen(next: boolean) {
     if (next && !open) {
@@ -172,15 +212,33 @@ export function SimplifiedNewSession({
     setOpen(next)
   }
 
+  /** Classic's workspace "+" rule for a click (HADESK-437, #166424): once main holds a chat the new
+   *  chat stacks as a tab instead of replacing it, and a ⌘/⌃-click always stacks. A Webapp tab's
+   *  plain click stays navigation (its URL names main). The keyboard shortcut passes no click and
+   *  keeps its own behaviour (⌘T is the new-tab chord). */
+  function stackedAsTab(click: ClickModifiers | undefined, target: Parameters<NewSessionSplitHandler>[1]): boolean {
+    if (!click || !onSplit || !sidebarNewChatOpensNewTab(click)) {
+      return false
+    }
+
+    onSplit('center', target)
+
+    return true
+  }
+
   /** The row's command. Answers whether it opened a chat, so the keyboard shortcut falls back to the
    *  shell's own fresh draft when this row has nothing to start (see the claim below). */
-  function request(): boolean {
+  function request(click?: ClickModifiers): boolean {
     picked.current = true
     changeOpen(false)
 
     if (selected) {
       recordIaAction('ia.new_session.specific')
-      startSimplifiedAgentSession(selected)
+      clearPendingPortalProjectNewChat()
+
+      if (!stackedAsTab(click, newSessionSplitTarget(selected))) {
+        startSimplifiedAgentSession(selected)
+      }
 
       return true
     }
@@ -189,23 +247,32 @@ export function SimplifiedNewSession({
       return false
     }
 
-    onFallback()
+    clearPendingPortalProjectNewChat()
+
+    if (!stackedAsTab(click, {})) {
+      onFallback()
+    }
 
     return true
   }
 
   // A pick IS the action: it opens a new chat with that agent (or a blank one) at once, and never
-  // re-targets the button behind the user's back.
+  // re-targets the button behind the user's back. A pick is a click, so it follows the same tab rule.
   function pick(id: string) {
     picked.current = true
     const agent = agents.find(item => item.id === id)
 
     if (agent) {
       recordIaAction('ia.new_session.specific')
-      startSimplifiedAgentSession(agent)
     } else {
       recordIaAction('ia.new_session.default')
-      startSimplifiedAgentSession({ connectionId: owner, profile: defaultProfile })
+    }
+
+    const target = agent ?? { connectionId: owner, profile: defaultProfile }
+    clearPendingPortalProjectNewChat()
+
+    if (!stackedAsTab({}, newSessionSplitTarget(target))) {
+      startSimplifiedAgentSession(target)
     }
   }
 
@@ -228,10 +295,10 @@ export function SimplifiedNewSession({
     <Button
       aria-label={t.sidebar.nav['new-session']}
       className="portal-new-session-main"
-      onClick={() => {
+      onClick={event => {
         recordAction('session.new', 'click')
         recordIaAction('ia.new_session.sidebar')
-        request()
+        request(event)
       }}
       variant="ghost"
     >
@@ -275,7 +342,7 @@ export function SimplifiedNewSession({
               <SelectLabel className="new-session-picker-label">{c.newSessionIn}</SelectLabel>
               {ranked.map(agent => (
                 <SelectItem
-                  aria-label={`${agent.label} · ${agent.gateway}`}
+                  aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
                   aria-labelledby={undefined}
                   className="new-session-option"
                   key={agent.id}
@@ -284,7 +351,7 @@ export function SimplifiedNewSession({
                 >
                   <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
                   <span className="new-session-option-name">{agent.label}</span>
-                  <span className="new-session-option-meta">{agent.gateway}</span>
+                  {agent.label === agent.gateway ? null : <span className="new-session-option-meta">{agent.gateway}</span>}
                 </SelectItem>
               ))}
               <SelectSeparator />

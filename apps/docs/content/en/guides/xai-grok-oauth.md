@@ -112,7 +112,7 @@ After login, `~/.hermes/config.yaml` will contain:
 model:
   default: grok-4.6
   provider: xai-oauth
-  base_url: https://api.x.ai/v1
+  base_url: https://cli-chat-proxy.grok.com/v1
 ```
 
 ### Provider aliases
@@ -120,10 +120,10 @@ model:
 All of the following resolve to `xai-oauth`:
 
 ```bash
-hermes --provider xai-oauth        # canonical
-hermes --provider grok-oauth       # alias
-hermes --provider x-ai-oauth       # alias
-hermes --provider xai-grok-oauth   # alias
+hermes chat --provider xai-oauth        # canonical
+hermes chat --provider grok-oauth       # alias
+hermes chat --provider x-ai-oauth       # alias
+hermes chat --provider xai-grok-oauth   # alias
 ```
 
 ## Direct-to-xAI Tools (TTS / Image / Video / Transcription / X Search)
@@ -159,14 +159,13 @@ The desktop's Grok Voice engine (`voice.voice_chat_mode: grok-live`) mints its s
 | Tool | Model | Notes |
 |------|-------|-------|
 | Chat | `grok-4.6` | Default; pinned to the top of the OAuth picker |
-| Chat | `grok-build-0.1` | Coding-oriented Grok Build model |
 | Chat | `grok-4.3` | Previous generation |
 | Chat | `grok-4.20-0309-reasoning` | Reasoning variant |
 | Chat | `grok-4.20-0309-non-reasoning` | Non-reasoning variant |
 | Chat | `grok-4.20-multi-agent-0309` | Multi-agent variant |
 | Image | `grok-imagine-image` | Default; ~5–10 s |
 | Image | `grok-imagine-image-2.0` | Typography/layout-aware; strongest quality; ~10–20 s |
-| Image | `grok-imagine-image-quality` | Higher fidelity; ~10–20 s |
+| Image | `grok-imagine-image-quality` | Retired Nov 2, 2026 — xAI serves it as 2.0 at low quality; `hermes migrate xai` rewrites it |
 | Video | `grok-imagine-video` | Text-to-video |
 | Video | `grok-imagine-video-1.5-preview` | Image-to-video; dated alias `grok-imagine-video-1.5-2026-05-30` |
 | TTS | (default voice) | xAI `/v1/tts` endpoint |

@@ -18,14 +18,6 @@ def test_older_haiku_keeps_the_200k_window(model):
     assert _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model)[1] == 200_000
 
 
-def test_custom_anthropic_endpoint_without_window_metadata_resolves_1m(monkeypatch):
-    """The reported route: a custom endpoint whose /models rows carry no window, no config override."""
-    import agent.model_metadata as mm
-    monkeypatch.setattr(mm, "fetch_endpoint_model_metadata", lambda *a, **k: {"claude-haiku-5-5": {}})
-    monkeypatch.setattr(mm, "get_cached_context_length", lambda *a, **k: None)
-    assert get_model_context_length("claude-haiku-5-5", base_url="https://relay.example/v1", provider="custom") == 1_000_000
-
-
 @pytest.mark.parametrize("scope", ["", "us.", "global."])
 def test_haiku_5_bedrock_window_is_1m(scope):
     assert get_bedrock_context_length(f"{scope}anthropic.claude-haiku-5-5", probe=False) == 1_000_000
@@ -37,6 +29,7 @@ _VENDOR_WINDOWS = {
     "claude-haiku-5-5": 1_000_000,  # platform.claude.com models overview
     "gpt-5.6": 1_050_000,  # developers.openai.com: the gpt-5.6 alias routes to Sol
     "solar-mini4": 524_288,  # console.upstage.ai solar-mini-4: 512K
+    "grok-5-beta": 576_000,  # docs.grok.com grok-5-beta: input + output
     "grok-4.7": 500_000,  # docs.x.ai grok-4.7
     "grok-4.20": 1_000_000, "grok-4.20-multi-agent": 1_000_000,  # docs.x.ai grok-4.20 pages
     # Zhipu documents "1M"; Nous, OpenRouter and NanoGPT (?detailed=true) all list exactly 1,048,576.

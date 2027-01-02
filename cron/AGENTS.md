@@ -53,6 +53,14 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   next scan restores and fires it.
 - Per-home tick lock `<home>/cron/.tick.lock` prevents duplicate ticks across processes for
   that profile's store; never a `~/.hermes/...` literal.
+- **The ticker also wakes at the earliest stored due instant** (`scheduler_provider.py::
+  _TickPacer`). The 60s tick is phased by the second the gateway booted, so sleeping to it alone
+  fires a job up to one interval late. Only instants later than the START of the pass that just
+  ran count, for jobs that may fire: an older one would spin, one that came due mid-pass means
+  "go again now". The extra pass leaves the regular ticks where they were (#114467) unless it ran
+  into one. After fd exhaustion on a pass of either kind the regular tick moves out by the backoff
+  wait and no due instant shortens that sleep (#87644). The lookup contains a malformed job as the
+  due scan does.
 - **Headless ticks refuse, never spawn.** `hermes cron tick` (system crontab / external scheduler)
   calls `tick(headless=True)`; `cron/scheduler_gateway_gate.py` skips agent jobs unless a
   gateway answers `ready` for the home or `HERMES_TUI_GATEWAY_URL` names one (`last_fire_error` stamped, one warning per tick, due instant

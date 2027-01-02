@@ -1,0 +1,30 @@
+name: system-pulse
+title: "System Pulse"
+repo: https://github.com/DopeEx/SystemPulse
+sha: 845434dff3e2c79d80cfcf8f4b52262615196df0
+subdir: ""
+description: >-
+  Read-only system telemetry for Hermes Desktop: hardware chips (GPU/VRAM/CPU/RAM)
+  and inference-engine context sparklines with a detail pane, plus session activity,
+  served by a local REST backend that polls a swappable inference-provider adapter
+  (built-in: Strata, with a none fallback); never wakes, loads, or unloads the engine,
+  leaving GPU resources untouched when idle.
+maintainer: DopeEx
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/DopeEx/SystemPulse#readme
+version: "1.0.1"
+image: https://raw.githubusercontent.com/DopeEx/SystemPulse/845434dff3e2c79d80cfcf8f4b52262615196df0/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/DopeEx/SystemPulse/845434dff3e2c79d80cfcf8f4b52262615196df0/docs/screenshot-dashboard.png
+  - https://raw.githubusercontent.com/DopeEx/SystemPulse/845434dff3e2c79d80cfcf8f4b52262615196df0/docs/screenshot-chips.png
+readme: true
+platforms: []
+known_issues:
+  - "Engine and context chips mirror the local inference engine: when Strata is unreachable or idle-unloaded, those chips show an offline state instead of live values; hardware chips are unaffected."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

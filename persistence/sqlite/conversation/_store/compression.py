@@ -532,6 +532,9 @@ def _publish_compression_child_on_conn(holder: StoreHolder, conn, child: ChildPu
         # A live continuation under an idle-sweep archive re-activates the chat; after the
         # closure above the child is linked into the lineage walk (#117713).
         _unarchive_auto_archived_lineage(conn, child_id)
+    # After the handoff rows, the cloned tail and the parent's closure: the child continues the chain,
+    # so it starts from the newest reply the chain has finished (``reply_clock.py``).
+    recompute(conn, child_id)
 
 
 def _hold_publication_lease(conn, child: ChildPublication) -> None:
@@ -632,8 +635,6 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
         "project_id": None if "_reset_from" in config else parent["project_id"],
     }
     conn.execute(f"INSERT INTO sessions ({', '.join(row)}) VALUES ({_placeholders(row)})", tuple(row.values()))
-    # A continuation keeps the chain's newest finished reply; a branch or a reset starts its own conversation.
-    recompute(conn, child_session_id)
 
 
 # --- failure cooldown -----------------------------------------------------------------------------

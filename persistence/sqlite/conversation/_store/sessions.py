@@ -504,9 +504,12 @@ def end_session(holder: StoreHolder, session_id: str, end_reason: str) -> None:
 def _end_and_bump(holder: StoreHolder, conn, sql: str, params: tuple, session_id: str, reason: str) -> int:
     """Run an end-stamp UPDATE; only a boundary this call actually wrote advances the
     conversation generation (a no-op must not rotate the peer). Returns rowcount."""
+    clock = conn.execute("SELECT turn_started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
     changed = conn.execute(sql, params).rowcount
     if changed:
         _bump_conversation_generation(holder, conn, session_id, reason)
+        if clock is not None and clock[0] is not None:  # the end clears the clock: its fence is gone
+            _recompute_reply_clock(conn, session_id)
     return changed
 
 

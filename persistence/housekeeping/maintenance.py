@@ -94,7 +94,7 @@ IMPORT_MAX_TOTAL_BYTES = 25 * 1024 * 1024
 SESSION_PROJECTION_FIELDS: tuple[str, ...] = (
     "id", "source", "session_key", "display_name", "model", "parent_session_id", "started_at", "ended_at", "end_reason", "message_count",
     "tool_call_count", "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name", "archived", "pinned", "hidden",
-    "last_read_at", "handoff_state", "project_id",
+    "last_read_at", "handoff_state", "project_id", "last_completed_at",
 )
 
 #: ``state_meta`` key of the session-list revision: one bump per committed change to a projection field.

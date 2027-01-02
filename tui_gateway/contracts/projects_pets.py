@@ -253,6 +253,10 @@ class ProjectTreeSession(StoredSessionRow):
     #: True only when the session has a live running turn (in-process running session or active
     #: turn lease), distinct from the 300s ``is_active`` activity window (#175950).
     is_running: bool | None = None
+    #: The newest reply that finished before any live turn: what the sidebar orders a chat by.
+    last_completed_at: float | None = None
+    #: When the live turn started; NULL while idle.
+    turn_started_at: float | None = None
 
 
 class ProjectTreeLane(Result):

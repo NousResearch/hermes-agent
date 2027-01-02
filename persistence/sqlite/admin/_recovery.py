@@ -970,7 +970,7 @@ def _repair_out_of_window_timestamps(destination: sqlite3.Connection) -> int:
                 "UPDATE sessions SET started_at = COALESCE((SELECT MIN(m.timestamp) FROM messages m"
                 f" WHERE m.session_id = sessions.id AND m.timestamp {ok}), {now})",
             )
-        for column in ("ended_at", "last_activity_at", "turn_started_at"):
+        for column in ("ended_at", "last_activity_at", "turn_started_at", "last_completed_at"):
             if column in session_columns:
                 repaired += _reconcile(
                     destination, "sessions", f"NOT ({column} {ok})", f"UPDATE sessions SET {column} = NULL")

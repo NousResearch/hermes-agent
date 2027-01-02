@@ -122,14 +122,31 @@ function liveTurns(
 
 /** Nothing is running and nothing ran on the previous pass: no rank can be published, so the order already
  *  follows each row's own reply clock and this tick needn't re-key and re-rank the list. */
+/** Nothing is running and nothing ran on the previous pass: no rank can be published, so the order already
+ *  follows each row's own reply clock and this tick needn't re-key and re-rank the list. Everything it asks is
+ *  already memoized (`listedRows`), so an idle dot/status tick allocates and scans no rows. */
 function isIdlePass(
   live: readonly unknown[],
   ranLastPass: boolean,
-  rows: readonly SessionInfo[],
+  listed: ListedRows,
   dots: Readonly<Record<string, SessionDotState>>
 ) {
-  return !live.length && !ranLastPass && !Object.values(dots).some(hasLiveTurn) && !rows.some(listedTurnRunning)
+  return !live.length && !ranLastPass && !Object.values(dots).some(hasLiveTurn) && !listed.hasListedRunning
 }
+
+/** The rows a pass ranks, and the index that addresses them, built only when a row store changes (never on a
+ *  dot, status or signal tick). */
+interface ListedRows {
+  rows: SessionInfo[]
+  index: ReturnType<typeof indexSidebarSessions>
+  hasListedRunning: boolean
+  /** Per chat, the activity its row showed while idle: what a turn that starts on it must keep. */
+  idleActivity: ReadonlyMap<string, number>
+}
+
+/** The rank a chat held while it was idle, which a turn starting on it starts from (no pass ranks an idle chat). */
+const idleRank = (activity: number | undefined): TurnRank | undefined =>
+  activity === undefined ? undefined : { activity }
 
 /** The chat each live turn is bound to, plus its start clock. A compression can announce a new tip before its
  *  list entry arrives, so a binding survives on the previous pass's chat while the same turn continues. */
@@ -168,7 +185,8 @@ function rankRows(
   listedRunning: ReadonlySet<string>,
   index: ReturnType<typeof indexSidebarSessions>,
   dots: Readonly<Record<string, SessionDotState>>,
-  previous: ReadonlyMap<string, TurnRank>
+  previous: ReadonlyMap<string, TurnRank>,
+  idleActivity: ReadonlyMap<string, number>
 ) {
   const ranks = new Map<string, TurnRank>()
   const overrides = new Map<SessionInfo, number>()
@@ -186,7 +204,7 @@ function rankRows(
         row,
         hasRunningListing(row, running, listedRunning.has(chat)),
         active.get(chat),
-        running ? previous.get(chat) : undefined
+        running ? (previous.get(chat) ?? idleRank(idleActivity.get(chat))) : undefined
       )
     ranks.set(chat, rank)
     ran = ran || running
@@ -214,10 +232,13 @@ function sidebarTurnActivity(owner: string | null) {
   // dropping the ranks is how that transition reaches the list. Only a turn that ran on the previous pass
   // can settle between two ticks, so an idle pass is only worth its row scan once after one did.
   let ranLastPass = false
+  // Per chat, the activity its row last showed while idle. Kept outside the pass because no pass ranks an idle
+  // chat (the fast path), yet the turn that starts on one must hold the rank the user was looking at.
+  const idleActivity = new Map<string, number>()
 
-  return computed(
+  // Built only from the row stores: a dot, status or signal tick must not allocate, key or scan a row.
+  const listing = computed(
     [
-      $runtimeSignals,
       $sessions,
       $messagingSessions,
       $portalProjectSessions,
@@ -225,19 +246,9 @@ function sidebarTurnActivity(owner: string | null) {
       $portalCarriedSessions,
       $portalNoProjectPreviewSessions,
       $portalLocalProjectSessions,
-      $unlistedSessionOwnerRows,
-      $sessionDotStateById,
-      $ownedSessionStatus,
-      $runtimeSessionOwnersVersion
+      $unlistedSessionOwnerRows
     ],
-    (signals, sessions, messaging, projects, shelves, carried, previews, localProjects, unlisted, dots, owned) => {
-      const live = liveTurns(signals, owned)
-
-      const previous = ranks
-      const previousChats = runtimeChats
-      ranks = new Map()
-      runtimeChats = new Map()
-
+    (sessions, messaging, projects, shelves, carried, previews, localProjects, unlisted): ListedRows => {
       // The same running chat can move from recents to Home preview and back between
       // refreshes. Prefer the visible copy in the same order as useAgentSidebar.
       const rows = [
@@ -250,16 +261,55 @@ function sidebarTurnActivity(owner: string | null) {
         ...Object.values(projects).flatMap(entry => entry.sessions ?? []),
         ...Object.values(localProjects).flatMap(entry => entry.rows.map(({ row }) => row))
       ]
-      if (isIdlePass(live, ranLastPass, rows, dots)) {
+      // Only an idle observation is recorded: a row already running keeps the rank it held before the turn.
+      const listed = new Set<string>()
+      for (const row of rows) {
+        const chat = `${sessionAgentKey(row, owner)}\u0000${sessionPinId(row)}`
+        listed.add(chat)
+        // Only a settled, authoritative row: a snapshot's stamp is a guess the listing that arrived since replaces.
+        if (!listedTurnRunning(row) && !isSidebarSnapshotRow(row)) {
+          idleActivity.set(chat, chatActivity(row))
+        }
+      }
+      for (const chat of idleActivity.keys()) {
+        if (!listed.has(chat)) {
+          idleActivity.delete(chat)
+        }
+      }
+      return {
+        rows,
+        index: indexSidebarSessions([...rows, ...unlisted], owner),
+        hasListedRunning: rows.some(listedTurnRunning),
+        idleActivity
+      }
+    }
+  )
+
+  return computed(
+    [$runtimeSignals, listing, $sessionDotStateById, $ownedSessionStatus, $runtimeSessionOwnersVersion],
+    (signals, listed, dots, owned) => {
+      const live = liveTurns(signals, owned)
+      if (isIdlePass(live, ranLastPass, listed, dots)) {
         return published
       }
 
-      // A draft stub can identify an owner, but cannot establish an activity time.
-      const index = indexSidebarSessions([...rows, ...unlisted], owner)
-      const bound = bindLiveTurns(live, index, previousChats)
+      const previous = ranks
+      const previousChats = runtimeChats
+      ranks = new Map()
+      runtimeChats = new Map()
+      const bound = bindLiveTurns(live, listed.index, previousChats)
       runtimeChats = bound.chats
-      const listedRunning = runningListings(rows, owner, bound.active, observed)
-      const ranked = rankRows(rows, owner, bound.active, listedRunning, index, dots, previous)
+      const listedRunning = runningListings(listed.rows, owner, bound.active, observed)
+      const ranked = rankRows(
+        listed.rows,
+        owner,
+        bound.active,
+        listedRunning,
+        listed.index,
+        dots,
+        previous,
+        listed.idleActivity
+      )
       ranks = ranked.ranks
       ranLastPass = ranked.ran
 

@@ -66,24 +66,25 @@ def stamp_activity(conn, session_id: str, when: float, description: Optional[str
     # A clock that starts now fences off every reply at or after it: re-derive the row's reply clock.
     current = (conn.execute("SELECT turn_started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
                if turn_started_at is not None else None)
-    clock_started = current is not None and current[0] is None
-    conn.execute(
+    stamped = conn.execute(
         "UPDATE sessions SET last_activity_at = ?, last_activity_description = ?, last_activity_provenance = ?, "
         "turn_started_at = CASE WHEN ended_at IS NULL THEN COALESCE(?, turn_started_at) END "
         "WHERE id = ? AND (last_activity_at IS NULL OR last_activity_at < ?)",
         (when, bound_activity_description(description), normalize_activity_provenance(provenance).value,
          turn_started_at, session_id, when))
-    if clock_started:
+    # A clock that just started fences replies at or after it; a stamp that moved nothing needs no re-derivation.
+    if stamped.rowcount and current is not None and current[0] != turn_started_at:
         recompute(conn, session_id)
 
 
 def clear_activity(conn, session_id: str) -> None:
     """The agent's turn is over: drop its labels and its clock. ``last_activity_at`` stays."""
     row = conn.execute("SELECT turn_started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    next_clock = _running_claim_started_at(conn, session_id)
     conn.execute(
         "UPDATE sessions SET last_activity_description = '', last_activity_provenance = ?, "
         "turn_started_at = CASE WHEN ended_at IS NULL THEN ? END WHERE id = ?",
-        (ActivityProvenance.UNKNOWN.value, _running_claim_started_at(conn, session_id), session_id))
-    # The clock just came off: the replies this turn wrote are no longer fenced out of the reply clock.
-    if row is not None and row[0] is not None:
+        (ActivityProvenance.UNKNOWN.value, next_clock, session_id))
+    # Only a clock that actually moved can change which replies count: this turn's own are no longer fenced.
+    if row is not None and row[0] != next_clock:
         recompute(conn, session_id)

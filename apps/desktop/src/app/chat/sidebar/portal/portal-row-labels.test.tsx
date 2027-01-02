@@ -6,6 +6,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $sessions } from '@/store/session'
 import { clearRuntimeSessionOwners, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeCwdSession } from '@/test/session-info'
@@ -39,6 +40,16 @@ function mount(sessions: SessionInfo[], ambiguousIds = new Set<string>()) {
 
   return container.querySelectorAll<HTMLElement>('.portal-session-row')
 }
+
+it('shows a remote running turn as working even on an unread row', () => {
+  const chat = makeCwdSession(null, { id: 'remote', is_running: true, title: 'Remote chat', unread: true })
+  // The row's persisted read state claims 'unread' for it; only a runtime may outvote the running flag.
+  act(() => $sessions.set([chat]))
+  const [running] = mount([chat])
+
+  expect(running.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
+  act(() => $sessions.set([]))
+})
 
 afterEach(() => {
   cleanup()

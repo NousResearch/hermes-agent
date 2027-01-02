@@ -192,6 +192,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
                  (route, child, _json(source.to_dict()), parent['system_prompt_hash'], child))
     from ..conversation._store.compaction_display import joined_replies
     from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
+    from persistence.sqlite.conversation._store.reply_clock import recompute
     # The child gets the separate replies themselves: display skips the join, and its own replay joins them again.
     joins = joined_replies(conn, target)
     replies = [reply for ids in joins.values() for reply in ids]
@@ -203,6 +204,9 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
                                   rollback_active_turn=rollback_active_turn, watermark=watermark),
          json.dumps(replies), json.dumps(list(joins))])
     _clone_message_rows(holder, conn, ids, session_id=child)
+    # The clone is the child's transcript: a branch carries the replies it was cut from, so its rank
+    # starts where the branch point is (``reply_clock.py``).
+    recompute(conn, child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
     # Keeps what the child row was published with (the marker and the parent's inherited keys).

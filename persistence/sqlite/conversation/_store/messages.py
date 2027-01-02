@@ -30,9 +30,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
 )
 from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
-from persistence.sqlite.conversation._store.reply_clock import (
-    deactivate_rows, recompute as _recompute_reply_clock,
-)
+from persistence.sqlite.conversation._store.reply_clock import deactivate_rows, recompute as _recompute_reply_clock
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
@@ -636,8 +634,7 @@ def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: l
     # legacy one. One batched SELECT; hash the STORED rows (column affinity rewrites bind values).
     from persistence.sqlite.conversation._store.transcript_repair import stamp_inserted_row_snapshots
     stamp_inserted_row_snapshots(conn, session_id, messages)
-    if any(msg.get("role") == "assistant" for msg in messages):  # flush, compaction, replace, import
-        _recompute_reply_clock(conn, session_id)
+    _recompute_reply_clock(conn, session_id)  # flush, compaction clone, replace, rotation handoff, import
     return inserted, tool_calls_total
 
 
@@ -697,6 +694,7 @@ def clear_messages(holder: StoreHolder, session_id: str) -> None:
     def _do(conn):
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         conn.execute(_RESET_COUNTERS_SQL, (session_id,))
+        _recompute_reply_clock(conn, session_id)  # no reply is left to order the chat by
     holder._execute_write(_do)
 
 
@@ -739,6 +737,7 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
     link_legacy_display_copies(conn, session_id, (links, []))
     conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?",
                  (kept + inserted, kept_tool_calls + inserted_tool_calls, session_id))
+    _recompute_reply_clock(conn, session_id)  # the rewrite replaced the transcript the chat was ordered by
 
 
 def _row_identity(role: str, content: Any, tool_call_id: Any, tool_calls: Any) -> tuple:
@@ -851,6 +850,7 @@ def _archive_named_rows(
     conn.execute(
         f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
+    _recompute_reply_clock(conn, session_id)  # a compaction can drop the reply that ordered the chat
     return inserted
 
 
@@ -996,6 +996,7 @@ def _archive_and_compact_on_conn(
     link_legacy_display_copies(conn, session_id, legacy)
     conn.execute(f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
+    _recompute_reply_clock(conn, session_id)  # a compaction can drop the reply that ordered the chat
     return inserted
 
 

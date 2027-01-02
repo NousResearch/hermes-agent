@@ -6,6 +6,7 @@ from persistence.sqlite.conversation._store.compaction_display import retire_pre
 from persistence.sqlite.conversation._store.sql_common import _placeholders
 from persistence.sqlite.conversation._store.messages import _active_transcript_counts, _check_transcript_write_guards, _insert_message_rows, _split_rewind_target
 from persistence.sqlite.conversation._store.messages_sql import _ACTIVE_IDS_SQL, _SET_COUNTERS_SQL
+from persistence.sqlite.conversation._store.reply_clock import recompute
 from persistence.sqlite.conversation._store.uid_carry import link_legacy_display_copies, snapshot_display_links
 
 
@@ -44,6 +45,7 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
         rewind_repaired_replies(conn, session_id, target_message_id)
         retire_pre_compaction_rows(conn, session_id, target_message_id)
         conn.execute(f"UPDATE messages SET active = 0 WHERE id IN ({_placeholders(ids)})", ids)
+        recompute(conn, session_id)  # the replies this rewound away no longer order the chat
         # The same trigger can also reset an unrelated surviving link on this clock tick.
         for row_id in ids:
             links.pop(row_id, None)

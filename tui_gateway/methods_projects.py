@@ -406,6 +406,7 @@ def _project_tree_row(entry) -> dict:
         **({"first_branch_message": entry.first_branch_message} if entry.first_branch_message else {}),
         "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
+        "last_completed_at": entry.last_completed_at, "turn_started_at": s.turn_started_at,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,

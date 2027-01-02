@@ -91,7 +91,8 @@ def backfill_last_completed(cursor) -> int:
     """One-time: derive the column for rows written before it existed. A row with no transcript is
     already NULL, so only sessions that hold one are re-derived. Returns the number of rows filled."""
     pending = [row[0] for row in cursor.execute(
-        "SELECT id FROM sessions WHERE last_completed_at IS NULL AND message_count > 0").fetchall()]
+        "SELECT id FROM sessions WHERE last_completed_at IS NULL"
+        " AND (message_count > 0 OR parent_session_id IS NOT NULL)").fetchall()]
     for session_id in pending:
         recompute(cursor, session_id)
     return len(pending)

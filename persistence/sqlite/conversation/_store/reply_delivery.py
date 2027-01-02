@@ -3,6 +3,7 @@ import threading
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import _decode_display_metadata, _encode_display_metadata
+from persistence.sqlite.conversation._store.reply_clock import recompute
 from persistence.sqlite.conversation._store.reply_hold_rows import held_row_parts
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _in_one_read, _placeholders
 
@@ -38,7 +39,7 @@ def settle_reply_visibility(holder: StoreHolder, session_id: str, message_id: in
     def _do(conn):
         rows = [row for ids, params in ((f"id IN ({_placeholders(found)})", found), ("id > ?", (last_id,)))
                 for row in conn.execute(
-                    f"SELECT id, display_metadata, display_kind FROM messages WHERE session_id = ? AND {ids}{addressed} "
+                    f"SELECT id, display_metadata, display_kind, role FROM messages WHERE session_id = ? AND {ids}{addressed} "
                     f"AND {_OF_TURN_SQL}", (session_id, *params, *address, turn_id, turn_id)).fetchall()]
         if not rows:
             return False
@@ -56,6 +57,8 @@ def settle_reply_visibility(holder: StoreHolder, session_id: str, message_id: in
             metadata['settled_silence_turn'] = turn_id
             conn.execute("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ? AND session_id = ?",
                          (kind, _encode_display_metadata(metadata), row[0], session_id))
+        if any(row[3] == 'assistant' for row in rows):  # a settled reply may now count as finished
+            recompute(conn, session_id)
         return True
     return holder._execute_write(_do)
 

@@ -10,81 +10,114 @@ import {
   PTY_TICKET_TIMEOUT_MS,
 } from "@/lib/pty-reconnect";
 
-class FakeFitAddon {
-  fit() {}
-}
+// Static on purpose: a dynamic import inside a test charges ChatPage's cold
+// module transform to that test's timeout, and a test that times out mid-import
+// resumes later and opens a second socket inside the next test.
+import ChatPage from "./ChatPage";
 
-class FakeWebglAddon {
-  onContextLoss() {
-    return { dispose() {} };
+// Built in vi.hoisted because ChatPage is imported statically: the mocked
+// modules below are constructed before this file's body runs.
+const {
+  FakeFitAddon,
+  FakeTerminal,
+  FakeWebglAddon,
+  maybeReloadForLoopbackWsAuthFailure,
+  webglInstances,
+} = vi.hoisted(() => {
+  class FakeFitAddon {
+    fit() {}
   }
-}
 
-class FakeTerminal {
-  options: Record<string, unknown>;
-  rows = 24;
-  cols = 80;
-  parser = {
-    registerOscHandler: vi.fn(),
+  const webglInstances: FakeWebglAddon[] = [];
+
+  class FakeWebglAddon {
+    disposed = false;
+    onContextLoss() {
+      return { dispose() {} };
+    }
+    dispose() {
+      this.disposed = true;
+    }
+    constructor() {
+      webglInstances.push(this);
+    }
+  }
+
+  class FakeTerminal {
+    options: Record<string, unknown>;
+    rows = 24;
+    cols = 80;
+    parser = {
+      registerOscHandler: vi.fn(),
+    };
+    unicode = { activeVersion: "" };
+
+    constructor(options: Record<string, unknown>) {
+      this.options = options;
+    }
+
+    attachCustomKeyEventHandler() {
+      return true;
+    }
+
+    attachCustomWheelEventHandler() {
+      return true;
+    }
+
+    clearSelection() {}
+
+    clearTextureAtlas() {}
+
+    dispose() {}
+
+    focus() {}
+
+    getSelection() {
+      return "";
+    }
+
+    loadAddon() {}
+
+    onData() {
+      return { dispose() {} };
+    }
+
+    onResize() {
+      return { dispose() {} };
+    }
+
+    onScroll() {
+      return { dispose() {} };
+    }
+
+    get buffer() {
+      // Minimal active-buffer surface for the resume follow-scroll pin
+      // (isViewportPinnedToBottom reads viewportY/baseY).
+      return { active: { baseY: 0, viewportY: 0 } };
+    }
+
+    scrollToBottom() {}
+
+    open() {}
+
+    paste() {}
+
+    refresh() {}
+
+    write() {}
+  }
+
+  const maybeReloadForLoopbackWsAuthFailure = vi.fn(() => false);
+
+  return {
+    FakeFitAddon,
+    FakeTerminal,
+    FakeWebglAddon,
+    maybeReloadForLoopbackWsAuthFailure,
+    webglInstances,
   };
-  unicode = { activeVersion: "" };
+});
 
-  constructor(options: Record<string, unknown>) {
-    this.options = options;
-  }
-
-  attachCustomKeyEventHandler() {
-    return true;
-  }
-
-  attachCustomWheelEventHandler() {
-    return true;
-  }
-
-  clearSelection() {}
-
-  clearTextureAtlas() {}
-
-  dispose() {}
-
-  focus() {}
-
-  getSelection() {
-    return "";
-  }
-
-  loadAddon() {}
-
-  onData() {
-    return { dispose() {} };
-  }
-
-  onResize() {
-    return { dispose() {} };
-  }
-
-  onScroll() {
-    return { dispose() {} };
-  }
-
-  get buffer() {
-    // Minimal active-buffer surface for the resume follow-scroll pin
-    // (isViewportPinnedToBottom reads viewportY/baseY).
-    return { active: { baseY: 0, viewportY: 0 } };
-  }
-
-  scrollToBottom() {}
-
-  open() {}
-
-  paste() {}
-
-  refresh() {}
-
-  write() {}
-}
-
-const maybeReloadForLoopbackWsAuthFailure = vi.fn(() => false);
 const apiMocks = vi.hoisted(() => ({
   buildWsUrl: vi.fn(async () => "ws://localhost/api/pty?channel=chat-1"),
 }));
@@ -205,6 +238,7 @@ async function render(ui: ReactNode) {
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
+  webglInstances.length = 0;
   maybeReloadForLoopbackWsAuthFailure.mockClear();
   apiMocks.buildWsUrl.mockReset();
   apiMocks.buildWsUrl.mockResolvedValue("ws://localhost/api/pty?channel=chat-1");
@@ -272,7 +306,6 @@ describe("ChatPage", () => {
   it("sends a PTY keepalive frame every 20 seconds while the socket is open", async () => {
     vi.useFakeTimers();
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -299,7 +332,6 @@ describe("ChatPage", () => {
   it("defers a reconnect while the chat tab is inactive", async () => {
     vi.useFakeTimers();
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -327,8 +359,80 @@ describe("ChatPage", () => {
     }
   });
 
+  // #52471: a native/DOM paste (context-menu paste, middle-click, or any
+  // Ctrl+V route that bypasses the keydown interception) must deliver its
+  // text through term.paste() exactly once — never through the browser's
+  // default insertion into xterm's hidden textarea, which leaves a stale
+  // value there and duplicates the next typed character.
+  async function renderChat() {
+    await render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <ChatPage isActive />
+      </MemoryRouter>,
+    );
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    return container.querySelector(".hermes-chat-xterm-host")!;
+  }
+
+  function textPasteEvent(text: string) {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        files: [],
+        getData: (type: string) => (type === "text/plain" ? text : ""),
+        items: [],
+      },
+    });
+    return paste;
+  }
+
+  it("delivers a native text paste through term.paste exactly once (#52471)", async () => {
+    const host = await renderChat();
+    const pasteSpy = vi.spyOn(FakeTerminal.prototype, "paste");
+    try {
+      const paste = textPasteEvent("abc");
+      await act(async () => {
+        host.dispatchEvent(paste);
+      });
+      // Exactly one delivery, via the terminal paste path that resets the
+      // hidden textarea — a paste of "abc" yields "abc", never a stale-value
+      // double send of the last character on the next keystroke.
+      expect(pasteSpy).toHaveBeenCalledTimes(1);
+      expect(pasteSpy).toHaveBeenCalledWith("abc");
+      expect(paste.defaultPrevented).toBe(true);
+      expect(uploadChatImage).not.toHaveBeenCalled();
+    } finally {
+      pasteSpy.mockRestore();
+    }
+  });
+
+  it("keeps the image-paste route working: image pastes upload instead of pasting text", async () => {
+    const host = await renderChat();
+    const pasteSpy = vi.spyOn(FakeTerminal.prototype, "paste");
+    try {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      const file = new File([new Uint8Array([1, 2, 3])], "shot.png", {
+        type: "image/png",
+      });
+      Object.defineProperty(paste, "clipboardData", {
+        value: {
+          files: [file],
+          getData: () => "",
+          items: [{ getAsFile: () => file, kind: "file", type: "image/png" }],
+        },
+      });
+      await act(async () => {
+        host.dispatchEvent(paste);
+      });
+      await vi.waitFor(() => expect(uploadChatImage).toHaveBeenCalledTimes(1));
+      expect(pasteSpy).not.toHaveBeenCalled();
+      expect(paste.defaultPrevented).toBe(true);
+    } finally {
+      pasteSpy.mockRestore();
+    }
+  });
+
   it("reconnects on tab return after a hidden-tab close even when a stale upload banner is showing", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -379,8 +483,6 @@ describe("ChatPage", () => {
   });
 
   it("treats loopback 4401 closes as stale-token reload candidates", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
-
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -399,7 +501,6 @@ describe("ChatPage", () => {
   });
 
   it("offers a Reload button for an expired login when auto-reload is spent", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -416,7 +517,6 @@ describe("ChatPage", () => {
   });
 
   it("renders Start new session after the server could not start the chat (1011)", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -433,7 +533,6 @@ describe("ChatPage", () => {
   });
 
   it("offers Start new session and Open logs when the agent process ended", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -453,7 +552,6 @@ describe("ChatPage", () => {
   it("stops retrying after the ladder is spent and offers Check server status", async () => {
     vi.useFakeTimers();
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -481,8 +579,6 @@ describe("ChatPage", () => {
   });
 
   it("redials after a clean 1012 service-restart close (#95951)", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
-
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -516,8 +612,6 @@ describe("ChatPage", () => {
       configurable: true,
       value: { addEventListener, removeEventListener, width: 1280 },
     });
-
-    const { default: ChatPage } = await import("./ChatPage");
 
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
@@ -555,7 +649,6 @@ describe("ChatPage", () => {
 
 describe("ChatPage side panel collapse", () => {
   async function renderChat() {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -624,7 +717,6 @@ describe("ChatPage bundled font swap-in", () => {
     });
     const clearAtlas = vi.spyOn(FakeTerminal.prototype, "clearTextureAtlas");
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -656,7 +748,6 @@ describe("ChatPage PTY ticket connect deadline", () => {
   });
 
   async function renderChat() {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -725,5 +816,137 @@ describe("ChatPage PTY ticket connect deadline", () => {
     // force-close a wedged handshake — the two must not both fire.
     await advance(PTY_TICKET_TIMEOUT_MS);
     expect(apiMocks.buildWsUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
+// xterm WebGL renderer gating (#18773 / #45520 / #58685): the addon must only
+// load when the host can actually use it (wide layout, non-Safari, hardware GL)
+// and must be dropped when shaped-script text arrives.
+describe("ChatPage WebGL renderer gating", () => {
+  const CHROME_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+  const SAFARI_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
+
+  /** Stub the probe's canvas context per test. */
+  function stubCanvasContext(
+    getContext: () => WebGLRenderingContext | null,
+  ): void {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      getContext as never,
+    );
+  }
+
+  function hardwareGl(): WebGLRenderingContext | null {
+    return {
+      getExtension: (name: string) => {
+        if (name === "WEBGL_debug_renderer_info") {
+          return { UNMASKED_RENDERER_WEBGL: 0x9246 };
+        }
+        if (name === "WEBGL_lose_context") {
+          return { loseContext: () => undefined };
+        }
+        return null;
+      },
+      getParameter: () => "Apple M2",
+    } as unknown as WebGLRenderingContext;
+  }
+
+  async function renderChat() {
+    await render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <ChatPage isActive />
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("loads the WebGL addon on a wide hardware-GL Chrome host", async () => {
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: CHROME_UA,
+      writable: true,
+    });
+    stubCanvasContext(hardwareGl);
+
+    await renderChat();
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+
+    expect(webglInstances).toHaveLength(1);
+    expect(webglInstances[0].disposed).toBe(false);
+  });
+
+  it("skips the WebGL addon on Safari (#18773)", async () => {
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: SAFARI_UA,
+      writable: true,
+    });
+    stubCanvasContext(hardwareGl);
+
+    await renderChat();
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+
+    expect(webglInstances).toHaveLength(0);
+  });
+
+  it("skips the WebGL addon when no WebGL context exists (#45520)", async () => {
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: CHROME_UA,
+      writable: true,
+    });
+    stubCanvasContext(() => null);
+
+    await renderChat();
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+
+    expect(webglInstances).toHaveLength(0);
+  });
+
+  it("skips the WebGL addon on a software renderer like llvmpipe (#45520)", async () => {
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: CHROME_UA,
+      writable: true,
+    });
+    stubCanvasContext(() =>
+      ({
+        ...hardwareGl(),
+        getParameter: () => "llvmpipe (LLVM 21.1.8, 256 bits)",
+      }) as unknown as WebGLRenderingContext,
+    );
+
+    await renderChat();
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+
+    expect(webglInstances).toHaveLength(0);
+  });
+
+  it("disposes the WebGL addon when Bengali text arrives (#58685)", async () => {
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: CHROME_UA,
+      writable: true,
+    });
+    stubCanvasContext(hardwareGl);
+
+    await renderChat();
+    const socket = FakeWebSocket.instances[0];
+    await act(async () => socket.onopen?.());
+    expect(webglInstances).toHaveLength(1);
+    expect(webglInstances[0].disposed).toBe(false);
+
+    await act(async () => {
+      socket.onmessage?.({ data: "যুক্তাক্ষর প্রযুক্তি" });
+    });
+
+    expect(webglInstances[0].disposed).toBe(true);
   });
 });

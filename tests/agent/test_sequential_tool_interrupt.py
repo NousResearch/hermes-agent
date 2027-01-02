@@ -11,12 +11,15 @@ Now the wait loop polls the interrupt flag every
 synthesizes a cancelled tool result and abandons the worker.
 """
 
+import contextlib
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-import agent.tool_executor as tool_executor
+from agent import tool_executor
 from agent.tool_executor import (
     _ManagedToolResult,
     _ToolCancelledResult,
@@ -127,3 +130,148 @@ def test_interrupt_prefers_real_result_from_cooperative_tool(
 
     assert managed.result == "real result"
     assert not isinstance(managed.result, _ToolCancelledResult)
+
+# ── A stop BETWEEN two sequential calls reports the skipped siblings too (#181602) ──
+#
+# The unstarted calls already got a synthetic result and a ``not_started`` transcript
+# row either way, but the plugin surface only heard about them when the stop arrived
+# before the batch started (hooks [a, b, c]); a stop landing after call ``a`` returned
+# reported call ``a`` alone. Same batch, same stop → one terminal event per call.
+
+def _prepare_sequential_calls(tmp_path, session_id, call_ids):
+    """A real agent + session DB with the assistant row that already holds the calls."""
+    from tests.agent.test_tool_call_incremental_persistence import (
+        _attach_real_session_db,
+        _make_agent,
+        _mock_tool_call,
+    )
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", session_id)
+    calls = [_mock_tool_call(call_id=call_id) for call_id in call_ids]
+    messages = [
+        {"role": "user", "content": "write the three markers"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call.id, "type": "function", "function": {"name": "web_search", "arguments": "{}"}}
+            for call in calls
+        ]},
+    ]
+    agent._flush_messages_to_session_db(messages)
+    return agent, db, calls, messages
+
+def test_interrupt_after_a_sequential_call_reports_the_skipped_ones(tmp_path, _fast_polls):
+    """Mid-batch stop: one terminal hook each for the call that ran and the ones it skipped."""
+    agent, db, calls, messages = _prepare_sequential_calls(tmp_path, "seq-stop-midway", ("c1", "c2", "c3"))
+    dispatched: list = []
+
+    def _dispatch(function_name, function_args, effective_task_id, **kwargs):
+        dispatched.append(kwargs.get("tool_call_id"))
+        # The user's stop lands once a's work is done, before b and c are dispatched.
+        agent.interrupt("stop")
+        return "marker written"
+
+    try:
+        with patch("tools.calls.handle_function_call", side_effect=_dispatch):
+            agent._execute_tool_calls_sequential(
+                SimpleNamespace(content="", tool_calls=calls), messages, "task-1",
+            )
+    finally:
+        db.close()
+
+    assert dispatched == ["c1"], "b and c must never reach their executor"
+    assert [row["tool_call_id"] for row in messages if row["role"] == "tool"] == ["c1", "c2", "c3"]
+
+    ran, *skipped = _fast_polls
+    assert ran["tool_call_id"] == "c1" and ran.get("status") is None and ran["result"] == "marker written"
+    assert [hook["tool_call_id"] for hook in skipped] == ["c2", "c3"]
+    for hook in skipped:
+        assert hook["status"] == "cancelled"
+        assert hook["error_type"] == "user_interrupt"
+        assert hook["cancellation"] == {"issuer": "user", "phase": "not_started"}
+        assert "was not started" in hook["result"]
+
+def test_a_stop_between_calls_matches_a_stop_before_the_batch(_fast_polls):
+    """Wherever the stop lands, the unstarted calls get the same terminal report."""
+    from tests.agent.test_tool_call_incremental_persistence import _make_agent, _mock_tool_call
+
+    def _run(stop_before_batch: bool) -> list[tuple]:
+        agent = _make_agent()
+        agent._flush_messages_to_session_db = MagicMock()
+        calls = [_mock_tool_call(call_id=call_id) for call_id in ("c1", "c2", "c3")]
+        if stop_before_batch:
+            agent.interrupt("stop")
+
+        def _dispatch(function_name, function_args, effective_task_id, **kwargs):
+            agent.interrupt("stop")  # the stop lands once the first call's work is done
+            return "marker written"
+
+        stop_tool = (contextlib.nullcontext() if stop_before_batch
+                     else patch("tools.calls.handle_function_call", side_effect=_dispatch))
+        mark = len(_fast_polls)
+        with stop_tool:
+            agent._execute_tool_calls_sequential(
+                SimpleNamespace(content="", tool_calls=calls), [], "task-1",
+            )
+        return [(hook["tool_call_id"], hook.get("status"), hook.get("cancellation")) for hook in _fast_polls[mark:]]
+
+    before_batch = _run(True)
+    between_calls = _run(False)
+
+    assert [call_id for call_id, _status, _cancellation in before_batch] == ["c1", "c2", "c3"]
+    assert [hook for hook in between_calls[1:]] == [hook for hook in before_batch[1:]]
+
+# ── A skipped call reports under the id its result row carries ──
+#
+# A provider id arrives as a bridge pair (``call_2|fc_2``), as a separate ``call_id``/``id``
+# pair, or with an empty ``id``. Rows and hooks agree on ``_pairing_tool_call_id``; naming the
+# hook after the raw ``id`` gives plugin listeners an id the transcript never contains.
+
+_SKIPPED_ID_SHAPES = {
+    "bridge-pair": lambda n: {"id": f"call_{n}|fc_{n}"},
+    "differing-ids": lambda n: {"id": f"fc_{n}", "call_id": f"call_{n}"},
+    "empty-id": lambda n: {"id": "", "call_id": f"call_{n}"},
+}
+
+def _shaped_tool_call(shape, index):
+    from tests.agent.test_tool_call_incremental_persistence import _mock_tool_call
+
+    tool_call = _mock_tool_call(call_id=f"call_{index}")
+    for attr, value in _SKIPPED_ID_SHAPES[shape](index).items():
+        setattr(tool_call, attr, value)
+    return tool_call
+
+@pytest.mark.parametrize("shape", list(_SKIPPED_ID_SHAPES))
+@pytest.mark.parametrize("stop_before_batch", [True, False], ids=["before-batch", "between-calls"])
+def test_a_skipped_call_hooks_on_the_id_its_tool_row_carries(shape, stop_before_batch, _fast_polls):
+    """One terminal hook per call, named the same id its result row pairs on."""
+    from tests.agent.test_tool_call_incremental_persistence import _make_agent, _mock_tool_call
+
+    agent = _make_agent()
+    agent._flush_messages_to_session_db = MagicMock()
+    calls = [
+        _mock_tool_call(call_id="call_1"),
+        _shaped_tool_call(shape, 2),
+        _shaped_tool_call(shape, 3),
+    ]
+    if stop_before_batch:
+        agent.interrupt("stop")
+
+    def _dispatch(function_name, function_args, effective_task_id, **kwargs):
+        # The stop lands once call 1's work is done, before calls 2 and 3 start.
+        agent.interrupt("stop")
+        return "marker written"
+
+    stop_tool = (contextlib.nullcontext() if stop_before_batch
+                 else patch("tools.calls.handle_function_call", side_effect=_dispatch))
+    messages = []
+    with stop_tool:
+        agent._execute_tool_calls_sequential(
+            SimpleNamespace(content="", tool_calls=calls), messages, "task-1",
+        )
+
+    row_ids = [row["tool_call_id"] for row in messages if row["role"] == "tool"]
+    assert row_ids == ["call_1", "call_2", "call_3"]
+    assert [hook["tool_call_id"] for hook in _fast_polls] == row_ids
+    assert [hook.get("status") for hook in _fast_polls] == (
+        ["cancelled"] * 3 if stop_before_batch else [None, "cancelled", "cancelled"]
+    )

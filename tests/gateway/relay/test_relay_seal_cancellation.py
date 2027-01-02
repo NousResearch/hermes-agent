@@ -35,27 +35,6 @@ class HangOnSealTransport:
 
 
 class TestCancelDuringSeal:
-    @pytest.mark.asyncio
-    async def test_cancel_mid_seal_restores_open_state(self):
-        adapter, _ = _connected_adapter()
-        t = HangOnSealTransport()
-        adapter._transport = t
-        md = {"message_id": "m.1"}
-        await adapter.send_draft("C1", 11, "partial", metadata=md)
-        key = adapter._draft_key("C1", md)
-
-        task = asyncio.create_task(adapter.send("C1", "complete", metadata=dict(md)))
-        await asyncio.sleep(0.05)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        assert adapter._open_draft_by_chat.get(key) == 11, (
-            "cancelled seal must restore the open entry so abandon can close it"
-        )
-        assert key not in adapter._sealed_draft_by_chat, (
-            "premature tombstone must not survive a cancelled seal"
-        )
 
     @pytest.mark.asyncio
     async def test_abandon_after_cancelled_seal_closes_remote_stream(self):

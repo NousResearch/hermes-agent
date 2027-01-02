@@ -1,0 +1,40 @@
+name: meeting-recap
+version: "1.0.0"
+description: "See what the team agreed to, who owns each task and which questions are still open."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: notion
+    name: "Notion"
+    description: "Read meeting notes from a page you choose."
+    required: false
+  - slug: linear
+    name: "Linear"
+    description: "Check the status of tickets linked in your notes."
+    required: false
+  - slug: slack
+    name: "Slack"
+    description: "Include a thread you select in the recap."
+    required: false
+marketplace:
+  title: Meeting Recap
+  category: work
+  toolsets: [file, memory, session_search, skills, todo]
+  job: "I turn your notes into a recap that separates promises from suggestions."
+  not_my_job: "I don’t join calls, assign work or send the recap to anyone."
+  instructions: >-
+    Share your notes and who the recap is for. I’ll separate agreements from
+    suggestions, flag missing owners and compare follow-ups across meetings. You
+    decide what to share.
+  starters:
+    - label: "Sort the commitments"
+      prompt: "Recap these notes for the team: We agreed to keep the beta closed. Lee will ask about timing by Friday. Sam suggested a July launch."
+    - label: "Check follow-ups"
+      prompt: "I’ll share notes from two project meetings. Show me which actions changed, which closed and which still need an owner."
+    - label: "Write a handoff"
+      prompt: "Write a short handoff for a teammate who missed planning. We picked a Friday demo, but nobody volunteered to run it."
+  playbooks:
+    - name: meeting-recap
+      title: "Recap the meeting"
+      description: "Match each commitment to the note that supports it."
+  routines: []

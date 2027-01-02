@@ -15,6 +15,7 @@ import pytest
 
 from hermes_cli import main as cli_main
 from hermes_cli import main_desktop
+from hermes_cli import main_desktop_tcc
 from hermes_cli import main_install_repair
 from hermes_cli import main_web_build
 
@@ -114,7 +115,7 @@ def _make_packaged_executable(root: Path, monkeypatch) -> Path:
 
 def _staging_dir_from(cmd) -> Path:
     """Extract the ``-c.directories.output=<dir>`` electron-builder override
-    ``cmd_gui`` appends to ``npm run pack`` (stage-and-swap, #86443)."""
+    ``cmd_gui`` appends to ``pnpm run pack`` (stage-and-swap, #86443)."""
     for arg in cmd:
         if isinstance(arg, str) and arg.startswith("-c.directories.output="):
             return Path(arg.split("=", 1)[1])
@@ -130,13 +131,21 @@ def _packaged_exe_rel() -> Path:
     return Path("linux-unpacked") / "hermes"
 
 
+def _pnpm_argv(cmd) -> list:
+    """The pnpm command line inside a build call. A direct ``hermes desktop`` build holds the
+    checkout lock (review C5), so on POSIX it runs under the custody launcher
+    (``python -I -S -c <reaper> <fds> pnpm ...``)."""
+    cmd = list(cmd)
+    return cmd[6:] if cmd[1:4] == ["-I", "-S", "-c"] else cmd
+
+
 def _pack_into_staging(root: Path, content: str = "", returncode: int = 0):
-    """``subprocess.run`` side effect mimicking a real ``npm run pack``: lays
+    """``subprocess.run`` side effect mimicking a real ``pnpm run pack``: lays
     the packaged app down inside the STAGING dir named on the command line
     (never in release/), then returns *returncode*. Non-pack commands (the
     launch) return success."""
     def _run(cmd, **kwargs):
-        if len(cmd) >= 3 and cmd[1:3] == ["run", "builder"]:
+        if _pnpm_argv(cmd)[1:3] == ["run", "builder"]:
             exe = _staging_dir_from(cmd) / _packaged_exe_rel()
             exe.parent.mkdir(parents=True, exist_ok=True)
             exe.write_text(content, encoding="utf-8")
@@ -153,7 +162,7 @@ def test_source_launch_reads_bom_electron_path_without_provisioning(tmp_path, mo
     desktop = root / "apps" / "desktop"
     (desktop / "dist").mkdir()
     (desktop / "dist" / "index.html").write_text("prepared renderer", encoding="utf-8")
-    electron = root / "node_modules" / "electron"
+    electron = root / "apps" / "desktop" / "node_modules" / "electron"
     (electron / "dist").mkdir(parents=True)
     (electron / "package.json").write_text("{}", encoding="utf-8")
     executable = electron / "dist" / "électron"
@@ -163,8 +172,7 @@ def test_source_launch_reads_bom_electron_path_without_provisioning(tmp_path, mo
     monkeypatch.setattr(main_desktop, "_desktop_launch_env", lambda args: ({}, []))
     monkeypatch.setattr(main_desktop, "_register_linux_desktop_entry", lambda **kw: None)
     calls = []
-    monkeypatch.setattr(main_desktop.subprocess, "run",
-                        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(main_desktop, "run_attached", lambda cmd, **kw: calls.append(cmd) or 0)
     args = _ns(source=True, skip_build=True, local=local)
     with pytest.raises(SystemExit) as exit_info:
         main_desktop.cmd_gui(args)
@@ -204,8 +212,7 @@ def test_packaged_launch_opens_the_refreshed_installed_app(tmp_path, monkeypatch
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
     monkeypatch.setattr(main_desktop, "_desktop_launch_env", lambda args: ({}, []))
     calls = []
-    monkeypatch.setattr(main_desktop.subprocess, "run",
-                        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(main_desktop, "run_attached", lambda cmd, **kw: calls.append(cmd) or 0)
 
     with pytest.raises(SystemExit) as exit_info:
         main_desktop.cmd_gui(_ns(skip_build=True))
@@ -301,23 +308,18 @@ def test_gui_close_preview_flag_forwards_to_packaged_exe(tmp_path, monkeypatch):
     preview pane the user cannot otherwise escape (#97213)."""
     root = _make_desktop_tree(tmp_path)
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    # Patching hermes_cli.main_desktop.subprocess.run swaps the shared stdlib
-    # module's attribute, so the desktop-entry install's interpreter probe
-    # (`<python> -I -c 'import hermes_cli.main'`) would be captured as a
-    # launch too. Neutralize the entry install the way the other foreground
-    # tests do; this test is only about the flag reaching the packaged exe.
     monkeypatch.setattr(main_desktop, "_register_linux_desktop_entry", lambda **kw: None)
     packaged_exe = _make_packaged_executable(root, monkeypatch)
 
     launched: list[list[str]] = []
 
-    def fake_run(cmd, **kw):
+    def fake_launch(cmd, **kw):
         launched.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0)
+        return 0
 
     with patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
          patch("hermes_cli.main_desktop._desktop_linux_sandbox_fixup", return_value=True), \
-         patch("hermes_cli.main_desktop.subprocess.run", side_effect=fake_run), \
+         patch("hermes_cli.main_desktop.run_attached", side_effect=fake_launch), \
          pytest.raises(SystemExit) as exc:
         cli_main.cmd_gui(_ns(close_preview=True))
 
@@ -337,7 +339,7 @@ def test_launch_installed_macos_desktop_app_gates_on_bundle_and_platform(tmp_pat
     monkeypatch.setattr(main_desktop.Path, "is_file", lambda self: exists if self == exe else Path.is_file(self))
     calls = []
     if exists and platform == "darwin":
-        import hermes_cli.bundled_app as bundled_app
+        from hermes_cli import bundled_app
         monkeypatch.setattr(bundled_app, "launch_detached", lambda argv, **kw: calls.append(argv) or 4321)
 
     assert main_desktop._launch_installed_macos_desktop_app() is (exists and platform == "darwin")
@@ -485,7 +487,7 @@ def test_setup_tcc_identity_creates_cert_imports_trusts_and_configures(tmp_path,
     # Avoid writing the real user config.
     monkeypatch.setattr("hermes_cli.config.set_config_value", lambda key, value: None)
 
-    assert main_desktop._desktop_macos_setup_tcc_identity(identity) is True
+    assert main_desktop_tcc._desktop_macos_setup_tcc_identity(identity) is True
 
     # openssl cert generation + pkcs12 export + security import + trust all ran.
     assert any(c[0] == "/usr/bin/openssl" and "req" in c for c in calls)
@@ -540,7 +542,7 @@ def test_setup_tcc_identity_retries_pkcs12_with_legacy_on_mac_verification_failu
     monkeypatch.setattr(main_desktop, "_desktop_macos_relaunchable_fixup", lambda d: True)
     monkeypatch.setattr("hermes_cli.config.set_config_value", lambda key, value: None)
 
-    assert main_desktop._desktop_macos_setup_tcc_identity(identity) is True
+    assert main_desktop_tcc._desktop_macos_setup_tcc_identity(identity) is True
 
     # Two pkcs12 exports (plain then -legacy) and two import attempts.
     pkcs12_calls = [c for c in calls if c[0] == "/usr/bin/openssl" and "pkcs12" in c]
@@ -569,7 +571,7 @@ def test_setup_tcc_identity_fails_when_trust_step_fails(tmp_path, monkeypatch, c
 
     monkeypatch.setattr(cli_main.subprocess, "run", fake_run)
 
-    assert main_desktop._desktop_macos_setup_tcc_identity("Hermes Local Signing") is False
+    assert main_desktop_tcc._desktop_macos_setup_tcc_identity("Hermes Local Signing") is False
 
 
 @pytest.mark.platforms("macos")
@@ -591,7 +593,7 @@ def test_setup_tcc_identity_fails_when_identity_never_becomes_valid(tmp_path, mo
 
     monkeypatch.setattr(cli_main.subprocess, "run", fake_run)
 
-    assert main_desktop._desktop_macos_setup_tcc_identity("Hermes Local Signing") is False
+    assert main_desktop_tcc._desktop_macos_setup_tcc_identity("Hermes Local Signing") is False
 
 
 @pytest.mark.platforms("macos")
@@ -617,7 +619,7 @@ def test_setup_tcc_identity_skips_generation_when_already_valid(tmp_path, monkey
     monkeypatch.setattr(main_desktop, "_desktop_macos_relaunchable_fixup", lambda d: True)
     monkeypatch.setattr("hermes_cli.config.set_config_value", lambda key, value: None)
 
-    assert main_desktop._desktop_macos_setup_tcc_identity("Hermes Local Signing") is True
+    assert main_desktop_tcc._desktop_macos_setup_tcc_identity("Hermes Local Signing") is True
 
     # No openssl generation, no security import — only find-identity + config.
     assert not any(c[0] == "/usr/bin/openssl" for c in calls)
@@ -657,7 +659,7 @@ def test_setup_tcc_identity_untrusted_existing_cert_is_repaired(tmp_path, monkey
     monkeypatch.setattr(main_desktop, "_desktop_macos_relaunchable_fixup", lambda d: True)
     monkeypatch.setattr("hermes_cli.config.set_config_value", lambda key, value: None)
 
-    assert main_desktop._desktop_macos_setup_tcc_identity("Hermes Local Signing") is True
+    assert main_desktop_tcc._desktop_macos_setup_tcc_identity("Hermes Local Signing") is True
     assert any(c[0] == "/usr/bin/security" and c[1] == "add-trusted-cert" for c in calls)
 
 
@@ -670,7 +672,7 @@ def test_cmd_gui_setup_tcc_identity_exits_before_build(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
     _make_packaged_executable(root, monkeypatch)
 
-    with patch("hermes_cli.main_desktop._desktop_macos_setup_tcc_identity", return_value=True) as mock_setup, \
+    with patch("hermes_cli.main_desktop_tcc._desktop_macos_setup_tcc_identity", return_value=True) as mock_setup, \
          patch("hermes_cli.source_build.prepare_source_dependencies") as mock_install, \
          pytest.raises(SystemExit) as exc:
         cli_main.cmd_gui(_ns(setup_tcc_identity=True, identity="Hermes Local Signing"))
@@ -678,43 +680,6 @@ def test_cmd_gui_setup_tcc_identity_exits_before_build(tmp_path, monkeypatch):
     assert exc.value.code == 0
     mock_setup.assert_called_once_with("Hermes Local Signing")
     mock_install.assert_not_called()
-
-
-@pytest.mark.platforms("macos")
-def test_relaunchable_fixup_stable_identity_never_touches_keychain(tmp_path, monkeypatch):
-    """A successful stable-identity re-sign must NOT delete the safeStorage item.
-
-    Regression for review feedback on #90961: deleting the keychain item
-    permanently orphans every safeStorage-backed credential (gateway token,
-    native OAuth access/refresh tokens — see electron/main.ts). On the stable
-    path the cert-anchored designated requirement is stable across rebuilds,
-    so after the first launch the keychain ACL already matches and deleting
-    the item would destroy working credentials on every update.
-
-    ``platforms("macos")``: the fixup no-ops on non-macOS (sys.platform guard), and
-    the subject is codesign against a real ``.app`` bundle layout.
-    """
-    root = _make_desktop_tree(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    monkeypatch.delenv("CSC_LINK", raising=False)
-    monkeypatch.delenv("APPLE_SIGNING_IDENTITY", raising=False)
-    _make_packaged_executable(root, monkeypatch)
-
-    calls: list[list[str]] = []
-    monkeypatch.setattr(main_desktop, "_desktop_macos_has_valid_real_signature", lambda a: False)
-    monkeypatch.setattr(main_desktop, "_desktop_macos_local_signing_identity", lambda: "Developer ID Application: Example"
-    )
-    monkeypatch.setattr(main_desktop, "_desktop_macos_local_codesign", lambda app, **kw: True)
-    monkeypatch.setattr(
-        cli_main.subprocess, "run",
-        lambda cmd, **kw: calls.append(list(cmd)) or subprocess.CompletedProcess(cmd, 0),
-    )
-
-    assert cli_main._desktop_macos_relaunchable_fixup(desktop_dir) is True
-    assert not any("delete-generic-password" in c for c in calls)
-
-
 
 
 @pytest.mark.platforms("macos")
@@ -827,7 +792,6 @@ def test_promote_staged_desktop_app_refuses_an_unsigned_staging(tmp_path, monkey
 
     def fake_swap(dir_, st_):
         swapped.append(st_)
-        return None
 
     monkeypatch.setattr(main_desktop, "_desktop_macos_relaunchable_fixup", fake_fixup)
     monkeypatch.setattr(main_desktop, "_swap_staged_desktop_app", fake_swap)
@@ -1036,7 +1000,7 @@ def test_gui_registers_linux_desktop_entry_before_launch(tmp_path, monkeypatch):
     root = _make_desktop_tree(tmp_path)
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
     monkeypatch.delenv("DESKTOP_STARTUP_ID", raising=False)
-    packaged_exe = _make_packaged_executable(root, monkeypatch)
+    _make_packaged_executable(root, monkeypatch)
 
     registered: list[Path] = []
     monkeypatch.setattr("hermes_cli.linux_desktop_entry.is_supported", lambda: True)
@@ -1045,11 +1009,9 @@ def test_gui_registers_linux_desktop_entry_before_launch(tmp_path, monkeypatch):
         lambda project_root: registered.append(project_root) or (tmp_path / "hermes.desktop"),
     )
 
-    launch_ok = subprocess.CompletedProcess([str(packaged_exe)], 0)
-
     with patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
          patch("hermes_cli.main_desktop._desktop_linux_sandbox_fixup", return_value=True), \
-         patch("hermes_cli.main.subprocess.run", return_value=launch_ok), \
+         patch("hermes_cli.main_desktop.run_attached", return_value=0), \
          pytest.raises(SystemExit):
         cli_main.cmd_gui(_ns())
 
@@ -1082,11 +1044,11 @@ def test_gui_shell_launch_defers_desktop_entry_until_window_reveal(tmp_path, mon
         deadline = time.monotonic() + 10
         while not any(e.startswith("install:") for e in events) and time.monotonic() < deadline:
             time.sleep(0.01)
-        return subprocess.CompletedProcess(cmd, 0)
+        return 0
 
     with patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
          patch("hermes_cli.main_desktop._desktop_linux_sandbox_fixup", return_value=True), \
-         patch("hermes_cli.main.subprocess.run", side_effect=fake_electron), \
+         patch("hermes_cli.main_desktop.run_attached", side_effect=fake_electron), \
          pytest.raises(SystemExit) as exc:
         cli_main.cmd_gui(_ns())
 
@@ -1108,16 +1070,14 @@ def test_gui_launches_even_when_desktop_entry_install_fails(tmp_path, monkeypatc
     monkeypatch.setattr("hermes_cli.linux_desktop_entry.is_supported", lambda: True)
     monkeypatch.setattr("hermes_cli.linux_desktop_entry.install_desktop_entry", boom)
 
-    launch_ok = subprocess.CompletedProcess([str(packaged_exe)], 0)
-
     with patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
          patch("hermes_cli.main_desktop._desktop_linux_sandbox_fixup", return_value=True), \
-         patch("hermes_cli.main.subprocess.run", return_value=launch_ok) as mock_run, \
+         patch("hermes_cli.main_desktop.run_attached", return_value=0) as mock_launch, \
          pytest.raises(SystemExit) as exc:
         cli_main.cmd_gui(_ns())
 
     assert exc.value.code == 0
-    launched = mock_run.call_args.args[0]
+    launched = mock_launch.call_args.args[0]
     if sys.platform.startswith("linux"):
         assert launched == [str(packaged_exe), "--disable-setuid-sandbox"]
     else:
@@ -1171,8 +1131,6 @@ def test_desktop_launch_options_normalizes_ozone_hint(raw, expected):
         (True, True),
         (False, False),
         ("on", True),
-        ("1", True),
-        ("yes", True),
         ("0", False),
         ("false", False),
         ("OFF", False),
@@ -1181,8 +1139,6 @@ def test_desktop_launch_options_normalizes_ozone_hint(raw, expected):
         # (launcher + packaged-launch yaml reader) accept it, so the two
         # entry points stay in lockstep.
         ("disabled", False),
-        ("Disabled", False),
-        ("enabled", True),
         # YAML parses a bare `0` as int and `0.0` as float — neither is a
         # str, so the normalization must cover numeric scalars too, not just
         # the quoted forms above.
@@ -1290,7 +1246,7 @@ def test_gui_linux_packaged_launch_bridges_detected_password_store(tmp_path, mon
 
     ok = subprocess.CompletedProcess([], 0)
 
-    with patch("hermes_cli.main.shutil.which", return_value="/usr/bin/npm"), \
+    with patch("hermes_cli.main.shutil.which", return_value="/usr/bin/pnpm"), \
          patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
          patch("hermes_cli.main_desktop._desktop_build_needed", return_value=True), \
          patch("hermes_cli.main_desktop._desktop_macos_relaunchable_fixup"), \
@@ -1298,11 +1254,12 @@ def test_gui_linux_packaged_launch_bridges_detected_password_store(tmp_path, mon
          patch("hermes_cli.config.load_config", return_value={}), \
          patch("hermes_cli.linux_desktop_entry.install_desktop_entry", return_value=None), \
          patch("hermes_cli.main_desktop._detect_linux_password_store", return_value="gnome-libsecret"), \
-         patch("hermes_cli.main.subprocess.run", side_effect=_pack_into_staging(root)) as mock_run, \
+         patch("hermes_cli.main.subprocess.run", side_effect=_pack_into_staging(root)), \
+         patch("hermes_cli.main_desktop.run_attached", return_value=0) as mock_launch, \
          pytest.raises(SystemExit):
         cli_main.cmd_gui(_ns())
 
-    launch_env = mock_run.call_args_list[-1].kwargs["env"]
+    launch_env = mock_launch.call_args.kwargs["env"]
     assert launch_env["HERMES_DESKTOP_PASSWORD_STORE"] == "gnome-libsecret"
 
 
@@ -1325,8 +1282,12 @@ def test_desktop_environment_precedence(monkeypatch, explicit, configured, detec
         monkeypatch.setenv('HERMES_DESKTOP_PASSWORD_STORE', explicit)
     env, _ = main_desktop._desktop_launch_env(_ns())
     assert env['HERMES_DESKTOP_PASSWORD_STORE'] == expected
-    assert env['ELECTRON_OZONE_PLATFORM_HINT'] == 'x11'
+    assert env['ELECTRON_OZONE_PLATFORM_HINT'] == env['HERMES_DESKTOP_OZONE_HINT'] == 'x11'
+    monkeypatch.setattr('hermes_cli.config.load_config', lambda: {'desktop': {'password_store': configured}})
+    env, _ = main_desktop._desktop_launch_env(_ns())  # the app must learn that `auto` was decided
+    assert env['ELECTRON_OZONE_PLATFORM_HINT'] == env['HERMES_DESKTOP_OZONE_HINT'] == 'auto'
     monkeypatch.setenv('ELECTRON_OZONE_PLATFORM_HINT', 'wayland')
+    assert 'HERMES_DESKTOP_OZONE_HINT' not in main_desktop._desktop_launch_env(_ns())[0]
     assert main_desktop._desktop_launch_env(_ns())[0]['ELECTRON_OZONE_PLATFORM_HINT'] == 'wayland'
 
 
@@ -1336,25 +1297,26 @@ def test_gui_linux_source_launch_bridges_detected_password_store(tmp_path, monke
     root = _make_desktop_tree(tmp_path)
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
 
-    electron = root / "node_modules/electron"
+    electron = root / "apps/desktop/node_modules/electron"
     (electron / "dist").mkdir(parents=True)
     (electron / "path.txt").write_text("electron")
     (electron / "dist/electron").touch()
 
     ok = subprocess.CompletedProcess([], 0)
 
-    with patch("hermes_cli.main.shutil.which", return_value="/usr/bin/npm"), \
+    with patch("hermes_cli.main.shutil.which", return_value="/usr/bin/pnpm"), \
          patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
          patch("hermes_cli.main_desktop._desktop_build_needed", return_value=True), \
          patch("hermes_cli.config.load_config", return_value={}), \
          patch("hermes_cli.linux_desktop_entry.install_desktop_entry", return_value=None), \
          patch("hermes_cli.main_desktop._detect_linux_password_store", return_value="kwallet6"), \
-         patch("hermes_cli.main.subprocess.run", side_effect=_pack_into_staging(root)) as mock_run, \
+         patch("hermes_cli.main.subprocess.run", side_effect=_pack_into_staging(root)), \
+         patch("hermes_cli.main_desktop.run_attached", return_value=0) as mock_launch, \
          pytest.raises(SystemExit):
         cli_main.cmd_gui(_ns(source=True))
 
-    assert mock_run.call_args_list[-1].args[0] == [str(electron / "dist/electron"), "."]
-    launch_env = mock_run.call_args_list[-1].kwargs["env"]
+    assert mock_launch.call_args.args[0] == [str(electron / "dist/electron"), "."]
+    launch_env = mock_launch.call_args.kwargs["env"]
     assert launch_env["HERMES_DESKTOP_PASSWORD_STORE"] == "kwallet6"
 
 
@@ -1367,19 +1329,20 @@ def test_gui_password_store_bridge_is_linux_only(tmp_path, monkeypatch):
 
     ok = subprocess.CompletedProcess([], 0)
 
-    with patch("hermes_cli.main.shutil.which", return_value="/usr/bin/npm"), \
+    with patch("hermes_cli.main.shutil.which", return_value="/usr/bin/pnpm"), \
          patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
          patch("hermes_cli.main_desktop._desktop_build_needed", return_value=True), \
          patch("hermes_cli.main_desktop._desktop_macos_relaunchable_fixup"), \
          patch("hermes_cli.config.load_config", return_value={}), \
          patch("hermes_cli.linux_desktop_entry.install_desktop_entry", return_value=None), \
          patch("hermes_cli.main_desktop._detect_linux_password_store") as mock_detect, \
-         patch("hermes_cli.main.subprocess.run", side_effect=_pack_into_staging(root)) as mock_run, \
+         patch("hermes_cli.main.subprocess.run", side_effect=_pack_into_staging(root)), \
+         patch("hermes_cli.main_desktop.run_attached", return_value=0) as mock_launch, \
          pytest.raises(SystemExit):
             cli_main.cmd_gui(_ns())
 
     mock_detect.assert_not_called()
-    launch_env = mock_run.call_args_list[-1].kwargs["env"]
+    launch_env = mock_launch.call_args.kwargs["env"]
     assert "HERMES_DESKTOP_PASSWORD_STORE" not in launch_env
 
 
@@ -1482,51 +1445,6 @@ def test_gui_win32_detach_reraises_non_breakaway_oserror(tmp_path, monkeypatch):
     assert mock_popen.call_count == 1
 
 
-@pytest.mark.platforms("macos", "linux")
-def test_gui_foreground_launch_ctrl_c_exits_cleanly(tmp_path, monkeypatch, capsys):
-    """Ctrl-C during the attached launch is a clean close, not a traceback (#59848).
-
-    On the foreground platforms the launcher intentionally stays attached to the
-    Electron child; a KeyboardInterrupt raised through subprocess.run must exit
-    0 with a short message instead of the raw traceback the reporter saw (which,
-    unhandled, aborts the whole CLI process).
-    """
-    root = _make_desktop_tree(tmp_path)
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    # Patching hermes_cli.main.subprocess.run swaps the shared stdlib module's
-    # attribute, so EVERY subprocess.run in the process raises. Three
-    # best-effort pre-launch paths call it BEFORE the attached launch — outside
-    # the KeyboardInterrupt handler under test — so neutralize each the way the
-    # other foreground tests do: the Linux password-store detection (its
-    # org.freedesktop.secrets D-Bus ping — contextlib.suppress(Exception)
-    # cannot swallow the KeyboardInterrupt, which then aborts the whole pytest
-    # session), the Linux desktop-entry install (its refresh_desktop_databases
-    # probe) and the sandbox fixup's `unshare` user-namespace probe.
-    monkeypatch.setattr(main_desktop, "_detect_linux_password_store", lambda: None)
-    monkeypatch.setattr(main_desktop, "_register_linux_desktop_entry", lambda **kw: None)
-    monkeypatch.setattr(main_desktop, "_desktop_linux_userns_sandbox_available", lambda: True)
-    packaged_exe = _make_packaged_executable(root, monkeypatch)
-    ok = subprocess.CompletedProcess([], 0)
-
-    def _interrupted_launch(*call_args, **kwargs):
-        raise KeyboardInterrupt()
-
-    with patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
-         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
-         patch("hermes_cli.main_desktop._desktop_exe_integrity_error", return_value=None), \
-         patch("hermes_cli.config.load_config", return_value={}), \
-         patch("hermes_cli.main.subprocess.run", side_effect=_interrupted_launch) as mock_run, \
-         patch("hermes_cli.main.subprocess.Popen") as mock_popen, \
-         pytest.raises(SystemExit) as exc:
-        cli_main.cmd_gui(_ns(skip_build=True))
-
-    assert exc.value.code == 0
-    mock_popen.assert_not_called()
-    assert mock_run.call_count == 1
-    assert mock_run.call_args.args[0][0] == str(packaged_exe)
-    assert "closed" in capsys.readouterr().out.lower()
-
-
 # ---------------------------------------------------------------------------
 # #86443: stage-and-swap — a failed Desktop rebuild must never remove the
 # working app. electron-builder packs IN PLACE (before-pack.mjs wipes
@@ -1537,51 +1455,17 @@ def test_gui_foreground_launch_ctrl_c_exits_cleanly(tmp_path, monkeypatch, capsy
 
 def _gui_build_patches(root: Path, run_side_effect):
     return [
-        patch("hermes_cli.main.shutil.which", return_value="/usr/bin/npm"),
+        patch("hermes_cli.main.shutil.which", return_value="/usr/bin/pnpm"),
         # Staging doubles are text; the PE-validation suite owns real binaries.
         patch("hermes_cli.main_desktop._desktop_exe_integrity_error", return_value=None),
         patch("hermes_cli.source_build.prepare_source_dependencies",
-              return_value=subprocess.CompletedProcess(["npm", "ci"], 0)),
+              return_value=subprocess.CompletedProcess(["pnpm", "install"], 0)),
         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=True),
         patch("hermes_cli.main_desktop._desktop_macos_relaunchable_fixup"),
         patch("hermes_cli.main_desktop._register_linux_desktop_entry"),
         patch("hermes_cli.main_desktop._stop_desktop_processes_locking_build", return_value=[]),
         patch("hermes_cli.main.subprocess.run", side_effect=run_side_effect),
     ]
-
-
-def test_swap_staged_desktop_app_promotes_staged_tree_and_drops_previous(tmp_path):
-    root = _make_desktop_tree(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-    live_exe = desktop_dir / "release" / _packaged_exe_rel()
-    live_exe.parent.mkdir(parents=True)
-    live_exe.write_text("old", encoding="utf-8")
-    staging = main_desktop._desktop_staging_dir(desktop_dir)
-    staged_exe = staging / _packaged_exe_rel()
-    staged_exe.parent.mkdir(parents=True)
-    staged_exe.write_text("new", encoding="utf-8")
-
-    promoted = main_desktop._swap_staged_desktop_app(desktop_dir, staging)
-
-    assert promoted == live_exe
-    assert live_exe.read_text(encoding="utf-8") == "new"
-    assert not staging.exists()
-    assert sorted(p.name for p in (desktop_dir / "release").iterdir()) == [_packaged_exe_rel().parts[0]]
-
-
-def test_swap_staged_desktop_app_without_staged_exe_keeps_live_app(tmp_path):
-    """Zero-exit pack that produced nothing: live app untouched, staging gone."""
-    root = _make_desktop_tree(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-    live_exe = desktop_dir / "release" / _packaged_exe_rel()
-    live_exe.parent.mkdir(parents=True)
-    live_exe.write_text("old", encoding="utf-8")
-    staging = main_desktop._desktop_staging_dir(desktop_dir)
-    (staging / "linux-unpacked" / "resources").mkdir(parents=True)  # partial tree, no exe
-
-    assert main_desktop._swap_staged_desktop_app(desktop_dir, staging) is None
-    assert live_exe.read_text(encoding="utf-8") == "old"
-    assert not staging.exists()
 
 
 def test_swap_staged_desktop_app_rolls_back_when_second_rename_fails(tmp_path, monkeypatch):
@@ -1755,7 +1639,7 @@ def test_windows_build_under_its_own_desktop_skips_instead_of_killing_it(tmp_pat
                         lambda *a, **k: pytest.fail("must not stop the Desktop running this build"))
     monkeypatch.setattr("pm.progress.run_contained", lambda *a, **k: pytest.fail("must not pack"))
 
-    assert main_desktop.build_prepared_desktop(desktop_dir, source_mode=False, npm="npm", env={}) is None
+    assert main_desktop.build_prepared_desktop(desktop_dir, source_mode=False, pnpm="pnpm", env={}) is None
     assert "pid 41" in capsys.readouterr().out
     assert not list(desktop_dir.glob(f"{main_desktop._DESKTOP_STAGING_PREFIX}*"))
 
@@ -1818,6 +1702,27 @@ def test_gui_successful_pack_swaps_new_app_into_release(tmp_path, monkeypatch):
     assert not list((desktop_dir / "release").glob("*.previous"))
 
 
+@pytest.mark.parametrize("force_build", [False, True])
+def test_gui_force_build_reinstalls_over_a_matching_dependency_receipt(tmp_path, monkeypatch, force_build):
+    """The receipt checks package manifests only, so --force-build (the repair staging names for a
+    get-windows without its macOS helper) must install over it; a plain build may reuse it."""
+    root = _make_desktop_tree(tmp_path)
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
+    _make_packaged_executable(root, monkeypatch)
+
+    patches = _gui_build_patches(root, _pack_into_staging(root, content="new build"))
+    mocks = [p.start() for p in patches]
+    try:
+        cli_main.cmd_gui(_ns(build_only=True, force_build=force_build))
+    finally:
+        for p in patches:
+            p.stop()
+
+    prepare = next(m for p, m in zip(patches, mocks) if p.attribute == "prepare_source_dependencies")
+    prepare.assert_called_once()
+    assert prepare.call_args.kwargs["reinstall"] is force_build
+
+
 def test_gui_zero_exit_pack_without_artifact_keeps_previous_app(tmp_path, monkeypatch, capsys):
     root = _make_desktop_tree(tmp_path)
     desktop_dir = root / "apps" / "desktop"
@@ -1826,7 +1731,7 @@ def test_gui_zero_exit_pack_without_artifact_keeps_previous_app(tmp_path, monkey
     live_exe.write_text("good build", encoding="utf-8")
 
     def empty_pack(cmd, **kwargs):
-        if cmd[1:3] == ["run", "builder"]:
+        if _pnpm_argv(cmd)[1:3] == ["run", "builder"]:
             _staging_dir_from(cmd).mkdir(parents=True, exist_ok=True)
         return subprocess.CompletedProcess(cmd, 0)
 

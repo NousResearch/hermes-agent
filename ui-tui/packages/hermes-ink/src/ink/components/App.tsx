@@ -11,6 +11,7 @@ import { InputEvent } from '../events/input-event.js'
 import { TerminalFocusEvent } from '../events/terminal-focus-event.js'
 import instances from '../instances.js'
 import {
+  BURST_END_QUIET_MS,
   DECRPM_STATUS,
   INITIAL_STATE,
   type ParsedInput,
@@ -29,17 +30,22 @@ import {
   setTerminalForegroundHex,
   setXtversionName,
   skipKittyKeyboardProtocol,
-  supportsExtendedKeys
+  supportsExtendedKeys,
+  updateTerminalBackgroundHex
 } from '../terminal.js'
+import { DISABLE_MODIFY_OTHER_KEYS, ENABLE_MODIFY_OTHER_KEYS, FOCUS_IN, FOCUS_OUT } from '../termio/csi.js'
 import {
-  DISABLE_KITTY_KEYBOARD,
-  DISABLE_MODIFY_OTHER_KEYS,
-  ENABLE_KITTY_KEYBOARD,
-  ENABLE_MODIFY_OTHER_KEYS,
-  FOCUS_IN,
-  FOCUS_OUT
-} from '../termio/csi.js'
-import { DBP, DEC, DFE, DISABLE_MOUSE_TRACKING, EBP, EFE, SHOW_CURSOR } from '../termio/dec.js'
+  DBP,
+  DEC,
+  DFE,
+  DISABLE_COLOR_SCHEME_UPDATES,
+  DISABLE_MOUSE_TRACKING,
+  EBP,
+  EFE,
+  ENABLE_COLOR_SCHEME_UPDATES,
+  SHOW_CURSOR
+} from '../termio/dec.js'
+import * as kittyKeyboard from '../termio/kitty-keyboard.js'
 
 import AppContext from './AppContext.js'
 import { ClockProvider } from './ClockContext.js'
@@ -180,6 +186,8 @@ export default class App extends PureComponent<Props, State> {
   keyParseState = INITIAL_STATE
   // Timer for flushing incomplete escape sequences
   incompleteEscapeTimer: NodeJS.Timeout | null = null
+  // Check-phase hop between that timer firing and the flush; see flushIncomplete
+  incompleteFlushImmediate: NodeJS.Immediate | null = null
   // Timeout durations for incomplete sequences (ms)
   readonly NORMAL_TIMEOUT = 50 // Short timeout for regular esc sequences
   readonly PASTE_TIMEOUT = 500 // Longer timeout for paste operations
@@ -279,6 +287,11 @@ export default class App extends PureComponent<Props, State> {
       this.incompleteEscapeTimer = null
     }
 
+    if (this.incompleteFlushImmediate) {
+      clearImmediate(this.incompleteFlushImmediate)
+      this.incompleteFlushImmediate = null
+    }
+
     if (this.mouseWatchdogTimer) {
       clearInterval(this.mouseWatchdogTimer)
       this.mouseWatchdogTimer = null
@@ -329,6 +342,9 @@ export default class App extends PureComponent<Props, State> {
         this.props.stdout.write(EBP)
         // Enable terminal focus reporting (DECSET 1004)
         this.props.stdout.write(EFE)
+        // Ask for dark/light theme-change notices (DEC 2031); terminals
+        // without it ignore the mode, and focus regain re-probes anyway.
+        this.props.stdout.write(ENABLE_COLOR_SCHEME_UPDATES)
 
         // Enable extended key reporting so ctrl+shift+<letter> is
         // distinguishable from ctrl+<letter>. We write both the kitty stack
@@ -339,7 +355,7 @@ export default class App extends PureComponent<Props, State> {
         // skipKittyKeyboardProtocol).
         if (supportsExtendedKeys()) {
           if (!skipKittyKeyboardProtocol()) {
-            this.props.stdout.write(ENABLE_KITTY_KEYBOARD)
+            this.props.stdout.write(kittyKeyboard.push())
           }
 
           this.props.stdout.write(ENABLE_MODIFY_OTHER_KEYS)
@@ -429,9 +445,10 @@ export default class App extends PureComponent<Props, State> {
       }
 
       this.props.stdout.write(DISABLE_MODIFY_OTHER_KEYS)
-      this.props.stdout.write(DISABLE_KITTY_KEYBOARD)
+      this.props.stdout.write(kittyKeyboard.pop())
       // Disable terminal focus reporting (DECSET 1004)
       this.props.stdout.write(DFE)
+      this.props.stdout.write(DISABLE_COLOR_SCHEME_UPDATES)
       // Disable bracketed paste mode
       this.props.stdout.write(DBP)
       // Disable mouse tracking. Tracking is asserted by <AlternateScreen> /
@@ -503,15 +520,35 @@ export default class App extends PureComponent<Props, State> {
       })
   }
 
-  // Helper to flush incomplete escape sequences
+  // Timer callback for incomplete escape sequences, unterminated pastes and a
+  // held CR. Node runs timers before the poll phase, so after an event-loop
+  // stall this fires while the next chunk still sits unread in the fd, where
+  // stdin.readableLength cannot see it; flushing here would submit a held CR
+  // ahead of the paste chunk that follows it. Decide in the check phase
+  // instead, after this turn's poll has read whatever was waiting: any read
+  // replaces keyParseState, which voids this flush (processInput re-arms the
+  // timer when the new state still needs one).
   flushIncomplete = (): void => {
-    // Clear the timer reference
     this.incompleteEscapeTimer = null
+    const state = this.keyParseState
 
+    if (this.incompleteFlushImmediate) {
+      clearImmediate(this.incompleteFlushImmediate)
+    }
+
+    this.incompleteFlushImmediate = setImmediate(() => {
+      this.incompleteFlushImmediate = null
+
+      if (this.keyParseState === state) {
+        this.flushIfIdle()
+      }
+    })
+  }
+  flushIfIdle = (): void => {
     // Only proceed if we have an incomplete escape sequence or an unterminated
     // bracketed paste. Missing paste-end markers otherwise leave every later
     // keystroke trapped in the paste buffer.
-    if (!this.keyParseState.incomplete && this.keyParseState.mode !== 'IN_PASTE') {
+    if (!this.keyParseState.incomplete && this.keyParseState.mode !== 'IN_PASTE' && !this.keyParseState.pendingReturn) {
       return
     }
 
@@ -524,10 +561,7 @@ export default class App extends PureComponent<Props, State> {
     // drain stdin next and clear this timer. Prevents both the spurious
     // Escape key and the lost scroll event.
     if (this.props.stdin.readableLength > 0) {
-      this.incompleteEscapeTimer = setTimeout(
-        this.flushIncomplete,
-        this.keyParseState.mode === 'IN_PASTE' ? this.PASTE_TIMEOUT : this.NORMAL_TIMEOUT
-      )
+      this.incompleteEscapeTimer = setTimeout(this.flushIncomplete, this.flushTimeout())
 
       return
     }
@@ -555,17 +589,22 @@ export default class App extends PureComponent<Props, State> {
     // If we have incomplete escape sequences or an unterminated paste, set a
     // timer to flush/reset them. Paste starts are complete CSI sequences, so
     // checking only `incomplete` would never arm the watchdog.
-    if (this.keyParseState.incomplete || this.keyParseState.mode === 'IN_PASTE') {
+    // A held trailing CR (scripted `text` + Enter) is released by the same flush.
+    if (this.keyParseState.incomplete || this.keyParseState.mode === 'IN_PASTE' || this.keyParseState.pendingReturn) {
       // Cancel any existing timer first
       if (this.incompleteEscapeTimer) {
         clearTimeout(this.incompleteEscapeTimer)
       }
 
-      this.incompleteEscapeTimer = setTimeout(
-        this.flushIncomplete,
-        this.keyParseState.mode === 'IN_PASTE' ? this.PASTE_TIMEOUT : this.NORMAL_TIMEOUT
-      )
+      this.incompleteEscapeTimer = setTimeout(this.flushIncomplete, this.flushTimeout())
     }
+  }
+  flushTimeout = (): number => {
+    if (this.keyParseState.mode === 'IN_PASTE') {
+      return this.PASTE_TIMEOUT
+    }
+
+    return this.keyParseState.pendingReturn ? BURST_END_QUIET_MS : this.NORMAL_TIMEOUT
   }
   handleReadable = (): void => {
     // Detect long stdin gaps (tmux attach, ssh reconnect, laptop wake).
@@ -642,6 +681,34 @@ export default class App extends PureComponent<Props, State> {
     // and Clock (interval speed) — no App setState needed.
     setTerminalFocused(isFocused)
     this.props.onTerminalFocusChange?.(isFocused)
+
+    // The user may have flipped the terminal/OS theme while away.
+    if (isFocused) {
+      this.refreshTerminalBackground()
+    }
+  }
+
+  // Re-ask the terminal for its background (OSC 11) after focus regain or a
+  // color-scheme notice, so a mid-session dark/light switch re-themes the UI
+  // instead of keeping the startup palette. One probe in flight at a time.
+  backgroundRefreshInFlight = false
+  refreshTerminalBackground = (): void => {
+    if (this.backgroundRefreshInFlight || !this.props.stdout.isTTY) {
+      return
+    }
+
+    this.backgroundRefreshInFlight = true
+    void Promise.all([this.querier.send(oscColor(11)), this.querier.flush()])
+      .then(([bg]) => {
+        const bgHex = bg ? parseOscColor(bg.data) : undefined
+
+        if (bgHex) {
+          updateTerminalBackgroundHex(bgHex)
+        }
+      })
+      .finally(() => {
+        this.backgroundRefreshInFlight = false
+      })
   }
   handleSuspend = (): void => {
     if (!this.isRawModeSupported()) {
@@ -709,6 +776,10 @@ function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined,
     // input — route them to the querier to resolve pending promises.
     if (item.kind === 'response') {
       app.querier.onResponse(item.response)
+
+      if (item.response.type === 'colorScheme') {
+        app.refreshTerminalBackground()
+      }
 
       continue
     }

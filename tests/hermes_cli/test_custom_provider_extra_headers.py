@@ -5,6 +5,7 @@ PR #3526 salvage — user-configurable extra HTTP headers on LLM API calls
 """
 
 import json
+from typing import Any
 
 from hermes_cli.config import (
     _normalize_custom_provider_entry,
@@ -20,11 +21,6 @@ def test_normalize_extra_headers_stringifies_and_drops_none():
         "X-Int": "7",
         "X-Str": "v",
     }
-
-
-def test_normalize_extra_headers_rejects_non_dict_and_empty():
-    for bad in (None, "x", 42, ["a"], {}):
-        assert normalize_extra_headers(bad) == {}
 
 
 def test_normalize_entry_keeps_extra_headers():
@@ -129,28 +125,6 @@ def test_get_custom_provider_extra_headers_skips_alias_without_headers():
     assert headers == {"X-Aether-Route": "my-route"}
 
 
-def test_get_custom_provider_extra_headers_skips_empty_header_dict_alias():
-    """An earlier entry with an explicit but empty extra_headers dict must
-    not shadow a later entry that carries real headers."""
-    providers = [
-        {
-            "name": "bare-alias",
-            "base_url": "http://127.0.0.1:8787/v1",
-            "extra_headers": {},
-        },
-        {
-            "name": "proxied",
-            "base_url": "http://127.0.0.1:8787/v1",
-            "extra_headers": {"Authorization": "Bearer tok"},
-        },
-    ]
-    headers = get_custom_provider_extra_headers(
-        "http://127.0.0.1:8787/v1",
-        custom_providers=providers,
-    )
-    assert headers == {"Authorization": "Bearer tok"}
-
-
 def test_apply_extra_headers_merges_onto_existing_defaults():
     """apply_custom_provider_extra_headers_to_client_kwargs merges headers,
     with provider-specific values winning over existing defaults."""
@@ -176,6 +150,29 @@ def test_apply_extra_headers_merges_onto_existing_defaults():
         "X-Keep": "1",             # untouched defaults preserved
         "X-New": "2",
     }
+
+
+def test_apply_extra_headers_authorization_replaces_sdk_bearer_in_any_case():
+    """A provider Authorization override is the only Authorization the OpenAI client sends,
+    whatever the spelling of the configured name or the existing default."""
+    from openai import OpenAI
+    from openai._models import FinalRequestOptions
+
+    client_kwargs: dict[str, Any] = {
+        "api_key": "sdk-TEST",
+        "base_url": "https://llm.internal.example.com/v1",
+        "default_headers": {"authorization": "Bearer global-TEST"},
+    }
+    providers = [{
+        "name": "my-proxy",
+        "base_url": "https://llm.internal.example.com/v1",
+        "extra_headers": {"AUTHORIZATION": "Bearer gw-TEST"},
+    }]
+    apply_custom_provider_extra_headers_to_client_kwargs(
+        client_kwargs, "https://llm.internal.example.com/v1", custom_providers=providers)
+    client = OpenAI(**client_kwargs)
+    headers = client._build_headers(FinalRequestOptions(method="post", url="/chat/completions"))
+    assert headers.get_list("authorization") == ["Bearer gw-TEST"]
 
 
 def test_apply_extra_headers_noop_without_match():

@@ -7,6 +7,54 @@ from pathlib import Path
 import sys
 
 
+def _record_selection(source: Path, extras: list[str]) -> None:
+    """Publish the built extras as the store's venv selection, as a bundle build does.
+
+    A sync that finds no runtime selection starts from this one, so the first opt-in
+    extra installed on use extends the shipped environment instead of replacing it
+    with a generation that carries only that extra. The frozen build installed exactly
+    this list from the lock, so it is recorded as given; an anchor inventory
+    (``installed_extras``) misses meta extras such as ``all`` and claims extras whose
+    anchors other packages happen to provide.
+    """
+    from pm.lock import Facts
+    from pm.packages import Venv
+    from pm.paths import facts_path
+
+    selected = sorted(set(extras))
+    stamp = Venv(source.resolve()).expected_stamp(selected, plugin_dirs=[])
+    Facts(facts_path()).record_state("venv", stamp, selected)
+
+
+def _all_extras_selection(source: Path, python: Path | None = None) -> list[str]:
+    """Record supported, non-opt-in extras for --all-extras builds.
+
+    Keep meta extras like ``all`` so older volumes can reuse the image. Apply the same
+    gates as dependency refresh will: ``source``'s table on the ``python`` that installs it (default:
+    the managed one), never this builder's checkout, interpreter or installed anchors.
+    """
+    from pm.extras import extra_supported
+    from pm.features import declared_extras, opt_in_extras
+    from pm.workspace import _resolve_target_environment
+
+    root = source.resolve()
+    target, _ = _resolve_target_environment(python)
+    environment = dict(target) if target is not None else None
+    skipped = set(opt_in_extras(root))
+    return [extra for extra in declared_extras(root)
+            if extra not in skipped
+            and extra_supported(extra, environment=environment, importable=lambda _: False, root=root)]
+
+
+def _check_record_selection(parser: argparse.ArgumentParser, args: argparse.Namespace, *,
+                            build: bool, requirements: list[str]) -> None:
+    """Only a project build of an --extra list or of --all-extras has a selection to record."""
+    if args.record_selection and (not build or requirements or args.manager_runtime
+                                  or args.groups or not (args.extras or args.all_extras)):
+        parser.error("--record-selection records the extras of a project environment build"
+                     " (an --extra list or --all-extras)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     import pm
 
@@ -35,9 +83,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--sealed", action="store_true")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--explicit", action="store_true", help="CLI builds are always explicit requests")
+    parser.add_argument("--record-selection", action="store_true",
+                        help="record the built extras (the --extra list, or supported non-opt-in extras for --all-extras) "
+                             "as this install's baseline dependency selection")
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--requirements", type=Path)
     parser.add_argument("--requirement", action="append", default=[])
+    parser.add_argument("--lock", type=Path,
+                        help="uv.lock the requirements were exported from; its overrides apply")
     args = parser.parse_args(argv)
     requirements = list(args.requirement)
     if args.requirements is not None:
@@ -61,6 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--out is required when building an environment")
     if args.manager_runtime and args.python is None:
         parser.error("--manager-runtime requires the target --python")
+    _check_record_selection(parser, args, build=build, requirements=requirements)
     try:
         if args.exact_lock:
             from pm.uv_cache_prune import prune_uv_cache_to_lock
@@ -91,6 +145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             executable = pm.build_requirements_environment(
                 requirements, out=args.out, python=args.python, cache=args.cache,
                 wheelhouse=args.wheelhouse, offline=args.offline, sealed=args.sealed, explicit=True,
+                lock=args.lock,
             )
         else:
             executable = pm.build_environment(
@@ -99,6 +154,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 no_install_project=args.no_install_project, frozen=not args.resolve,
                 sealed=args.sealed, offline=args.offline, explicit=True,
             )
+            if args.record_selection:
+                selected = _all_extras_selection(args.source, args.python) if args.all_extras else args.extras
+                _record_selection(args.source, selected)
     except (pm.InstallError, OSError, ValueError) as exc:
         print(f"python environment: {exc}", file=sys.stderr)
         return 1

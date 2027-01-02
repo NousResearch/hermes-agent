@@ -54,6 +54,19 @@ class _RootCache:
             self._neg.clear()
             self._inflight.clear()
 
+    def unsettled(self, cwds: list[str]) -> list[str]:
+        """``cwds`` whose :func:`resolve` could still spawn ``git``: not a fresh negative and not a
+        positive with its common root cached. One lock pass, so an all-warm call schedules nothing."""
+        now = time.monotonic()
+        with self._lock:
+            roots, neg = self._roots, self._neg
+            return [
+                cwd
+                for cwd in cwds
+                if neg.get(cwd, 0.0) <= now
+                and not (cwd in roots and (f"common:{cwd}" in roots or neg.get(f"common:{cwd}", 0.0) > now))
+            ]
+
     def resolve(self, key: str, probe) -> str:
         while True:
             with self._lock:
@@ -128,12 +141,42 @@ def resolve(cwd: str) -> dict | None:
     return {"repo_root": common_repo_root(cwd) or worktree_root, "worktree_root": worktree_root}
 
 
-def warm_roots(cwds: Iterable[str], max_workers: int = _WARM_WORKERS) -> None:
+_warm_pool: ThreadPoolExecutor | None = None
+_warm_pool_lock = threading.Lock()
+
+
+def _reset_after_fork() -> None:
+    # Parent workers cannot release inherited locks or signal outstanding probes.
+    global _warm_pool, _warm_pool_lock, _cache
+    _warm_pool = None
+    _warm_pool_lock = threading.Lock()
+    _cache = _RootCache()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
+
+
+def _warm_executor() -> ThreadPoolExecutor:
+    """One lazy bounded probe pool for every warm call (was a fresh pool per call)."""
+    global _warm_pool
+    with _warm_pool_lock:
+        if _warm_pool is None:
+            _warm_pool = ThreadPoolExecutor(max_workers=_WARM_WORKERS, thread_name_prefix="git-warm")
+        return _warm_pool
+
+
+def warm_roots(cwds: Iterable[str]) -> None:
     """Pre-resolve many cwds' roots in parallel (bounded) so a cold first paint
-    doesn't serialize one git spawn per session cwd; results land in the cache."""
-    pending = sorted({(cwd or "").strip() for cwd in cwds} - {""})
+    doesn't serialize one git spawn per session cwd; results land in the cache.
+    Already-settled cwds are dropped first, so a warm sidebar refresh submits no work."""
+    paths = sorted({(cwd or "").strip() for cwd in cwds} - {""})
+    pending = _cache.unsettled(paths)
+    if not pending and len(paths) > 1:
+        # A cached batch no longer waits on probe workers. Give the gateway loop
+        # a chance to acquire the GIL between CPU-bound phases of the tree build.
+        time.sleep(0)
     if len(pending) == 1:
         resolve(pending[0])
     elif pending:
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending))) as pool:
-            list(pool.map(resolve, pending))
+        list(_warm_executor().map(resolve, pending))

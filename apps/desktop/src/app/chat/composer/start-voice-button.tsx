@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
+import { useVoiceLivePrewarm } from './hooks/use-voice-live-prewarm'
+import { useTouchTapClick } from './touch-text-entry'
 import { useVoiceEngineName, VoiceEngineRows } from './voice-engine-rows'
 
 /**
@@ -31,11 +33,15 @@ export function StartVoiceButton({
 }) {
   const { t } = useI18n()
   const engine = useVoiceEngineName()
+  // Mint the live engine's session grant while the user reaches for the button.
+  const prewarm = useVoiceLivePrewarm(!disabled)
+  const tap = useTouchTapClick()
 
   return (
     <span className="flex items-center">
       <Tip label={engine ? `${label} — ${engine}` : label} placement="control">
         <Button
+          {...tap}
           aria-label={label}
           className={cn(PRIMARY_ICON_BTN, engine && 'rounded-r-none')}
           disabled={disabled}
@@ -44,6 +50,8 @@ export function StartVoiceButton({
             recordAction('composer.voice', 'click')
             onStart()
           }}
+          onFocus={prewarm}
+          onPointerEnter={prewarm}
           size="icon"
           type="button"
         >
@@ -56,7 +64,7 @@ export function StartVoiceButton({
             <DropdownMenuTrigger asChild>
               <Button
                 aria-label={t.composer.voiceEngine}
-                className={cn(GHOST_ICON_BTN, 'w-5 rounded-l-none p-0')}
+                className={cn(GHOST_ICON_BTN, 'w-(--composer-voice-menu-size) rounded-l-none p-0')}
                 disabled={disabled}
                 size="icon"
                 type="button"

@@ -855,6 +855,50 @@ def parse_model_input(
             return (normalize_provider(provider_part), model_part)
     return (current_provider, stripped)
 
+def list_available_providers() -> list[dict[str, Any]]:
+    """``{id, label, aliases, authenticated}`` per listed provider (shared with ``hermes model`` / ``/model``)."""
+    from hermes_cli.models_catalog_static import listed_canonical_providers
+    aliases_for: dict[str, list[str]] = {}
+    for alias, canonical in _PROVIDER_ALIASES.items():
+        aliases_for.setdefault(canonical, []).append(alias)
+    return [
+        {
+            "id": pid,
+            "label": _PROVIDER_LABELS.get(pid, pid),
+            "aliases": aliases_for.get(pid, []),
+            "authenticated": _provider_has_credentials(pid)}
+        for pid in [p.slug for p in listed_canonical_providers()] + ["custom"]]
+
+
+def parse_model_input(
+        raw: str, current_provider: str, *, custom_ids: Optional[set[str]] = None) -> tuple[str, str]:
+    """Parse ``/model`` input into ``(provider, model)``. The colon is a provider delimiter only when
+    the left side is a known provider/alias, so ``anthropic/claude-3.5-sonnet:beta`` stays a model.
+    ``custom_ids`` is the caller's already-loaded set of configured ``custom:<name>`` ids (default:
+    read from config) so one decision never consults two config sources."""
+    stripped = raw.strip()
+    colon = stripped.find(":")
+    if colon > 0:
+        provider_part = stripped[:colon].strip().lower()
+        model_part = stripped[colon + 1:].strip()
+        if provider_part and model_part and provider_part in _KNOWN_PROVIDER_NAMES:
+            if provider_part == "custom":
+                configured = _configured_custom_provider_ids() if custom_ids is None else custom_ids
+                # Longest configured ``custom:<name>`` id that prefixes the input wins.
+                lowered = stripped.lower()
+                for custom_id in sorted(configured - {"custom"}, key=len, reverse=True):
+                    if lowered.startswith(f"{custom_id.lower()}:"):
+                        return custom_id, stripped[len(custom_id) + 1 :].strip()
+                # ``custom:local:qwen`` → ("custom:local", "qwen") for a configured named provider;
+                # single-colon ``custom:qwen`` → ("custom", "qwen") as before.
+                if ":" in model_part:
+                    custom_name, actual_model = (part.strip() for part in model_part.split(":", 1))
+                    if custom_name and actual_model:
+                        if f"custom:{custom_name.lower()}" in configured:
+                            return (f"custom:{custom_name.lower()}", actual_model)
+                        return ("custom", model_part)
+            return (normalize_provider(provider_part), model_part)
+    return (current_provider, stripped)
 
 def _get_custom_base_url() -> str:
     """The custom endpoint ``model.base_url`` from config.yaml."""
@@ -1465,6 +1509,9 @@ def _bedrock_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]
     except Exception:
         return None
 
+        return bedrock_model_ids_or_none()
+    except Exception:
+        return None
 
 def _azure_foundry_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
     """Live ``GET <base>/models`` of the configured Azure Foundry resource (#27989).
@@ -1810,6 +1857,23 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
     ctx = contextvars.copy_context()
     threading.Thread(target=lambda: ctx.run(_refresh), daemon=True, name=f"model-cache-swr-{cache_key}").start()
 
+    def _refresh() -> None:
+        try:
+            from hermes_cli.codex_models import CATALOG_BACKGROUND_TIMEOUT, CATALOG_TIMEOUT
+            CATALOG_TIMEOUT.set(CATALOG_BACKGROUND_TIMEOUT)  # nobody waits here; this copied context ends with the thread
+            entry = (refresh_fn or _default_refresh)()
+            if entry:
+                # Re-reads under the write lock: a plain load-modify-save would let concurrent warms drop rows.
+                _store_cache_entry(cache_key, entry)
+        except Exception:
+            logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)
+        finally:
+            with _swr_refresh_lock:
+                _swr_refresh_inflight.discard(inflight_key)
+
+    # copy_context: the refresh must read the calling profile's credentials and write ITS disk cache.
+    ctx = contextvars.copy_context()
+    threading.Thread(target=lambda: ctx.run(_refresh), daemon=True, name=f"model-cache-swr-{cache_key}").start()
 
 def _provider_models_cache_path() -> Path:
     from hermes_constants import get_hermes_home
@@ -1932,6 +1996,10 @@ def _save_provider_models_cache(data: dict) -> None:
     except Exception:
         pass
 
+def _store_cache_entry(cache_key: str, entry: dict) -> None:
+    """Write one row into the disk cache, re-reading it under the thread + cross-process locks: a slow
+    fetch worker or another process must never write back the snapshot it loaded before fetching."""
+    from hermes_cli.models_cache_lock import write_under_cache_lock
 
 def _store_cache_entry(cache_key: str, entry: dict) -> None:
     """Write one row into the disk cache, re-reading it under the thread + cross-process locks: a slow

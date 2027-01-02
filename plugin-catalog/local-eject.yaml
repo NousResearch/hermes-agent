@@ -1,0 +1,19 @@
+name: local-eject
+title: Local Eject
+repo: https://github.com/johiny/hermes-local-eject
+sha: 75f6d23d47863df82b6509f0482e46ac7e052f1d
+version: "1.2.0"
+maintainer: johiny
+tier: community
+category: models
+docs_url: https://github.com/johiny/hermes-local-eject#readme
+screenshots:
+  - https://raw.githubusercontent.com/johiny/hermes-local-eject/75f6d23d47863df82b6509f0482e46ac7e052f1d/docs/local-eject-picker.gif
+description: "Manage local llama.cpp and Strata models from the Hermes Desktop status bar. View GPU memory, load a local model or release it across chats. Requires a local runtime. Disclosure — if the local llama.cpp runtime is enabled, starts it when Hermes starts. Scans model folders, polls local servers, runs nvidia-smi and the Strata CLI as your user with a limited set of environment variables, and can create Strata profiles and start or stop local model servers. Ejecting a model or using Clean VRAM affects every chat using that model; Clean VRAM runs without a confirmation. Deep Clean and Clean Zombies list the registered helper processes they will stop and ask first. Automatic recovery is off by default; if you turn it on, the runtime is restarted after two failed health checks 30 seconds apart, even if you stopped it by hand. Settings can remove llama.cpp presets after confirmation and keeps the model files. Optional HTTP hooks, off by default, send requests to the addresses you configure."
+requires_hermes: ">=0.23.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_api_request]
+  provides_middleware: []
+  requires_env: []

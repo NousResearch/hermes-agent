@@ -1,0 +1,115 @@
+"""Regression for #61276: api_server agent entry under multiplex isolation.
+
+When gateway.multiplex_profiles is on, get_secret fails closed without a
+profile secret scope. Requests with a ``/p/<profile>/`` prefix are scoped by
+``_profile_scope(profile)``, but plain requests on the default listener used
+to get ``nullcontext()`` — so agent runs crashed with UnscopedSecretError on
+their first credential read (e.g. OPENROUTER_BASE_URL). ``_profile_scope``
+now enters the DEFAULT profile's runtime scope when multiplex is active and
+no profile was requested.
+
+Adapted from PR #61283 by @giggling-ginger (originally targeting a
+pre-``_profile_scope`` helper); no live gateway or network.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from agent import secret_scope as ss
+from gateway.config import PlatformConfig
+from gateway.platforms.api_server import APIServerAdapter
+
+
+@pytest.fixture(autouse=True)
+def _reset_multiplex():
+    ss.set_multiplex_active(False)
+    yield
+    ss.set_multiplex_active(False)
+
+
+@pytest.fixture
+def adapter():
+    return APIServerAdapter(PlatformConfig(enabled=True))
+
+
+class TestProfileScopeDefaultFallback:
+    def test_noop_when_multiplex_off(self, adapter, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_BASE_URL", "https://from-environ.example/v1")
+        with adapter._profile_scope(None):
+            # Legacy single-profile path: unscoped get_secret reads os.environ.
+            assert ss.get_secret("OPENROUTER_BASE_URL") == "https://from-environ.example/v1"
+        assert ss.current_secret_scope() is None
+
+
+@pytest.mark.asyncio
+async def test_profile_middleware_binds_auth_before_handler(
+    adapter, tmp_path, monkeypatch
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from gateway.config import GatewayConfig
+    from gateway.platforms.api_server import _api_request_profile
+
+    worker_home = tmp_path / "profiles" / "worker"
+    worker_home.mkdir(parents=True)
+    profile_key = "a" * 32
+    default_key = "b" * 32
+    (worker_home / ".env").write_text(
+        f"API_SERVER_KEY={profile_key}\n", encoding="utf-8"
+    )
+    adapter._api_key = default_key
+    adapter.gateway_runner = type(
+        "_Runner", (), {"config": GatewayConfig(multiplex_profiles=True)}
+    )()
+    monkeypatch.setattr(
+        "hermes_cli.profiles.profiles_to_serve",
+        lambda multiplex: [
+            ("default", tmp_path), ("worker", worker_home)
+        ],
+    )
+    monkeypatch.setattr(
+        "hermes_cli.profiles.get_profile_dir",
+        lambda name: tmp_path if name == "default" else worker_home,
+    )
+    ss.set_multiplex_active(True)
+
+    async def authenticated(request):
+        auth_error = adapter._check_auth(request)
+        if auth_error is not None:
+            return auth_error
+        return web.json_response(
+            {"profile": _api_request_profile.get() or "default"}
+        )
+
+    app = web.Application(
+        middlewares=[adapter._make_profile_prefix_middleware()]
+    )
+    app.router.add_get("/v1/test", authenticated)
+    app.router.add_get("/p/{profile}/v1/test", authenticated)
+
+    async with TestClient(TestServer(app)) as client:
+        default_response = await client.get(
+            "/v1/test",
+            headers={"Authorization": f"Bearer {default_key}"},
+        )
+        assert default_response.status == 200
+
+        default_alias = await client.get(
+            "/p/default/v1/test",
+            headers={"Authorization": f"Bearer {default_key}"},
+        )
+        assert default_alias.status == 200
+
+        rejected = await client.get(
+            "/p/worker/v1/test",
+            headers={"Authorization": f"Bearer {default_key}"},
+        )
+        assert rejected.status == 401
+
+        accepted = await client.get(
+            "/p/worker/v1/test",
+            headers={"Authorization": f"Bearer {profile_key}"},
+        )
+        assert accepted.status == 200
+        assert (await accepted.json())["profile"] == "worker"

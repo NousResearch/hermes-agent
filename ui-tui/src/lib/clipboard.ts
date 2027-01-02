@@ -3,7 +3,21 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 const CLIPBOARD_MAX_BUFFER = 4 * 1024 * 1024
-const POWERSHELL_ARGS = ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw'] as const
+
+// How long one helper may take. A Wayland helper waiting on compositor focus (GNOME without
+// data-control) never exits; unbounded, it froze paste and leaked a helper per copy. The limit is
+// per helper, so a stuck one still leaves the next (xclip through XWayland) its full turn, and
+// PowerShell gets longer because a cold start alone can take seconds.
+const helperTimeoutMs = (cmd: string) => (cmd.startsWith('powershell') ? 15_000 : 5000)
+
+// PowerShell read: base64-encode the clipboard content to avoid ANSI codepage
+// corruption (same problem as the write path — see comment at line 94).
+const POWERSHELL_READ_ARGS = [
+  '-NoProfile',
+  '-NonInteractive',
+  '-Command',
+  '[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-Clipboard -Raw)))'
+] as const
 
 type ClipboardRun = typeof execFileAsync
 
@@ -33,19 +47,19 @@ export function isUsableClipboardText(text: null | string): text is string {
 function readClipboardCommands(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv
-): Array<{ args: readonly string[]; cmd: string }> {
+): Array<{ args: readonly string[]; cmd: string; base64?: boolean }> {
   if (platform === 'darwin') {
     return [{ cmd: 'pbpaste', args: [] }]
   }
 
   if (platform === 'win32') {
-    return [{ cmd: 'powershell', args: POWERSHELL_ARGS }]
+    return [{ cmd: 'powershell', args: POWERSHELL_READ_ARGS, base64: true }]
   }
 
-  const attempts: Array<{ args: readonly string[]; cmd: string }> = []
+  const attempts: Array<{ args: readonly string[]; cmd: string; base64?: boolean }> = []
 
-  if (env.WSL_INTEROP) {
-    attempts.push({ cmd: 'powershell.exe', args: POWERSHELL_ARGS })
+  if (env.WSL_INTEROP || env.WSL_DISTRO_NAME) {
+    attempts.push({ cmd: 'powershell.exe', args: POWERSHELL_READ_ARGS, base64: true })
   }
 
   if (env.WAYLAND_DISPLAY) {
@@ -70,17 +84,24 @@ function readClipboardCommands(
 export async function readClipboardText(
   platform: NodeJS.Platform = process.platform,
   run: ClipboardRun = execFileAsync,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs?: number
 ): Promise<string | null> {
   for (const attempt of readClipboardCommands(platform, env)) {
     try {
       const result = await run(attempt.cmd, [...attempt.args], {
         encoding: 'utf8',
+        killSignal: 'SIGKILL',
         maxBuffer: CLIPBOARD_MAX_BUFFER,
+        timeout: timeoutMs ?? helperTimeoutMs(attempt.cmd),
         windowsHide: true
       })
 
       if (typeof result.stdout === 'string') {
+        if (attempt.base64) {
+          return Buffer.from(result.stdout.trim(), 'base64').toString('utf8')
+        }
+
         return result.stdout
       }
     } catch {
@@ -91,32 +112,105 @@ export async function readClipboardText(
   return null
 }
 
+// PowerShell on Windows/WSL decodes piped stdin with the system ANSI code
+// page (e.g. CP936), not UTF-8, so $input-based writes mangle CJK/emoji. We
+// instead base64-encode the UTF-8 bytes and pass them as a -Command argument,
+// decoding with UTF8.GetString — this removes the stdin-encoding variable
+// entirely (also immune to BOM injection on redirect). PowerShell entries set
+// stdin=false; every other backend reads UTF-8 stdin natively.
+type WriteCmd = { args: readonly string[]; cmd: string; stdin: boolean }
+
+function _powershellWriteScript(b64: string): string {
+  return `Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}')))`
+}
+
+function writeClipboardCommands(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): WriteCmd[] {
+  if (platform === 'darwin') {
+    return [{ cmd: 'pbcopy', args: [], stdin: true }]
+  }
+
+  if (platform === 'win32') {
+    return [{ cmd: 'powershell', args: ['-NoProfile', '-NonInteractive'], stdin: false }]
+  }
+
+  const attempts: WriteCmd[] = []
+
+  if (env.WSL_INTEROP || env.WSL_DISTRO_NAME) {
+    attempts.push({ cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive'], stdin: false })
+  }
+
+  if (env.WAYLAND_DISPLAY) {
+    attempts.push({ cmd: 'wl-copy', args: ['--type', 'text/plain'], stdin: true })
+  }
+
+  attempts.push({ cmd: 'xclip', args: ['-selection', 'clipboard', '-in'], stdin: true })
+  attempts.push({ cmd: 'xsel', args: ['--clipboard', '--input'], stdin: true })
+
+  return attempts
+}
+
 /**
  * Write plain text to the system clipboard.
  *
- * On macOS this uses `pbcopy`. On other platforms we intentionally return
- * false for now; non-mac copy still falls back to OSC52.
+ * Tries native platform tools in fallback order:
+ * - macOS: pbcopy
+ * - Windows: PowerShell Set-Clipboard
+ * - WSL: powershell.exe Set-Clipboard
+ * - Linux Wayland: wl-copy --type text/plain
+ * - Linux X11: xclip -selection clipboard -in
+ * - Linux X11 alt: xsel --clipboard --input
+ *
+ * Returns true if at least one backend succeeded, false otherwise
+ * (callers should fall back to OSC52 on false).
  */
 export async function writeClipboardText(
   text: string,
   platform: NodeJS.Platform = process.platform,
-  start: typeof spawn = spawn
+  start: typeof spawn = spawn,
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs?: number
 ): Promise<boolean> {
-  if (platform !== 'darwin') {
-    return false
+  for (const cmdEntry of writeClipboardCommands(platform, env)) {
+    try {
+      const ok = await new Promise<boolean>(resolve => {
+        const args = cmdEntry.stdin
+          ? [...cmdEntry.args]
+          : [...cmdEntry.args, '-Command', _powershellWriteScript(Buffer.from(text, 'utf8').toString('base64'))]
+
+        const child = start(cmdEntry.cmd, args, {
+          stdio: [cmdEntry.stdin ? 'pipe' : 'ignore', 'ignore', 'ignore'],
+          windowsHide: true
+        })
+
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL')
+          resolve(false)
+        }, timeoutMs ?? helperTimeoutMs(cmdEntry.cmd))
+
+        const settle = (ok: boolean) => {
+          clearTimeout(timer)
+          resolve(ok)
+        }
+
+        child.unref()
+        child.once('error', () => settle(false))
+        child.once('close', (code: number | null) => settle(code === 0))
+
+        if (cmdEntry.stdin) {
+          // Killing (or losing) a helper mid-write raises EPIPE on this pipe. Unhandled, the TUI
+          // counts it as a dead terminal and exits after five (entry.tsx); 'close' reports the failure.
+          child.stdin?.on('error', () => {})
+          child.stdin?.end(text)
+        }
+      })
+
+      if (ok) {
+        return true
+      }
+    } catch {
+      // Fall through to the next clipboard backend.
+    }
   }
 
-  try {
-    const ok = await new Promise<boolean>(resolve => {
-      const child = start('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
-
-      child.once('error', () => resolve(false))
-      child.once('close', code => resolve(code === 0))
-      child.stdin.end(text)
-    })
-
-    return ok
-  } catch {
-    return false
-  }
+  return false
 }

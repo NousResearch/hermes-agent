@@ -5,13 +5,13 @@ Covers the fix for slash commands not being recognized when sent via
 """
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from tests.e2e.conftest import (
     BOT_USER_ID,
-    E2E_MESSAGE_SETTLE_DELAY,
     get_response_text,
     make_discord_message,
     make_fake_dm_channel,
@@ -21,9 +21,12 @@ from tests.e2e.conftest import (
 pytestmark = pytest.mark.asyncio
 
 
-async def dispatch(adapter, msg):
+async def dispatch(adapter, msg, *, timeout=15.0):
+    """Deliver *msg* and return once a reply is sent, or after *timeout*. The first reply takes about 0.4 s."""
     await adapter._handle_message(msg)
-    await asyncio.sleep(E2E_MESSAGE_SETTLE_DELAY)
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not adapter.send.called and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.05)
 
 
 class TestMentionStrippedCommandDispatch:
@@ -66,7 +69,7 @@ class TestMentionStrippedCommandDispatch:
     async def test_no_mention_in_channel_dropped(self, discord_adapter):
         """Message without @mention in server channel → silently dropped."""
         msg = make_discord_message(content="/help", mentions=[])
-        await dispatch(discord_adapter, msg)
+        await dispatch(discord_adapter, msg, timeout=2.0)
         assert get_response_text(discord_adapter) is None
 
     async def test_dm_no_mention_needed(self, discord_adapter):
@@ -104,3 +107,51 @@ class TestAutoThreadingPreservesCommand:
         response = get_response_text(discord_adapter)
         assert response is not None
         assert "/new" in response
+
+
+class TestRepliedToMediaDispatch:
+    async def test_reply_to_image_message_caches_referenced_attachment(
+        self, discord_adapter, bot_user, monkeypatch
+    ):
+        """A text reply to an image-bearing Discord message should give the agent that image."""
+        cached_path = "/tmp/replied-discord-image.png"
+
+        async def fake_cache_image_from_url(url, *, ext=".jpg"):
+            assert url == "https://cdn.discordapp.com/attachments/image.png"
+            assert ext == ".png"
+            return cached_path
+
+        monkeypatch.setattr(
+            "plugins.platforms.discord.adapter.cache_image_from_url",
+            fake_cache_image_from_url,
+        )
+        discord_adapter.handle_message = AsyncMock()
+
+        attachment = SimpleNamespace(
+            content_type="image/png",
+            filename="image.png",
+            url="https://cdn.discordapp.com/attachments/image.png",
+            size=1234,
+        )
+        referenced_message = SimpleNamespace(
+            id=12345,
+            content="",
+            attachments=[attachment],
+        )
+        msg = make_discord_message(
+            content=f"<@{BOT_USER_ID}> what's in this image?",
+            mentions=[bot_user],
+        )
+        msg.type = 19
+        msg.reference = SimpleNamespace(message_id=12345, resolved=referenced_message)
+
+        await discord_adapter._handle_message(msg)
+
+        discord_adapter.handle_message.assert_awaited_once()
+        await_args = discord_adapter.handle_message.await_args
+        assert await_args is not None
+        event = await_args.args[0]
+        assert event.reply_to_message_id == "12345"
+        assert event.media_urls == [cached_path]
+        assert event.media_types == ["image/png"]
+        assert event.message_type.value == "photo"

@@ -172,7 +172,7 @@ def owner_attempt_provably_over(conn, task_id) -> bool:
     and the pause holds.
     """
     from hermes_cli import kanban_db as kb
-    from hermes_cli.kanban_db_dispatch import _worker_alive
+    from hermes_cli.kanban_db_dispatch import _previous_instantiation_fingerprint, _worker_alive
     if _latest_run_event(conn, task_id, 'worker_bound'):
         return False  # a bound run is the crash sweep's to book (bound_interpreter_gone)
     receipt = _owner_receipt(conn, task_id)
@@ -181,7 +181,13 @@ def owner_attempt_provably_over(conn, task_id) -> bool:
     row = conn.execute(
         "SELECT claim_lock, claim_expires, worker_pid, worker_started_at, last_heartbeat_at "
         "FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if row is None or not _host_local_lock(row['claim_lock']):
+    if row is None:
+        return False
+    # A previous instantiation's fingerprint epoch is the same proof as a host-local lock
+    # after a container recreate rotates the hostname (#169750); the settled-admission and
+    # expired-claim checks below still govern.
+    if not _host_local_lock(row['claim_lock']) and not _previous_instantiation_fingerprint(
+            row['worker_started_at']):
         return False
     pids = _run_worker_pids(conn, row, task_id)
     if any(_worker_alive(pid, fingerprint) for pid, fingerprint in pids):

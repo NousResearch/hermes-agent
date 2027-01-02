@@ -1266,6 +1266,19 @@ class CompactionWindowMixin:
                      or self._head_has_visible_turn(messages, compress_start))
             ):
                 compress_end = bridge_idx
+                # The bridge is the reply to the user message just before it; leaving that user message in
+                # the window while its reply stays in the tail would make the summarizer invent an outcome
+                # for it (#180149). Pull the cut back over the bridge's assistant/tool rows to the user row
+                # that started the turn, so the pair stays in the tail together.
+                probe = bridge_idx - 1
+                while probe >= compress_start and messages[probe].get("role") in ("assistant", "tool"):
+                    probe -= 1
+                if (
+                    probe >= compress_start
+                    and messages[probe].get("role") == "user"
+                    and probe >= progress_floor(messages, compress_start, probe, self._is_context_summary_message)
+                ):
+                    compress_end = probe
         compress_end = self._user_leading_tail_cut(messages, compress_start, compress_end)
         return compress_start, compress_end
 

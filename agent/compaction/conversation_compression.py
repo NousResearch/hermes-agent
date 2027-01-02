@@ -48,6 +48,7 @@ from agent.compaction.attempt import (
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
     _restore_compressor_attempt_state,
 )
+from agent.compaction.attachments import warn_previews_archived
 from agent.compaction._feasibility import (
     _direct_messages_for_pre_compress_memory, check_compression_model_feasibility, lazy_compression_feasibility_check,
     replay_compression_warning,
@@ -974,8 +975,7 @@ def _salvage_or_refuse_grown_transcript(
         "Compression refused: compressed transcript would be larger than the original (session=%s, ~%s -> ~%s "
         "tokens); keeping the original transcript unchanged", agent.session_id or "none", f"{rough_in:,}", f"{rough_out:,}",
     )
-    # Flag the refusal on compressor state so /compress feedback reports it instead
-    # of comparing list lengths and claiming success.
+    # /compress feedback reports the refusal from this flag instead of comparing list lengths and claiming success.
     with contextlib.suppress(Exception):
         agent.context_compressor._last_compress_refused_would_grow = True
     with contextlib.suppress(Exception):
@@ -1055,6 +1055,7 @@ def _finish_compaction_boundary(
 
     # A warning, not progress: store it on _compression_warning so a late-bound status_callback can replay it.
     compressor = agent.context_compressor
+    warn_previews_archived(agent, compacted=record_completed is not None)
     count = compressor.compression_count
     if count >= 2:
         warning = (
@@ -1524,10 +1525,8 @@ def _admit_candidate(req: _Request, messages: list, candidate: _Candidate) -> Op
         _refuse_unmeasurable_candidate(agent, e, attempt=req.attempt)
         return None
     if reinserted_reply is not None:
-        logger.info(
-            "Compression: engine folded away the just-delivered assistant reply; reinserted it into the "
-            "active set (session=%s).", agent.session_id or "none",
-        )
+        logger.info("Compression: engine folded away the just-delivered assistant reply; reinserted it into the "
+                    "active set (session=%s).", agent.session_id or "none")
     _fold_todo_snapshot(agent, rows)
     _ensure_compressed_has_user_turn(messages, rows)
     sized = _salvage_or_refuse_grown_transcript(agent, candidate.before, rows, attempt=req.attempt)

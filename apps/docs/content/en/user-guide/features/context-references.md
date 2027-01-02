@@ -70,6 +70,7 @@ Context references are bounded to prevent overwhelming the model's context windo
 |-----------|-------|----------|
 | Soft limit | 25% of context length | Warning appended, expansion proceeds |
 | Hard limit | 50% of context length | Expansion refused, original message returned unchanged |
+| Compaction trigger | the size at which the chat is compacted (`compression.threshold_tokens` or its percentage) | The attached text of the largest `@file:` references is saved, and the agent reads it in parts with `read_file`; smaller ones stay inline |
 | Folder entries | 200 files max | Excess entries replaced with `- ...` |
 | Git commits | 10 max | `@git:N` clamped to range [1, 10] |
 

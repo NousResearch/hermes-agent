@@ -35,8 +35,10 @@ def keep(container_path: str, host_path: str) -> None:
         assign(conversation, {(hermes_home_key(), container_path): host_path})
 
 
-def assign(session_id: str, files: Optional[SkillFiles]) -> None:
-    """List what a load registered for the conversation *session_id*."""
+def assign(session_id: Optional[str], files: Optional[SkillFiles]) -> None:
+    """List what a load registered for the conversation *session_id*; without one there is nobody to list it for."""
+    if not session_id:
+        return
     for (profile, container_path), host_path in (files or {}).items():
         _files.setdefault((session_id, profile), {})[container_path] = host_path
 

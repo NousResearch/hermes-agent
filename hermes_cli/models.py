@@ -2331,28 +2331,51 @@ def probe_api_models(
     if _ssl_context is not None:
         _open_kwargs["ssl_context"] = _ssl_context
     all_timed_out, started = True, time.monotonic()
-    for candidate_base, is_fallback in candidates:
-        url = candidate_base.rstrip("/") + "/models"
-        tried.append(url)
-        try:
-            data = _get_json(url, headers=headers, **_open_kwargs, timeout=max(  # one wait for both URLs
-                timeout - (time.monotonic() - started), min(timeout, 5.0)) if is_fallback else timeout)
-        except Exception as exc:
-            # TLS, authentication and parsing failures must not hide corrected settings.
-            cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            if isinstance(cause, TimeoutError):
-                break  # same host: guessing its other URL only doubles the wait
-            all_timed_out = False
-            continue
-        if _neg_key is not None:
-            _probe_neg_cache.pop(_neg_key, None)
-        from hermes_cli.chat_catalog import note_catalog_item
+    rejected: list[tuple[str, bool]] = []
+    timed_out = False
+    # An explicit Authorization from provider extra_headers must win over the Bearer retry.
+    _custom_auth = api_mode == "anthropic_messages" and any(k.lower() == "authorization" for k in headers)
 
-        probed = [item.get("id", "") for item in data.get("data", [])
-                  if not (isinstance(item, dict) and note_catalog_item(item))]
-        return _probe_result(
-            probed, url, candidate_base.rstrip("/"),
-            alternate_base if alternate_base != candidate_base else normalized, is_fallback)
+    def _sweep(hdrs: dict[str, str], cands: list[tuple[str, bool]], record: bool):
+        nonlocal all_timed_out, timed_out
+        for candidate_base, is_fallback in cands:
+            url = candidate_base.rstrip("/") + "/models"
+            if url not in tried:
+                tried.append(url)
+            try:
+                data = _get_json(url, headers=hdrs, **_open_kwargs, timeout=max(  # one wait for both URLs
+                    timeout - (time.monotonic() - started), min(timeout, 5.0)) if is_fallback else timeout)
+            except Exception as exc:
+                # TLS, authentication and parsing failures must not hide corrected settings.
+                cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                if record and getattr(exc, "code", None) in (401, 403):
+                    rejected.append((candidate_base, is_fallback))
+                if isinstance(cause, TimeoutError):
+                    timed_out = True
+                    break  # same host: guessing its other URL only doubles the wait
+                all_timed_out = False
+                continue
+            if _neg_key is not None:
+                _probe_neg_cache.pop(_neg_key, None)
+            from hermes_cli.chat_catalog import note_catalog_item
+
+            probed = [item.get("id", "") for item in data.get("data", [])
+                      if not (isinstance(item, dict) and note_catalog_item(item))]
+            return _probe_result(
+                probed, url, candidate_base.rstrip("/"),
+                alternate_base if alternate_base != candidate_base else normalized, is_fallback)
+        return None
+
+    result = _sweep(headers, candidates, record=True)
+    if result is None and rejected and not timed_out and api_key and api_mode == "anthropic_messages" and not _custom_auth:
+        # Some anthropic-mode endpoints (openmodel.ai) accept x-api-key on /messages but only
+        # Authorization: Bearer on /models. Retry the rejected candidates once; a timeout means
+        # the host is unreachable, so a second full budget would only double the wait.
+        retry_headers = {k: v for k, v in headers.items() if k.lower() not in ("x-api-key", "anthropic-version")}
+        retry_headers["Authorization"] = f"Bearer {api_key}"
+        result = _sweep(retry_headers, list(rejected), record=False)
+    if result is not None:
+        return result
 
     if _neg_key is not None and all_timed_out:
         _probe_neg_cache[_neg_key] = time.monotonic()

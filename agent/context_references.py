@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under, is_project_env_basename
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from tools.builtin.files.binary import has_binary_extension, has_opaque_document_extension, is_pdf_path
 from utils.path_containment import is_within
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
@@ -432,6 +433,11 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
             ref, path, descriptor="live SQLite database file",
             reason="not previewed: raw access would cancel SQLite's POSIX locks.",
             guidance="Do not open this file directly while its database connection is live.",
+        )
+    except UnicodeDecodeError:
+        return None, _on_disk_reference_block(
+            ref, path, descriptor="not UTF-8 text", reason="not inlined.",
+            guidance="Use your tools to read or convert it; do not tell the user the file type is unsupported.",
         )
     return early or _format_file_reference(ref, path, text, max_inline_tokens)
 
@@ -885,8 +891,11 @@ def _parse_file_reference_value(value: str) -> tuple[str, int | None, int | None
 
 
 def _is_binary_file(path: Path) -> bool:
-    mime = mimetypes.guess_type(path.name)[0]
-    if mime and not mime.startswith("text/") and not path.name.endswith(_TEXT_EXTENSIONS):
+    name = path.name
+    mime = mimetypes.guess_type(name)[0]
+    # The type alone proves nothing: .sh, .tex and, where Office registered it, .csv have a non-text one too.
+    if (mime and not mime.startswith("text/") and not name.endswith(_TEXT_EXTENSIONS)
+            and (has_binary_extension(name) or has_opaque_document_extension(name) or is_pdf_path(name))):
         return True
     with path.open("rb") as fh:  # sniff only; read_bytes() materialized the whole file
         return b"\x00" in fh.read(4096)

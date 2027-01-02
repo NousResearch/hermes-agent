@@ -354,6 +354,7 @@ import { isHermesProcess } from './hermes-process'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
 import { requestHudClose } from './hud-close'
 import { cursorPointInWindow } from './hud-cursor'
+import { hudCloseRestoresMainWindow, routeHudSummon } from './hud-deep-link'
 import { startHudGameOverlayWatch } from './hud-game-overlay'
 import { applyHudResetBounds, defaultHudBounds } from './hud-geometry'
 import { registerHudIpc } from './hud-ipc'
@@ -11376,11 +11377,14 @@ let hudWindow: BrowserWindow | null = null
 // to HUD until Electron actually destroys that window.
 const hudWindows = new WeakSet<BrowserWindow>()
 
-// Whether closing the HUD should bring the main window back. Armed whenever a
-// live main window exists at HUD-open time, visible or not: the HUD hides the
-// app window itself, so a main window minimized or behind another app when
-// the HUD opened still needs a surface back — arming only on `isVisible()`
-// left the user with NO Hermes window after the second toggle (#88513).
+// Whether closing the HUD should bring the main window back. Armed whenever
+// the main window is on screen (visible, even behind another app) or
+// minimized at HUD-open time: the HUD hides the app window itself, so a
+// window minimized or behind another app when the HUD opened still needs a
+// surface back — arming only on `isVisible()` left the user with NO Hermes
+// window after the second toggle (#88513). A tray-hidden window is NOT
+// armed: an external summon (hermes://hud/summon, the modifier tap) must not
+// expose a Desktop the launcher left hidden. See hudCloseRestoresMainWindow.
 let hudRestoreMainWindow = false
 
 // The session the HUD is currently on, reported by its renderer whenever the
@@ -11876,7 +11880,7 @@ function openHudWindow(sessionId, profile) {
     return hudWindow
   }
 
-  hudRestoreMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed())
+  hudRestoreMainWindow = hudCloseRestoresMainWindow(mainWindow)
   hudSessionId = sessionId || null
   hudProfile = profileKey
   hudWindow = spawnHudWindow(sessionId, profileKey)
@@ -15982,6 +15986,29 @@ function handleDeepLink(url) {
     params[k] = v
   })
   const payload = { kind, name, params }
+
+  // hermes://hud/summon[?profile=KEY] — the launcher-side HUD summon
+  // (#127228). Routed here instead of to the renderer: the HUD is a
+  // main-process window with its own renderer, so the link is a window
+  // activation, not navigation, and the main window keeps whatever state the
+  // launcher found it in. A summon that lands before the app is ready joins
+  // the boot queue and is replayed once by 'hermes:deep-link-ready'. Every
+  // other link keeps the renderer delivery below, including its activation.
+  if (routeHudSummon(payload, {
+    appReady: app.isReady(),
+    queue: queued => {
+      _pendingDeepLink = queued
+    },
+    summon: profile => {
+      // Same guards as the modifier-tap summon: never spawn a HUD on the way out.
+      if (!isQuittingForHandoff && !backendShutdown.hasStarted()) {
+        openHudWindow(null, profile)
+        rememberLog(`[deeplink] summoned HUD${profile ? ` (${profile})` : ''}`)
+      }
+    }
+  })) {
+    return
+  }
 
   // Route the Windows Copilot hardware key (registered by the MSIX
   // copilotkeyprovider fragment). quick-entry is the eventual summon; for

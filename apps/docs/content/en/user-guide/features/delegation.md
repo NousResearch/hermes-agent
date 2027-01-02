@@ -700,9 +700,14 @@ final response before the CLI exits.
   Joining does not auto-approve commands or guarantee successful child outcomes.
   Inspect results and verify artifacts. Managed/safe workers still reject child
   delegation until their child-registration contract is available.
-- **Separate limits:** `--run-budget` remains unsupported by gateway chat; it is not
-  required for joining. `terminal.oneshot_completion_wait_seconds` is not a
-  delegation timeout. Canonical terminal notifications remain gateway-owned.
+- **Separate limits:** `--run-budget` is accepted by gateway chat — the CLI freezes it
+  into the session at creation (`--format stream-json` and bypass launches refuse the
+  flag; use `agent.run_budget_seconds` in config.yaml there) — but it is advisory: one
+  wrap-up notice at 80 % elapsed and implicit provider stale timeouts capped to the
+  remaining budget, never a stop at 100 %. For a real deadline, wrap the command in an
+  outer `timeout`. It is not required for joining.
+  `terminal.oneshot_completion_wait_seconds` is not a delegation timeout. Canonical
+  terminal notifications remain gateway-owned.
 
 Closing the CLI detaches rather than terminating its gateway-owned turn. Child
 execution is still process-local to that owner: use a durable scheduler for work

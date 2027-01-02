@@ -87,7 +87,7 @@ without `-Q` ends with main's `Resume this session with: hermes --resume <id>` b
 |---|---|---|
 | `-w` / `--worktree` | Worktree creation is a launcher-side step the authority does not expose | `hermes --tui -w` |
 | `--image` | No client-side attachment staging on this path | attach in `hermes --tui` or Desktop |
-| `--run-budget` | No per-launch run budget in the creation contract | `agent.run_budget_seconds` in config.yaml |
+| `--run-budget` | The transport client never sends a per-launch budget — it is not absent from the creation contract: the classic `hermes chat -q`/`-Q` path (HermesCLI) sends it and the owner freezes it as the session's `agent.run_budget_seconds` | `agent.run_budget_seconds` in config.yaml, or the same flag on a plain (non-`--format stream-json`, non-bypass) `hermes chat` launch |
 | `-v` / `--verbose` | Display-only; the client has no verbose renderer | `hermes logs --follow` (the refusal also names `hermes chat --tui -v`, whose canonical Ink path does not yet carry the flag) |
 | `--no-restore-cwd` | The gateway keeps the session's frozen cwd | `--in <dir>` |
 | `--create-if-missing` without `-c <name>` | Nothing to create by name | `-c <name> --create-if-missing` |

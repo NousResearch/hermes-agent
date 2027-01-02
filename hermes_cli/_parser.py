@@ -310,9 +310,12 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         "Optional wall-clock budget in seconds for each conversation run. "
         "At 80%% elapsed the agent gets a one-time wrap-up notice, and "
         "implicit provider stale timeouts are capped to the remaining "
-        "budget so one hung call can't consume the run. Unset = off. "
+        "budget so one hung call can't consume the run (local endpoints "
+        "keep their own agent.local_stream_stale_timeout grace). Unset = off. "
         "Also configurable as agent.run_budget_seconds in config.yaml. "
-        "Intended for one-shot/eval invocations with a hard ceiling."))
+        "Advisory, not enforced: nothing stops a run when the budget is "
+        "exhausted — for a hard deadline, wrap the invocation in an outer "
+        "timeout."))
     inherited(chat_parser, "--yolo", action="store_true", default=SUPPRESS,
               help="Bypass all dangerous command approval prompts (use at your own risk)")
     inherited(chat_parser, "--pass-session-id", action="store_true", default=SUPPRESS,

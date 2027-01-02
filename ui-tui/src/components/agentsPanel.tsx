@@ -12,7 +12,7 @@ import { type AgentRows, buildAgentRows, dockRowLimit } from '../lib/agentRows.j
 import { processGlyph } from '../lib/processGlyph.js'
 import { statusGlyph } from '../lib/subagentGlyph.js'
 import { fmtDuration } from '../lib/subagentTree.js'
-import { compactPreview } from '../lib/text.js'
+import { compactPreview, middlePreview } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 
 export interface ProcessBlock {
@@ -70,7 +70,7 @@ export function ProcessRowLine({ cols, row, t }: { cols: number; row: ProcessRow
   return (
     <Text wrap="truncate-end">
       <Text color={glyph.color}>{glyph.glyph} </Text>
-      <Text color={t.color.text}>{compactPreview(row.command, commandWidth)}</Text>
+      <Text color={t.color.text}>{middlePreview(row.command, commandWidth)}</Text>
       <Text color={t.color.muted}> · {activity}</Text>
     </Text>
   )

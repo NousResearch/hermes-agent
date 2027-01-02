@@ -1,7 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 import { compactNumber } from '@hermes/shared/format'
 import type { ToolLabel } from '@hermes/shared/gateway-events'
-import { clipUnits } from '@hermes/shared/text-clip'
+import { clipEndUnits, clipUnits } from '@hermes/shared/text-clip'
 
 import {
   LIVE_RENDER_MAX_CHARS,
@@ -49,6 +49,19 @@ export const compactPreview = (s: string, max: number) => {
   const one = s.replace(WS_RE, ' ').trim()
 
   return !one ? '' : one.length > max ? clipUnits(one, max - 1) + '…' : one
+}
+
+/** `compactPreview` that cuts the middle: a shell command tells itself apart at its end, after `cd DIR && /path/to/`. */
+export const middlePreview = (s: string, max: number) => {
+  const one = s.replace(WS_RE, ' ').trim()
+
+  if (one.length <= max) {
+    return one
+  }
+
+  const tail = Math.ceil((max - 1) * 0.6)
+
+  return `${clipUnits(one, max - 1 - tail)}…${clipEndUnits(one, tail)}`
 }
 
 export const estimateTokensRough = (text: string) => (!text ? 0 : (text.length + 3) >> 2)

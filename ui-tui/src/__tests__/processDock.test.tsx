@@ -167,3 +167,38 @@ it('paints a Processes block under the agents without letting either block hide 
 
   expect(collapsed.trim().split('\n')).toHaveLength(1)
 })
+
+it('shows the last line a process printed, without the control codes around it', () => {
+  const tailOf = (output_tail: string) =>
+    buildProcessRows(
+      [{ command: 'serve', output_tail, session_id: 'p', started_epoch: NOW - 30, status: 'running' }],
+      NOW * 1000
+    )[0]?.detail
+
+  expect(tailOf('\x1b[32m\x1b[4mexec\x1b[24m zsh\x1b[39m\r\n')).toBe('last: exec zsh')
+  expect(tailOf('\x1b]8;;https://example.com\x07open\x1b]8;;\x07\n')).toBe('last: open')
+  // A shell's exit-time `clear`, or a hidden cursor, is not a line of output.
+  expect(tailOf('server up\n\x1b[H\x1b[2J\x1b[3J')).toBe('last: server up')
+  expect(tailOf('\x1b[2K\x1b[?25l')).toBe('running')
+})
+
+it('keeps the end of a long command in view, where `cd DIR && /path/to/tool` commands differ', () => {
+  const command = (sub: string) => `cd /home/me/work/project && /home/me/work/project/node_modules/.bin/vite ${sub}`
+
+  const rows = buildProcessRows(
+    ['build --watch', 'preview --port 5000'].map((sub, i) => ({
+      command: command(sub),
+      output_tail: 'ready\n',
+      session_id: `p${i}`,
+      started_epoch: NOW - 30,
+      status: 'running'
+    })),
+    NOW * 1000
+  )
+
+  const lines = paint(<AgentsPanelView cols={80} {...buildAgentRows([], [], NOW * 1000)}
+    processes={buildProcessBlock(rows, 5)} t={DEFAULT_THEME} />).split('\n')
+
+  expect(lines.find(line => line.includes('build --watch'))).toMatch(/cd \/home.*….*vite build --watch · 30s · last: ready/)
+  expect(lines.some(line => line.includes('vite preview --port 5000'))).toBe(true)
+})

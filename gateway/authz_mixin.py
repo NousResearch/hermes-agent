@@ -18,6 +18,7 @@ from gateway.bot_loop_guard import BotLoopGuard
 from gateway.config import Platform
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.slash_access import policy_for_runner_source
 from gateway.whatsapp_identity import (
     expand_whatsapp_aliases as _expand_whatsapp_auth_aliases,
     normalize_whatsapp_identifier as _normalize_whatsapp_identifier,
@@ -98,6 +99,10 @@ def _coerce_allow_set(raw) -> set[str]:
 
 def _allows(allowed: set[str], candidate: Optional[str]) -> bool:
     return "*" in allowed or candidate in allowed
+
+
+# Platforms whose agent is told whether the sender is the owner (``_resolve_owner_status``).
+_OWNER_STATUS_PLATFORMS = frozenset({Platform.WHATSAPP})
 
 
 def _adapter_config_extra(adapter) -> dict:
@@ -1034,6 +1039,18 @@ class GatewayAuthorizationMixin:
             allowed_ids |= self._adapter_resolved_allowlist_ids(source)
             allowed_ids |= self._adapter_allowlist_aliases(source, _coerce_allow_set(platform_allowlist))
         return "*" in allowed_ids or _principal_matches_allowlist(source, user_id, allowed_ids)
+
+    def _resolve_owner_status(self, source) -> None:
+        """Settle ``source.is_owner`` for this turn, before the context prompt or the sender label renders
+        it: whether the sender is on the admin list of the chat's scope (``allow_admin_from`` in a DM,
+        ``group_allow_admin_from`` in a group), by the rule slash commands and ``/whoami`` use. None
+        where that scope has no admin list. Needed each turn: the durable inbound envelope rebuilds
+        ``source`` without ``is_owner``."""
+        if getattr(source, "platform", None) not in _OWNER_STATUS_PLATFORMS:
+            return
+        policy = policy_for_runner_source(self, source)
+        has_admin_list = policy.enabled and not policy.bots_only
+        source.is_owner = policy.is_admin(source.user_id) if has_admin_list else None
 
     def _get_unauthorized_dm_behavior(self, platform: Optional[Platform], *, profile: Optional[str] = None) -> str:
         """How unauthorized DMs are handled ("pair" / "ignore" / "decline") for a platform.

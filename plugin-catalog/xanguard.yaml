@@ -1,0 +1,28 @@
+name: xanguard
+title: Xanguard
+repo: https://github.com/xanguard-tech/xanguard-mcp-server
+sha: 24e0f277d6df691c7174c95f1d1c98c8c2518005
+version: "0.1.2"
+description: >-
+  Real-time Twitter/X WebSocket and REST API skill and MCP server for live post monitoring,
+  deleted tweet recovery, follow and profile change alerts, configurable image OCR, reconnect
+  replay, and live latency telemetry via Xanguard (https://api.xanguard.tech). Portable Agent
+  Plugins v1.1.0 package (root plugin.json + mcp.json + skills/xanguard/SKILL.md) running over
+  npx stdio (requires Node.js 18+). Disclosure: xanguard_live_latency reads public telemetry
+  from https://xanguard.tech/speed.json without credentials; all other tools send requests to
+  https://api.xanguard.tech using your XANGUARD_API_KEY (paid B2B plans start at $49/mo for
+  10 tracked handles; optional REST Data add-on starts at $149/mo). Target management tools
+  modify your account's tracked handles and stream configuration.
+maintainer: Xanguard
+tier: community
+category: tools
+requires_hermes: ">=0.19"
+docs_url: https://docs.xanguard.tech/b2b/
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - XANGUARD_API_KEY

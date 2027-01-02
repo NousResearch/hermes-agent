@@ -51,7 +51,8 @@ def is_skipped_plugin_dir(name: str) -> bool:
     __MACOSX__, …) can raise PermissionError when walked and take down every later tool call
     (#86996); foreign-harness dirs hold another tool's manifest convention; staging dirs are transient."""
     return ((name.startswith("__") and name.endswith("__")) or name in _FOREIGN_HARNESS_MANIFEST_DIRS
-            or name.startswith(_STAGING_PREFIXES))
+            or name.startswith(_STAGING_PREFIXES)
+            or _PARKED_PLUGIN.fullmatch(name) is not None)
 
 
 def _is_working_copy(path: str, name: str) -> bool:

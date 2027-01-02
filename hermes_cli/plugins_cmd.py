@@ -1176,7 +1176,7 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
         logger.warning("Skipping unreadable plugin directory %s: %s", base, exc)
         return
     for d in children:
-        if source == "project" and is_skipped_plugin_dir(d.name):
+        if is_skipped_plugin_dir(d.name):
             continue
         try:
             if not d.is_dir() or (depth == 0 and skip_names and d.name in skip_names):

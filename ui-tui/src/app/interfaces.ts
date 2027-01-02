@@ -12,7 +12,7 @@ import type {
 } from '@hermes/shared/gateway-types'
 import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'react'
 
-import type { PasteEvent } from '../components/textInput.js'
+import type { PasteEvent, TextInputGhostApi } from '../components/textInput.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
@@ -292,6 +292,7 @@ export interface OverlayState {
   /** Modal widget app — owns input, blocks the composer. */
   widget: ActiveWidget | null
   journey: boolean
+  mail: boolean
   modelPicker: boolean | { refresh?: boolean }
   pager: null | PagerState
   petPicker: boolean
@@ -475,6 +476,8 @@ export interface ComposerRefs {
 }
 
 export interface ComposerState {
+  /** The input the held completion rows answer; differs from the typed text while a refresh is in flight. */
+  compFor: string
   compIdx: number
   compReplace: number
   completions: CompletionItem[]
@@ -519,6 +522,7 @@ export interface InputHandlerContext {
   composer: {
     actions: ComposerActions
     /** Live TextInput buffer ref, updated synchronously on every keystroke before deferred flushes. */
+    ghostApiRef?: MutableRefObject<null | TextInputGhostApi>
     liveInputRef?: MutableRefObject<string>
     refs: ComposerRefs
     state: ComposerState
@@ -600,6 +604,8 @@ export interface GatewayEventHandlerContext {
 export interface SlashSubmission {
   attachments: Array<{ path: string; mime: string }>
   expand: (text: string) => string
+  /** Puts the images (not the command) back in the composer, for a command that did not use them. */
+  restoreImages?: () => void
 }
 
 /** `typed` is false for programmatic calls (a picker re-issuing `/model <x>`, the backend's alias
@@ -683,6 +689,7 @@ export interface AppLayoutComposerProps {
   compIdx: number
   completions: CompletionItem[]
   empty: boolean
+  ghostApiRef?: MutableRefObject<null | TextInputGhostApi>
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
   input: string
   inputBuf: string[]
@@ -739,6 +746,8 @@ export interface AppOverlaysProps {
   completions: CompletionItem[]
   onApprovalChoice: (choice: string, include?: number[]) => void
   onApprovalTell: (text: string) => void
+  /** Text typed while a job suggestion has the keys: it goes to the composer. */
+  onApprovalType: (text: string) => void
   onClarifyCancel: () => void
   onClarifyQuestionAnswer: (qid: string, value: string) => void
   onActiveSessionSelect: (sessionId: string) => void

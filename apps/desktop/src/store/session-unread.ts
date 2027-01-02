@@ -26,7 +26,7 @@ import {
   sessionPinId
 } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
-import type { SessionOwnerScope } from './session-request-router'
+import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 // Cycle (session-states imports this module): read these only inside functions.
 import { $focusedSessionState, $sessionTiles } from './session-states'
 import { pageHonorsLatestOrder } from './transcript-tail'
@@ -499,7 +499,7 @@ interface BotChatTip {
 // A paginated transcript may never contain the entire session. Even a
 // short one can omit folded rows counted by the multiplexed roster.
 // Compare the painted reply with one fresh row from the owning gateway.
-async function latestReplyId({ connectionId, id, profile }: BotChatTip) {
+async function latestReply({ connectionId, id, profile }: BotChatTip) {
   if (!connectionId) {
     return
   }
@@ -516,9 +516,35 @@ async function latestReplyId({ connectionId, id, profile }: BotChatTip) {
 
   const row = page.messages.at(-1)
   if (row?.role === 'assistant' && (!row.session_id || row.session_id === id)) {
-    return row.row_id ?? row.id
+    // The gateway's own line for a turn that produced nothing is stored as the assistant's.
+    const said = row.display_kind === 'failed_turn' ? '' : (row.display_content ?? row.content ?? '')
+
+    return { id: row.row_id ?? row.id, text: String(said).trim() }
   }
 }
+
+/** Bot Chats, by unread marker, holding a reply the user has not opened: their gateway said the turn is over and
+ *  the last stored message is the reply. A marker alone does not say so: a turn stopped before any output lights
+ *  one too, and so does a prompt still waiting for approval. Goes with the marker. */
+export const $unseenBotReplies = atom<Readonly<Record<string, true>>>({})
+
+export async function noteUnseenBotReply(owner: BotChatTip, chatId: string) {
+  const marker = ownerUnreadId(chatId, owner.profile, owner.connectionId ?? '')
+  const marked = () => $unreadFinishedMarkers.get()[owner.profile]?.includes(marker)
+
+  if (marked() && (await latestReply(owner).catch(() => undefined))?.text && marked()) {
+    $unseenBotReplies.set({ ...$unseenBotReplies.get(), [marker]: true })
+  }
+}
+
+$unreadFinishedMarkers.listen(markers => {
+  const held = Object.keys($unseenBotReplies.get())
+  const kept = held.filter(marker => Object.values(markers).some(ids => ids.includes(marker)))
+
+  if (kept.length !== held.length) {
+    $unseenBotReplies.set(Object.fromEntries(kept.map(marker => [marker, true])))
+  }
+})
 
 // A main-surface refresh arms a resume, it doesn't await it. Either REST
 // or the resume can paint first, even before the status response arrives.
@@ -561,9 +587,9 @@ export function waitForBotChatReply(owner: BotChatTip, count: number, focused: (
     const stopPaint = tile ? $focusedSessionState.listen(check) : $messages.listen(check)
     check()
     if (!done) {
-      void latestReplyId(owner).then(rowId => {
-        if (!done && rowId != null) {
-          latest = rowId
+      void latestReply(owner).then(reply => {
+        if (!done && reply?.id != null) {
+          latest = reply.id
           check()
         }
       })
@@ -949,11 +975,33 @@ export function forgetSessionUnread(candidateIds: readonly (null | string | unde
   }
 }
 
+/** The backend read last taken into account per chat. A row that repeats it says nothing about a turn
+ *  that has finished since, whose own page is still on its way. */
+const knownReads = new Map<string, number>()
+
+/** The backend reports a NEW read (`last_read_at`, written by any surface) with nothing unread after it.
+ *  NULL means never tracked and 0 means marked unread: neither is a read. */
+function readOnBackendSinceActivity(row: SessionInfo): boolean {
+  const readAt = row.last_read_at
+
+  if (!readAt || row.unread !== false) {
+    return false
+  }
+
+  const key = JSON.stringify([row.connection_id ?? '', profileKeyForRow(row), sessionPinId(row)])
+  const isNew = knownReads.get(key) !== readAt
+  knownReads.set(key, readAt)
+
+  return isNew
+}
+
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
  *  tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
- *  up green on first sight. Known, unselected rows are left alone — the gap
- *  between their watermark and live count IS the unread signal. */
+ *  up green on first sight. A row read on another surface since its last
+ *  activity (backend `last_read_at`) tracks its live count too. Other known
+ *  rows are left alone — the gap between their watermark and live count IS
+ *  the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
@@ -975,12 +1023,13 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     const durableId = sessionPinId(row)
     const bucket = next?.[profile] ?? seen[profile]
 
-    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
+    // On screen, or read on another surface (Mobile, another window) since its last activity: the
+    // backend owns read state and this record is its cache, so any lingering marker is stale.
+    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id)) || readOnBackendSinceActivity(row)) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
       }
 
-      // Any lingering explicit marker for the on-screen session is stale.
       const markers = $unreadFinishedMarkers.get()[profile]
 
       if (markers) {
@@ -1149,6 +1198,28 @@ function rehydrateFromDiskOnce(): void {
     // Unreadable storage: keep the in-memory state — same fallback the
     // atoms started from.
   }
+}
+
+/** False only when the chat opened as *id* belongs to someone else: a same-id chat of theirs. The focused
+ *  tab names its own owner. Main's is *route*, else its recorded routes: when those disagree, nothing says
+ *  whose chat it is and none is read. With no route at all, any row of that id may be the opened one. */
+export function isOwnedByOpenedChat(row: SessionInfo, id: string, route?: null | SessionOwnerRoute): boolean {
+  const tile = focusedTileOwner(id)
+  const routes = route ? [route] : getSessionOwnerHints(id)
+  const owners = tile ? [tile] : routes.map(owner => normalizeProfileKey(owner.targetProfile || owner.profile))
+
+  return owners.every(owner => owner === profileKeyForRow(row))
+}
+
+/** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */
+export function isFocusedChat(row: SessionInfo): boolean {
+  const id = $focusedStoredSessionId.get()
+
+  return (
+    Boolean(id) &&
+    isSelected(row, id) &&
+    profileKeyForRow(row) === (focusedTileOwner(id!) ?? resolveSelectedOwnerProfile(id!))
+  )
 }
 
 function onListChange(): void {

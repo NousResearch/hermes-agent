@@ -611,8 +611,8 @@ class InProcessSession:
     def compress(self, args: str = "") -> Any:
         """Mirror ``hermes_cli.cli_session_mixin`` ``/compress``: install ``after_messages``, follow a
         rotated session id, re-flush the handoff on rotation, finalize the engine notification."""
-        from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import compress_now, parse_compress_args
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.modes.manual import compress_now, parse_compress_args
 
         before_sid = self.sid
         result = compress_now(self.agent, self.history, parse_compress_args(args), task_id=before_sid)
@@ -656,9 +656,8 @@ class Ledger:
             assert new, f"{where}: the turn issued no model request"
             first = new[0]
             if compaction:
-                # Pre-turn compaction rewrites what this request carries; a post-turn pass (micro)
-                # rewrites the durable view after it. Either way the break lands on this request or
-                # the next turn's first request; both are declared.
+                # Pre-turn compaction rewrites what this request carries, so the break lands on this
+                # request or the next turn's first request; both are declared.
                 self.compaction_request_idx += [self._seen_main, len(reqs)]
             else:
                 if self.model_view is not None:

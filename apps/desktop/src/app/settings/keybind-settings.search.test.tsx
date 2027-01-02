@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -27,7 +28,9 @@ afterEach(() => {
 function renderPage() {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
-      <KeybindSettings />
+      <MemoryRouter>
+        <KeybindSettings />
+      </MemoryRouter>
     </I18nProvider>
   )
 }
@@ -59,6 +62,30 @@ describe('Keyboard Shortcuts page search', () => {
     expect($commandPaletteOpen.get()).toBe(true)
     expect($commandPalettePage.get()).toBe('settings')
     expect($commandPaletteSeed.get()).toBe('zzzz')
+  })
+
+  it('lists Quick Entry with its configured global shortcut, and finds it by search', async () => {
+    vi.stubGlobal('hermesDesktop', {
+      quickEntry: {
+        getSettings: vi.fn().mockResolvedValue({ enabled: true, registered: true, shortcut: 'Control+Shift+Space' }),
+        setSettings: vi.fn()
+      }
+    })
+
+    try {
+      renderPage()
+      expect(await screen.findByDisplayValue('Control+Shift+Space')).toBeTruthy()
+
+      const field = screen.getByPlaceholderText('Search shortcuts…')
+
+      fireEvent.change(field, { target: { value: 'quick' } })
+      expect(screen.getByDisplayValue('Control+Shift+Space')).toBeTruthy()
+
+      fireEvent.change(field, { target: { value: 'palette' } })
+      expect(screen.queryByDisplayValue('Control+Shift+Space')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('restores the page categories when the query is cleared', () => {

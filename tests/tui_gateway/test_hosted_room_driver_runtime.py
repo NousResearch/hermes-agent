@@ -14,6 +14,7 @@ import pytest
 from gateway import hosted_room_driver as state
 from gateway import hosted_rooms
 from tui_gateway.hosted_room_driver import (
+    MemberMovingError,
     MAX_TERMINAL_TEXT_BYTES,
     ROOM_SESSION_SOURCE,
     HostedRoomBinding,
@@ -536,6 +537,32 @@ def test_transport_resolver_selects_member_transport_without_forking_state(
     assert all(binding == BINDING for binding, _, _ in resolutions)
     assert all(task_identity == identity for _, task_identity, _ in resolutions)
     assert any(method == "submit" for method, _ in selected.calls)
+
+
+@pytest.mark.parametrize("refused_at, status", [("resolve_exact", "queued"), ("create", "queued"), ("submit", "running")])
+def test_a_member_still_being_moved_keeps_its_turn_in_the_queue_until_it_may_have_run(db, store, refused_at, status):
+    class Moving(FakeSessionRPC):
+        refused = 0
+
+        def _call(self, name, kwargs):
+            if name == refused_at and not self.refused:
+                self.refused += 1
+                raise MemberMovingError(PROFILE)
+            return getattr(FakeSessionRPC, name)(self, **kwargs)
+
+        def resolve_exact(self, **kwargs): return self._call("resolve_exact", kwargs)
+        def create(self, **kwargs): return self._call("create", kwargs)
+        def submit(self, **kwargs): return self._call("submit", kwargs)
+
+    now, rpc = [100.0], Moving()
+    _admit(store, _identity(), prompt="Keep this.")
+    runtime = _runtime(store, rpc, clock=lambda: now[0], unavailable_retry_min_seconds=2)
+    runtime._run_cycle()
+    assert state.get_task(store, _identity(), placement="profile")["status"] == status
+    if status == "queued":
+        now[0] += 2
+        runtime._run_cycle()
+        assert state.get_task(store, _identity(), placement="profile")["status"] == "settled"
 
 
 def test_not_admitted_peer_task_stays_queued_with_exponential_capped_retry(

@@ -157,6 +157,17 @@ class TestPartitionNousModelsByTier:
         del pricing["free/model"]
         assert m.recommended_nous_default_model()["model"] == "openai/gpt-5.4"
 
+    def test_free_tier_gets_no_default_when_nothing_says_which_models_are_free(self, monkeypatch):
+        """Portal picks and prices both unreadable: a paid row must not pass for the free default."""
+        import hermes_cli.models as m
+        from hermes_cli import models_pricing as mp
+        monkeypatch.setattr(m, "get_curated_nous_model_ids", lambda: ["paid/model"])
+        monkeypatch.setattr(m, "check_nous_free_tier", lambda **kw: True)
+        monkeypatch.setattr(m, "fetch_nous_recommended_models", lambda *a, **kw: {})
+        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {})
+        monkeypatch.setattr(mp, "nous_policy_allowed_ids", lambda **kw: None)
+        assert m.recommended_nous_default_model()["model"] == ""
+
     def test_window_plan_default_is_the_plans_first_listed_recommendation(self, monkeypatch):
         import hermes_cli.models as m
         from hermes_cli import model_picker_usage as mpu

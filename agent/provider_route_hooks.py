@@ -16,6 +16,7 @@ import copy
 import logging
 from typing import Any
 
+from agent.reasoning_effort import is_gpt6_family
 from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
@@ -170,4 +171,4 @@ def route_answer(hook: str, *, provider: str = "", scope: Any = None, **kwargs: 
 def model_forces_max_completion_tokens(model: str) -> bool:
     """True for OpenAI families that reject ``max_tokens`` (HTTP 400 ``unsupported_parameter``)."""
     m = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return m.startswith(("gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4"))
+    return m.startswith(("gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4")) or is_gpt6_family(m)

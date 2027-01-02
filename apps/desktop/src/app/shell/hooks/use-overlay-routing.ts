@@ -12,6 +12,7 @@ import {
   STARMAP_ROUTE
 } from '@/app/routes'
 import { commandCenterRedirectTarget } from '@/app/settings/command-center-redirect'
+import { $agentRenamed, renameChatPath } from '@/store/profile-owner-rename'
 import { usePortalShell } from '@/store/shell-variant'
 
 const SECTIONS = ['sessions', 'system', 'usage'] as const
@@ -69,6 +70,28 @@ export function useOverlayRouting() {
     closingRef.current = false
     lastRouteRef.current = { path: `${location.pathname}${location.search}${location.hash}`, view: currentView }
   }, [currentView, location.hash, location.pathname, location.search])
+
+  // A renamed agent's chat keeps its address under the new name: the one on screen, and the one closing a page
+  // returns to.
+  useEffect(
+    () =>
+      $agentRenamed.listen(rename => {
+        if (rename) {
+          openOverlaysRef.current = openOverlaysRef.current.map(entry => ({
+            ...entry,
+            path: renameChatPath(entry.path, rename)
+          }))
+
+          const here = lastRouteRef.current?.path
+          const renamed = here && renameChatPath(here, rename)
+
+          if (renamed && renamed !== here) {
+            void navigate(renamed, { replace: true })
+          }
+        }
+      }),
+    [navigate]
+  )
 
   const commandCenterInitialSection = useMemo<CommandCenterSection | undefined>(
     () => SECTIONS.find(value => value === new URLSearchParams(location.search).get('section')),

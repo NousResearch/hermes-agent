@@ -93,9 +93,10 @@ def memo(fn, *args):
     return budget.memo[key]
 
 
-# Whether the last hardline scan of a command finished, so the dangerous scan and the approval
-# gate that follow it in the same guard pass need not repeat that (up to ~1.5 s) scan.
-_scans: dict[bytes, bool] = {}
+# Whether the last hardline scan of a command finished, and the disks it saw overwritten, so the dangerous
+# scan and the approval gate that follow it in the same guard pass need not repeat that (up to ~1.5 s) scan.
+DiskWipes = tuple[tuple[str, tuple[str, ...]], ...]  # (approval key, disks named) per finding
+_scans: dict[bytes, tuple[bool, DiskWipes]] = {}
 _scans_lock = threading.Lock()
 _MAX_RECORDED_SCANS = 256
 
@@ -104,19 +105,25 @@ def _scan_key(command: str) -> bytes:
     return hashlib.sha256(command.encode("utf-8", "surrogatepass")).digest()
 
 
-def record_scan(command: str, complete: bool) -> None:
-    """Remember whether the hardline scan of *command* read all of it."""
+def record_scan(command: str, complete: bool, wipes: DiskWipes = ()) -> None:
+    """Remember whether the hardline scan of *command* read all of it, and the disk wipes it found."""
     with _scans_lock:
         _scans.pop(_scan_key(command), None)
-        _scans[_scan_key(command)] = complete
+        _scans[_scan_key(command)] = (complete, wipes)
         while len(_scans) > _MAX_RECORDED_SCANS:
             del _scans[next(iter(_scans))]
 
 
 def recorded_scan(command: str) -> bool | None:
-    """What :func:`record_scan` last stored for *command*, or None."""
+    """Whether the last recorded scan of *command* finished, or None."""
     with _scans_lock:
-        return _scans.get(_scan_key(command))
+        return _scans.get(_scan_key(command), (None, ()))[0]
+
+
+def recorded_wipes(command: str) -> DiskWipes | None:
+    """The disk wipes the last recorded scan of *command* found, or None when none is recorded."""
+    with _scans_lock:
+        return _scans.get(_scan_key(command), (None, None))[1]
 
 
 _HEREDOC_RE = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|<>()'"\\])+)""")

@@ -5,6 +5,7 @@ import { I18nProvider } from '@/i18n'
 import type { LocalHardware } from '@/types/hermes'
 
 import { LocalModelsHardwareSection } from './local-models-hardware-section'
+import { LocalModelsOwnerProvider } from './local-models-owner'
 
 afterEach(cleanup)
 
@@ -23,10 +24,16 @@ const base: LocalHardware = {
   vram_used_bytes: 0
 }
 
+// The section reads the current owner for its "hardware on <machine>" title,
+// so it must render inside LocalModelsOwnerProvider — exactly as the settings
+// pane does in the app (local-models-settings.tsx). connectionId null means the
+// local machine, so the title stays the plain hardwareTitle.
 it('keeps a one-card machine on a single name', () => {
   render(
     <I18nProvider configClient={null}>
-      <LocalModelsHardwareSection hardware={base} />
+      <LocalModelsOwnerProvider value={{ connectionId: null, profile: 'default' }}>
+        <LocalModelsHardwareSection hardware={base} />
+      </LocalModelsOwnerProvider>
     </I18nProvider>
   )
 
@@ -41,29 +48,31 @@ it('keeps a one-card machine on a single name', () => {
 it('lists every installed GPU on the machine row', () => {
   render(
     <I18nProvider configClient={null}>
-      <LocalModelsHardwareSection
-        hardware={{
-          ...base,
-          gpus: [
-            {
-              index: 0,
-              name: 'NVIDIA RTX PRO 6000 A',
-              util_percent: 0,
-              vram_used_bytes: 0,
-              vram_total_bytes: 96 * (2 ** 30),
-              vram_free_bytes: 96 * (2 ** 30)
-            },
-            {
-              index: 1,
-              name: 'NVIDIA RTX PRO 6000 B',
-              util_percent: 0,
-              vram_used_bytes: 0,
-              vram_total_bytes: 96 * (2 ** 30),
-              vram_free_bytes: 96 * (2 ** 30)
-            }
-          ]
-        }}
-      />
+      <LocalModelsOwnerProvider value={{ connectionId: null, profile: 'default' }}>
+        <LocalModelsHardwareSection
+          hardware={{
+            ...base,
+            gpus: [
+              {
+                index: 0,
+                name: 'NVIDIA RTX PRO 6000 A',
+                util_percent: 0,
+                vram_used_bytes: 0,
+                vram_total_bytes: 96 * (2 ** 30),
+                vram_free_bytes: 96 * (2 ** 30)
+              },
+              {
+                index: 1,
+                name: 'NVIDIA RTX PRO 6000 B',
+                util_percent: 0,
+                vram_used_bytes: 0,
+                vram_total_bytes: 96 * (2 ** 30),
+                vram_free_bytes: 96 * (2 ** 30)
+              }
+            ]
+          }}
+        />
+      </LocalModelsOwnerProvider>
     </I18nProvider>
   )
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 
 __all__ = ["ProfileScope", "canonical_home_key"]
@@ -80,18 +80,21 @@ def canonical_home_key(path: Path) -> str:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ProfileScope:
-    """The profile a store handle is bound to: its resolved home folder and a label."""
+    """The profile a store handle is bound to: its resolved home folder and a label. ``canonical`` says
+    ``profile_dir`` is a ``_canonical_dir`` answer the caller just got, so it is not resolved a second time."""
 
     profile_dir: Path
     name: str = field(compare=False)
     hermes_home_key: str = field(init=False, repr=False, compare=False)
+    canonical: InitVar[bool] = False
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, canonical: bool) -> None:
         if not str(self.profile_dir):
             raise ValueError("ProfileScope.profile_dir must be non-empty")
         if not self.name:
             raise ValueError("ProfileScope.name must be non-empty")
-        object.__setattr__(self, "profile_dir", _canonical_dir(self.profile_dir))
+        if not canonical:
+            object.__setattr__(self, "profile_dir", _canonical_dir(self.profile_dir))
         object.__setattr__(self, "hermes_home_key", os.path.normcase(str(self.profile_dir)))
 
     def __eq__(self, other: object) -> bool:

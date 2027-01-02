@@ -13,7 +13,8 @@ import { markerPath } from '../update-marker'
 import * as updaterProcess from '../updater-process'
 
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
-import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
+import { readSourceActiveWork, readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
+import * as systemProxy from './system-proxy-env'
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 const repository: string = path.resolve(import.meta.dirname, '../../../..')
@@ -520,4 +521,35 @@ it('validates sourceChannelName for stable, canary, and main and rejects other n
   expect(() => sourceChannelName('beta')).toThrow(/stable, canary, or main/i)
   expect(() => sourceChannelName('')).toThrow(/stable, canary, or main/i)
   expect(() => sourceChannelName(null)).toThrow(/stable, canary, or main/i)
+})
+
+// The app may be served by another machine, so the installation's own interpreter is asked, and an
+// answer it cannot give never blocks the update.
+it.skipIf(process.platform === 'win32')('asks this installation what it is running', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'active-work-'))
+  const interpreter = path.join(root, 'python')
+  const log = vi.fn()
+  // Finding the proxy can wait on the network; asking this machine never does.
+  const proxy = vi.spyOn(systemProxy, 'updateProxyEnv').mockReturnValue(new Promise(() => {}))
+
+  const answer = (body: string): ReturnType<typeof readSourceActiveWork> => {
+    fs.writeFileSync(interpreter, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+
+    return readSourceActiveWork({ python: interpreter, updateRoot: root, hermesHome: path.join(root, 'home') }, log)
+  }
+
+  try {
+    const work = await answer(`printf '{"active_work": [{"kind": "chat", "args": "%s", "home": "%s"}], "can_stop": true}' "$*" "$HERMES_HOME"`)
+    expect(work).toEqual({
+      work: [{ kind: 'chat', args: '-m hermes_cli.source_active_work', home: path.join(root, 'home') }],
+      canStop: true
+    })
+    expect(log).not.toHaveBeenCalled()
+
+    expect(await answer('echo "No module named hermes_cli.source_active_work" >&2; exit 1')).toEqual({ work: [], canStop: false })
+    expect(log).toHaveBeenCalledTimes(1)
+  } finally {
+    proxy.mockRestore()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

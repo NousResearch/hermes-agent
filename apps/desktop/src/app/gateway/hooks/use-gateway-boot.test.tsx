@@ -11,6 +11,7 @@ import {
   selectConnection,
   setConnectionsRegistry
 } from '@/store/connections'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import {
   activeGateway,
   closeSecondaryGateways,
@@ -58,6 +59,9 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
+
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -251,6 +255,7 @@ afterEach(() => {
   $sessionTiles.set([])
   _resetConnectionsForTests()
   $connectionsRegistry.set(null)
+  $defaultProfileRoute.set(null)
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   endGatewaySwitch()
@@ -268,6 +273,12 @@ async function flushAsync() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0)
   })
+}
+
+async function bootWith(desktop: unknown) {
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+  render(<Harness />)
+  await flushAsync()
 }
 
 it('loads and tracks saved gateways without mounting the statusbar or Settings', async () => {
@@ -398,9 +409,7 @@ describe('default-route profile adoption', () => {
         profile: { ...base.profile, getDefault: vi.fn(async () => route) }
       }
 
-      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-      render(<Harness />)
-      await flushAsync()
+      await bootWith(desktop)
 
       if (connectionId) {
         expect(desktop.getConnectionFor).toHaveBeenCalledWith(route)
@@ -418,9 +427,7 @@ describe('default-route profile adoption', () => {
     const desktop = fakeDesktop()
     desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: 'research' })
     desktop.profile.get.mockResolvedValue({ profile: 'old-last-used' })
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     expect($connection.get()?.profile).toBe('research')
     expect($activeGatewayProfile.get()).toBe('research')
     expect($desktopBoot.get().running).toBe(false)
@@ -428,13 +435,26 @@ describe('default-route profile adoption', () => {
 })
 
 describe('primary failure foreground isolation', () => {
+  it('does not let a stale dial failure replace an applied connection', async () => {
+    const pending = deferred<typeof primaryConn>()
+    const desktop = fakeDesktop()
+    desktop.getConnection.mockReturnValueOnce(pending.promise)
+    await bootWith(desktop)
+    act(() => connectionApplied?.())
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    act(() => pending.reject(new Error('stale dial')))
+    await flushAsync()
+    expect($desktopBoot.get().error).toBeNull()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
   it('ignores a boot snapshot superseded by a successful connection', async () => {
     const snapshot = deferred<Awaited<ReturnType<ReturnType<typeof fakeDesktop>['getBootProgress']>>>()
     const desktop = fakeDesktop()
     desktop.getBootProgress.mockReturnValue(snapshot.promise)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     expect($gatewayState.get()).toBe('open')
 
     act(() =>
@@ -460,9 +480,7 @@ describe('primary failure foreground isolation', () => {
     const desktop = fakeDesktop()
     desktop.getBootProgress.mockReturnValue(snapshot.promise)
     desktop.getConnection.mockReturnValue(connection.promise)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
 
     const newer = {
       error: null,
@@ -505,9 +523,7 @@ describe('primary failure foreground isolation', () => {
         connectionId: primaryMode === 'local' ? 'local' : 'primary-vps',
         mode: primaryMode
       } as typeof primaryConn)
-      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-      render(<Harness />)
-      await flushAsync()
+      await bootWith(desktop)
       let opening!: Promise<boolean>
       act(() => {
         opening = ensureGatewayForAgent(foregroundId, 'default')
@@ -542,9 +558,7 @@ describe('primary failure foreground isolation', () => {
       remoteKind: 'cloud',
       authMode: 'oauth'
     } as typeof primaryConn)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     let opening!: Promise<boolean>
     act(() => {
       opening = ensureGatewayForAgent('local', 'default')
@@ -762,9 +776,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
   it('parks rejected primary auth across timers and wake signals until explicit recovery', async () => {
     const desktop = fakeDesktop()
     desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     desktop.getGatewayWsUrl.mockRejectedValue(Object.assign(new Error('Sign in again'), { needsOauthLogin: true }))
     act(() => FakeWebSocket.instances[0].drop())
     await advanceBackoff()
@@ -862,9 +874,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     let rejectStale: (error: Error) => void = () => undefined
 
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
 
     desktop.getConnection.mockImplementationOnce(
       () =>
@@ -1334,9 +1344,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
   it.each(['default', 'writer'])('checks the resolved %s profile before restoring the chat', async profile => {
     const desktop = fakeDesktop()
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     setSelectedStoredSessionId('old-chat')
     desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: undefined } as unknown as typeof primaryConn)
     desktop.profile.get.mockResolvedValue({ profile })
@@ -1812,11 +1820,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($gatewayState.get()).toBe('open')
     expect(powerResume).not.toBeNull()
 
-    // macOS can discard the TCP connection during sleep without updating the
-    // renderer WebSocket object. Leave readyState OPEN, swallow the liveness
-    // ping (a half-open socket never answers), and emit only resume. The wake
-    // path no longer blind-closes an open-looking socket — it probes first and
-    // closes only when the probe times out.
+    // macOS can discard the TCP connection during sleep without updating the renderer WebSocket object:
+    // readyState stays OPEN and the ping is swallowed. The wake path closes only once the probe says dead.
     FakeWebSocket.pingMode = 'silent'
     act(() => powerResume?.())
     await act(async () => {
@@ -2601,9 +2606,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
         )
       }
 
-      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-      render(<Harness />)
-      await flushAsync()
+      await bootWith(desktop)
       const primarySocket = FakeWebSocket.instances[0]
       expect(primarySocket.url).toBe(primary.wsUrl)
       let opening!: Promise<boolean>
@@ -2649,9 +2652,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       )
     }
 
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     expect(FakeWebSocket.instances[0].url).toBe(oldPrimary.wsUrl)
 
     // The old primary drops and its reconnect parks on the route lookup.
@@ -2706,9 +2707,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       })
     }
 
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     expect(FakeWebSocket.instances[0].url).toBe(oldPrimary.wsUrl)
 
     act(() => FakeWebSocket.instances[0].drop())

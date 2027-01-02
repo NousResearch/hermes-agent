@@ -96,6 +96,9 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
         transport.client_identity = client
     if "server_requests" in params and _is_fresh_cap(orders, order, "server_requests"):
         server_requests.advertise(transport, bool(params.get("server_requests")))
+    if ("control_refusal_generation" in params and hasattr(transport, "client_identity")
+            and _is_fresh_cap(orders, order, "control_refusal_generation")):
+        transport.control_refusal_generation = bool(params.get("control_refusal_generation"))
     if "device" in params and hasattr(transport, "auth_identity") and _is_fresh_cap(orders, order, "device"):
         # The user's computer this Desktop connection can act on (null: the setting went Off).
         from gateway.user_device_bridge import declare
@@ -108,16 +111,20 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
             else:
                 from tui_gateway import server
                 server.begin_local_desktop_boot()
+    names_owner = bool(getattr(transport, "has_session_authority", False))
     return {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
             "canonical_clarify_batch": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,
             "client_activity_connection": hasattr(getattr(transport, "client_presence", None), "read_client"),
-            "project_sessions_paging": True, "device_bridge": True,
+            "project_sessions_paging": True, "device_bridge": True, "device_bridge_hardware": True,
             # Per-agent Off (``off_profiles``), its saved connection (``connection_id``) and the owner on each
             # request need the session authority; the legacy sidecar's routes have no profile, so the app
             # applies its strictest setting there.
-            "device_bridge_profiles": bool(getattr(transport, "has_session_authority", False)),
-            "device_bridge_connections": bool(getattr(transport, "has_session_authority", False))}
+            "device_bridge_profiles": names_owner, "device_bridge_connections": names_owner,
+            "device_bridge_allowlist": names_owner,
+            # This backend withholds a refused turn control's generation from an older Desktop/Webapp
+            # peer; a client that keeps the fence declares itself on a second call.
+            "control_refusal_generation": True}
 
 
 def _device_descriptor(raw) -> dict | None:

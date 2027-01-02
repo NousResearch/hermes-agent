@@ -283,6 +283,12 @@ class DetachedRPC:
 
         rpc.owner_attachment = attachment
 
+    @property
+    def successor_epoch(self):
+        """The epoch of the owner that last reattached; None while the bootstrap owner still serves."""
+        with self.channel.lock:
+            return self.channel.epoch
+
     def __getattr__(self, name):
         return getattr(self.rpc, name)
 

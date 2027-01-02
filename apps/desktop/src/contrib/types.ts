@@ -55,6 +55,9 @@ export interface PluginWorkspaceOptions {
   /** `'per-profile'`: the workspace hosts several independently gated profiles (a group room),
    *  so the statusbar explains per-profile approvals instead of offering the active profile's mode. */
   approvalScope?: 'per-profile'
+  /** The workspace is a conversation (a group chat): opening it makes it the one being worked in, as
+   *  opening a chat does. */
+  conversation?: boolean
   dock?: { before?: null | string; pane: string; pos: 'bottom' | 'center' | 'left' | 'right' | 'top' }
   headerVeto?: boolean
   minWidth?: string

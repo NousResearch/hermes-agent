@@ -19,8 +19,11 @@ import {
   CONTROL_PERSIST_SECONDS,
   controlSocketPath,
   createSshProbeConnection,
+  DEFAULT_CONNECT_TIMEOUT_MS,
+  DEFAULT_MUX_VERIFY_TIMEOUT_MS,
   forwardSpec,
   hostArgs,
+  posixExecCommand,
   redactSecrets,
   REMOTE_PROBE_TIMEOUT_SECS,
   resolveSshBudgetMs,
@@ -29,6 +32,7 @@ import {
   SshConnection,
   stopTunnelChild,
   target,
+  unframeExecOutput,
   validateSshTarget,
   withRemoteTimeout
 } from './ssh-connection'
@@ -597,7 +601,7 @@ test('mux forward keeps the ControlPersist master alive until the final forward 
   try {
     const spawnFn = scriptedSpawn({ code: 0 })
 
-    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: true, controlDir: '/tmp/d' })
 
     await conn.forward(5000, 6000)
     await conn.forward(5001, 6001)
@@ -652,6 +656,7 @@ test('no-mux: open() verifies auth with a one-shot exec, no -M master', async ()
   const spawnFn = scriptedSpawn({ code: 0 })
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
   await conn.open()
+  assert.equal(spawnFn.calls.length, 1)
   assert.ok(!spawnFn.calls.some(args => args.includes('-M')), 'no master should be spawned')
   assert.ok(
     spawnFn.calls.some(args => args[args.length - 1] === 'exit 0'),
@@ -670,10 +675,43 @@ test('SSH probe never creates or closes a ControlMaster', async () => {
   assert.ok(!args.some(value => /Control(?:Master|Path|Persist)/.test(value)))
 })
 
-test('no-mux: open() classifies auth failure', async () => {
-  const spawnFn = scriptedSpawn([{ code: 255, stderr: 'me@box: Permission denied (publickey).' }])
+const browserCheck = 'To authenticate, visit: https://login.tailscale.com/a/example-one-time-check'
+
+test('no-mux: a pending browser check is reported from the only probe, without its one-time URL', async () => {
+  // A second attempt would time out and hide the original diagnosis (#173825).
+  const spawnFn = scriptedSpawn([{ hang: true, stderr: browserCheck }, { hang: true }])
+  const logs: string[] = []
+  const conn = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn, mux: false, connectTimeoutMs: 25, rememberLog: line => logs.push(line) }
+  )
+
+  await assert.rejects(conn.open(), { kind: SSH_ERROR.INTERACTIVE_AUTH })
+  assert.equal(spawnFn.calls.length, 1)
+  assert.ok(logs.some(line => line.includes(`failed (kind=${SSH_ERROR.INTERACTIVE_AUTH},`)))
+  assert.doesNotMatch(logs.join('\n'), /example-one-time-check/)
+})
+
+test('the one-time browser-check link is in no log line and no message, whatever the failure is called', async () => {
+  for (const stderr of ['visit: https://login.tailscale.com/a/example-one-time-check', `${browserCheck}\nHost key verification failed.`]) {
+    const logs: string[] = []
+    const spawnFn = scriptedSpawn([{ code: 255, stderr }])
+    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false, rememberLog: line => logs.push(line) })
+
+    await assert.rejects(conn.open(), (err: Error) => !err.message.includes('example-one-time-check'))
+    assert.ok(logs.length > 0)
+    assert.doesNotMatch(logs.join('\n'), /example-one-time-check/)
+  }
+})
+
+test('no-mux: open() reports the first auth failure without a second probe', async () => {
+  const spawnFn = scriptedSpawn([
+    { code: 255, stderr: 'me@box: Permission denied (publickey).' },
+    { code: 255, stderr: '' }
+  ])
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
   await assert.rejects(conn.open(), (err: any) => err.kind === 'auth-failed')
+  assert.equal(spawnFn.calls.length, 1)
 })
 
 test('open() records what the failed ssh did in the desktop log (#80836)', async () => {
@@ -745,7 +783,10 @@ test('mux open() does not classify a signal-killed master with empty stderr as u
     return { signal: 'SIGHUP', stderr: '' }
   })
 
-  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+  const conn = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn, mux: true, controlDir: path.join(os.tmpdir(), 'hermes-ssh-open-signal') }
+  )
 
   await assert.rejects(
     () => conn.open(),
@@ -765,7 +806,7 @@ test('exec() does not classify a signal death with empty stderr as unreachable',
 
 test('forward() does not classify a signal death with empty stderr as unreachable', async () => {
   const spawnFn = scriptedSpawn([{ signal: 'SIGPIPE', stderr: '' }])
-  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: true, controlDir: '/tmp/d' })
 
   await assert.rejects(
     () => conn.forward(5000, 6000),
@@ -792,7 +833,8 @@ test('close() does not report a signal-killed -O exit with empty stderr as unrea
     { host: 'box', user: 'me' },
     {
       spawnFn,
-      controlDir: '/tmp/d',
+      mux: true,
+      controlDir: path.join(os.tmpdir(), 'hermes-ssh-close-signal'),
       controlMasterHolders: createControlMasterHolders(),
       rememberLog: line => logs.push(line)
     }
@@ -1506,6 +1548,35 @@ test('exec wraps POSIX payloads in sh -c so a fish login shell never parses them
   assert.match(cmd, /help="\$\(true\)"/)
 })
 
+test.runIf(process.platform !== 'win32')('exec returns only the payload stdout, byte for byte, whatever the login shell prints first', async () => {
+  const scripts = [
+    'uname -s; uname -m',
+    `printf '<%s>' 'a\\n\\\\b%z' \\\n  "$(echo q)" '$HOME' "it's"`,
+    'if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent',
+    "printf 'no trailing newline'",
+    'echo out; echo err >&2; exit 3',
+    `x=1; [ ! -z "$x" ] && echo 'hi!' "\${x}!1"`
+  ]
+
+  for (const script of scripts) {
+    const run = (command: string) => execFileAsync('sh', ['-c', command]).catch((error: any) => error)
+    const direct: any = await run(script)
+    // No trailing newline: a banner printed with printf must not join the begin line.
+    const noisy: any = await run(`printf 'Welcome to the build box'; ${posixExecCommand(script)}`)
+
+    // tcsh/csh refuse a newline inside quotes, so the login shell gets one line.
+    assert.doesNotMatch(posixExecCommand(script), /\n/)
+    assert.equal(unframeExecOutput(noisy.stdout), direct.stdout, script)
+    assert.equal(noisy.code, direct.code, script)
+
+    // `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
+    const crlf = (text: string) => text.replaceAll('\n', '\r\n')
+    assert.equal(unframeExecOutput(crlf(noisy.stdout)), crlf(direct.stdout), script)
+  }
+
+  assert.equal(unframeExecOutput('Linux\n'), 'Linux\n', 'unframed (Windows) output passes through')
+})
+
 test('exec leaves Windows PowerShell payloads unwrapped', async () => {
   const spawnFn = scriptedSpawn((args: any) =>
     args.at(-1) === 'uname -s' ? { code: 1, stderr: 'uname: command not found' } : { code: 0 }
@@ -1741,4 +1812,129 @@ test('#132508: a configured budget reaches ssh as ConnectTimeout and bounds the 
   assert.equal(fallback._forwardTimeoutMs, 15_000)
   await fallback.open()
   assert.ok(seen.every(({ args }) => args.includes('ConnectTimeout=15')))
+})
+
+test('#178393: isAlive({ verifyMux: true }) catches a half-open ControlMaster fast even when -O check passes', async () => {
+  assert.ok(
+    DEFAULT_MUX_VERIFY_TIMEOUT_MS < DEFAULT_CONNECT_TIMEOUT_MS,
+    'mux verification must fail faster than the full connect budget'
+  )
+
+  const ops: string[] = []
+
+  const spawnFn = scriptedSpawn(args => {
+    if (args.includes('check')) {
+      ops.push('check')
+
+      return { code: 0 } // local ControlMaster process still answers -O check after sleep
+    }
+
+    if (args.includes('exit 0')) {
+      ops.push('verify')
+
+      return { hang: true } // remote TCP session is half-open across sleep
+    }
+
+    return { code: 0 }
+  })
+
+  const conn = new SshConnection(
+    { host: 'box', user: 'me' },
+    {
+      spawnFn,
+      mux: true,
+      controlDir: '/tmp/d',
+      connectTimeoutMs: 15_000,
+      execTimeoutMs: 20_000,
+      muxVerifyTimeoutMs: 40
+    }
+  )
+
+  // Default isAlive() stays a cheap local `-O check` (used by 60s keepalive ticks).
+  assert.equal(await conn.isAlive(), true)
+  assert.deepEqual(ops, ['check'])
+
+  // Reuse/wake callers pass verifyMux: true and get false bounded by muxVerifyTimeoutMs.
+  ops.length = 0
+  const startedAt = Date.now()
+  assert.equal(await conn.isAlive({ verifyMux: true }), false)
+  const elapsedMs = Date.now() - startedAt
+
+  assert.deepEqual(ops, ['check', 'verify'])
+  assert.ok(elapsedMs < 1_000, `half-open mux verify should fail fast, took ${elapsedMs}ms`)
+})
+
+test('#178393: isAlive({ verifyMux: true }) keeps a healthy ControlMaster and propagates abort', async () => {
+  const ops: string[] = []
+
+  const healthySpawn = scriptedSpawn(args => {
+    ops.push(args.includes('check') ? 'check' : 'verify')
+
+    return { code: 0 }
+  })
+
+  const healthy = new SshConnection({ host: 'box', user: 'me' }, { spawnFn: healthySpawn, mux: true, controlDir: '/tmp/d' })
+  assert.equal(await healthy.isAlive({ verifyMux: true }), true)
+  assert.deepEqual(ops, ['check', 'verify'])
+
+  const hangingChild = fakeChild({ hang: true })
+
+  const abortSpawn = (_cmd: string, args: string[]) => (args.includes('check') ? fakeChild({ code: 0 }) : hangingChild)
+  const abortConn = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn: abortSpawn, mux: true, controlDir: '/tmp/d', muxVerifyTimeoutMs: 5_000 }
+  )
+
+  const controller = new AbortController()
+  const verifying = abortConn.isAlive({ signal: controller.signal, verifyMux: true })
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+
+  await assert.rejects(verifying, (error: any) => error.kind === 'superseded')
+  assert.equal(hangingChild._killed, true)
+})
+
+test('#178393: open() evicts a half-open master and dials fresh within muxVerifyTimeoutMs despite a 15s connect budget', async () => {
+  const ops: string[] = []
+
+  const spawnFn = scriptedSpawn(args => {
+    if (args.includes('check')) {
+      ops.push('check')
+
+      return { code: 0 }
+    }
+
+    if (args.includes('exit 0')) {
+      ops.push('verify')
+
+      return { hang: true }
+    }
+
+    if (args.includes('-O')) {
+      ops.push('evict')
+
+      return { hang: true } // even a wedged -O exit must be bounded
+    }
+
+    ops.push('master')
+
+    return { code: 0 }
+  })
+
+  const conn = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn, mux: true, controlDir: '/tmp/d', connectTimeoutMs: 15_000, muxVerifyTimeoutMs: 40 }
+  )
+
+  const startedAt = Date.now()
+  await conn.open()
+  const elapsedMs = Date.now() - startedAt
+
+  assert.deepEqual(ops, ['check', 'verify', 'evict', 'master'])
+  assert.ok(elapsedMs < 1_000, `evict + redial should stay well under connectTimeoutMs, took ${elapsedMs}ms`)
+
+  // Explicit user-raised connectTimeoutMs (> 15s, #132508) is honored for mux verification.
+  const customBudget = new SshConnection({ host: 'box', user: 'me' }, { connectTimeoutMs: 45_000 })
+  assert.equal(customBudget._muxVerifyTimeoutMs, 45_000)
+  assert.equal(customBudget._controlSocketTimeoutMs, DEFAULT_MUX_VERIFY_TIMEOUT_MS)
 })

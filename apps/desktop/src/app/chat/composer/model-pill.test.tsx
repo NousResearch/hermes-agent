@@ -9,6 +9,7 @@ import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
+import { composerSpeed } from '@/store/composer-speed'
 import {
   $activeSessionId,
   setCurrentFastMode,
@@ -42,6 +43,9 @@ afterEach(() => {
 
 // #62055: a manual composer pick is sticky and silently overrides the
 // Settings → Model default for every NEW chat. The pill must say so.
+/** The name the pill shows, read across the two parts it is made of. */
+const shownName = () => screen.getByTestId('model-pill').querySelector('.portal-composer-model-name')?.textContent
+
 describe('ModelPill pinned-override badge', () => {
   it('stays quiet when the composer reflects the profile default', () => {
     setCurrentModel('google/gemma-4-26b-a4b-it:free')
@@ -164,29 +168,80 @@ describe('ModelPill per-surface model label', () => {
       </SessionViewProvider>
     )
 
-    expect(screen.getByText('Sonnet')).toBeTruthy()
+    expect(shownName()).toBe('Sonnet')
     expect(screen.queryByText(/primary/i)).toBeNull()
   })
 })
 
-// #49340: long model names ("DeepSeek V4 Flash · Med") were truncated with a
-// finite `max-w-*` cap even when the composer row had room to spare. The pill
-// now sizes to its content and only gives width back (shrink + min-w-0) under
-// real space pressure, so the label never clips unless the row is actually
-// out of room.
-describe('ModelPill width', () => {
-  it('imposes no finite width cap on the label', () => {
-    setCurrentModel('deepseek/deepseek-v4-flash')
+// #172952: how much of a name is painted is checked in a browser (webapp-composer-model-name.spec.ts);
+// here, which names have a limit, where one is split and that nothing of it is lost.
+describe('ModelPill name', () => {
+  const partsOf = (model: string) => {
+    setCurrentModel(model)
+    const view = render(<ModelPill disabled={false} model={modelState({ model })} />)
+    const label = screen.getByTestId('model-pill').querySelector('.portal-composer-model-name')
+    const [start, ending] = [...(label?.children ?? [])].map(part => part.textContent ?? '')
+
+    view.unmount()
+
+    return { ending, start }
+  }
+
+  it('gives a name its own ending, so two versions of one model differ in the pill', () => {
+    const family = 'NemoChonk-Nano-95B-A7B-Preview-OO4e-Mtp-Instruct-256k'
+
+    for (const [version, ending] of [
+      ['Reasoning', 'Reasoning'],
+      ['Reasoning-v2', 'Reasoning V2'],
+      ['Rev3', '256k Rev3']
+    ]) {
+      const parts = partsOf(`${family}-${version}`)
+
+      expect(parts.ending).toBe(ending)
+      expect(parts.start + parts.ending).toBe(formatModelPillLabel(`${family}-${version}`))
+    }
+
+    // An unbroken id has no word to start at.
+    expect(partsOf(`${'a'.repeat(33)}v2`).ending).toBe('aaaav2')
+  })
+
+  it('limits names over 32 letters, and counts a Chinese or Japanese letter as two', () => {
+    const limited = (model: string) => {
+      setCurrentModel(model)
+      const view = render(<ModelPill disabled={false} model={modelState({ model })} />)
+      const label = screen.getByTestId('model-pill').querySelector('.portal-composer-model-name')!
+      const found = label.className.includes('max-w-')
+
+      view.unmount()
+
+      return found
+    }
+
+    expect(limited('a'.repeat(32))).toBe(false)
+    expect(limited('a'.repeat(33))).toBe(true)
+    expect(limited('通'.repeat(16))).toBe(false)
+    expect(limited('通'.repeat(17))).toBe(true)
+    expect(limited('モ'.repeat(17))).toBe(true)
+  })
+
+  it('keeps the joined shapes of an unbroken Arabic name', () => {
+    const { ending, start } = partsOf('نموذجطويلجدابدونمسافات')
+
+    expect(start.endsWith('\u200d')).toBe(true)
+    expect(ending.startsWith('\u200d')).toBe(true)
+  })
+
+  it('keeps the full name in the accessible name and tooltip when the live menu is unavailable', async () => {
+    const longModel = 'a'.repeat(33)
+    setCurrentModel(longModel)
     $activeSessionId.set(null)
 
-    render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
+    render(<ModelPill disabled={false} model={modelState({ model: longModel })} />)
 
-    const pill = screen.getByRole('button')
-    expect(pill.className).not.toMatch(/\bmax-w-/)
-    // The squeeze path (collapse stages) still has to work: the pill must keep
-    // yielding width, not overflow the composer row.
-    expect(pill.className).toMatch(/\bmin-w-0\b/)
-    expect(pill.className).toMatch(/\bshrink\b/)
+    const pill = screen.getByTestId('model-pill')
+    expect(pill.getAttribute('aria-label')).toContain(longModel)
+    fireEvent.pointerMove(pill, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(longModel)
   })
 })
 
@@ -223,7 +278,7 @@ describe('ModelPill label providers', () => {
       <ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />
     )
 
-    expect(screen.getByText('deepseek/deepseek-v4-flash · none')).toBeTruthy()
+    expect(screen.getByTestId('model-pill').textContent).toContain('deepseek/deepseek-v4-flash · none')
     expect(label).toHaveBeenCalled()
     unmount()
 
@@ -246,7 +301,7 @@ describe('ModelPill label providers', () => {
     render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
 
     expect(screen.queryByText(/· none/)).toBeNull()
-    expect(screen.getByText(formatModelPillLabel('deepseek/deepseek-v4-flash', { fastMode: false }))).toBeTruthy()
+    expect(shownName()).toBe(formatModelPillLabel('deepseek/deepseek-v4-flash', { fastMode: false }))
   })
 
   it('falls through on throw and on a non-string return; the first string wins and later providers are not asked', () => {
@@ -264,7 +319,7 @@ describe('ModelPill label providers', () => {
 
     render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
 
-    expect(screen.getByText('first wins')).toBeTruthy()
+    expect(shownName()).toBe('first wins')
     expect(second).not.toHaveBeenCalled()
   })
 })
@@ -277,19 +332,19 @@ describe('ModelPill speed-tier gating', () => {
 
     render(<ModelPill disabled={false} model={modelState({ model: 'gemini-4-neon', provider: 'gemini' })} />)
 
-    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
+    expect(shownName()).toBe('Gemini 4 Neon')
     expect(screen.queryByText(/Ultrafast/)).toBeNull()
   })
 
   it('omits Ultrafast on a draft before model capabilities load', () => {
     $activeSessionId.set(null)
-    setCurrentFastMode(true)
-    setCurrentServiceTier('ultrafast')
+    composerSpeed.set('ultrafast')
 
     render(<ModelPill disabled={false} model={modelState({ model: 'gemini-4-neon', provider: 'gemini' })} />)
 
-    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
+    expect(shownName()).toBe('Gemini 4 Neon')
     expect(screen.queryByText(/Ultrafast/)).toBeNull()
+    composerSpeed.set('')
   })
 
   it('shows Ultrafast when both fastMode and ultrafast support are true', () => {
@@ -309,7 +364,7 @@ describe('ModelPill speed-tier gating', () => {
       />
     )
 
-    expect(screen.getByText('GPT-6.1-sol · Ultrafast')).toBeTruthy()
+    expect(shownName()).toBe('GPT-6.1-sol · Ultrafast')
   })
 })
 
@@ -319,7 +374,7 @@ describe('ModelPill on a large-context pick', () => {
     render(<ModelPill disabled={false} model={modelState({ contextWindow: 872_000, model: 'gpt-6.2-sol-900k' })} />)
 
     expect(screen.getByTestId('model-pill-context').textContent).toBe('872K')
-    expect(screen.getByText(formatModelPillLabel('gpt-6.2-sol'))).toBeTruthy()
+    expect(shownName()).toBe(formatModelPillLabel('gpt-6.2-sol'))
     expect(screen.queryByText(/900k/i)).toBeNull()
   })
 })

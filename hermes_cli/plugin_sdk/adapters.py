@@ -1,9 +1,12 @@
 """What every `Services` adapter shares, and adapters for host facades implemented outside this package."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
+
+from hermes_cli.plugin_host_wire import PluginHostError
 
 if TYPE_CHECKING:
     from hermes_sdk import OAuthResponse, OAuthStatus
@@ -37,6 +40,22 @@ def _rebuilt(cls: type[_Value], value: object) -> _Value:
     if isinstance(value, Mapping):
         return cls(**{str(key): field for key, field in value.items()})
     raise TypeError(f"Expected {cls.__name__}, got {type(value).__name__}")
+
+
+@contextmanager
+def _sdk_error(cls: type[RuntimeError]) -> Iterator[None]:
+    """Raise *cls* for one a host facade raised: across the plugin host it arrives as its name and message."""
+    try:
+        yield
+    except PluginHostError as error:
+        if error.type_name != cls.__name__:
+            raise
+        raise cls(error.remote_message) from None
+
+
+def _names(names: Sequence[str]) -> tuple[str, ...]:
+    """``names`` as a tuple; a bare string is one name, not a sequence of letters."""
+    return (names,) if isinstance(names, str) else tuple(names)
 
 
 def _public_url(url: object) -> str | None:
@@ -161,13 +180,15 @@ class _Media:
         self._check()
         return self._ctx.media.transcribe_local(path, model=model)
 
-    def synthesize(self, text: str) -> "SpeechAudio":
+    def synthesize(self, text: str, *, previous_text: str | None = None) -> "SpeechAudio":
         self._check()
-        return self._ctx.media.synthesize(text)
+        return self._ctx.media.synthesize(text, previous_text=previous_text)
 
-    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+    def stream_pcm(
+        self, text: str, receive: Callable[[bytes, int], bool], *, previous_text: str | None = None,
+    ) -> bool:
         self._check()
-        return self._ctx.media.stream_pcm(text, receive)
+        return self._ctx.media.stream_pcm(text, receive, previous_text=previous_text)
 
     def cache(self, kind: Literal["image", "video"], url: str) -> str:
         self._check()

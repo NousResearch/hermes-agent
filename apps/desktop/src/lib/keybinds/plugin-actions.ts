@@ -67,6 +67,9 @@ export function registerBuiltinActionRunner(next: BuiltinActionRunner): () => vo
   }
 }
 
+/** The app's own way to a handler from outside the dispatcher (a key pressed in a Browser page). */
+export const runBuiltinAction = (id: string): boolean => runner?.(id) ?? false
+
 export function listPluginAppActions(): PluginAppActionInfo[] {
   // Action ids contain dots, so read the block rather than a dot-path key.
   const labels: Record<string, string | undefined> = runtimeTranslations().keybinds.actions

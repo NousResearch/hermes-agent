@@ -30,7 +30,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from agent import compression_lock_attestation
+from agent.compaction.persistence import locks as attestation
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
@@ -210,8 +210,8 @@ def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None, in_place=
                     self._active_compression_lock_acquired_at = time.monotonic()
                     self._active_compression_lock_holder = holder
                     if fenced and in_place:
-                        compression_lock_attestation.attest_in_place_fenced(
-                            holder, compression_lock_attestation.lease_bound(300.0))
+                        attestation.attest_in_place_fenced(
+                            holder, attestation.lease_bound(300.0))
                 ev.started.set()
                 if commit_fence is not None:
                     commit_fence.touch_progress()  # thinking-model shape: progress, no commit yet
@@ -230,7 +230,7 @@ def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None, in_place=
                         commit_fence.finish_commit()
             finally:
                 if holder is not None:
-                    compression_lock_attestation.withdraw(holder)
+                    attestation.withdraw(holder)
                 ev.done.set()
 
     return _Agent

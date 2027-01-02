@@ -52,7 +52,7 @@ class SidecarDeviceRoute(SessionDeviceRoute):
             method, self.session_id, dict(params), timeout=timeout, transport=self.transport, error_type=DeviceRequestError
         )
         if not isinstance(result, dict):
-            raise DeviceRequestError(0, "the Hermes Desktop app refused or did not answer")
+            raise DeviceRequestError(0, "the Hermes Desktop app did not answer", outcome_unknown=True)
         return result
 
 

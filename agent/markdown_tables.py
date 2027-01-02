@@ -17,12 +17,21 @@ from typing import List
 
 from wcwidth import wcswidth
 
-__all__ = ["is_table_divider", "looks_like_table_row", "realign_markdown_tables", "split_table_row"]
+__all__ = ["cell_rows", "is_table_divider", "looks_like_table_row", "mark_line_breaks", "realign_markdown_tables",
+           "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
 
 
 _DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
 _MIN_COL_WIDTH = 3  # matches the divider's minimum dash run.
 _SPACED_PIPE_RE = re.compile(r"(?<=\s)\|(?=\s)")
+# A code span (kept as written) or an HTML line break, the only one a GFM cell can hold.
+_CODE_OR_BR_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*/?>", re.IGNORECASE)
+# A code span, or real bold: ``**`` beside a word on its outer side (``2**10``) is not a marker.
+_CODE_OR_BOLD_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|(?<![\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])")
+_FENCE_RUN_RE = re.compile(r"\s*(`{3,}|~{3,})")
+# Stands in for ``<br>`` inside a table row until the row is laid out (a private-use character: a
+# newline would end the row, and a control character would not survive ANSI parsing).
+_CELL_BREAK = "\ue00b"
 
 
 def _disp_width(s: str) -> int:
@@ -194,6 +203,60 @@ def looks_like_table_row(row: str) -> bool:
     return bool(stripped) and (stripped.startswith("|") or stripped.count("|") >= 2)
 
 
+def mark_line_breaks(text: str, newline: str = "\n") -> str:
+    """Turn ``<br>`` into real line breaks, leaving fenced and inline code as written.
+
+    Prose gets ``newline``. A line that may be a table row keeps its breaks in place for
+    ``realign_markdown_tables`` (call this BEFORE stripping backticks, which hides what was code).
+    """
+    if "<" not in text:
+        return text
+    out: list[str] = []
+    fence = ""
+    for line in text.split("\n"):
+        run = _FENCE_RUN_RE.match(line)
+        if run and not fence:
+            fence = run[1]
+        elif run and run[1].startswith(fence) and not line[run.end():].strip():
+            fence = ""  # only a bare run at least as long closes: a shorter one inside is content
+        elif not fence:
+            mark = _CELL_BREAK if "|" in line else newline
+            line = _CODE_OR_BR_RE.sub(lambda m: m[0] if m[1] else mark, line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def unmark_cell_breaks(text: str) -> str:
+    """Give back the tag on a marked line that was not laid out as a table: splitting a row there
+    would put one column's second line under another column."""
+    return text.replace(_CELL_BREAK, "<br>")
+
+
+def _reopen_bold(m: re.Match[str]) -> str:
+    if m[1]:
+        return m[0]  # a code span: its stars are text
+    return _CELL_BREAK.join(f"**{part.strip()}**" if part.strip() else "" for part in m[2].split(_CELL_BREAK))
+
+
+def _marked_lines(cell: str) -> list[str]:
+    if _CELL_BREAK not in cell:
+        return [cell]
+    # Bold that runs across a break is closed and reopened, so every line stays valid by itself.
+    cell = _CODE_OR_BOLD_RE.sub(_reopen_bold, cell)
+    return [part.strip() for part in cell.split(_CELL_BREAK)]
+
+
+def split_cell_lines(cell: str) -> list[str]:
+    """The lines of one raw table cell, split at its ``<br>`` tags."""
+    return _marked_lines(mark_line_breaks(cell, _CELL_BREAK))
+
+
+def cell_rows(cells: list[list[str]]) -> list[list[str]]:
+    """One logical row, given as the lines of each cell, as the physical rows that show it."""
+    height = max(map(len, cells), default=1)
+    return [[lines[i] if i < len(lines) else "" for lines in cells] for i in range(height)]
+
+
 def _render_block(rows: list[list[str]], available_width: int | None = None) -> list[str]:
     """Render ``rows`` (header + body, divider implied) at uniform widths.
 
@@ -202,11 +265,13 @@ def _render_block(rows: list[list[str]], available_width: int | None = None) -> 
     visually even when the bytes are perfectly padded.
     """
     ncols = max(len(r) for r in rows)
-    rows = [r + [""] * (ncols - len(r)) for r in rows]
+    logical = [[_marked_lines(c) for c in r + [""] * (ncols - len(r))] for r in rows]
+    # The header stays one row: the divider must follow it.
+    rows = [[" ".join(c) for c in logical[0]], *(line for r in logical[1:] for line in cell_rows(r))]
     widths = [max(_MIN_COL_WIDTH, *(_disp_width(r[c]) for r in rows)) for c in range(ncols)]
     # `| ` + cell + ` ` per column, plus the closing `|`.
     if available_width is not None and sum(widths) + 3 * ncols + 1 > max(available_width, 20):
-        return _render_vertical(rows, ncols, available_width)
+        return _render_vertical(rows[0], logical[1:], available_width)
 
     def _row(cells: list[str]) -> str:
         return "| " + " | ".join(c + " " * max(0, widths[k] - _disp_width(c)) for k, c in enumerate(cells)) + " |"
@@ -269,24 +334,22 @@ def _wrap_to_width(text: str, width: int) -> list[str]:
     return lines or [""]
 
 
-def _render_vertical(rows: list[list[str]], ncols: int, available_width: int) -> list[str]:
+def _render_vertical(header: list[str], body: list[list[list[str]]], available_width: int) -> list[str]:
     """Render a too-wide table as ``Header: value`` blocks (Claude Code's narrow fallback).
 
     Each body row becomes one block with continuation lines indented two spaces,
     blocks separated by a thin ``─`` rule; every line stays under ``available_width``.
     """
-    if not rows:
-        return []
-    labels = [h or f"Column {i + 1}" for i, h in enumerate(rows[0] + [""] * (ncols - len(rows[0])))]
+    labels = [h or f"Column {i + 1}" for i, h in enumerate(header)]
     separator = "─" * (max(20, min(40, available_width - 2)) if available_width else 30)
     cont_budget = max(10, available_width - 2)  # continuation lines are indented two spaces
     out: list[str] = []
-    for ri, row in enumerate(rows[1:]):
+    for ri, row in enumerate(body):
         if ri > 0:
             out.append(separator)
         for ci, label in enumerate(labels):
-            value = row[ci] if ci < len(row) else ""
-            if not value:
+            value, *more = row[ci]
+            if not value and not more:
                 out.append(f"{label}:")
                 continue
             wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 2))
@@ -295,18 +358,22 @@ def _render_vertical(rows: list[list[str]], ncols: int, available_width: int) ->
             for cl in _wrap_to_width(" ".join(wrapped[1:]), cont_budget) if len(wrapped) > 1 else ():
                 if cl.strip():
                     out.append(f"  {cl}")
+            out.extend(f"  {cl}" for line in more for cl in _wrap_to_width(line, cont_budget) if cl.strip())
     return out
 
 
-def realign_markdown_tables(text: str, available_width: int | None = None) -> str:
+def realign_markdown_tables(text: str, available_width: int | None = None, *, line_breaks: bool = False) -> str:
     """Rewrite every ``| ... |`` + divider block with wcwidth-aware padding.
 
     Non-table lines are returned verbatim, so this is safe on arbitrary prose.
     With ``available_width`` (terminal cells), tables wider than that render as
-    vertical key-value pairs instead of soft-wrapping mid-cell.
+    vertical key-value pairs instead of soft-wrapping mid-cell. Breaks marked by
+    ``mark_line_breaks`` become extra rows under their cell; ``line_breaks`` marks *text* here.
     """
+    if line_breaks:
+        text = mark_line_breaks(text)
     if "|" not in text:
-        return text
+        return unmark_cell_breaks(text)
     lines = text.split("\n")
     out: list[str] = []
     i, n = 0, len(lines)
@@ -327,4 +394,4 @@ def realign_markdown_tables(text: str, available_width: int | None = None) -> st
                 continue
         out.append(line)
         i += 1
-    return "\n".join(out)
+    return unmark_cell_breaks("\n".join(out))

@@ -286,6 +286,15 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
             missing.append(("MCP servers", "Run `hermes pm install` to install MCP support.", "mcp"))
     except Exception as exc:
         logger.debug("configured-MCP dependency check skipped: %s", exc)
+    try:
+        from hermes_cli.config import read_raw_config_readonly
+        from pm.extras import available, extra_supported, install_hint
+        from speech.transcription.languages import needs_whisper
+
+        if extra_supported("whisper") and not available("whisper") and needs_whisper(read_raw_config_readonly()):
+            missing.append(("Whisper speech-to-text", install_hint("whisper"), "whisper"))
+    except Exception as exc:  # health: allow BLE001 -- a readiness check never fails the update
+        logger.debug("configured-Whisper dependency check skipped: %s", exc)
     return missing
 
 

@@ -68,6 +68,8 @@ describe('routeWakeDetection', () => {
     routeWakeDetection({ profile: 'work' })
     await flush()
 
+    // Spoken, not clicked: it asks for no keyboard.
+    expect(newSessionInProfile).toHaveBeenCalledWith('work', { byHand: false })
     expect($voiceConversationStartRequest.get()).toBe(before)
 
     markFreshSessionServed($freshSessionRequest.get())
@@ -97,7 +99,7 @@ describe('routeWakeDetection', () => {
     routeWakeDetection({ profile: 'default' }, 'local')
     await flush()
 
-    expect(newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' })
+    expect(newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' }, { byHand: false })
     expect(newSessionInProfile).not.toHaveBeenCalled()
     expect($voiceConversationStartRequest.get()).toBe(before)
 

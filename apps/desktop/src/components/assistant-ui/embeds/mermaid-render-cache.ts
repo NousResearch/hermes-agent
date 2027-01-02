@@ -8,6 +8,9 @@ interface MermaidRenderCacheOptions<Theme> {
 }
 
 interface MermaidRenderCache<Theme> {
+  /** A finished drawing, readable during render so a remount paints it at once: this theme's, else the
+   *  latest in another theme, which holds the same place until `render` returns the recoloured one. */
+  peek: (code: string, theme: Theme) => string | undefined
   render: (code: string, theme: Theme, signal?: AbortSignal) => Promise<string>
 }
 
@@ -168,11 +171,16 @@ export function createMermaidRenderCache<Theme>({
     throw new Error('Mermaid render cache must contain at least one entry')
   }
 
-  const completed = new Map<string, Promise<string>>()
+  const completed = new Map<string, { code: string; promise: Promise<string>; svg: string }>()
   const inFlight = new Map<string, PendingRender>()
   let renderMutex = Promise.resolve()
 
   return {
+    peek(code, theme) {
+      const exact = completed.get(JSON.stringify([theme, code]))
+
+      return (exact ?? [...completed.values()].findLast(entry => entry.code === code))?.svg
+    },
     render(code, theme, signal) {
       if (signal?.aborted) {
         return Promise.reject(abortError())
@@ -185,7 +193,7 @@ export function createMermaidRenderCache<Theme>({
         completed.delete(key)
         completed.set(key, cached)
 
-        return cached
+        return cached.promise
       }
 
       const existing = inFlight.get(key)
@@ -220,13 +228,13 @@ export function createMermaidRenderCache<Theme>({
       inFlight.set(key, entry)
 
       void promise.then(
-        () => {
+        svg => {
           if (inFlight.get(key) !== entry) {
             return
           }
 
           inFlight.delete(key)
-          completed.set(key, promise)
+          completed.set(key, { code, promise, svg })
 
           while (completed.size > maxEntries) {
             const oldest = completed.keys().next().value

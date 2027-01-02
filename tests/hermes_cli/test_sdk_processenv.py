@@ -1,6 +1,7 @@
 """Model packages read host facts and start CLIs with Hermes' scrubbed environment, in both loaders."""
 
 import os
+import shutil
 from pathlib import Path
 from typing import Unpack
 
@@ -10,8 +11,10 @@ import hermes_yaml as yaml
 import providers
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
+from hermes_cli.plugin_sdk.model_host import process_env
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
+from tui_gateway.launch_profile_policy import launch_secret_scope, owner_secret_scope
 
 _FACTS = """
 import os
@@ -140,6 +143,209 @@ def test_model_package_reads_owner_facts_and_starts_clis_without_hermes_secrets(
             manager.unload()
             if mode == "host":
                 manager._plugin_host().shutdown()
+
+
+_SETTINGS = """
+from hermes_sdk import Plugin
+from hermes_sdk.providers import ProviderProfile
+
+plugin = Plugin()
+
+
+def build(services):
+    class Settings(ProviderProfile):
+        def build_extra_body(self, key="mode", **kwargs):
+            return {"value": services.plugin_setting(key, "unset")}
+    try:
+        services.plugin_setting("mode")
+    except RuntimeError:
+        return Settings(name=PROFILE)
+
+
+plugin.model_provider(build)
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_model_package_reads_its_plugins_settings_in_the_serving_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    home = _home_with_plugins(tmp_path, monkeypatch, {"solo": "PROFILE = 'solo'\n" + _SETTINGS}, isolation=mode)
+    served = home / "profiles" / "work"
+    (home / "plugins" / "solo" / "plugin.yaml").write_text("name: solo\nkind: model-provider\n")
+    kit = home / "plugins" / "kit-folder"
+    (kit / "route").mkdir(parents=True)
+    (kit / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [route]\n")
+    (kit / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    (kit / "route" / "plugin.yaml").write_text("name: kit-route\nkind: model-provider\n")
+    (kit / "route" / "__init__.py").write_text("PROFILE = 'kit-route'\n" + _SETTINGS)
+    shutil.copytree(home / "plugins", served / "plugins")
+
+    def configure(where: Path, value: str) -> None:
+        (where / "config.yaml").write_text(
+            f"plugins:\n  isolation: {mode}\n  enabled: [solo, kit]\n  entries:\n"
+            f"    solo: {{settings: {{mode: {value}, until: 2026-01-02T03:04:05, days: {{1: [2026-01-02]}}, blank: null}}}}\n"
+            f"    kit: {{settings: {{mode: kit-{value}}}}}\n    kit-folder/route: {{settings: {{mode: companion}}}}\n")
+
+    configure(home, "launch")
+    configure(served, "work")
+
+    def read(where: Path, name: str, key: str) -> object:
+        with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+            profile = providers.get_provider_profile(name)
+            assert profile is not None, providers.plugin_load_errors()
+            return profile.build_extra_body(key=key)["value"]
+
+    managers = []
+    with isolated_provider_registry():
+        try:
+            for where in (home, served):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    managers.append(plugins.get_plugin_manager())
+                    managers[-1].discover_and_load(force=True)
+            assert [read(where, "solo", "mode") for where in (home, served)] == ["launch", "work"]
+            assert [read(where, "kit-route", "mode") for where in (home, served)] == ["kit-launch", "kit-work"]
+            assert read(served, "solo", "until") == "2026-01-02T03:04:05"
+            assert read(served, "solo", "days") == {"1": ["2026-01-02"]}
+            assert read(served, "solo", "days.missing") == "unset"
+            assert read(served, "solo", "blank") is None
+            with pytest.raises(Exception, match="plugin-relative config key"):
+                read(served, "solo", "model.default")
+            configure(served, "changed")
+            assert read(served, "solo", "mode") == "changed"
+        finally:
+            for where, manager in zip((home, served), managers):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    manager.unload()
+                    if host := manager._running_plugin_host():
+                        host.shutdown()
+
+
+_ENVIRONMENT = """
+from hermes_sdk import Plugin
+from hermes_sdk.providers import ProviderProfile
+
+plugin = Plugin()
+
+
+def build(services):
+    class Environment(ProviderProfile):
+        def build_extra_body(self, keep=(), names=(), **kwargs):
+            return {"env": services.process_env(keep), "present": sorted(services.env_present(names))}
+    try:
+        services.env_present(("CLI_FLAG",))
+    except RuntimeError:
+        return Environment(name="environment")
+
+
+plugin.model_provider(build)
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_model_package_children_keep_network_settings_but_no_other_profiles_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    home = _home_with_plugins(tmp_path, monkeypatch, {"environment": _ENVIRONMENT}, isolation=mode)
+    names = ("CLI_FLAG", "CLI_BLANK", "LAUNCH_FLAG", "CLI_TOKEN", "ANTHROPIC_BASE_URL")
+    (home / "plugins" / "environment" / "plugin.yaml").write_text(
+        f"name: environment\nkind: model-provider\noptional_env: [{', '.join(names)}]\n")
+    served = home / "profiles" / "work"
+    served.mkdir(parents=True)
+    shutil.copytree(home / "plugins", served / "plugins")
+    shutil.copy(home / "config.yaml", served / "config.yaml")
+    (home / ".env").write_text("LAUNCH_FLAG=launch\n")
+    proxy = "HTTPS_PROXY" if os.name == "nt" else "https_proxy"  # Windows folds the case
+    inherited = {"USER": "someone", "TZ": "UTC", proxy: "http://user:pass@shell.invalid:1", "NO_PROXY": "localhost",
+                 "NODE_EXTRA_CA_CERTS": "/ca.pem"}
+    exported = {"CLI_FLAG": "1", "CLI_BLANK": "", "LAUNCH_FLAG": "launch", "CLI_TOKEN": "launch-token",
+                "ANTHROPIC_BASE_URL": "https://launch.invalid"}
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {**inherited, **exported, "PRIVATE_LABEL": "x"}.items():
+        monkeypatch.setenv(name, value)
+    keep = tuple(name for name in names if name != "ANTHROPIC_BASE_URL")
+    managers = []
+
+    def ask(where: Path, secrets: dict[str, str], **query: tuple[str, ...]) -> dict:
+        with bind_state(scope_for_profile(where), secrets=secrets, terminal=False):
+            profile = providers.get_provider_profile("environment")
+            assert profile is not None, providers.plugin_load_errors()
+            return profile.build_extra_body(**query)
+
+    with isolated_provider_registry():
+        try:
+            for where in (home, served):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    managers.append(plugins.get_plugin_manager())
+                    managers[-1].discover_and_load(force=True)
+            own = ask(home, {}, keep=keep, names=names)
+            assert inherited.items() <= own["env"].items() and "PRIVATE_LABEL" not in own["env"]
+            assert {name: own["env"][name] for name in keep} == {name: exported[name] for name in keep}
+            assert own["present"] == sorted(set(names) - {"CLI_BLANK"})
+
+            other = ask(served, {}, keep=keep, names=names)
+            assert inherited.items() <= other["env"].items() and "PRIVATE_LABEL" not in other["env"]
+            assert not set(keep) & other["env"].keys()
+            assert "ANTHROPIC_BASE_URL" in other["present"] and "LAUNCH_FLAG" not in other["present"]
+
+            mine = {"HTTPS_PROXY": "http://work.invalid:2", "CLI_FLAG": "0", "CLI_TOKEN": "work-token"}
+            env = ask(served, mine, keep=("CLI_FLAG", "CLI_TOKEN"))["env"]
+            assert mine.items() <= env.items() and "https_proxy" not in env
+
+            with pytest.raises(Exception, match="declare PRIVATE_LABEL"):
+                ask(home, {}, names=("PRIVATE_LABEL",))
+        finally:
+            for where, manager in zip((home, served), managers):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    manager.unload()
+                    if host := manager._running_plugin_host():
+                        host.shutdown()
+
+
+@pytest.mark.parametrize("own", ["HTTPS_PROXY", "https_proxy"])
+@pytest.mark.parametrize("where", ["launch", "launch, nothing bound", "launch, bound in memory", "served"])
+@pytest.mark.platforms("posix")  # Windows folds the case of variable names
+def test_a_profiles_own_proxy_spelling_replaces_the_inherited_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, where: str,
+) -> None:
+    home = tmp_path / ".hermes"
+    profile = home / "profiles" / "work" if where == "served" else home
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    shell = "https_proxy" if own == "HTTPS_PROXY" else "HTTPS_PROXY"
+    mine, theirs = "http://mine.invalid:1", "http://shell.invalid:2"
+    monkeypatch.setenv(shell, theirs)
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.delenv(own, raising=False)
+    if where == "launch, bound in memory":
+        secrets = {**launch_secret_scope(home), own: mine}
+    else:
+        (profile / ".env").write_text(f"{own}={mine}\n")
+        if where != "served":
+            monkeypatch.setenv(own, mine)  # as the launch process loads its .env
+        secrets = owner_secret_scope(profile)
+        assert (shell in secrets) == (where != "served")
+
+    if where == "launch, nothing bound":
+        env = process_env((), None)
+    else:
+        with bind_state(scope_for_profile(profile), secrets=secrets, terminal=False):
+            env = process_env((), None)
+    assert {name: env.get(name) for name in (own, shell, "NO_PROXY")} == {own: mine, shell: None, "NO_PROXY": "localhost"}
+
+
+def test_acp_settings_still_replace_an_inherited_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_sdk.models import AcpOptions, ExternalProcess, ModelProvider
+    from providers.model import acp_environment
+
+    monkeypatch.setenv("https_proxy", "http://shell.invalid:1")
+    monkeypatch.setenv("TZ", "UTC")
+    options = AcpOptions(env={"HTTPS_PROXY": "http://plugin.invalid:2"})
+    env = acp_environment(ModelProvider("acp", ExternalProcess("sample-cli", acp=options)).profile())
+    assert (env["HTTPS_PROXY"], env["TZ"], "https_proxy" in env) == ("http://plugin.invalid:2", "UTC", False)
+    with pytest.raises(ValueError, match="cannot override"):
+        acp_environment(ModelProvider("acp", ExternalProcess("sample-cli", acp=AcpOptions(env={"PATH": "/x"}))).profile())
 
 
 def test_native_registration_keeps_no_credential(monkeypatch: pytest.MonkeyPatch) -> None:

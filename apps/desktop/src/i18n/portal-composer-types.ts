@@ -18,7 +18,7 @@ export interface PortalComposerCopy {
   hermesTalking: (agent: string) => string
   announceListening: (agent: string) => string
   announceTalking: (agent: string) => string
-  hermesMuted: (agent: string) => string
+  micMuted: string
   voiceConversationEnded: string
   fileAdded: (name: string) => string
   voiceOptions: string

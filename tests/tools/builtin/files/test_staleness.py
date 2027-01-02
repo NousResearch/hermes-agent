@@ -346,6 +346,32 @@ def test_paged_read_baseline_survives_compaction_and_partial_read_does_not_refre
     assert _j(write_file_tool(str(target), "stale\n", task_id="tp")).get("error")
 
 
+def test_compaction_keeps_the_record_of_a_file_changed_before_it(tmp_path, monkeypatch):
+    """Compaction must not hide an earlier outside edit, nor flag files and tasks it did not touch."""
+    _bind_local(monkeypatch, tmp_path)
+    changed, same = tmp_path / "changed.py", tmp_path / "same.py"
+    for f in (changed, same):
+        f.write_text("base = 30\nclient = 0\n", encoding="utf-8")
+        assert not _j(read_file_tool(str(f), task_id="tc")).get("error")
+    changed.write_text("base = 45\nclient = 0\n", encoding="utf-8")
+    file_tools_read_tracking.reset_file_dedup("tc")
+
+    # The parent's "subagent modified files you read" note is built from these reads.
+    assert str(changed) in file_state.known_reads("tc")
+    refused = _j(write_file_tool(str(changed), "lost\n", task_id="tc"))
+    assert refused.get("stale_write_blocked") is True and "modified since" in refused["error"], refused
+    warned = _j(patch_tool(path=str(changed), old_string="client = 0", new_string="client = 60", task_id="tc"))
+    assert not warned.get("error") and "modified since" in warned.get("_warning", ""), warned
+    assert changed.read_text() == "base = 45\nclient = 60\n"
+
+    # Said once; the unchanged file and a task that never read the file stay silent.
+    again = _j(patch_tool(path=str(changed), old_string="client = 60", new_string="client = 90", task_id="tc"))
+    assert not again.get("error") and "_warning" not in again, again
+    assert "_warning" not in _j(patch_tool(path=str(same), old_string="client = 0", new_string="client = 60", task_id="tc"))
+    changed.write_text("base = 50\n", encoding="utf-8")
+    assert "modified since" not in _j(patch_tool(path=str(changed), old_string="base = 50", new_string="base = 51", task_id="tn")).get("_warning", "")
+
+
 def test_blind_patch_and_v4a_multi_file_baseline_rules(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     a = tmp_path / "a.txt"

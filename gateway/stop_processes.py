@@ -16,6 +16,22 @@ from agent.i18n import t
 from gateway.platforms.base import EphemeralReply
 
 
+def runs_a_stop_may_end(runner, event, runs: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """``runs`` (``_same_chat_runs``) minus, for a Stop button pressed in one thread (the adapter's payload
+    names it as ``stop_only_thread``; a typed ``/stop`` means the chat), turns answering another thread: a
+    one-session DM keys without the thread, so a late click would end the turn that came after."""
+    thread = event.raw_message.get("stop_only_thread") if isinstance(event.raw_message, dict) else None
+    if not thread:
+        return runs
+
+    def answers_thread(key: str) -> bool:
+        running = getattr(getattr(runner._peek_session_state(key), "turn", None), "event", None)
+        raw = getattr(running, "raw_message", None)
+        return thread in (getattr(getattr(running, "source", None), "thread_id", None),
+                          getattr(running, "message_id", None), raw.get("thread_ts") if isinstance(raw, dict) else None)
+    return [run for run in runs if answers_thread(run[0])]
+
+
 def chat_process_ids(session_keys: Iterable[str], conversation_ids: Iterable[object] = ()) -> frozenset[str]:
     """The running processes spawned under any of ``session_keys``, fixed NOW: taken before the stop
     yields or releases the session, so a turn that claims the chat afterwards keeps its own processes.

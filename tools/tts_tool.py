@@ -24,7 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from agent.file_safety import get_write_denied_error, is_write_approval_required
+from agent.file_safety import get_safe_write_roots, get_write_denied_error, is_write_approval_required
 from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ from speech.command_provider import (
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 from utils import is_truthy_value
 from speech.synthesis.delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
+    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _ensure_opus_codec, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
@@ -139,6 +139,21 @@ def _default_output_dir() -> str:
     launch HERMES_HOME and later scope requests to another profile via
     ``hermes_constants.set_hermes_home_override()`` (#98749)."""
     return str(get_hermes_dir("cache/audio", "audio_cache"))
+
+
+def tts_scratch_dir() -> str:
+    """Where Hermes's own synthesis (CLI/TUI voice replies, gateway auto-TTS, Discord acks) writes.
+
+    The profile's audio dir, not the OS temp dir: the tool refuses ``output_path`` outside
+    ``HERMES_WRITE_SAFE_ROOT`` (Docker sets it to the home, so ``/tmp`` broke auto-TTS, #80386),
+    and a fixed ``/tmp/hermes_voice`` is shared with every account on the host. A home outside
+    the safe root falls back to the first root's ``cache/hermes_voice``."""
+    scratch, roots = _default_output_dir(), get_safe_write_roots()
+    resolved = os.path.realpath(scratch)
+    if roots and not any(resolved == r or resolved.startswith(r + os.sep) for r in roots):
+        scratch = os.path.join(min(roots), "cache", "hermes_voice")
+    os.makedirs(scratch, exist_ok=True)
+    return scratch
 
 
 def _load_tts_config() -> dict[str, Any]:
@@ -249,7 +264,8 @@ def _select_builtin_engine(provider: str) -> tuple:
         "or run 'hermes setup tts' and choose NeuTTS for local synthesis.")
 
 
-def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str]) -> None:
+def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str],
+                        previous_text: Optional[str] = None) -> None:
     """Run the already-selected built-in *engine*."""
     entry = _BUILTIN_DISPATCH.get(engine)
     logger.info("Generating speech with %s...", entry[1] if entry else "Edge TTS")
@@ -257,6 +273,10 @@ def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[
         _run_edge_tts(text, file_str, tts_config)
     elif engine == "openai":
         _generate_openai_tts(text, file_str, tts_config, instructions=instructions)
+    elif engine == "gemini":
+        _generate_gemini_tts(text, file_str, tts_config, instructions=instructions)
+    elif engine == "elevenlabs" and previous_text:
+        _generate_elevenlabs(text, file_str, tts_config, previous_text=previous_text)
     else:
         globals()[entry[2]](text, file_str, tts_config)
 
@@ -268,7 +288,8 @@ def _finalize_voice_delivery(
 
     Command/plugin providers are documents unless they opt in via ``voice_compatible``; native-Opus
     built-ins qualify when the platform wants Opus and they wrote .ogg; MP3/WAV built-ins are
-    ffmpeg-converted only when the platform needs Opus."""
+    ffmpeg-converted only when the platform needs Opus. An ``.ogg`` known to hold another codec that
+    could not be converted is never marked as voice; audio nobody asked to be voice is not re-encoded."""
     if command_provider_config is not None:
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
     elif provider not in BUILTIN_TTS_PROVIDERS:
@@ -277,8 +298,10 @@ def _finalize_voice_delivery(
         opus_path = _convert_to_opus(file_str)
         return (opus_path, True) if opus_path else (file_str, False)
     else:
-        native = provider in _NATIVE_OPUS_PROVIDERS
-        return file_str, native and want_opus and file_str.endswith(".ogg")
+        if not (want_opus and file_str.endswith(".ogg")):
+            return file_str, False
+        codec = _ensure_opus_codec(file_str)
+        return file_str, codec == "opus" or (codec is None and provider in _NATIVE_OPUS_PROVIDERS)
     if not opted_in:
         return file_str, False
     # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
@@ -286,7 +309,7 @@ def _finalize_voice_delivery(
     # Opus skip the ffmpeg conversion.
     if not file_str.endswith(".ogg"):
         file_str = _convert_to_opus(file_str) or file_str
-    return file_str, file_str.endswith(".ogg")
+    return file_str, file_str.endswith(".ogg") and _ensure_opus_codec(file_str) in (None, "opus")
 
 
 # --- Main tool function ---
@@ -413,6 +436,7 @@ def _tool_failure(prefix: str, provider: str, exc: BaseException) -> str:
 def _text_to_speech_single(
     text: str, file_str: str, *, provider: str, tts_config: dict[str, Any],
     command_provider_config: Optional[dict[str, Any]], want_opus: bool, instructions: Optional[str],
+    previous_text: Optional[str] = None,
 ) -> str:
     """Synthesize one provider-safe chunk into *file_str*; returns the result envelope.
 
@@ -438,7 +462,7 @@ def _text_to_speech_single(
             provider, error = _select_builtin_engine(provider)
             if error:
                 return error
-            _synthesize_builtin(provider, text, file_str, tts_config, instructions)
+            _synthesize_builtin(provider, text, file_str, tts_config, instructions, previous_text)
         if not os.path.exists(file_str) or os.path.getsize(file_str) == 0:
             return _error_json(f"TTS generation produced no output (provider: {provider})")
 
@@ -463,10 +487,11 @@ class _ChunkFailed(Exception):
     """One chunk's synthesis returned an error envelope; message is the final tool error text."""
 
 
-def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: set, **single_kwargs) -> tuple:
+def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: set, *,
+                       previous_text: Optional[str] = None, **single_kwargs) -> tuple:
     """Synthesize chunks into ``<base>.chunkNNN<ext>`` (or ``base`` alone) -> ``(encoded_paths, results)``.
 
-    Every touched path lands in *generated_artifacts* for the caller's sweep. Raises
+    ``previous_text`` precedes the first chunk only. Every touched path lands in *generated_artifacts* for the caller's sweep. Raises
     :class:`_ChunkFailed` on a reported failure, ``RuntimeError`` on garbage or missing audio."""
     provider = single_kwargs["provider"]
     encoded_paths: list[str] = []
@@ -480,7 +505,8 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
             # nor sweep it; on success the delivery step os.replace()s the audio over it (overwrite).
             chunk_path = chunk_path.with_name(f".{chunk_path.stem}.{uuid.uuid4().hex}{chunk_path.suffix}")
         generated_artifacts.add(str(chunk_path))
-        raw_result = _text_to_speech_single(chunk, str(chunk_path), **single_kwargs)
+        raw_result = _text_to_speech_single(
+            chunk, str(chunk_path), previous_text=previous_text if index == 1 else None, **single_kwargs)
         try:
             chunk_result = json.loads(raw_result)
         except (json.JSONDecodeError, TypeError):
@@ -500,13 +526,15 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
 def text_to_speech_tool(
     text: str, output_path: Optional[str] = None, speed: Optional[float] = None,
     instructions: Optional[str] = None,
-    voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None) -> str:
+    voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None,
+    previous_text: Optional[str] = None) -> str:
     """Convert text to speech with long-form chunking; returns the JSON result envelope.
 
     Text is normalized, split into provider-safe chunks (never silently truncated), synthesized
     sequentially, then packed against the platform's upload limit: a failed combine keeps the
     separate valid files and no over-limit artifact is ever returned. ``find_voices`` (ElevenLabs
-    only) searches voices instead of speaking."""
+    only) searches voices instead of speaking. ``previous_text`` is for callers in code, not in the
+    tool schema: what was said just before, as a tone hint that is never spoken."""
     if find_voices is not None:  # {} = browse with the defaults
         return _find_voices(find_voices)
     if not text or not text.strip():
@@ -542,7 +570,7 @@ def text_to_speech_tool(
         encoded_paths, chunk_results = _synthesize_chunks(
             chunks, base_path, generated_artifacts, provider=provider, tts_config=tts_config,
             command_provider_config=command_provider_config, want_opus=want_opus,
-            instructions=instructions)
+            instructions=instructions, previous_text=previous_text)
         voice_compatible = bool(chunk_results) and all(bool(r.get("voice_compatible")) for r in chunk_results)
         delivery_base = base_path.with_suffix(Path(encoded_paths[0]).suffix)
         final_paths, combined_chunks = _build_audio_delivery_files(
@@ -710,8 +738,8 @@ TTS_SCHEMA: dict[str, Any] = {
                 "description": (
                     "Optional voice-design guidance: tone, emotion, pacing, accent, "
                     "whispering, impressions (e.g. 'Speak in a cheerful, excited whisper'). "
-                    "Forwarded to the OpenAI backend (gpt-4o-mini-tts and OpenAI-compatible "
-                    "voice-design servers). Silently ignored by backends that don't support it."
+                    "Forwarded to OpenAI voice-design backends and Gemini 3.8 TTS. "
+                    "Silently ignored by backends that don't support it."
                 )
             }
         },

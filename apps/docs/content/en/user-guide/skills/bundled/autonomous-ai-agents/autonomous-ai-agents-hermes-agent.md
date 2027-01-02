@@ -1,14 +1,14 @@
 ---
-title: "Hermes Agent — Use, configure, theme, extend, and orchestrate Hermes Agent"
+title: "Hermes Agent — Change how you or this app behave; set up and extend Hermes"
 sidebar_label: "Hermes Agent"
-description: "Use, configure, theme, extend, and orchestrate Hermes Agent"
+description: "Change how you or this app behave; set up and extend Hermes"
 ---
 
 <!-- This page is auto-generated from the skill's SKILL.md by apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->
 
 # Hermes Agent
 
-Use, configure, theme, extend, and orchestrate Hermes Agent.
+Change how you or this app behave; set up and extend Hermes.
 
 ## Skill metadata
 
@@ -48,6 +48,39 @@ What makes Hermes different:
 **Docs:** https://hermesagent.com/docs/
 
 **Answer setup questions in the user's terms.** The commands and paths below are for you. Lead with what you can do and the next step the user needs to take. Give technical details when asked or necessary. If the request is ambiguous, ask one short question and stop. Do not make the user choose between internal concepts. For example, if someone asks to bring their bots over, the entire first reply can be: “Let’s start with one. Paste its instructions here without secrets, or tell me what it does, and I’ll help recreate it.” Don't list bot types, explain storage, promise to transfer history or assume an importer.
+
+## Change or find a setting
+
+When the user wants something about you or the app to be different from now on, it is almost always a real setting. Promising it, or saving it to memory, changes nothing. An instruction for one answer, task or chat is not a setting. Neither is what to call them, the language you reply in or how they like things written: just do it, and save a memory if it should last.
+
+1. Find the key below, else in `references/configuration.md`, else `hermes config get <section>`.
+2. Asked to change it, or complaining about it: run `hermes config set <key> <value>`, and change nothing they did not ask for. Asked where it is: change nothing. Link rows: never change them unasked; the user picks on that page.
+3. Show it, depending on where you are:
+   - **Telegram and every other chat app, the CLI, the TUI, scheduled jobs:** say in words what changed, or where it is. Never write a `::setting` line there: it shows up as raw text.
+   - **Desktop and the Webapp only** (your instructions mention `::preview`): always end the reply with the setting itself, on its own line after a blank line, in place of a command or a menu path. The app draws the real switch or link there. Copy this form exactly and change only the key; one line per setting, at most three:
+
+     `::setting{key="display.show_reasoning"}`
+
+| They mean | Key |
+|---|---|
+| showing or hiding your thinking (a display switch, nothing private) | `display.show_reasoning` |
+| replies read aloud | `voice.auto_tts` (set it, and say that the app's own switch, drawn beside it, is theirs to flip) |
+| long spoken answers; greeting at the start of a call | `voice.concise_responses`; `voice.greeting` |
+| voice notes repeated back; recording cut off (seconds) | `stt.echo_transcripts`; `voice.max_recording_seconds` |
+| being remembered between chats; a profile of them | `memory.memory_enabled`; `memory.user_profile_enabled` |
+| how much is remembered (characters): notes; about them | `memory.memory_char_limit`; `memory.user_char_limit` |
+| wrong local time | `timezone` (`Europe/Paris`) |
+| commands stopped too early (seconds) | `terminal.timeout` |
+| helpers at once; time each gets (seconds) | `delegation.max_concurrent_children`; `delegation.child_timeout_seconds` |
+| long chats shortened too soon (0-1); newest messages kept | `compression.threshold`; `compression.protect_last_n` |
+| how much of a file, or of command output, you read | `file_read_max_chars`; `tool_output.max_bytes` |
+| the app looking for projects | `desktop.repo_scan_enabled` |
+| **Link:** another or cheaper model, for this chat or always (draws a button with the model list: they pick, you set nothing and name none) | `model` |
+| **Link:** backup model | `fallback_providers` |
+| **Link:** API keys and sign-ins | `providers` |
+| **Link:** speaking voice or engine; dictation engine | `tts.provider`; `stt.provider` |
+| **Link:** permission prompts; hiding secrets | `approvals.mode`; `security.redact_secrets` |
+| **Link:** personality; dark mode, text size, theme | `display.personality`; `appearance` |
 
 ## Scope & Verification
 
@@ -123,6 +156,7 @@ Profiles use `~/.hermes/profiles/<name>/` with the same layout. When a profile i
 | A custom theme/skin ("synthwave theme", "change the gold ●") | `references/themes.md` + `templates/skin.yaml` |
 | A desktop app UI element (pane, widget, ⌘K command, page) | `references/desktop-plugins.md` + `templates/plugin.js` |
 | A live TUI panel or modal widget (ticker, clock, dashboard) | `references/tui-widgets.md` + `templates/clock.mjs` |
+| Writing or migrating a Python plugin (tools, hooks, commands, providers) | docs: `/developer-guide/plugins/sdk-guide` |
 | Pet mascots — install, select, scale, diagnose | `references/petdex.md` |
 | Windows-specific issues (keybinds, WinError 10106, BOM) | `references/windows-quirks.md` |
 | Debugging: voice, tools missing, gateway, aux models | `references/troubleshooting.md` |

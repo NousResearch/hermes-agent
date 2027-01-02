@@ -26,7 +26,7 @@ function mount(surface: typeof surfaces[number], entry: CatalogEntry) {
   }
 
   if (surface === 'detail') {
-    return render(<CatalogDetail dialog={false} entry={entry} kind="skills" related={[]} />)
+    return render(<CatalogDetail entry={entry} kind="skills" related={[]} sheet={false} />)
   }
 
   return render(<CatalogCard {...handlers} accentIndex={0} action={null} entry={entry} variant={surface === 'card' ? 'default' : surface} />)

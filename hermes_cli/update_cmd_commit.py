@@ -87,6 +87,7 @@ POST_MOVE_MODULES = (
     "agent.terminal_env_registry",
     "gateway.bridged_env",
     "gateway.config_loader",
+    "gateway.control_socket",
     "gateway.platform_registry",
     "gateway.runtime_ownership",
     "gateway.session_context",
@@ -101,7 +102,9 @@ POST_MOVE_MODULES = (
     "hermes_cli.secret_snapshot",
     "hermes_cli.source_check",
     "hermes_cli.update_cmd_fleet_unit_budget",
+    "hermes_cli.update_listener_switch",
     "hermes_cli.update_serve_obligations",
+    "hermes_cli.update_state_compat",
     "pm.lock",
     "terminal_backends.local",
 )
@@ -243,7 +246,7 @@ def claim_no_move_commit_or_refuse() -> str | None:
     return None
 
 
-def claim_commit_gate_or_refuse() -> str | None:
+def claim_commit_gate_or_refuse(*, listener_only: bool = False) -> str | None:
     """Pause POSIX gateways and atomically claim the pre-commit cancel gate.
 
     Returns ``None`` when the update won commit admission; otherwise rolls back any
@@ -252,7 +255,7 @@ def claim_commit_gate_or_refuse() -> str | None:
     """
     from hermes_cli.update_cancel_gate import CancelGateError, claim_commit
     from hermes_cli.update_cmd_posix_pause import pause_at_commit_point, rollback_cancelled_pause
-    if refused := pause_at_commit_point():
+    if refused := (pause_at_commit_point(listener_only=True) if listener_only else pause_at_commit_point()):
         return refused
     try:
         committed = claim_commit()
@@ -265,14 +268,14 @@ def claim_commit_gate_or_refuse() -> str | None:
     return None
 
 
-def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | None:
+def arm_commit_point(git_cmd, root: Path, expected_sha: str, *, listener_only: bool = False, **move) -> str | None:
     """Arm the obligations, then the tree-move marker (``arm_tree_move(**move)``): no marker, no move.
 
     ``None`` when both are durable; otherwise why not, with the obligations handed back
     (``disarm_commit_obligations``), and the caller must stop before git writes a file.
     Linux/macOS gateways are paused first: this is every route's first checkout move.
     """
-    if refused := claim_commit_gate_or_refuse():
+    if refused := (claim_commit_gate_or_refuse(listener_only=True) if listener_only else claim_commit_gate_or_refuse()):
         return refused
     try:
         arm_commit_obligations(root, expected_sha)

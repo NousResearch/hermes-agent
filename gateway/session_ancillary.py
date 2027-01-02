@@ -7,6 +7,7 @@ reconciles only the requesting profile's MCP servers; ``file.attach`` stages for
 from copy import deepcopy
 import asyncio
 from functools import partial
+import logging
 from pathlib import Path
 import sys
 
@@ -14,10 +15,11 @@ from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import AuthorityRefusal
+from terminal_backends.process_owner import profile_record, started_in_profile
 
 
 _SUBAGENT_FIELDS = (
-    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'model',
+    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'task_index', 'model',
     'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer',
 )
 _TAIL_BYTES = 16384
@@ -340,7 +342,9 @@ async def read(connection, ref, params, *, kind):
                 return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            finished = _finished_delegations(target, stored) if kind == 'subagents' else None
+            return locked_projection(authority, live, ref,
+                                     partial(_project, authority, ref, params, kind, lineage, stored, target, finished))
 
         return _while_live(authority, live, ref, run)
     return await to_thread(project)
@@ -371,7 +375,7 @@ def _project_tail_path(authority, ref, subagent_id, target=None):
     return _subagent_tail_path(records, subagent_id)
 
 
-def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
+def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None, finished=None):
     if kind == 'control':
         # Persisted per session id, never the route's live objects: readable after a messaging
         # route moved on to another conversation.
@@ -379,7 +383,9 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
-        return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        failed, outcomes = finished or ([], [])
+        return {'subagents': [subagent_row(record) for record in records], 'delegations': failed,
+                'outcomes': outcomes}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
@@ -404,8 +410,9 @@ async def _owned_targets(connection, ref, params, *, select):
             return None, []
         registry = module.process_registry
         keys, owners = _ownership(authority, ref, agent, records, lineage)
+        home = profile_record(authority.profile_id)
         with registry._lock:
-            return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
+            return registry, [p.id for p in _owned_locked(registry, keys, owners, home) if select(p)]
 
     def lookup():
         return _while_live(
@@ -571,23 +578,42 @@ async def stop_processes(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     registry, targets = await _owned_targets(connection, ref, params,
                                        select=lambda p: not p.exited or p._scope_stop_pending)
+    withdrawn = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'withdraw_waiting')
 
     def kill():
         results = [registry.kill_process(pid, source='process.stop', consume_output=False) for pid in targets]
         return sum(r.get('status') in {'killed', 'already_exited'} and 'scope_stop_failed' not in r
                    for r in results)
     killed = await asyncio.to_thread(kill) if targets else 0
-    return {'killed': killed, 'delegations': await asyncio.to_thread(_interrupt_delegations, connection.authority, ref)}
+    interrupted = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'interrupt_for_session')
+    return {'killed': killed, 'delegations': withdrawn + interrupted}
 
 
-def _interrupt_delegations(authority, ref):
+def _stop_delegations(authority, ref, step):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
     module = sys.modules.get('agent.subagents.background')
     if module is None:
         return 0
-    return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
-                                        parent_session_id=physical_target(authority, ref), reason='/stop')
+    return getattr(module, step)(session_key=authority.sessions[ref.session_id].route,
+                                 parent_session_id=physical_target(authority, ref), reason='/stop')
+
+
+def _finished_delegations(target, lineage=frozenset()):
+    """``(failed, outcomes)`` of the async delegations this conversation dispatched, from the durable
+    store (``delegation_outcomes_for_session``, tui_gateway's ``subagent.list`` reader): the live roster
+    forgets ended children and dies with a process reload. A gateway turn stamps no UI session id, so the
+    selectors are the stored ids its agent ran under: *target* and its compression *lineage*
+    (``_compression_lineage``, walked from *target* in state.db), since a rotating compression moves the
+    conversation to a new id while calls dispatched before it stay stamped with the old one. Read in the
+    dispatch's owner scope (this worker inherits it), so only the owning profile's store; a store error
+    degrades to no rows."""
+    from agent.subagents.background import delegation_outcomes_for_session
+    try:
+        return delegation_outcomes_for_session(parent_session_id=target, parent_session_ids=lineage or ())
+    except Exception:
+        logging.getLogger(__name__).debug('subagent.list: finished-delegation read failed', exc_info=True)
+        return [], []
 
 
 def _require_current_route(authority, ref, *, target=None):
@@ -641,8 +667,8 @@ def control_snapshot(authority, ref):
     # Compression carries goal/loop/heartbeat to the continuation: read the current segment.
     target = store.lineage.tip(physical_target(authority, ref))
     states = []
-    for kind, cls in [('goal', GoalState), ('loop', LoopState), ('heartbeat', HeartbeatState)]:
-        raw = store.state_meta.get(kind + ':' + target)
+    keys = tuple(kind + ':' + target for kind in ('goal', 'loop', 'heartbeat'))
+    for raw, cls in zip(store.state_meta.get_many(keys), (GoalState, LoopState, HeartbeatState)):
         try:
             states.append(cls.from_json(raw) if raw else None)
         except (ValueError, TypeError, AttributeError) as exc:
@@ -755,8 +781,9 @@ def _compression_lineage(db, session_id):
 def subagent_row(record):
     """One ``subagent.list`` row; ``child_session_id`` is the child's own stored session, the one
     ``session.transcript`` reads for its ``subagent_id``."""
+    from agent.subagents.registry import snapshot_started_at
     child = getattr(record.get('agent'), 'session_id', None)
-    return {**{key: record.get(key) for key in _SUBAGENT_FIELDS},
+    return {**{key: record.get(key) for key in _SUBAGENT_FIELDS}, 'started_at': snapshot_started_at(record),
             'child_session_id': child if isinstance(child, str) and child else None}
 
 
@@ -809,11 +836,12 @@ def _ownership(authority, ref, agent, records, lineage):
     return keys, owners
 
 
-def _owned_locked(registry, keys, owners):
-    """Matching process objects; the caller holds ``registry._lock``. Read directly:
-    ``list_sessions`` refreshes recovered processes and writes checkpoints."""
+def _owned_locked(registry, keys, owners, home):
+    """Matching process objects started in the profile *home* records (a handed-over job is keyed by the
+    parent's bare session id, which an API client can have used in two profiles); the caller holds
+    ``registry._lock``. Read directly: ``list_sessions`` refreshes recovered processes and writes checkpoints."""
     return [p for p in (*registry._running.values(), *registry._finished.values())
-            if p.session_key in keys and (p.owner_task_id or p.task_id) in owners]
+            if p.session_key in keys and (p.owner_task_id or p.task_id) in owners and started_in_profile(p, home)]
 
 
 def process_snapshot(authority, ref, agent, records, lineage):
@@ -822,6 +850,7 @@ def process_snapshot(authority, ref, agent, records, lineage):
         return []
     registry = module.process_registry
     keys, owners = _ownership(authority, ref, agent, records, lineage)
+    home = profile_record(authority.profile_id)
     # Keep ownership and output together.
     with registry._lock:
         return [{'session_id': p.id, 'command': p.command[:200],
@@ -829,4 +858,4 @@ def process_snapshot(authority, ref, agent, records, lineage):
                  # The classic CLI dock's elapsed / exit-age / verdict and its 32k tail view.
                  'started_epoch': p.started_at, 'exited_at': p.exited_at or None,
                  'completion_reason': p.completion_reason if p.exited else None,
-                 'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners)]
+                 'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners, home)]

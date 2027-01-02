@@ -112,6 +112,11 @@ _CARDS["schedule_edit"] = replace(
     _CARDS["schedule"], title_key="cli.tui.approval_title_schedule_edit", batch_title_key="", batch_keys={},
     timeout_key="cli.approval.schedule_edit_timeout",
     outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_edit_outcome_deny"}))
+# One paid job (approval/spend_card.py): the description is its price; once or deny only.
+_CARDS["spend"] = replace(
+    _CARDS["schedule_edit"], icon="💳", title_key="cli.tui.approval_title_spend", label_key="cli.approval.spend_label",
+    timeout_key="cli.approval.spend_timeout",
+    outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.spend_outcome_deny"}))
 
 
 def approval_card(kind: str | None) -> ApprovalCard:
@@ -129,11 +134,12 @@ _APPROVE_CHOICES = frozenset({"once", "session", "always"})
 
 
 def typing_past_suggestion(state, typed: str) -> bool:
-    """The panel is a job suggestion (a schedule card that offers "allow new jobs", which only Hermes's own
-    suggestions do) and the person is typing a message: answering it is optional, so the text is theirs.
-    Digits go into the message, and Enter dismisses the card (nothing saved) and sends the message as
-    usual. Jobs that act outward (once-only) and edits are required: their keys still answer."""
-    return bool(state and typed.strip() and state.get("kind") == "schedule" and "session" in (state.get("choices") or ()))
+    """The panel is a job suggestion (``approval.schedule_card.is_optional_card``) and the person is typing a
+    message: answering it is optional, so the text is theirs. Digits go into the message, and Enter dismisses
+    the card (nothing saved) and sends the message as usual. Jobs that act outward and edits are required:
+    their keys still answer. The "allow new jobs" choice marks a suggestion from a gateway that sends no flag."""
+    return bool(state and typed.strip() and state.get("kind") == "schedule"
+                and (state.get("optional") or "session" in (state.get("choices") or ())))
 
 
 @dataclass(frozen=True)

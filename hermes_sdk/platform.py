@@ -1,8 +1,9 @@
 """Gateway transports, buttons and API routes. Plugin clients stay beside the callbacks."""
 
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass as record
+from dataclasses import field
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import ConfigDict
@@ -19,10 +20,12 @@ if TYPE_CHECKING:
         ButtonPress,
         ChatInfo,
         ClarifyCard,
+        DeleteTransport,
         Dispatch,
         EditTransport,
         HomeChat,
         Inbound,
+        IntakeAllowed,
         Media,
         Outbound,
         PlatformAdapter,
@@ -31,10 +34,13 @@ if TYPE_CHECKING:
         Receipt,
         ReportFailure,
         ReportStatus,
+        ResumeTransport,
         RouteRequest,
         RouteResponse,
         TypingTransport,
         VoiceTransport,
+        WebhookRequest,
+        WebhookTransport,
     )
     from gateway.platforms.plugin import CardAdapter, PluginAdapter
 
@@ -45,10 +51,12 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "ButtonPress",
     "ChatInfo",
     "ClarifyCard",
+    "DeleteTransport",
     "Dispatch",
     "EditTransport",
     "HomeChat",
     "Inbound",
+    "IntakeAllowed",
     "Media",
     "Outbound",
     "PlatformAdapter",
@@ -57,10 +65,13 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "Receipt",
     "ReportFailure",
     "ReportStatus",
+    "ResumeTransport",
     "RouteRequest",
     "RouteResponse",
     "TypingTransport",
     "VoiceTransport",
+    "WebhookRequest",
+    "WebhookTransport",
 })
 _PLUGIN_ADAPTER_EXPORTS = frozenset({"PluginAdapter", "CardAdapter"})
 
@@ -94,15 +105,18 @@ __all__ = [
     "CardAdapter",
     "ChatInfo",
     "ClarifyCard",
+    "DeleteTransport",
     "Dispatch",
     "EditTransport",
     "HomeChat",
     "HttpMethod",
     "Inbound",
+    "IntakeAllowed",
     "Media",
     "Outbound",
     "Platform",
     "PlatformAdapter",
+    "PlatformDashboard",
     "PlatformSettings",
     "PlatformTraits",
     "PluginAdapter",
@@ -110,12 +124,16 @@ __all__ = [
     "Receipt",
     "ReportFailure",
     "ReportStatus",
+    "ResumeTransport",
     "RouteHandler",
     "RouteRequest",
     "RouteResponse",
     "SendPolicy",
     "TypingTransport",
     "VoiceTransport",
+    "WebhookRequest",
+    "WebhookSpec",
+    "WebhookTransport",
     "button_data",
     "is_silent",
     "strip_silence_marker",
@@ -158,6 +176,8 @@ class SendPolicy:
     """Also while the user has the platform turned off. Needs `all_sends` and `Platform.configured`."""
     max_length: int = 0
     """Longest text `standalone_send` takes. Hermes splits longer text. `0` uses `PlatformTraits`."""
+    text_direct: bool = False
+    """Messages without files. Needs `media`, which covers the rest. These carry no `Outbound.metadata`."""
 
     def __post_init__(self) -> None:
         if self.max_length < 0:
@@ -166,6 +186,55 @@ class SendPolicy:
             raise ValueError("captionable needs media or all_sends")
         if self.while_disabled and not self.all_sends:
             raise ValueError("while_disabled needs all_sends")
+        if self.text_direct and not (self.media or self.all_sends):
+            raise ValueError("text_direct needs media or all_sends")
+
+
+_WEBHOOK_PATH = re.compile(r"/|(?:/[A-Za-z0-9._~-]+)+/?")
+_MAX_WEBHOOK_BODY = 16 * 1024 * 1024
+
+
+def webhook_path(text: str) -> str:
+    """`text` as the path of a webhook. A pattern such as `/{name}` would also match other paths."""
+    path = text if text.startswith("/") else f"/{text}"
+    if not _WEBHOOK_PATH.fullmatch(path) or {".", ".."} & set(path.split("/")):
+        raise ValueError("A webhook path starts with / and uses plain segments")
+    return path
+
+
+@record(frozen=True, slots=True, kw_only=True)
+class WebhookSpec:
+    """An HTTP endpoint that Hermes opens for the transport, which must implement `WebhookTransport`.
+
+    Hermes accepts POST requests on one path and passes them on unchecked: the transport verifies each one.
+    The host and path come from the platform's `extra` settings under `host_key` and `path_key`, the port
+    from `PlatformTraits.listen_port`. `Platform.seed` can fill all three from the environment. An unset or
+    empty setting uses its default.
+
+    When one gateway serves several profiles, only the default profile opens the port. The others receive
+    their webhooks at `/p/<profile><path>` on the default profile's API server or webhook listener, and
+    `connect` fails when another platform of that profile already uses the path. Paths that listener serves
+    itself, such as `/v1/...` and `/webhooks/...`, stay with it.
+
+    Only plugins bundled with Hermes and official or verified catalog plugins installed at the reviewed
+    version may declare one. Any other plugin that does fails to load.
+    """
+
+    host_key: str
+    path_key: str
+    default_path: str
+    default_host: str = "127.0.0.1"
+    max_body_bytes: int = 1024 * 1024
+    """Hermes answers 413 to a larger body. At most 16 MiB. For a profile served through the default profile's
+    API server, that server first refuses a request that declares more than 10,000,000 bytes."""
+
+    def __post_init__(self) -> None:
+        if not self.host_key.strip() or not self.path_key.strip() or not self.default_host.strip():
+            raise ValueError("Expected the names of the host and path settings and a default host")
+        if webhook_path(self.default_path) != self.default_path:
+            raise ValueError("default_path must start with /")
+        if not 0 < self.max_body_bytes <= _MAX_WEBHOOK_BODY:
+            raise ValueError(f"max_body_bytes must be between 1 and {_MAX_WEBHOOK_BODY}")
 
 
 @record(frozen=True, slots=True, kw_only=True)
@@ -190,19 +259,57 @@ class PlatformTraits:
     thread_reply_anchor: bool = False
     """Whether a thread reply must name the message it answers."""
     opus_voice: bool = False
-    """Whether voice notes must be Ogg/Opus."""
+    """Whether voice notes must be Ogg/Opus. Hermes converts others before `send` or `standalone_send` gets
+    them. Without ffmpeg the original file arrives."""
     listen_port: tuple[str, int] | None = None
-    """The setting that holds the port the transport opens, and its default. When one gateway serves
-    several profiles, only the default profile may run such a platform."""
+    """The setting that holds the port the platform listens on, and its default. The transport opens that
+    port itself, unless `webhook` is set. When one gateway serves several profiles, only the default profile
+    may run a transport that opens its own port. `Platform.binds_port` narrows this to the settings that
+    open the port."""
+    webhook: WebhookSpec | None = None
+    """Lets Hermes open the port and pass requests to the transport, for every profile. Needs `listen_port`."""
+    supports_code_blocks: bool = False
+    """Whether chats show fenced code blocks as code."""
+    serial_receive_loop: bool = False
+    """Whether the transport reads its next message only after `dispatch` returns."""
+    serves_profile_prefix: bool = False
+    """Whether the transport answers other profiles under `/p/<profile>/` on the default profile's listener.
+    `hermes gateway migrate` then accepts it. Not needed with `webhook`, which always does. A transport
+    that opens its own port is still refused for another profile."""
 
     def __post_init__(self) -> None:
         if self.max_message_length < 0:
             raise ValueError("max_message_length cannot be negative")
         if not self.command_prefix.strip():
             raise ValueError("Expected a command prefix")
+        if self.webhook is not None and self.listen_port is None:
+            raise ValueError("webhook needs listen_port")
 
 
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+
+
+def _check_env_names(source: str, names: Iterable[str]) -> None:
+    if bad := [name for name in names if not _ENV_NAME.fullmatch(name)]:
+        raise ValueError(f"{source} must name environment variables, not {', '.join(map(repr, bad))}")
+
+
+@record(frozen=True, slots=True, kw_only=True)
+class PlatformDashboard:
+    """The platform's card on the dashboard's Channels page."""
+
+    label: str = ""
+    """The card's title when it differs from `Platform.label`."""
+    description: str = ""
+    docs_url: str = ""
+    """A setup guide to link."""
+    env_vars: tuple[str, ...] = ()
+    """Variables to show first, in this order. Hermes adds the others it finds."""
+
+    def __post_init__(self) -> None:
+        _check_env_names("env_vars", self.env_vars)
+
+
 _ENV_FIELDS = (
     "home_channel_env",
     "allowed_users_env",
@@ -220,6 +327,9 @@ _CALLBACK_FIELDS = (
     "credential",
     "standalone_send",
     "parse_target",
+    "target_ref_syntax",
+    "config_connected",
+    "binds_port",
     "setup",
 )
 
@@ -256,16 +366,33 @@ class Platform:
     allowlists run. A setting the user left out comes from `dm_policy_env`, `group_policy_env`,
     `allowed_users_env` or `group_allowed_chats_env`. A missing policy means `pairing`. An `open`
     policy needs `GATEWAY_ALLOW_ALL_USERS` or `allow_all_env`, which defaults to
-    `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start.
+    `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start. `access_policy_case_insensitive`
+    ignores case when it looks up an ID in those lists, and `access_policy_wildcard` lets the entry
+    `*` match every ID.
     `streaming_voice` plays spoken replies while they are generated; `create` must then
     return a `VoiceTransport`.
 
     `standalone_send` delivers one message without a connected transport, for example from a
     scheduled job in another process; `send_policy` widens when it is used. `parse_target` turns
-    a target the user typed into a chat ID and thread ID, or returns `None`.
+    a target the user typed into a chat ID and thread ID, or returns `None`. It has the last word on
+    a target. `target_ref_syntax` does the same as a hint: after `None`, Hermes still tries common ID
+    formats, and scheduled jobs pass the target on as written.
 
     `credential` returns the account the transport signs in with. Hermes keeps only a hash of it
     and refuses to connect a second profile to the same account.
+
+    `required_env` names the variables the platform needs, all declared in `plugin.yaml`. Setup asks for
+    them, and Hermes keeps secret ones from the commands an agent runs. Hermes does not copy the
+    manifest's `requires_env`, which may also list keys for the plugin's tools.
+    `env_enable_credentials` names those that turn the platform on. `env_value_rules` maps a variable to
+    a check and the message the dashboard shows when the check refuses a value. `shared_env_prefixes`
+    lists prefixes of variables that the plugin's tools also use, so cloning a profile keeps them unless
+    the platform is on. `install_hint` tells the user how to install what `available` misses, and
+    `dashboard` fills the platform's dashboard card.
+
+    `config_connected` decides from the settings alone whether the gateway counts the platform as
+    connected, even with a saved token. `binds_port` says whether these settings open a port, when only
+    some do. Hermes fills only `extra` in the `PlatformSettings` it passes to `binds_port`.
     """
 
     name: str
@@ -281,6 +408,8 @@ class Platform:
     )
     cards: bool = False
     access_policy: bool = False
+    access_policy_case_insensitive: bool = False
+    access_policy_wildcard: bool = False
     streaming_voice: bool = False
     configured: (
         Callable[[], bool]
@@ -311,6 +440,19 @@ class Platform:
     ) = None
     send_policy: SendPolicy | None = None
     parse_target: Callable[[str], tuple[str, str | None] | None] | None = None
+    target_ref_syntax: Callable[[str], tuple[str, str | None] | None] | None = None
+    config_connected: (
+        Callable[[Services], bool] | Callable[[Services, "PlatformSettings"], bool] | None
+    ) = None
+    binds_port: Callable[["PlatformSettings"], bool] | None = None
+    required_env: tuple[str, ...] = ()
+    env_enable_credentials: tuple[str, ...] = ()
+    env_value_rules: Mapping[str, tuple[Callable[[str], bool], str]] = field(
+        default_factory=dict, hash=False
+    )
+    shared_env_prefixes: tuple[str, ...] = ()
+    install_hint: str = ""
+    dashboard: PlatformDashboard | None = None
     setup: Callable[[CliContext], None] | None = None
     traits: PlatformTraits = PlatformTraits()
 
@@ -321,11 +463,21 @@ class Platform:
             or not self.label.strip()
         ):
             raise ValueError("Expected a lowercase platform name and a display label")
-        for field in _ENV_FIELDS:
-            if (value := getattr(self, field)) and not _ENV_NAME.fullmatch(value):
-                raise ValueError(f"{field} must name an environment variable")
+        for name in _ENV_FIELDS:
+            if (value := getattr(self, name)) and not _ENV_NAME.fullmatch(value):
+                raise ValueError(f"{name} must name an environment variable")
+        for name in ("required_env", "env_enable_credentials", "env_value_rules"):
+            _check_env_names(name, getattr(self, name))
+        if not all(prefix.strip() for prefix in self.shared_env_prefixes):
+            raise ValueError("shared_env_prefixes cannot contain an empty prefix")
         if (self.dm_policy_env or self.group_policy_env) and not self.access_policy:
             raise ValueError("dm_policy_env and group_policy_env need access_policy")
+        if (
+            self.access_policy_case_insensitive or self.access_policy_wildcard
+        ) and not self.access_policy:
+            raise ValueError(
+                "access_policy_case_insensitive and access_policy_wildcard need access_policy"
+            )
         if self.send_policy is not None:
             if self.standalone_send is None:
                 raise ValueError("send_policy needs standalone_send")
@@ -333,7 +485,9 @@ class Platform:
                 raise ValueError("while_disabled needs configured")
 
     def _owns(self, callback: Callable[..., object]) -> bool:
-        return any(callback is getattr(self, field) for field in _CALLBACK_FIELDS)
+        return any(callback is getattr(self, name) for name in _CALLBACK_FIELDS) or any(
+            callback is check for check, _message in self.env_value_rules.values()
+        )
 
 
 rebuild_dataclass(

@@ -20,6 +20,15 @@ from websockets.sync.server import serve
 from hermes_cli import web_server_session_relay as relay_mod
 
 
+class _ClientSocketFacts:
+    """What the relay reads off a client's socket besides its frames."""
+
+    query_params: dict = {}
+    headers: dict = {}
+    base_url = "http://localhost:9120/"
+    app = SimpleNamespace(state=SimpleNamespace(listener_public_url=""))
+
+
 class _FakeGateway:
     """A ticketed-socket stand-in: sends a ready frame, then echoes; ``close:<code>`` closes with that
     code, ``drop`` aborts the TCP stream (no close frame). Records frames and the client's close code."""
@@ -348,6 +357,26 @@ def test_no_gateway_refuses_the_socket_with_a_named_reason_and_runs_nothing(monk
             ws.receive_text()
     assert closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
     assert closed.value.reason == "gateway_unavailable: gateway_inaccessible:service_masked"
+
+
+def test_a_refused_dial_logs_the_address_it_tried_and_tells_the_client_only_the_code(monkeypatch, tmp_path, caplog):
+    """#171675: the log said "dial_failed: ConnectionRefusedError" and never which address refused."""
+    import socket
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_client
+    with socket.create_server(("127.0.0.1", 0)) as closed_listener:
+        origin = f"http://127.0.0.1:{closed_listener.getsockname()[1]}"
+    found = SimpleNamespace(state="ready", endpoint=SimpleNamespace(api_origin=origin), reason_code=None, detail=None)
+    monkeypatch.setattr("hermes_cli.gateway_runtime.attachable", lambda found: True)
+    monkeypatch.setattr(relay_mod, "_resolve_gateway", lambda *a, **k: found)
+    monkeypatch.setattr(gateway_client, "_session_ticket", lambda *a, **k: "ticket")
+    client = TestClient(_app(relay_mod.SessionRelay(tmp_path)))
+    with caplog.at_level("WARNING"), client.websocket_connect("/api/ws") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (4513, "gateway_unavailable: dial_failed")
+    assert origin in caplog.text
 
 
 def test_profile_query_selects_that_profiles_home_and_an_unknown_one_is_refused(piped, monkeypatch, tmp_path):
@@ -883,10 +912,8 @@ class TestOlderClientsPrompts:
             assert gateway.done.wait(10)
 
 
-class _SilentClient:
+class _SilentClient(_ClientSocketFacts):
     """An accepted client socket that sends nothing and stays connected: it waits for the relay's verdict."""
-
-    query_params: dict = {}
 
     def __init__(self) -> None:
         self.closed: list[tuple[int, str]] = []
@@ -1006,9 +1033,7 @@ class TestDialDisconnectAndPipeLocking:
             leaked_sockets.append(sock)
             return sock
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.accepted = False
                 self.closed: list[tuple[int, str]] = []
@@ -1068,9 +1093,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return _FakeGw()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             async def accept(self, subprotocol=None) -> None:
                 pass
 
@@ -1139,9 +1162,7 @@ class TestDialDisconnectAndPipeLocking:
             await allow_dial.wait()
             return gw
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue[dict] = asyncio.Queue()
                 self.reads = 0
@@ -1210,9 +1231,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return _FakeGateway()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
                 self.delivered = 0
@@ -1297,9 +1316,7 @@ class TestDialDisconnectAndPipeLocking:
                     raise StopAsyncIteration
                 return item
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue[dict] = asyncio.Queue()
                 self.got_clarify_prompt = asyncio.Event()
@@ -1385,9 +1402,7 @@ class TestDialDisconnectAndPipeLocking:
                     return '{"jsonrpc":"2.0","method":"event","params":{"type":"tick","payload":{}}}'
                 await asyncio.Event().wait()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
 
@@ -1472,9 +1487,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return gw
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue = asyncio.Queue()
                 self.reads = 0
@@ -1557,9 +1570,7 @@ class TestDialDisconnectAndPipeLocking:
             async def __anext__(self):
                 return await self.inbox.get()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue = asyncio.Queue()
                 self.closed: list[tuple[int, str]] = []

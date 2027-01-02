@@ -34,7 +34,7 @@ const hermes = vi.hoisted(() => ({
   getLocalModelsStatus: vi.fn(async () => ({ loading: {} }))
 }))
 
-vi.mock('@/hermes', () => hermes)
+vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<object>()), ...hermes }))
 vi.mock('@/lib/model-options', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestModelOptions: vi.fn()
@@ -162,7 +162,7 @@ function renderMenu(controller = makeController()) {
       <I18nProvider>
         <DropdownMenu open>
           <DropdownMenuContent>
-            <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow />} />
+            <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow owner={{ profile: 'default' }} />} />
           </DropdownMenuContent>
         </DropdownMenu>
       </I18nProvider>
@@ -265,7 +265,7 @@ describe('Webapp (no Electron preload flag): configured Local models are selecta
         <I18nProvider>
           <DropdownMenu open>
             <DropdownMenuContent>
-              <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow />} />
+              <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow owner={{ profile: 'default' }} />} />
             </DropdownMenuContent>
           </DropdownMenu>
         </I18nProvider>

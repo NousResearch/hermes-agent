@@ -125,6 +125,17 @@ def test_prompt_carries_request_identity(pending_entry):
     assert adapter.card_metadata == [{"thread_id": "t1"}]
 
 
+def test_a_prompt_that_expired_before_its_window_does_not_claim_the_window_passed(pending_entry):
+    """An MCP form expires with its tool call: "timed out after 1 hour" would be false, and raising it no help."""
+    adapter = _ButtonAdapter()
+    _runner(adapter)._approval_notify_sync(dict(pending_entry.data, timeout_s=3600))
+
+    pending_entry.settle("timeout")
+
+    [(message_id, content)] = adapter.edits
+    assert message_id == "card-1" and "expired" in content and "1 hour" not in content
+
+
 @pytest.mark.parametrize("text_fallback", [False, True])
 def test_timeout_falls_back_to_a_new_message_when_the_card_cannot_be_edited(pending_entry, text_fallback):
     adapter = _PlainAdapter() if text_fallback else _ButtonAdapter(editable=False)

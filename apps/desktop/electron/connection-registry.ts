@@ -48,6 +48,7 @@ import {
 } from './connection-config'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { onOneConnectionPerBackend, type RosterCandidate } from './roster-canonical-connection'
 
 export const REGISTRY_VERSION = 2
 
@@ -96,6 +97,8 @@ export interface RegistryConnection {
    *  bearer's audience still comes from that account's listing (cloud-gateway-machines.ts). */
   cloudAccountId?: string
   cloudMachineId?: string
+  /** Native Portal choice, not a gateway-synced account link. A dashboard URL can be reused. */
+  portalAgentId?: string
   /** True for a row the gateway's machine sync saved itself (removed with its account); a
    *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
@@ -172,6 +175,14 @@ export interface QuarantinedRegistryEntry {
   reason: string
   entry: unknown
 }
+
+/** What the renderer may see of them: the raw entries can carry token envelopes and stay in the file (#94246). */
+export const quarantineNotices = (quarantined: QuarantinedRegistryEntry[] = []): { label: string; reason: string }[] =>
+  quarantined.map(q => {
+    const label = (q?.entry as null | undefined | { label?: unknown })?.label
+
+    return { label: typeof label === 'string' ? label : '', reason: String(q?.reason || 'unknown') }
+  })
 
 /** Upper bound on preserved quarantine entries so a pathological file cannot
  * grow the registry without limit. Oldest-first within one load pass. */
@@ -534,11 +545,11 @@ export async function reuseMatchingPrimarySshBackend({
 export function registrySourceOwnsPrimaryBackend(
   registry: ConnectionRegistry,
   connectionId: null | string | undefined,
-  descriptor: ResolvedConnectionDescriptor
+  descriptor: null | ResolvedConnectionDescriptor | undefined
 ): boolean {
   const id = String(connectionId ?? '').trim()
 
-  return Boolean(id) && id === registry.primary && resolvedConnectionId(registry, descriptor) === id
+  return Boolean(id && descriptor && id === registry.primary && resolvedConnectionId(registry, descriptor) === id)
 }
 
 export interface ReuseMatchingPrimaryRemoteBackendOptions<T extends ResolvedConnectionDescriptor> {
@@ -595,27 +606,11 @@ function normalizedSshTarget(route: { host?: unknown; port?: unknown; user?: unk
 }
 
 /**
- * How the registry's 'local' entry resolves a backend for `profile`.
- *
- * The 'local' entry means THIS machine's runtime — always. The legacy
- * ensureBackend() path instead follows the v1 connection.json routing table,
- * where a global remote mode (or a per-profile remote override) resolves to a
- * REMOTE descriptor. A migrated user whose v1 global mode was remote gets that
- * remote as the registry primary AND keeps the mandatory 'local' entry, so
- * delegating 'local' to the v1 route made the roster's "This device" rows
- * enumerate and dial the remote box: every profile appeared twice (forcing
- * -slug handles) and "local" agents talked to the remote.
- *
- * When the v1 route is already local we delegate (legacy path, byte-identical
- * pool keys). When v1 says remote, the local entry spawns its own genuinely
- * local child under a composite pool key: backendScopeKey('local', p) maps to
- * the BARE profile key by design, and that slot may already hold the v1
- * route's REMOTE descriptor — so the forced-local child pools under the
- * `conn:local::<profile>` form instead (colons are invalid in profile names,
- * so it cannot collide). A concrete named profile that does not exist on
- * this machine is refused instead of spawned. `default` is `$HERMES_HOME`
- * itself, so it always exists here and is never refused. A per-profile
- * remote override still delegates to the legacy profile route.
+ * Delegate when legacy routing already reaches this machine. Otherwise use a separate
+ * `conn:local::<profile>` pool: the bare profile key may hold a remote descriptor, and
+ * colons cannot occur in profile names. Never spawn missing named profiles locally;
+ * `default` is the always-present Hermes home. Profile overrides normally take priority,
+ * except for operations that explicitly require this device.
  */
 export function resolveRegistryLocalRoute(
   profile: null | string | undefined,
@@ -624,11 +619,22 @@ export function resolveRegistryLocalRoute(
     globalRemote?: boolean
     localProfileExists?: boolean
     profileRemoteOverride?: boolean
+    /** The caller mutates THIS machine (an explicit This device profile delete). */
+    thisDeviceOnly?: boolean
   } = {}
 ): RegistryLocalRoute {
   const raw = String(profile ?? '').trim()
   const profileKey = raw || 'default'
   const concrete = raw.length > 0
+
+  // A This device mutation must reach this machine's runtime. Delegating follows the v1 primary,
+  // whose cached descriptor can still be a remote host after the registry primary moved back to
+  // This device: an explicit local profile DELETE would then remove that host's same-named profile.
+  // The forced-local child attaches to this host's one canonical gateway (`gateway ensure`), so it
+  // never starts a second one.
+  if (opts.thisDeviceOnly) {
+    return { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}` }
+  }
 
   // The Nous auth host (the local gateway that mints Hermes Cloud passes) is THIS machine's default
   // profile, always: a remote override saved for it, or a remote primary, must not route it there.
@@ -908,10 +914,7 @@ export function buildAgentRoster(
   // the backend serves, so two sources pinned to different remote profiles of
   // one host stay two bots. Connections without an id (older backends,
   // undialed ssh) keep a per-connection key — no collapse.
-  const backends = new Map<
-    string,
-    { connection: RegistryConnection; order: number; profile: string; profileMetadata?: RosterProfileMetadata }[]
-  >()
+  const backends = new Map<string, RosterCandidate[]>()
 
   for (const { connection, installId, order: rank, profile, profileMetadata } of identities.values()) {
     const key = installId
@@ -921,13 +924,13 @@ export function buildAgentRoster(
     const group = backends.get(key)
 
     if (group) {
-      group.push({ connection, order: rank, profile, profileMetadata })
+      group.push({ connection, installId, order: rank, profile, profileMetadata })
     } else {
-      backends.set(key, [{ connection, order: rank, profile, profileMetadata }])
+      backends.set(key, [{ connection, installId, order: rank, profile, profileMetadata }])
     }
   }
 
-  const rows = [...backends.values()].map(group => pickCanonicalConnection(group, opts.primaryConnectionId))
+  const rows = onOneConnectionPerBackend([...backends.values()], opts.primaryConnectionId)
 
   // The @name-device duplicate-handle rule runs AFTER the collapse, so a
   // profile that only *looked* duplicated (one box, two addresses) keeps its
@@ -953,32 +956,6 @@ export function buildAgentRoster(
   }
 
   return roster
-}
-
-/** Deterministic route priority for same-backend rows: local is definitionally
- * this box; ssh beats HTTP remotes; cloud last. */
-const CANONICAL_KIND_PRIORITY: Record<ConnectionKind, number> = { cloud: 3, local: 0, remote: 2, ssh: 1 }
-
-/**
- * Which connection represents a collapsed same-backend roster row: the ACTIVE
- * (primary) connection when it is one of the candidates — the row should route
- * where the window already routes — else the highest kind priority, else the
- * earliest-registered (enumeration order follows registry order).
- */
-function pickCanonicalConnection<T extends { connection: RegistryConnection; order: number }>(
-  candidates: T[],
-  primaryConnectionId?: string
-): T {
-  const active = primaryConnectionId ? candidates.find(c => c.connection.id === primaryConnectionId) : undefined
-
-  if (active) {
-    return active
-  }
-
-  return [...candidates].sort(
-    (a, b) =>
-      CANONICAL_KIND_PRIORITY[a.connection.kind] - CANONICAL_KIND_PRIORITY[b.connection.kind] || a.order - b.order
-  )[0]
 }
 
 // ── Fan-out update eligibility ──────────────────────────────────────────────
@@ -1285,12 +1262,9 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
 }
 
 /**
- * True when an edit changes how a connection is DIALED — endpoint, auth, or
- * ssh routing fields — as opposed to a cosmetic label rename. Callers use
- * this to decide whether live pooled backends / renderer sockets for the
- * connection must be recycled after a save: a label-only edit keeps traffic
- * flowing, while a url/token/host change means everything currently open
- * points at the OLD target and must be torn down and re-dialed.
+ * An endpoint, auth, Cloud binding or SSH routing change means pooled backends
+ * and renderer sockets still point at the old target, even if the URL was
+ * reused. A label or display name edit alone keeps traffic flowing.
  */
 export function connectionDialFieldsChanged(before: RegistryConnection, after: RegistryConnection): boolean {
   if (before.kind !== after.kind) {
@@ -1301,6 +1275,9 @@ export function connectionDialFieldsChanged(before: RegistryConnection, after: R
     'url',
     'authMode',
     'org',
+    'cloudAccountId',
+    'cloudMachineId',
+    'portalAgentId',
     'host',
     'user',
     'port',
@@ -1333,21 +1310,16 @@ function localEntry(label = 'This device'): RegistryConnection {
   return { id: LOCAL_CONNECTION_ID, kind: 'local', label }
 }
 
-/**
- * Coerce arbitrary parsed JSON into a valid registry: version stamped, a
- * local entry guaranteed, labels de-duplicated defensively (suffix, never
- * drop), primary always pointing at an existing entry. A hand-edited or
- * corrupt file degrades to a minimal local-only registry rather than
- * throwing at boot.
- */
-/** The machine-sync fields a remote/cloud row carries (absent when malformed). */
+/** Native Portal selections identify a machine without claiming gateway sync ownership. */
 export function cloudMachineFields(
-  entry: Record<string, unknown>
-): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId'> {
+  entry: Record<string, unknown> | RegistryConnection
+): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId' | 'portalAgentId'> {
   const link = cloudMachineLink(entry)
 
   if (!link) {
-    return {}
+    const id = entry.kind === 'cloud' && typeof entry.portalAgentId === 'string' && entry.portalAgentId.trim()
+
+    return id ? { portalAgentId: id } : {}
   }
 
   return {
@@ -1357,6 +1329,7 @@ export function cloudMachineFields(
   }
 }
 
+/** Repair loaded registries: always keep local, unique labels and a valid primary. */
 export function normalizeRegistry(raw: unknown): ConnectionRegistry {
   const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const rawConnections = Array.isArray(parsed.connections) ? parsed.connections : []
@@ -1747,21 +1720,28 @@ export function setLastUsedConnection(registry: ConnectionRegistry, id: string):
   return { ...registry, lastUsed: id }
 }
 
+function registeredGateway(registry: ConnectionRegistry, url: string) {
+  return registry.connections.find(connection => {
+    if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
+      return false
+    }
+
+    try {
+      return normalizeRemoteBaseUrl(connection.url) === url
+    } catch {
+      return false
+    }
+  })
+}
+
 /**
- * Reconcile a successfully-coerced global v1 connection config into the v2
- * registry. Settings still writes connection.json for compatibility, but an
- * Apply must publish the same primary identity to connections.json in the
- * same transaction or the live remote descriptor has no connectionId.
- *
- * Remote-shaped entries are matched by normalized URL across remote/cloud so
- * changing provenance never duplicates a gateway. Existing identity and
- * user-chosen label win; a Cloud name upgrades only the default host label. Switching to
- * local keeps registered remotes available while moving primary/last-used
- * back to This device.
+ * Apply must publish the same primary in both registry versions or the live descriptor loses its id.
+ * Match remote/cloud by normalized URL, preserving custom labels. Local keeps remotes available.
  */
 export function reconcileAppliedGlobalConnection(
   registry: ConnectionRegistry,
-  config: Record<string, any>
+  config: Record<string, any>,
+  confirmedMachineId?: string
 ): ConnectionRegistry {
   const mode = config?.mode
 
@@ -1778,17 +1758,7 @@ export function reconcileAppliedGlobalConnection(
   const block = config.remote && typeof config.remote === 'object' ? config.remote : {}
   const url = normalizeRemoteBaseUrl(block.url)
 
-  const existing = registry.connections.find(connection => {
-    if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
-      return false
-    }
-
-    try {
-      return normalizeRemoteBaseUrl(connection.url) === url
-    } catch {
-      return false
-    }
-  })
+  const existing = registeredGateway(registry, url)
 
   const kind: ConnectionKind = mode === 'cloud' ? 'cloud' : 'remote'
 
@@ -1817,6 +1787,14 @@ export function reconcileAppliedGlobalConnection(
     },
     registry
   )
+
+  // A Portal pick can reuse a gateway-synced row. Keep its ownership only
+  // when discovery confirms the same machine at this URL, not a replacement.
+  if (confirmedMachineId && existing?.cloudMachineId === confirmedMachineId) {
+    Object.assign(entry, cloudMachineFields(existing))
+  } else if (confirmedMachineId) {
+    entry.portalAgentId = confirmedMachineId
+  }
 
   return {
     ...upsertConnection(registry, entry),
@@ -1950,19 +1928,7 @@ export function reconcileRegistryDrift(
     return unchanged
   }
 
-  const alreadyRegistered = registry.connections.some(connection => {
-    if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
-      return false
-    }
-
-    try {
-      return normalizeRemoteBaseUrl(connection.url) === url
-    } catch {
-      return false
-    }
-  })
-
-  if (alreadyRegistered) {
+  if (registeredGateway(registry, url)) {
     return unchanged
   }
 

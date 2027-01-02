@@ -47,6 +47,26 @@ class SkillBundle:
     identifier: str
     trust_level: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Relative paths the source marks executable (git mode 100755, a zip entry's Unix x bit, a local
+    # file's x bit). Content alone loses that, and a script run as ``scripts/run`` then fails with
+    # "Permission denied".
+    executables: frozenset[str] = frozenset()
+
+    def __post_init__(self):
+        # Python can import a shipped .pyc instead of the reviewed .py next to it (an unchecked-hash pyc is
+        # accepted without consulting the source), so the scanner would vet code that never runs. Bytecode is
+        # interpreter-generated, never authored content: drop it for every source, before quarantine and hashing.
+        dropped = [p for p in self.files if _is_bytecode_path(p)]
+        for rel_path in dropped:
+            del self.files[rel_path]
+        if dropped:
+            logger.warning("Skill %s: dropped shipped Python bytecode %s", self.name or self.identifier, dropped)
+
+
+def _is_bytecode_path(rel_path: str) -> bool:
+    # Judge each part by the name it gets on disk: Windows drops trailing dots and spaces.
+    parts = [p.rstrip(" .").casefold() for p in rel_path.strip().replace("\\", "/").split("/") if p not in ("", ".")]
+    return "__pycache__" in parts or bool(parts) and parts[-1].endswith((".pyc", ".pyo"))
 
 
 def _skill_meta_to_dict(meta: SkillMeta) -> dict:
@@ -250,7 +270,9 @@ def _normalize_lock_install_path(install_path: str, skill_name: str) -> str:
     """
     safe_skill_name = _validate_skill_name(skill_name)
     normalized = _normalize_bundle_path(install_path, field_name="install path", allow_nested=True)
-    if normalized.split("/")[-1] != safe_skill_name:
+    parts = normalized.split("/")
+    # Windows drops trailing dots and spaces, so a part such as ".. " names the parent there.
+    if "\0" in normalized or not all(part.rstrip(". ") for part in parts) or parts[-1] != safe_skill_name:
         raise ValueError(f"Unsafe install path: {install_path}")
     return normalized
 

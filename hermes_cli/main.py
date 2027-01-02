@@ -45,6 +45,7 @@ _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pa
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
 from hermes_cli import _startup_fast
+from hermes_cli.stdio import tolerate_closed_stdout
 import itertools
 
 # A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
@@ -138,14 +139,12 @@ def _set_process_title() -> None:
         pass
 
     import ctypes
-    import platform
 
     try:
-        system = platform.system()
-        if system == "Linux":
+        if sys.platform.startswith("linux"):
             libc = ctypes.CDLL("libc.so.6", use_errno=True)
             libc.prctl(15, b"hermes", 0, 0, 0)  # PR_SET_NAME = 15
-        elif system == "Darwin":
+        elif sys.platform == "darwin":
             libc = ctypes.CDLL("libc.dylib", use_errno=True)
             libc.pthread_setname_np(b"hermes")
     except Exception:
@@ -404,9 +403,9 @@ def _apply_profile_override() -> None:
     if profile_name is None:
         return
     try:
-        from hermes_cli.profiles import resolve_profile_env
-
-        hermes_home = resolve_profile_env(profile_name)
+        if (hermes_home := _startup_fast.live_profile_home(profile_name)) is None:
+            from hermes_cli.profiles import resolve_profile_env
+            hermes_home = resolve_profile_env(profile_name)
     except FileNotFoundError as exc:
         hermes_home = _resolve_sudo_user_profile_env(profile_name)
         error = str(exc)
@@ -455,6 +454,9 @@ try:
     _export_scratch_tmp_env()
 except Exception:
     pass  # an unwritable home leaves the system temp dir in place; never block startup
+if sys.argv[1:2] == ["gateway"] and sys.argv[2:3] in (["ensure"], ["attach"]):  # a current, ready owner answers now
+    from hermes_cli.gateway_runtime_cli import answer_ready_owner_early
+    answer_ready_owner_early(sys.argv[1:])
 
 # PM runs after profile resolution but before application dependency imports.
 if sys.argv[1:2] == ["pm"]:
@@ -465,11 +467,8 @@ if sys.argv[1:2] == ["pm"]:
 # the managed bin dir, outside the checkout because ``hermes update``'s autostash (``git stash push
 # --include-untracked``) once swept ``<checkout>\bin`` copies off disk, the desktop updater's
 # ``--keep-stash`` never restored them, and ``hermes`` stopped resolving (venv\Scripts must stay off
-# PATH: it shadows the user's ``python``, #83797). Re-staging at process start reaches already-broken
-# installs via the desktop app's ``python -m hermes_cli.main`` spawn. Sits AFTER the profile override
-# on purpose (no hermes module may import before profiles resolve); the helper anchors on the DEFAULT
-# root, so profile sessions heal the same shared dir. A few stat calls when healthy; gates fail toward
-# inaction so source checkouts are untouched.
+# PATH: it shadows the user's ``python``, #83797). Re-staging here reaches broken installs via the desktop
+# app's spawn, after the profile override on purpose (the helper anchors on the DEFAULT root).
 if sys.platform == "win32":
     try:
         from hermes_cli import _install_repair as _install_repair_mod
@@ -1049,12 +1048,12 @@ def _resolve_workspace_key() -> Optional[str]:
     from hermes_cli._subprocess_compat import bounded_git_probe
     # The user's own environment: a GIT_DIR/GIT_WORK_TREE pair names the workspace they resume in.
     top = bounded_git_probe(["git", "rev-parse", "--show-toplevel"], timeout=5, env=os.environ)
-    if top:
-        return os.path.abspath(top)
     try:
-        return os.getcwd()
+        cwd = os.getcwd()
     except Exception:
-        return None
+        return os.path.abspath(top) if top else None
+    from persistence.conversation.sessions import repo_root_text
+    return os.path.abspath(top) if repo_root_text(cwd, top) else cwd
 
 
 @contextlib.contextmanager
@@ -1090,13 +1089,13 @@ def _latest_session_id(use_tui: bool) -> Optional[str]:
     return last_id
 
 
-def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
+def _resolve_last_session(source: str | list[str] = "cli", skip: frozenset[str] = frozenset()) -> Optional[str]:
     """Look up the most recently-used session ID for a source.
 
     Scoped to the current workspace first (git repo root, else cwd) so
     ``hermes -c`` from repo A continues repo A's last session rather than the
     global MRU. Falls back to the unscoped MRU when no session matches the
-    current workspace, preserving the old behaviour for fresh directories.
+    current workspace (fresh directories). ``skip``: ids open elsewhere, passed over in that scope.
     """
     # A finite `hermes -z`/`chat -q` run is CLI history too: `hermes -z … --resume latest` chains on it.
     if source == "cli":
@@ -1104,13 +1103,10 @@ def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
         source = sorted(CLI_FAMILY_SOURCES)
     with _session_db() as db:
         ws_key = _resolve_workspace_key()
-        if ws_key:
-            sessions = db.search_sessions(source=source, limit=1, workspace_key=ws_key, skip_launch_stubs=True)
-            if sessions:
-                return sessions[0]["id"]
-        # Fallback: global MRU for this source.
-        sessions = db.search_sessions(source=source, limit=1, skip_launch_stubs=True)
-        return sessions[0]["id"] if sessions else None
+        for scope in ({"workspace_key": ws_key}, {}) if ws_key else ({},):  # then the global MRU
+            rows = db.search_sessions(source=source, limit=50 if skip else 1, skip_launch_stubs=True, **scope)
+            if rows:
+                return next((r["id"] for r in rows if not skip or db.persistence.lineage.tip(r["id"]) not in skip), None)
     return None
 
 
@@ -1254,7 +1250,8 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
     # --resume latest: same resolution as bare `-c`. The keyword wins over a
     # session literally titled "latest" (still reachable by ID or `-c latest`).
     _resume_raw = getattr(args, "resume", None)
-    if isinstance(_resume_raw, str) and _resume_raw.strip().lower() == "latest":
+    unnamed = str(_resume_raw).strip().lower() == "latest" if _resume_raw else getattr(args, "continue_last", None) is True
+    if unnamed and _resume_raw:
         _last_id = _latest_session_id(use_tui)
         if _last_id:
             args.resume = _last_id
@@ -1266,7 +1263,9 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     _resolve_continue_arg(args, use_tui=use_tui)
 
-    from hermes_cli.main_resume_args import import_foreign_resume, recreate_resumed_tui_worktree
+    from hermes_cli.main_resume_args import import_foreign_resume, offer_past_open_chat, recreate_resumed_tui_worktree
+    if unnamed and not use_tui:  # the TUI shares an open chat without asking
+        offer_past_open_chat(args, lambda open_ids: _resolve_last_session(skip=open_ids))
     import_foreign_resume(args)
 
     resume_val = getattr(args, "resume", None)
@@ -1354,15 +1353,14 @@ def _start_chat_background_prefetch() -> None:
         ).start()
 
 
-def _first_run_setup_guard(args) -> None:
-    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance. A named profile is told
+def _first_run_setup_guard(args) -> bool:
+    """Offer setup and return provider readiness, or exit 1 on decline/non-TTY. A named profile is told
     its own fix: provider selection is per profile, and a bare `hermes config set` edits another home."""
     from agent.auxiliary_unavailable import no_provider_message_for_profile
     from hermes_cli.setup import is_interactive_stdin, print_noninteractive_setup_guidance
     profile_message = no_provider_message_for_profile()
-    print()
-    print(profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found.")
-    print()
+    msg = profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found."
+    print(f"\n{msg}\n")
     if profile_message is None:
         print("  Run:  hermes setup\n")
     if not is_interactive_stdin():
@@ -1376,9 +1374,10 @@ def _first_run_setup_guard(args) -> None:
         reply = "n"
     if reply in {"", "y", "yes"}:
         cmd_setup(args)
-        return
-    print()
-    print("You can run 'hermes setup' at any time to configure.")
+        if configured := _has_any_provider_configured():
+            print("Starting Hermes...")
+        return configured
+    print("\nYou can run 'hermes setup' at any time to configure.")
     sys.exit(1)
 
 
@@ -1413,8 +1412,7 @@ def cmd_chat(args):
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
-    if not use_tui and not provider_configured and not user_config_ignored():  # setup is refused under the flag
-        _first_run_setup_guard(args)
+    if not use_tui and not provider_configured and not user_config_ignored() and not _first_run_setup_guard(args):
         return
 
     _start_chat_background_prefetch()
@@ -1439,9 +1437,10 @@ def cmd_chat(args):
     _pin_kanban_board_env()
     from hermes_cli.observability.shared_metrics_consent import offer_consent_before_chat
 
-    # Not before setup: a blank install meets "Setup Required" first. The offer stays
-    # undecided, so it is asked on the first launch with a provider.
+    # Not before setup: a blank install meets "Setup Required" first and is asked on its next launch.
     if provider_configured:
+        from hermes_cli.key_only_route import adopt_and_tell
+        adopt_and_tell(args)
         offer_consent_before_chat(args)
     _confirm_startup_expensive_model_override(args)
 
@@ -1880,12 +1879,12 @@ def cmd_approvals(args):
 def cmd_config(args):
     """Configuration management."""
     from hermes_cli.config import config_command
-
+    from hermes_cli.config_key_notices import print_chat_setting_notice
     try:
         config_command(args)
+        print_chat_setting_notice(args)
     except RuntimeError as exc:
-        # Fail-closed config write guard (require_readable_config_before_write);
-        # covers migrate and future write subcommands so none end in a traceback.
+        # Fail-closed write guard (require_readable_config_before_write): no write subcommand ends in a traceback.
         print(f"✗ {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -2389,16 +2388,14 @@ def cmd_console(args):
     return run_console_repl()
 
 
+# ``_BUILTIN_SUBCOMMANDS``: known WITHOUT plugin discovery (which costs 500ms+ of eager
+# plugin imports), and derived from the entries so it never drifts from ``_build_cli_parser``.
 from hermes_cli.subcommands._registry import (
+    BUILTIN_SUBCOMMANDS as _BUILTIN_SUBCOMMANDS,
     SUBCOMMAND_BY_NAME as _SUBCOMMAND_BY_NAME,
     SUBCOMMAND_ENTRIES as _SUBCOMMAND_ENTRIES,
     CliHandlers as _CliHandlers,
 )
-
-# Top-level subcommands known WITHOUT plugin discovery (which costs 500ms+ of
-# eager plugin imports). Derived directly from ``_SUBCOMMAND_ENTRIES`` so it
-# never drifts from ``_build_cli_parser``.
-_BUILTIN_SUBCOMMANDS = frozenset(_SUBCOMMAND_BY_NAME) | frozenset({"chat", "help"})
 
 # Subcommands safe for single-subparser lazy dispatch (excludes ``completion``,
 # which introspects the full parser tree, and ``help``).
@@ -3019,6 +3016,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@tolerate_closed_stdout
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
@@ -3042,7 +3040,6 @@ def main():
     # One TLS authority: trust the OS store before any outbound call resolves a
     # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.
     from agent.ssl_verify import install_truststore
-
     install_truststore()
 
     # Sweep stale ``hermes.exe.old.*`` quarantine files from previous Windows
@@ -3073,7 +3070,6 @@ def main():
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:
         import logging
-
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
 
     # NixOS container mode routes ALL invocations into the managed container. MUST run before

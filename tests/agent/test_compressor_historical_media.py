@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _content_has_images,
     _strip_historical_media,
@@ -217,7 +217,7 @@ class TestCompressIntegration:
 
     @pytest.fixture
     def compressor(self):
-        with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
             c = ContextCompressor(
                 model="test/model",
                 threshold_percent=0.50,

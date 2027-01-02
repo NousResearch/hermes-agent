@@ -157,6 +157,7 @@ def collect_install_snapshot(config: dict[str, Any]) -> dict[str, str]:
     language = "other"
     with contextlib.suppress(Exception):
         language = _display_language()
+    from .shared_metrics_experiments import experiment_snapshot_fields
     from .shared_metrics_group_chats import group_chat_snapshot_fields
     from .shared_metrics_install import install_hosting, install_v4_snapshot_fields
     from .shared_metrics_prepared_compaction import prepare_ahead_state
@@ -174,4 +175,5 @@ def collect_install_snapshot(config: dict[str, Any]) -> dict[str, str]:
         terminal_backend=_sub(_sub(config, "terminal"), "backend"),
         display_language=language,
     ), **install_v4_snapshot_fields(config), "compression_prepare_ahead": prepare_ahead_state(config),
-        **group_chat_snapshot_fields(), "hosting": install_hosting()}
+        **group_chat_snapshot_fields(), "hosting": install_hosting(),
+        **experiment_snapshot_fields()}

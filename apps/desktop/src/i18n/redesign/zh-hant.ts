@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Traditional Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhHantRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '此收件匣顯示此智慧體的例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
+    emptyDesc: '此收件匣顯示例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
     newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
   },
   sharedMetrics: {
@@ -247,6 +247,11 @@ export const zhHantRedesign: RedesignOverlay = {
       plainTextStoredDesc:
         '安全儲存無法使用，因此已儲存的 Token 以未加密方式儲存在此機器上應用程式的連線設定檔中。請安裝或啟用系統鑰匙圈（Linux 上為 GNOME Keyring 或 KWallet）以將其加密。'
     },
+    providers: {
+      openDefaultProfile: '開啟預設智慧體的帳號',
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設智慧體中，請在那裡中斷連線。執行 \`${command}\` 可為本智慧體單獨登入。`
+    },
     profileScope: {
       editsProfile: profile => `此頁面的變更將套用至智慧體「${profile}」。`
     },
@@ -336,11 +341,11 @@ export const zhHantRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         description:
-          '將預設瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，智慧體使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新對話。',
+          '將你瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，智慧體使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新對話。',
         prompt: {
-          body: '讓智慧體使用預設瀏覽器設定檔的快照進行瀏覽，這樣網站開啟時即已登入，智慧體和應用程式內瀏覽器分頁皆然。'
+          body: '讓智慧體使用你的瀏覽器設定檔的快照進行瀏覽，這樣網站開啟時即已登入，智慧體和應用程式內瀏覽器分頁皆然。'
         },
-        enabledMessage: '新對話將使用預設瀏覽器設定檔的快照進行瀏覽。',
+        enabledMessage: '新對話將使用你的瀏覽器設定檔的快照進行瀏覽。',
         disabledMessage: '設定檔快照將被刪除，應用程式內瀏覽器也會登出這些登入；新對話使用乾淨的瀏覽器。'
       },
       terminalBackend: {
@@ -465,6 +470,11 @@ export const zhHantRedesign: RedesignOverlay = {
     sharedListenerUrl: '透過共享 Hermes 監聽器提供，位址為',
     hintGatewayStopped: '在狀態列啟動 Hermes 以建立連線。',
     gatewayStopped: '訊息服務已停止',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動 Hermes。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看 Hermes 日誌。'
+    },
     restartToApply: '此變更將在 Hermes 重新啟動後生效。',
     restartToReconnect: '新憑證將在 Hermes 重新啟動後生效。',
     appliedLive: '已套用到執行中的 Hermes。',
@@ -613,6 +623,8 @@ export const zhHantRedesign: RedesignOverlay = {
       showAllCount: count => `顯示全部 ${count} 個對話`
     },
     row: {
+      pinFailed: '無法釘選對話',
+      unpinFailed: '無法取消釘選對話',
       ownedByProfile: profile => `智慧體：${profile}`,
       copyIdFailed: '無法複製對話 ID',
       sessionActions: '對話動作',
@@ -844,6 +856,9 @@ export const zhHantRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '機器未連線',
       allowSession: '允許本對話',
+      spoken: {
+        allowedSession: target => `本對話已允許：${target}`
+      },
       alwaysDescription: pattern =>
         `這會將「${pattern}」模式加入永久允許清單（~/.hermes/config.yaml）。智慧體對類似指令將不再詢問，包括目前對話和未來對話。`
     },

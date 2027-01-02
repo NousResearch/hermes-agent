@@ -20,7 +20,7 @@ from agent.video_gen_provider import (
     success_response, whole_number,
 )
 
-from . import controls, creative, kling, media_ops, references, video_ops
+from . import controls, creative, kling, media_ops, references, spend, video_ops
 
 logger = logging.getLogger(__name__)
 
@@ -548,11 +548,25 @@ def _wait_for_result(handle: Any) -> Any:
     return wait_fal_queue_result(handle)
 
 
+def _endpoint_label(endpoint: str) -> str:
+    """The family's display name when one family alone runs this endpoint, else the endpoint."""
+    owners = references.families_at(endpoint, FAL_FAMILIES) | {
+        fid for fid, meta in FAL_FAMILIES.items()
+        if endpoint in (meta["text_endpoint"], meta["image_endpoint"], *(op.endpoint for op in (video_ops.VIDEO_OPS.get(fid) or {}).values()),
+                        *(spec["endpoint"] for kind in ("video", "audio") if (spec := _media_spec(meta, kind))))}
+    return FAL_FAMILIES[owners.pop()]["display"] if len(owners) == 1 else endpoint
+
+
 def _submit_fal_video_request(endpoint: str, arguments: dict[str, Any]):
-    """Submit via direct credentials or the managed queue gateway; ``wait_fal_queue_result`` blocks."""
+    """Submit via direct credentials or the managed queue gateway; ``wait_fal_queue_result`` blocks. An expensive job
+    is asked about first (``spend.authorize``, raising ``spend.Declined``), once for the submit and its retries."""
     client = _load_fal_client()
     headers = {"x-idempotency-key": str(uuid.uuid4())}
     managed_gateway = _resolve_managed_fal_video_gateway()
+    upscale = endpoint == UPSCALER_ENDPOINT
+    spend.authorize(endpoint, arguments, managed_gateway, name="SeedVR2" if upscale else _endpoint_label(endpoint), is_upscale=upscale)
+    if managed_gateway is not None:  # the answer can outlive the login token; the priced route stays
+        managed_gateway = _resolve_managed_fal_video_gateway() or managed_gateway
     from tools.fal_common import (
         _extract_http_status, _managed_fal_billing_error, direct_fal_client,
         submit_managed_fal_with_rate_limit_retry,
@@ -603,6 +617,9 @@ def _upscale_video(video_url: str, source_request_id: Optional[str] = None) -> O
         from tools.fal_common import wait_fal_queue_result
         handle = _submit_fal_video_request(UPSCALER_ENDPOINT, arguments)
         result = wait_fal_queue_result(handle)
+    except spend.Declined as exc:
+        spend.decline_upscale(exc)
+        return None
     except Exception as exc:
         logger.warning("Video upscale failed: %s", exc)
         return None
@@ -722,6 +739,7 @@ class FALVideoGenProvider(VideoGenProvider):
                 **references.capability_fields("", managed=False),  # unresolved family: advertise no references
                 "supports_end_image": True, "camera_motions": motions, "accepts_local_image_paths": True}
 
+    @spend.priced
     def generate(
         self, prompt: str, *, model: Optional[str] = None, image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None,
         duration: Optional[int] = None, aspect_ratio: Optional[str] = None, resolution: Optional[str] = None, negative_prompt: Optional[str] = None,
@@ -867,6 +885,8 @@ class FALVideoGenProvider(VideoGenProvider):
             request_id = str(getattr(handle, "request_id", "") or "")
             result = _wait_for_result(handle)
             video, url = _video_url_from_result(result)
+        except spend.Declined:
+            raise
         except Exception as exc:
             logger.warning("FAL video gen failed (family=%s, endpoint=%s): %s", family_id, endpoint, exc, exc_info=True)
             return _fal_error(f"FAL video generation failed: {exc}", "api_error", prompt, model=family_id, aspect_ratio=aspect_ratio)
@@ -920,6 +940,8 @@ class FALVideoGenProvider(VideoGenProvider):
             handle = _submit_fal_video_request(op.endpoint, payload)
             request_id = str(getattr(handle, "request_id", "") or "")
             result = _wait_for_result(handle)
+        except spend.Declined:
+            raise
         except Exception as exc:
             logger.warning("FAL clip %s failed (family=%s, endpoint=%s): %s", op.operation, family_id, op.endpoint, exc, exc_info=True)
             return _fal_error(f"FAL video generation failed: {exc}", "api_error", prompt, model=family_id)
@@ -968,6 +990,8 @@ class FALVideoGenProvider(VideoGenProvider):
         try:
             payload.update(extras)
             result, request_id = media_ops.run_media_op(spec, payload, submit=_submit_fal_video_request, wait=_wait_for_result)
+        except spend.Declined:
+            raise
         except Exception as exc:
             logger.warning("FAL media op failed (family=%s, endpoint=%s): %s", family_id, spec["endpoint"], exc, exc_info=True)
             return _fal_error(f"FAL video generation failed: {exc}", "api_error", prompt, model=family_id)

@@ -30,8 +30,17 @@ export const ruBoot = {
       backendStopped: 'Бэкенд остановлен',
       desktopBootFailed: 'Не удалось запустить приложение',
       gatewayConnectionLost: 'Соединение с шлюзом потеряно',
+      machineUpdating: machine => `Hermes на ${machine} обновляется`,
+      machineUpdatingDetail: 'Чаты снова откроются, когда обновление закончится. Hermes переподключится сам.',
+      gatewayStopped: machine => (machine ? `Hermes на ${machine} остановлен` : 'Hermes на этой машине остановлен'),
+      gatewayStoppedDetail: 'Его остановили на той машине, поэтому сам он не запустится. Запустите его, когда понадобятся чаты.',
+      startStoppedGateway: 'Запустить Hermes',
       gatewaySignInRequired: 'Требуется вход в шлюз',
+      machineSignedOut: machine => `Вы вышли из системы на ${machine}`,
       ipcBridgeUnavailable: 'IPC-мост приложения недоступен.'
+    },
+    causes: {
+      savedState: 'Эта версия Hermes не может прочитать часть сохранённой работы, поэтому не запустилась.'
     },
     failure: {
       title: 'Hermes не удалось запустить',
@@ -47,6 +56,9 @@ export const ruBoot = {
       back: 'Назад',
       openLogs: 'Открыть журналы',
       repairHint: 'Восстановление перезапускает установщик — на чистой машине это может занять несколько минут.',
+      savedStateGuide: 'Открыть руководство по восстановлению',
+      savedStateHint:
+        'Если вы недавно перешли на более старую версию Hermes, снова установите более новую. В противном случае восстановите чаты из копии, сделанной до обновления, следуя руководству.',
       remoteSignInHint: signInLabel =>
         `Выход из сохранённой сессии удалённого браузера, затем открытие ${signInLabel}. Чтобы перейти на встроенный бэкенд, используйте локальный шлюз.`,
       signOutAndSignIn: 'Выйти и войти',

@@ -61,6 +61,28 @@ afterEach(() => {
 })
 
 describe('ReasoningPill', () => {
+  it("shows the model's configured level while none is chosen, not the profile default (#168891)", () => {
+    $defaultReasoningEffort.set('medium')
+
+    const pillText = (reasoningEffort: string, configuredEffort?: string) => {
+      const { unmount } = render(
+        <SessionViewProvider value={tileView(reasoningEffort)}>
+          <ReasoningPill disabled={false} model={modelState({ configuredEffort })} />
+        </SessionViewProvider>
+      )
+
+      const text = screen.getByTestId('reasoning-pill').textContent
+      unmount()
+
+      return text
+    }
+
+    expect(pillText('', 'high')).toBe('High')
+    expect(pillText('', 'none')).toBe('Off')
+    expect(pillText('low', 'high')).toBe('Low')
+    expect(pillText('')).toBe('Med')
+  })
+
   it('shows a clamped pick as what the route sends, never as a distinct level (#61634)', () => {
     // The gateway says this route clamps `ultra` to `max`: compact "Ultra→Max".
     const { unmount } = render(

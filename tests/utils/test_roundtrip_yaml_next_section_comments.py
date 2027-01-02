@@ -238,3 +238,38 @@ def test_growing_collection_moves_next_section_comment_to_new_tail(tmp_path, doc
     assert text.index(new_tail) < text.index("# === Next Section ==="), (
         f"next section comment was stranded before {new_tail!r}:\n{text}"
     )
+
+
+@pytest.mark.parametrize("writer", ["update", "save"])
+def test_a_marker_after_a_final_inline_list_survives_a_set_and_unset(tmp_path, writer):
+    """#175541: the closing marker moved inside ``args``, so the tool that owns the markers later
+    cut the list's opening line and left a lone ``]`` that no YAML parser accepts."""
+    path = tmp_path / "config.yaml"
+    doc = 'mcp_servers:\n  # tool:start\n  tool:\n    args: ["mcp", "serve"]\n  # tool:end\n'
+    path.write_text(doc, encoding="utf-8")
+    if writer == "update":
+        atomic_roundtrip_yaml_update(path, "foo", "bar")
+        atomic_roundtrip_yaml_update(path, "foo", None)
+    else:
+        state = yaml.safe_load(doc)
+        atomic_roundtrip_yaml_save(path, {**state, "foo": "bar"})
+        atomic_roundtrip_yaml_save(path, state)
+    assert path.read_text(encoding="utf-8") == doc
+
+
+@pytest.mark.parametrize("key", yaml.safe_load(EXAMPLE.read_text(encoding="utf-8")))
+def test_unsetting_a_shipped_section_keeps_every_comment_outside_it(tmp_path, key):
+    src = EXAMPLE.read_text(encoding="utf-8")
+    lines, data = src.splitlines(), yaml.roundtrip_yaml().load(src)
+    first, value = data.lc.key(key)[0], data[key]
+    last = _last_line(value) if isinstance(value, (dict, list)) and value else first
+    path = tmp_path / "config.yaml"
+    path.write_text(src, encoding="utf-8")
+
+    atomic_roundtrip_yaml_update(path, key, None)
+
+    def comments(rows):
+        return [row for row in rows if row.startswith("#")]
+
+    after = path.read_text(encoding="utf-8").splitlines()
+    assert comments(after) == comments(lines[:first] + lines[last + 1 :])

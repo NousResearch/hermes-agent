@@ -129,6 +129,33 @@ describe('composer next-prompt suggestion', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('Tab accepts the painted suggestion once, then the next Tab moves focus on', () => {
+    const { editor, onSubmit } = openComposer()
+    finishTurn('turn-1')
+
+    let firstAllowed = true
+    act(() => {
+      firstAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    // Taken: the suggestion becomes the draft and the composer keeps the caret.
+    expect(firstAllowed).toBe(false)
+    expect(editor.textContent).toBe(SUGGESTION)
+    expect(editor.ownerDocument.activeElement).toBe(editor)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Nothing is offered over a filled draft, so this Tab is the browser's and
+    // moves focus to the next control (the model picker) instead of re-filling.
+    let secondAllowed = false
+    act(() => {
+      secondAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    expect(secondAllowed).toBe(true)
+    expect(editor.textContent).toBe(SUGGESTION)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('Right arrow at the empty draft and a click on the hint accept too', () => {
     const first = openComposer()
     finishTurn('turn-1')
@@ -252,5 +279,39 @@ describe('composer next-prompt suggestion', () => {
     }
 
     expect(editor.textContent).toBe('')
+  })
+
+  it('match-as-you-type shows the remaining inline suffix via HistoryGhost and accepts without a newline', async () => {
+    const { container, editor } = openComposer()
+    const rectSpy = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{ top: 0 }] as unknown as DOMRectList)
+
+    try {
+      finishTurn('turn-1')
+      editor.focus()
+      type(editor, 'NOW ')
+      const range = window.document.createRange()
+
+      range.selectNodeContents(editor)
+      range.collapse(false)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+      window.document.dispatchEvent(new Event('selectionchange'))
+
+      await waitFor(() =>
+        expect(container.querySelector('[data-slot="composer-history-ghost"]')?.textContent).toContain(
+          SUGGESTION.slice(4)
+        )
+      )
+      expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+
+      act(() => {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' }))
+      })
+
+      expect(editor.querySelector('br')).toBeNull()
+      expect(editor.textContent).toBe(`NOW ${SUGGESTION.slice(4)}`)
+    } finally {
+      rectSpy.mockRestore()
+    }
   })
 })

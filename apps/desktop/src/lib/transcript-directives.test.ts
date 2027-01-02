@@ -20,6 +20,9 @@ describe('segmentTranscriptDirectives', () => {
         source: `::vis{file="a b.html" height='480'}`
       }
     })
+    expect(directive('::vis{"file": "a.html","height":"480"}')).toMatchObject({
+      directive: { attrs: { file: 'a.html', height: '480' } }
+    })
   })
 
   it('lowercases attribute keys but preserves values', () => {

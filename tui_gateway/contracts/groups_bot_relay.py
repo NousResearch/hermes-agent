@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, RootModel, model_validator
 
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OkResult, OpenModel, ProfileParams
@@ -222,7 +222,19 @@ class GroupsStateParams(RoomParams):
 class PeerRouteStatus(Result):
     room_id: str
     member_id: str
+    #: Over a saved machine: ``ready``, ``connecting``, ``offline`` (not reachable now; its turns are queued)
+    #: or ``needs_attention`` (a person must act). Over a RoomLink URL, and from older gateways: ``ready``,
+    #: ``unavailable`` or ``needs_reauthorization``.
     status: str
+    #: Why the route is ``offline`` (``unreachable``, ``asleep``...) or ``needs_attention``
+    #: (``tui_gateway/hosted_room_machine_link.py::ATTENTION_REASONS``); absent when unknown.
+    reason: str | None = None
+    #: The home's saved machine the member is reached over; absent for a RoomLink address.
+    connection_id: str | None = None
+    #: While the member's machine does not answer: ``since`` (epoch seconds) and, on ``groups.state``,
+    #: ``queued`` (its turns that wait). Both absent otherwise and from older gateways.
+    since: float | None = None
+    queued: int | None = None
 
 
 class RoomMemberActivity(Result):
@@ -281,6 +293,7 @@ class GroupsStateResult(Result):
     room: Room
     driver_status: RoomDriverStatus | None = None
     context: RoomContext | None = None
+    workspace: str | None = None
     change_events: bool | None = None
 
 
@@ -576,7 +589,9 @@ method("groups.peer.revoke", params=GroupsPeerRevokeParams, result=GroupsPeerRev
 
 class GroupsPeerRegisterParams(RoomParams):
     member_id: str
-    target_url: str
+    #: Exactly one of the two: a RoomLink address, or a machine in the home's saved gateway list.
+    target_url: str | None = None
+    connection_id: str | None = None
     target_profile: str
     grant: str
     catalog: dict[str, JsonValue]  # a RoomLinkCatalog mapping; ``GatewayRoomCatalog.from_mapping`` is exact
@@ -594,6 +609,39 @@ class GroupsPeerRegisterResult(Result):
 
 method("groups.peer.register", params=GroupsPeerRegisterParams, result=GroupsPeerRegisterResult,
        doc="Register and probe one scoped peer route on the room home.")
+
+
+class GroupsPeerSeatParams(RoomParams):
+    member_id: str
+    #: A machine in this home's saved gateway list.
+    connection_id: str
+
+
+method("groups.peer.seat", params=GroupsPeerSeatParams, result=GroupsPeerRegisterResult,
+       doc="Operator only: the home itself invites and registers a peer member over a machine it has saved.")
+
+
+class GroupsPeerReachableParams(ProfileParams):
+    connection_ids: list[str]
+    #: The bot profiles wanted per connection id; ``default`` when absent.
+    profiles: dict[str, list[str]] | None = None
+
+
+class PeerMachine(Result):
+    """``ready``: every wanted profile can be seated now, else the first ``reason`` why not."""
+
+    ready: bool
+    reason: str | None = None
+    installation_id: str | None = None
+    catalogs: dict[str, RoomLinkCatalog]
+
+
+class GroupsPeerReachableResult(RootModel[dict[str, PeerMachine]]):
+    """One row per requested connection id."""
+
+
+method("groups.peer.reachable", params=GroupsPeerReachableParams, result=GroupsPeerReachableResult,
+       doc="Operator only: which saved machines this home can seat a room member from, without waking one.")
 
 
 # ── bot relay ─────────────────────────────────────────────────────────────────────────────────

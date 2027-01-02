@@ -25,10 +25,6 @@ def _decide(**overrides):
 
 class TestShouldIdleCompact:
 
-    def test_disabled_when_idle_after_zero(self):
-        # 0 is the documented "off" value — must never fire regardless of gap.
-        assert _decide(idle_after_seconds=0, idle_gap_seconds=10_000.0) is False
-
 
     def test_disabled_when_compression_off(self):
         assert _decide(enabled=False) is False

@@ -12,8 +12,9 @@
 }
 
 /* Untitled cards in a run belong to one section (Desktop & startup's device card over its config
-   card): they sit the section's 12px apart, not a whole section break. */
-.global-settings-overview > .global-settings-card + .global-settings-card {
+   card): they sit the section's 12px apart, not a whole section break. Voice's Call Type card and its
+   engine rows (portal-voice-engines.tsx) are such a run. */
+.global-settings-overview > .global-settings-card + :is(.global-settings-card, .voice-call-cards) {
   margin-top: calc(0.75rem - var(--settings-section-gap));
 }
 
@@ -563,7 +564,7 @@
   padding-inline: 0;
 }
 
-.system-status-rows [data-slot='sidebar-status'] > div > button > span.truncate + span.truncate {
+.system-status-rows [data-slot='sidebar-status'] > div > :is(button, div) > span.truncate + span.truncate {
   flex: 0 0 auto;
 }
 

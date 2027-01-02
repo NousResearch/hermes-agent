@@ -39,6 +39,14 @@ def test_edge_setup_persists_selected_voice(run_setup):
     assert config["tts"]["edge"]["voice"] == "zh-CN-XiaoxiaoNeural"
 
 
+def test_a_pick_in_setup_drops_the_legacy_gateway_flag(run_setup):
+    config = {"tts": {"use_gateway": True, "provider": "openai"}}
+
+    run_setup(config, lambda _, default: default)
+
+    assert "use_gateway" not in config["tts"]
+
+
 def test_unlisted_current_voice_is_offered_first_and_kept(run_setup):
     config = {"tts": {"provider": "openai", "edge": {"voice": "fr-FR-DeniseNeural"}}}
 

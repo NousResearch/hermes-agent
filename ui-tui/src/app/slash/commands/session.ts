@@ -249,14 +249,8 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.newLiveSession()
       }
 
-      // `/resume <id|title>` loads a cold session and
-      // CLOSE the current one, so guard it while a turn is in-flight to avoid
-      // corrupting streaming/busy state. Bare opens the overlay to browse.
+      // Resume keeps a running session in the background; bare opens the picker.
       if (trimmed) {
-        if (ctx.session.guardBusySessionSwitch(t('slashCmd.session.sessions.busyGuardAction'))) {
-          return
-        }
-
         return ctx.session.resumeById(trimmed)
       }
 
@@ -549,9 +543,17 @@ export const sessionCommands: SlashCommand[] = [
   {
     help: 'toggle yolo mode (per-session approvals)',
     name: 'yolo',
-    run: (_arg, ctx) => {
+    usage: '/yolo [on|off]',
+    run: (arg, ctx) => {
+      const value = arg.trim().toLowerCase()
+
+      // A mistyped "off" must not toggle approvals off.
+      if (value && value !== 'on' && value !== 'off') {
+        return ctx.transcript.sys('usage: /yolo [on|off]')
+      }
+
       ctx.gateway
-        .rpc<ConfigSetResponse>('config.set', { key: 'yolo', session_id: ctx.sid })
+        .rpc<ConfigSetResponse>('config.set', { key: 'yolo', session_id: ctx.sid, ...(value && { value }) })
         .then(
           ctx.guarded<ConfigSetResponse>(r =>
             ctx.transcript.sys(r.value === '1' ? t('slashCmd.session.yolo.on') : t('slashCmd.session.yolo.off'))

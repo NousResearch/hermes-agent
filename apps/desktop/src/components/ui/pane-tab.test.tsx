@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setRuntimeI18nLocale, translateNow } from '@/i18n'
+
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from './context-menu'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from './pane-tab'
 
@@ -571,4 +573,22 @@ describe('clipped tab title fade marker', () => {
 
     expect(label.getAttribute('data-truncated')).toBe('true')
   })
+})
+
+it('names its close button in the new language without being drawn again', () => {
+  render(
+    <PaneTab onClose={() => undefined}>
+      <PaneTabLabel>tab</PaneTabLabel>
+    </PaneTab>
+  )
+
+  const english = translateNow('common.close')
+
+  try {
+    act(() => setRuntimeI18nLocale('zh'))
+    expect(translateNow('common.close')).not.toBe(english)
+    expect(screen.getByRole('button', { name: translateNow('common.close') })).toBeTruthy()
+  } finally {
+    act(() => setRuntimeI18nLocale('en'))
+  }
 })

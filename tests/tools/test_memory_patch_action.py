@@ -23,6 +23,27 @@ def packed_store(tmp_path, monkeypatch):
     return s
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_approximate_patch_explains_literal_retry(packed_store, batch):
+    original = "Use tea\n  time today"
+    assert packed_store.add("memory", original)["success"]
+
+    def patch(old, new):
+        if not batch:
+            return packed_store.patch("memory", old, new)
+        return packed_store.apply_batch("memory", [{"action": "patch", "old_text": old, "content": new}])
+
+    path = packed_store._path_for("memory")
+    before = path.read_bytes()
+    miss = patch("tea time", "coffee")
+    assert not miss["success"] and "exact" in miss["error"] and "old_text" in miss["error"]
+    assert "no-op" in patch("today", "today")["error"]
+    assert path.read_bytes() == before
+    assert patch("tea\n  time", "coffee")["success"]
+    packed_store.load_from_disk()
+    assert packed_store.memory_entries == [PACKED, "Use coffee today"]
+
+
 class TestPatchSingleOp:
     def test_single_patch_previous_entry_is_reported(self):
         assert _changed_entries({

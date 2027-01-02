@@ -125,7 +125,21 @@ def test_a_single_profile_gateway_never_advertises_the_root_gateways_listener(le
     monkeypatch.setenv('HERMES_HOME', str(lender.helper))
     (lender.root / 'config.yaml').write_text(
         'approvals:\n  mode: manual\ngateway:\n  room_link_url: https://root.example.test/link\n')
-    assert lender.link(lender.helper) == {'enabled': False, 'reason': 'endpoint_required'}
+    link = lender.link(lender.helper)
+    assert link['enabled'] and link['catalog']['link_modes'] == ['relay'], link
+    assert link['endpoint'] == {'available': False, 'reason': 'not_configured'}
+
+
+def test_a_profile_that_copied_the_shared_listeners_address_advertises_its_own_mirror(lender):
+    # #168557: the bare address answers for ``default`` only, so every join with it failed 401.
+    for home, slash in ((lender.root, ''), (lender.helper, '/')):
+        (home / 'config.yaml').write_text(
+            f'gateway:\n  room_link_url: https://root.example.test/link{slash}\n')
+    link = lender.link(lender.helper)
+    assert link['endpoint']['url'] == 'https://root.example.test/link/p/helper'
+    # The digest rooms pinned before saved-machine links existed covers this: it must not change.
+    assert link['catalog']['link_modes'] == ['direct']
+    assert lender.link(lender.root)['endpoint']['url'] == 'https://root.example.test/link'
 
 
 @pytest.mark.asyncio

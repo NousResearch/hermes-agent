@@ -400,6 +400,28 @@ def _display_toolset_name(toolset_name: str) -> str:
     return toolset_name.removesuffix("_tools") if toolset_name else "unknown"
 
 
+def compact_model_label(model_name: str) -> str:
+    """Shortest readable label for width-limited UI: also drops ``<slug>/`` and the Bedrock ``<geo>.``.
+
+    ``anthropic.`` and ``openai.`` go too: Claude and GPT names already say the vendor, others
+    (``deepseek.r1-v1:0``) may not.
+
+    Not for switch notes: US and EU profiles of one model share a label, so a switch between them
+    would read "from X to X". Those use ``format_model_for_display``.
+    """
+    from hermes_cli.model_switch import format_model_for_display
+    label = format_model_for_display((model_name or "").split("/")[-1])
+    geo, _, model_id = label.partition(".")
+    vendor, _, model = model_id.partition(".")
+    if geo and vendor and model:  # ``<geo>.<vendor>.<model>``
+        # Imported only for dotted IDs: this runs on every CLI's startup path.
+        from agent.bedrock_adapter import _BEDROCK_OPENAI_PROFILE_PREFIXES
+        if geo.lower() in _BEDROCK_OPENAI_PROFILE_PREFIXES:
+            label = model_id
+    vendor, _, model = label.partition(".")
+    return model if model and vendor in ("anthropic", "openai") else label
+
+
 def _short_label(name: str) -> str:
     """Truncate a model/preset slug to fit the banner's left column."""
     return name[:25] + "..." if len(name) > 28 else name
@@ -625,7 +647,7 @@ def _banner_left_lines(model: str, cwd: str, session_id, context_length, provide
         # Unconfigured install: the clearest place to say what is wrong and how to fix it.
         lines.append(f"[bold red]no model configured[/] [dim {dim}]— run /model or hermes setup[/]")
     else:
-        model_short = model.split("/")[-1].removesuffix(".gguf")
+        model_short = compact_model_label(model).removesuffix(".gguf")
         lines.append(f"[{accent}]{_short_label(model_short)}[/]{ctx_str}{nous_str}")
     if os.getenv("HERMES_YOLO_MODE"):
         lines.append(f"[bold red]⚠ YOLO mode[/] [dim {dim}]— all approval prompts bypassed[/]")

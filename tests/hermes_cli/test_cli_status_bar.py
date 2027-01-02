@@ -4,6 +4,8 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import cli as cli_mod
 from cli import HermesCLI
 
@@ -549,3 +551,62 @@ class TestCacheHitBaselineReset:
         with patch.object(cli_mod, "CLI_CONFIG", {"display": {"status_bar": {"fields": ["model", "duration"]}}}):
             text = cli_obj._build_status_bar_text(width=80)
         assert "weekly-digest" not in text
+
+
+class TestBedrockProfileLabel:
+    """Bedrock ``<geo>.<vendor>.<model>`` IDs are shortened in compact labels only."""
+
+    @pytest.mark.parametrize(("model", "label"), [
+        ("global.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6"),
+        ("us.amazon.nova-pro-v1:0", "amazon.nova-pro-v1:0"),
+        ("eu.meta.llama3-70b", "meta.llama3-70b"),
+        ("apac.anthropic.claude-3-5", "claude-3-5"),
+        ("in.openai.gpt-5.6-terra", "gpt-5.6-terra"),
+        ("us.deepseek.r1-v1:0", "deepseek.r1-v1:0"),
+        # In-Region IDs get the same label as their profiles.
+        ("anthropic.claude-sonnet-4-6", "claude-sonnet-4-6"),
+        ("openai.gpt-5.5", "gpt-5.5"),
+        # Nothing to drop.
+        ("amazon.nova-pro-v1:0", "amazon.nova-pro-v1:0"),
+        ("acme.team.model-v1", "acme.team.model-v1"),
+        ("us.model-v1", "us.model-v1"),
+        ("meta-llama/Llama-3.3-70B", "Llama-3.3-70B"),
+    ])
+    def test_every_compact_surface_shows_the_label(self, model, label, monkeypatch):
+        from hermes_cli.banner import _banner_left_lines
+
+        cli_obj = _make_cli(model=model)
+        snapshot = cli_obj._get_status_bar_snapshot()
+        assert snapshot["model_short"] == label
+        assert snapshot["model_name"] == model
+
+        monkeypatch.setenv("HERMES_DEFER_AGENT_STARTUP", "1")
+        printed: list[str] = []
+        cli_obj.api_key = "k"
+        cli_obj.base_url = ""
+        cli_obj.provider = "bedrock"
+        cli_obj._provider_source = None
+        cli_obj.enabled_toolsets = []
+        cli_obj._console_print = printed.append
+        cli_obj._show_status()
+        assert f"]{label}[/]" in printed[0]
+
+        banner = _banner_left_lines(model, "/tmp", None, None, "bedrock", accent="#fff", dim="#888")
+        assert f"]{label}[/]" in banner[0]
+
+    def test_label_is_shortened_before_truncation(self):
+        cli_obj = _make_cli(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "claude-sonnet-4-5-20250..."
+
+    def test_switch_note_keeps_regional_profiles_distinct(self, monkeypatch):
+        from hermes_cli.cli_model_switch_mixin import _print_switch_summary
+        from hermes_cli.model_switch import ModelSwitchResult
+
+        old, new = "us.anthropic.claude-sonnet-4-6", "eu.anthropic.claude-sonnet-4-6"
+        monkeypatch.setattr(cli_mod, "_cprint", lambda *a, **k: None)
+        monkeypatch.setattr("hermes_cli.model_switch.resolve_display_context_length", lambda *a, **k: None)
+        cli_obj = _make_cli(model=old)
+        cli_obj.config = {}
+        result = ModelSwitchResult(success=True, new_model=new, target_provider="bedrock")
+        _print_switch_summary(cli_obj, result, old, one_turn=False, strict_context=False)
+        assert f"from {old} to {new} " in cli_obj._pending_model_switch_note

@@ -311,7 +311,8 @@ class CLISessionMixin:
 
         from hermes_cli.cli_info_mixin import startup_info
         info = startup_info(self)
-        model_short = (info.get("model") or self.model).split("/")[-1]
+        from hermes_cli.banner import compact_model_label
+        model_short = compact_model_label(info.get("model") or self.model)
         if len(model_short) > 30:
             model_short = model_short[:27] + "..."
         api_indicator = "[green bold]●[/]" if self.api_key else "[red bold]●[/]"

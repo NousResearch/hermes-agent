@@ -14,7 +14,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from gateway.kanban_watchers_common import _board_slugs, _cap_int, _positive_int_setting, logger
+from gateway.kanban_watchers_common import (
+    _board_slugs, _cap_int, _kanban_dispatch_allowed, _positive_int_setting, logger,
+)
 
 
 def _kbc():
@@ -375,6 +377,8 @@ class _KanbanDispatcher:
                     for tid in triage_ids:
                         if attempted >= auto_decompose_per_tick:
                             break
+                        if not _kanban_dispatch_allowed():
+                            return successes
                         attempted += 1
                         successes += self._decompose_one(_decomp, slug, tid)
         return successes
@@ -384,13 +388,14 @@ class _KanbanDispatcher:
         """Decompose one triage task; returns 1 on success, 0 otherwise. A failed card waits before a
         later tick may bill it again."""
         try:
-            outcome = _decomp.decompose_task(tid, author="auto-decomposer")
+            outcome = _decomp.decompose_task(tid, author="auto-decomposer", can_apply=_kanban_dispatch_allowed)
         except Exception:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
             _defer_failed_card(slug, tid, "decomposer crashed")
             return 0
         if not outcome.ok:
-            _defer_failed_card(slug, tid, outcome.reason, retry=not outcome.has_graph)
+            if not outcome.discarded:
+                _defer_failed_card(slug, tid, outcome.reason, retry=not outcome.has_graph, guard=outcome.guard)
             return 0
         if outcome.fanout and outcome.child_ids:
             logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
@@ -399,15 +404,17 @@ class _KanbanDispatcher:
         return 1
 
 
-def _defer_failed_card(slug: str, tid: str, reason: str, *, retry: bool = True) -> None:
+def _defer_failed_card(slug: str, tid: str, reason: str, *, retry: bool = True, guard=None) -> None:
     """Record the failure on the card and say when it is tried again."""
     from hermes_cli.kanban_triage import retry as _retry
     try:
-        failure = _retry.record_failure(tid, reason, retry=retry)
+        # Even a crash before a proposal exists can block on the board writer.
+        accept = guard if guard is not None else lambda _row: _kanban_dispatch_allowed()
+        failure = _retry.record_failure(tid, reason, retry=retry, accept=accept)
     except sqlite3.Error:
         logger.exception("kanban auto-decompose [%s]: could not record the failure of %s", slug, tid)
         return
-    if failure is None:  # left triage meanwhile
+    if failure is None:  # paused, edited or left triage meanwhile
         return
     wait = f"next try in {int(failure['retry_at'] - time.time())}s" if retry else "waiting for the card to change"
     logger.warning("kanban auto-decompose [%s]: %s failed (attempt %d): %s; %s",

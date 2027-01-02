@@ -29,7 +29,7 @@ def test_auto_decompose_tick_reads_launch_profile_secrets_under_multiplex(monkey
 
     seen = {}
 
-    def fake_decompose(task_id, author=None):
+    def fake_decompose(task_id, author=None, *, can_apply=None):
         seen["value"] = ss.get_secret("ANTHROPIC_API_KEY")
         return SimpleNamespace(ok=True, fanout=False, child_ids=None, reason=None)
 
@@ -66,7 +66,7 @@ def test_auto_decompose_board_pin_stays_inside_the_tick(monkeypatch, tmp_path):
 
     seen = {}
 
-    def fake_decompose(task_id, author=None):
+    def fake_decompose(task_id, author=None, *, can_apply=None):
         seen["tick"] = kb.get_current_board()
         other = threading.Thread(target=lambda: seen.update(other=kb.get_current_board()))
         other.start()

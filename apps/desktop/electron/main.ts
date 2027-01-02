@@ -147,6 +147,7 @@ import {
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
+import { applyChromiumFlags, applyRemoteDisplayRendering, crashPageRecovery } from './chromium-flags'
 import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { createWindowFocusClock, deliverCloseRequest } from './close-request-route'
@@ -378,7 +379,6 @@ import {
   clearLinuxGpuBootMarker,
   createLinuxGpuBootWindow,
   decideLinuxGpuLaunch,
-  disableGpuSwitchNeededForReason,
   LINUX_GPU_SILENT_RETRY_GRACE_S,
   linuxGpuChildDeathPath,
   linuxGpuFallbackMarker,
@@ -870,25 +870,10 @@ const PREVIEW_GUEST_PRELOAD_PATH = path.join(APP_ROOT, 'dist', 'preview-guest-pr
 // switches only apply pre-launch. Override with HERMES_DESKTOP_DISABLE_GPU
 // (1/true → always disable, 0/false → keep GPU on).
 const REMOTE_DISPLAY_REASON = detectRemoteDisplay()
+applyRemoteDisplayRendering(app, REMOTE_DISPLAY_REASON)
 
-if (REMOTE_DISPLAY_REASON) {
-  app.disableHardwareAcceleration()
-  // Belt-and-suspenders for X11/VNC, where the Viz compositor can still glitch
-  // with only --disable-gpu: force compositing onto the CPU too.
-  app.commandLine.appendSwitch('disable-gpu-compositing')
-
-  // #97616: disableHardwareAcceleration() alone does NOT stop a GPU child
-  // from spawning (it then dies error_code=1002 on AMD/Mesa). For the explicit
-  // HERMES_DESKTOP_DISABLE_GPU override, fully spawn-block it. Remote-display
-  // detections keep their long-standing compositing-only behavior.
-  if (disableGpuSwitchNeededForReason(REMOTE_DISPLAY_REASON)) {
-    app.commandLine.appendSwitch('disable-gpu')
-  }
-
-  console.log(
-    `[hermes] remote display detected (${REMOTE_DISPLAY_REASON}); disabling GPU hardware acceleration to prevent flicker`
-  )
-}
+// Switches the crash page saved ("Restart with software rendering"), see chromium-flags.ts.
+const SOFTWARE_RENDERING_REASON = applyChromiumFlags(app) ? 'chromium-flags.json' : REMOTE_DISPLAY_REASON
 
 // #108047: a local Windows renderer crash loop with STATUS_STACK_BUFFER_OVERRUN
 // (0xC0000409) is recovered by disabling GPU — NOT by dropping the sandbox
@@ -995,7 +980,7 @@ const nvidiaEglRecovery = createNvidiaEglRecovery({
   env: process.env,
   platform: process.platform,
   isWsl: IS_WSL,
-  remoteDisplayReason: REMOTE_DISPLAY_REASON,
+  remoteDisplayReason: SOFTWARE_RENDERING_REASON,
   primary: isPrimaryInstance,
   log: message => {
     console.warn(`[hermes] ${message}`)
@@ -1030,7 +1015,7 @@ let linuxGpuFallbackSticky = false
 let linuxGpuRelaunchAttempted = false
 
 const LINUX_GPU_SOFTWARE_ACTIVE =
-  Boolean(REMOTE_DISPLAY_REASON) || NVIDIA_EGL_FALLBACK.enable || alreadyHasDisableGpu(process.argv, process.env)
+  Boolean(SOFTWARE_RENDERING_REASON) || NVIDIA_EGL_FALLBACK.enable || alreadyHasDisableGpu(process.argv, process.env)
 
 if (process.platform === 'linux') {
   const linuxGpuUserData = app.getPath('userData')
@@ -1040,7 +1025,7 @@ if (process.platform === 'linux') {
     env: process.env,
     marker: readLinuxGpuMarker(linuxGpuUserData),
     appVersion: app.getVersion(),
-    remoteDisplayReason: REMOTE_DISPLAY_REASON,
+    remoteDisplayReason: SOFTWARE_RENDERING_REASON,
     nvidiaFallbackActive: NVIDIA_EGL_FALLBACK.enable
   })
 
@@ -12363,7 +12348,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           reason: details?.reason,
           exitCode: details?.exitCode,
           alreadyGpuDisabled:
-            Boolean(REMOTE_DISPLAY_REASON) ||
+            Boolean(SOFTWARE_RENDERING_REASON) ||
             windowsGpuStackCookieFallbackActive ||
             alreadyHasDisableGpu(process.argv, process.env),
           relaunchAttempted: windowsGpuStackCookieRelaunchAttempted,
@@ -12483,7 +12468,21 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
             title: 'Hermes desktop UI was terminated',
             errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString(),
+            recovery: crashPageRecovery({
+              argv: process.argv.slice(1),
+              gpuAlreadyOff:
+                LINUX_GPU_SOFTWARE_ACTIVE ||
+                linuxGpuFallbackActive ||
+                windowsGpuStackCookieFallbackActive ||
+                app.commandLine.hasSwitch('disable-gpu'),
+              log: rememberLog,
+              relaunch: args => {
+                relaunchApp(relauncher, { args })
+                void exitAfterBackendShutdown(0)
+              },
+              userData: app.getPath('userData')
+            })
           }) }
       }
     },

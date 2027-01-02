@@ -16,6 +16,8 @@ export const arDiagnostics = {
     failedTitle: 'فشل الرفع',
     failedHint:
       'يمكنك أيضاً تشغيل `hermes debug share --nous` من الطرفية، أو `hermes debug share --local` لعرض التقرير دون رفعه.',
+    needsConnection:
+      'يتضمن التقرير سجلات البوابة التي حدثت عليها المشكلة. يمكنك رفعه بمجرد اتصال Hermes بتلك البوابة.',
     handoffLead: 'تابع النقاش في:',
     links: {
       github: 'GitHub Issues',

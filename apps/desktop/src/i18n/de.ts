@@ -633,6 +633,8 @@ export const deOverrides = {
     failedTitle: 'Hochladen fehlgeschlagen',
     failedHint:
       'Sie können auch `hermes debug share --nous` im Terminal ausführen oder `hermes debug share --local`, um den Bericht ohne Hochladen auszugeben.',
+    needsConnection:
+      'Der Bericht enthält Protokolle des Gateways, auf dem dies passiert ist. Sie können ihn hochladen, sobald Hermes mit diesem Gateway verbunden ist.',
     handoffLead: 'Diskussion hier fortsetzen:',
     links: {
       github: 'GitHub Issues',

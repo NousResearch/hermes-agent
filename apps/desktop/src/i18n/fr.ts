@@ -633,6 +633,8 @@ export const frOverrides = {
     failedTitle: "Échec de l'envoi",
     failedHint:
       'Vous pouvez également exécuter `hermes debug share --nous` dans un terminal, ou `hermes debug share --local` pour afficher le rapport sans le téléverser.',
+    needsConnection:
+      'Le rapport inclut les journaux du gateway où cela s’est produit. Vous pourrez le téléverser dès que Hermes y sera connecté.',
     handoffLead: 'Poursuivez la discussion sur :',
     links: {
       github: 'Issues GitHub',

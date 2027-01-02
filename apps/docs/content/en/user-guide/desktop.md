@@ -1116,6 +1116,8 @@ generic error toast. The card offers recovery actions matched to the failure:
   to GitHub Issues, Nous Portal Support, and Discord. On a remote or Cloud
   connection the backend bundles its own agent/gateway logs and the local
   Desktop log is attached alongside, so support sees both halves.
+  If that backend disconnects, **Upload** stays off until Desktop is connected to
+  it again.
 - **Copy error details** — copies a compact plain-text summary (layer, code,
   provider/model, error message) you can paste into a bug report or Discord.
 

@@ -5338,6 +5338,7 @@
     "sendDiagnostics.links.discord",
     "sendDiagnostics.links.github",
     "sendDiagnostics.links.portal",
+    "sendDiagnostics.needsConnection",
     "sendDiagnostics.privacyNotice",
     "sendDiagnostics.title",
     "sendDiagnostics.upload",

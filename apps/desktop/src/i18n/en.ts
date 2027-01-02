@@ -594,6 +594,8 @@ export const en: Translations = {
     failedTitle: 'Upload failed',
     failedHint:
       'You can also run `hermes debug share --nous` from a terminal, or `hermes debug share --local` to print the report without uploading.',
+    needsConnection:
+      'The report includes logs from the gateway where this happened. You can upload once Hermes is connected to it.',
     handoffLead: 'Pick up the discussion in:',
     links: {
       github: 'GitHub Issues',

@@ -164,6 +164,8 @@ export const zhHantDiagnostics = {
     failedTitle: '上傳失敗',
     failedHint:
       '您也可以在終端機執行 `hermes debug share --nous`，或執行 `hermes debug share --local` 在不上傳的情況下檢視報告。',
+    needsConnection:
+      '報告包含發生此問題的閘道上的日誌。Hermes 連線到該閘道後即可上傳。',
     handoffLead: '在以下位置繼續討論:',
     links: {
       github: 'GitHub Issues',

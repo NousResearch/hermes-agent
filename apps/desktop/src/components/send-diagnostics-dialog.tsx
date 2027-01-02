@@ -24,6 +24,7 @@ import { useI18n } from '@/i18n'
 import { ExternalLink as ExternalLinkAnchor, openExternalLink } from '@/lib/external-link'
 import { ExternalLink, Loader2Icon, Lock } from '@/lib/icons'
 import {
+  $diagnosticsCanUpload,
   $sendDiagnostics,
   confirmSendDiagnostics,
   dismissSendDiagnostics,
@@ -40,6 +41,7 @@ export function SendDiagnosticsHost() {
   const { t } = useI18n()
   const copy = t.sendDiagnostics
   const state = useStore($sendDiagnostics)
+  const canUpload = useStore($diagnosticsCanUpload)
 
   if (!state || state.inline) {
     return null
@@ -63,11 +65,12 @@ export function SendDiagnosticsHost() {
               </DialogTitle>
               <DialogDescription className="whitespace-pre-line text-left">{copy.privacyNotice}</DialogDescription>
             </DialogHeader>
+            {!busy && !canUpload && <DiagnosticsNeedsConnection />}
             <DialogFooter>
               <Button onClick={dismissSendDiagnostics} variant="ghost">
                 {copy.cancel}
               </Button>
-              <Button disabled={busy} onClick={() => void confirmSendDiagnostics()}>
+              <Button disabled={busy || !canUpload} onClick={() => void confirmSendDiagnostics()}>
                 {busy ? (
                   <span className="flex items-center gap-1.5">
                     <Loader2Icon className="size-3.5 animate-spin" />
@@ -120,6 +123,20 @@ export function SendDiagnosticsHost() {
         )}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** Why Upload is off, and how to get a report without the connection. Shared by the modal and the
+ *  update error box. */
+export function DiagnosticsNeedsConnection() {
+  const { t } = useI18n()
+  const copy = t.sendDiagnostics
+
+  return (
+    <div className="grid gap-1 text-xs text-(--ui-text-secondary)" data-selectable-text="true" role="status">
+      <p className="font-medium">{copy.needsConnection}</p>
+      <p>{copy.failedHint}</p>
+    </div>
   )
 }
 

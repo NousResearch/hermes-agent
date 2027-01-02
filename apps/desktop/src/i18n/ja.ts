@@ -352,6 +352,8 @@ export const jaOverrides = {
     failedTitle: 'アップロードに失敗しました',
     failedHint:
       'ターミナルから `hermes debug share --nous` を実行するか、`hermes debug share --local` でアップロードせずにレポートを表示することもできます。',
+    needsConnection:
+      'レポートには、この問題が起きたゲートウェイのログが含まれます。Hermes がそのゲートウェイに接続すると、アップロードできます。',
     handoffLead: '続きは次の場所で:',
     links: {
       github: 'GitHub Issues',

@@ -428,6 +428,8 @@ export const zhOverrides = {
     failedTitle: '上传失败',
     failedHint:
       '您也可以在终端运行 `hermes debug share --nous`，或运行 `hermes debug share --local` 在不上传的情况下查看报告。',
+    needsConnection:
+      '报告包含发生此问题的网关上的日志。Hermes 连接到该网关后即可上传。',
     handoffLead: '在以下位置继续讨论:',
     links: {
       github: 'GitHub Issues',

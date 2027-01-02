@@ -636,6 +636,8 @@ export const esOverrides = {
     failedTitle: 'Error al subir',
     failedHint:
       'También puedes ejecutar `hermes debug share --nous` desde una terminal, o `hermes debug share --local` para mostrar el informe sin subirlo.',
+    needsConnection:
+      'El informe incluye registros del gateway donde ocurrió esto. Podrás subirlo cuando Hermes esté conectado a ese gateway.',
     handoffLead: 'Continúa la conversación en:',
     links: {
       github: 'Issues de GitHub',

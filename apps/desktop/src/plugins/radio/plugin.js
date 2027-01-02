@@ -89,6 +89,8 @@ const CSS = `
 .hermes-radio-volume-space{flex:1;min-width:6px}
 .hermes-radio-volume input{width:76px;min-width:0;height:3px;accent-color:var(--ui-accent);cursor:pointer}
 .hermes-radio-error{font-size:11px;line-height:17px;color:var(--ui-text-secondary);padding:4px 4px 12px}
+.hermes-radio-now{min-width:0;max-width:200px;flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-inline:4px;font-size:11px;line-height:16px;color:var(--ui-text-tertiary)}
+.hermes-radio-now[data-live=true]{color:var(--ui-text-secondary)}
 `
 
 function httpsUrl(value) {
@@ -106,6 +108,55 @@ async function fetchJson(url, signal) {
   const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), credentials: 'omit' })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return response.json()
+}
+
+// Now-playing metadata rarely comes from one API shape: Radio Browser
+// stations can run either Shoutcast or Icecast, and most broadcasters' stats
+// endpoints send no CORS header (the renderer then cannot read them
+// directly). Direct fetch is always tried first; the public r.jina.ai reader
+// echoes the body with CORS and is used ONLY for endpoints that refuse a
+// direct read. Only the station's own public stats URL is sent.
+const METADATA_RELAY = 'https://r.jina.ai/'
+const unprobedOrigins = new Set()
+
+async function fetchMetadataJson(url, signal) {
+  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), credentials: 'omit' })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return response.json()
+}
+
+async function fetchMetadataJsonRelayed(url, signal) {
+  const response = await fetch(`${METADATA_RELAY}${url}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), credentials: 'omit' })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const text = await response.text()
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) throw new Error('No metadata in relay response')
+  return JSON.parse(text.slice(start, end + 1))
+}
+
+async function fetchMetadata(spec, signal) {
+  if (spec.kind === 'auto' && unprobedOrigins.has(spec.origin)) return null
+  const targets = spec.kind === 'auto'
+    ? [`${spec.origin}/stats?json=1`, `${spec.origin}/status-json.xsl`]
+    : [spec.endpoint]
+  let lastError = null
+  for (const target of targets) {
+    for (const attempt of [fetchMetadataJson, fetchMetadataJsonRelayed]) {
+      try {
+        const data = await attempt(target, signal)
+        if (currentSource(spec, data)) return data
+        break
+      } catch (error) {
+        if (signal.aborted) throw error
+        lastError = error
+      }
+    }
+  }
+  // One probe per origin per session: a station without a stats endpoint is
+  // not re-queried every refresh tick.
+  if (spec.kind === 'auto') unprobedOrigins.add(spec.origin)
+  throw lastError ?? new Error('No metadata')
 }
 
 let directoryServers = ['https://de1.api.radio-browser.info']
@@ -522,27 +573,63 @@ async function resolveMusicBrainzArtist(artist, signal, ctx) {
   return artistProfile(profile.relations)
 }
 
-function Signal({ player, ctx }) {
+function metadataSpec(station) {
+  try {
+    const stream = new URL(station.url)
+    if (stream.hostname === 'stream.nightride.fm') return { kind: 'icecast', endpoint: `${NIGHTRIDE}status-json.xsl`, pathname: stream.pathname }
+    if (stream.hostname === 'media01.gamingnow.net') return { kind: 'icecast', endpoint: 'https://media01.gamingnow.net:8010/status-json.xsl', pathname: stream.pathname }
+    if (stream.hostname === 'stream.radioparadise.com') {
+      const channel = stream.pathname.includes('mellow') ? 1 : 0
+      return { kind: 'paradise', endpoint: `https://api.radioparadise.com/api/now_playing?chan=${channel}` }
+    }
+    // Any other station: probe the broadcaster's own Shoutcast/Icecast stats.
+    return { kind: 'auto', origin: stream.origin }
+  } catch { /* not a stream URL */ }
+  return null
+}
+
+function currentSource(spec, data) {
+  if (!spec || !data) return null
+  if (spec.kind === 'paradise') {
+    const artist = typeof data.artist === 'string' ? data.artist.trim() : ''
+    const title = typeof data.title === 'string' ? data.title.trim() : ''
+    if (!artist && !title) return null
+    return { artist, title: artist && title ? `${artist} – ${title}` : title || artist }
+  }
+  // Shoutcast v2 stats: { songtitle: "Artist - Title" }
+  if (typeof data.songtitle === 'string' && data.songtitle.trim()) return { title: data.songtitle.trim() }
+  const sources = data.icestats?.source
+  const list = Array.isArray(sources) ? sources : sources ? [sources] : []
+  if (spec.pathname) return list.find(source => source.listenurl?.endsWith(spec.pathname)) ?? null
+  return list.find(source => typeof source.title === 'string' && source.title.trim()) ?? null
+}
+
+// Shared by the popover panel and the status-bar widget: the bar shows the
+// current track without opening the picker. React Query dedupes the request
+// while both are mounted.
+function useNowPlaying(player) {
   const t = usePluginI18n(ID)
   const station = useValue(player.station)
   const status = useValue(player.status)
   const mode = useValue(player.meterMode)
-  const stream = new URL(station.url)
-  const endpoints = {
-    'stream.nightride.fm': `${NIGHTRIDE}status-json.xsl`,
-    'media01.gamingnow.net': 'https://media01.gamingnow.net:8010/status-json.xsl'
-  }
-  const endpoint = endpoints[stream.hostname]
+  const spec = metadataSpec(station)
   const metadata = useQuery({
-    queryKey: [ID, 'metadata', endpoint],
-    queryFn: ({ signal }) => fetchJson(endpoint, signal),
-    enabled: status === 'live' && Boolean(endpoint),
-    staleTime: 20000, refetchInterval: status === 'live' ? 25000 : false, retry: 1
+    queryKey: [ID, 'metadata', spec?.endpoint ?? spec?.origin],
+    queryFn: ({ signal }) => fetchMetadata(spec, signal),
+    enabled: status === 'live' && Boolean(spec),
+    staleTime: 20000, refetchInterval: status === 'live' ? 25000 : false, retry: 0
   })
-  const sources = metadata.data?.icestats?.source
-  const source = (Array.isArray(sources) ? sources : sources ? [sources] : []).find(source => source.listenurl?.endsWith(stream.pathname))
-  const track = status === 'live' && typeof source?.title === 'string' ? source.title : ''
+  const source = status === 'live' ? currentSource(spec, metadata.data) : null
+  const track = typeof source?.title === 'string' ? source.title : ''
   const credit = trackCredit(track ? source : null)
+  const label = credit.artist ? `${credit.artist} — ${credit.title}` : credit.title
+  const text = status === 'live' ? track || (mode === 'activity' ? t('audioOnly') : '') : t(status)
+  return { station, status, mode, track, credit, label, text }
+}
+
+function Signal({ player, ctx }) {
+  const t = usePluginI18n(ID)
+  const { status, track, credit, text } = useNowPlaying(player)
   const artist = useQuery({
     queryKey: [ID, 'artist-profile', credit.artist],
     queryFn: ({ signal }) => resolveArtist(credit.artist, signal, ctx),
@@ -550,7 +637,6 @@ function Signal({ player, ctx }) {
     retry: 1, retryDelay: 3000, refetchOnWindowFocus: false
   })
   const artistUrl = credit.artist ? artist.data : null
-  const text = status === 'live' ? track || (mode === 'activity' ? t('audioOnly') : '') : t(status)
   return jsxs('div', { className: 'hermes-radio-signal', children: [
     jsx(Waveform, { player }),
     jsxs('div', { className: 'hermes-radio-track', 'data-track': Boolean(track), role: 'status', children: [
@@ -651,6 +737,7 @@ function RadioBar({ player, ctx }) {
   const station = useValue(player.station)
   const status = useValue(player.status)
   const open = useValue(player.open)
+  const { label } = useNowPlaying(player)
   const triggerRef = useRef(null)
   const [browseWidth, setBrowseWidth] = useState(null)
   const active = status === 'live' || status === 'connecting'
@@ -674,12 +761,13 @@ function RadioBar({ player, ctx }) {
         ] })
       })
     ] }),
+    label && jsx(Tip, { label, children: jsx('span', { className: 'hermes-radio-now', role: 'status', 'data-live': status === 'live', children: label }) }),
     jsx(SmallAction, { label: t(active ? 'pause' : 'play'), icon: active ? icons.Pause : icons.Play, busy: status === 'connecting', onClick: player.toggle }),
     jsx(SmallAction, { label: t('next'), icon: NextArrow, onClick: player.next })
   ] })
 }
 
-export { artistProfile, resolveArtist, trackCredit }
+export { artistProfile, currentSource, metadataSpec, resolveArtist, trackCredit }
 
 export default {
   id: ID,

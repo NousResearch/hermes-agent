@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
+from plugins.computer_use import get_active_provider
 from tools.computer_use.program import available
 
 # One consolidated tool with an `action` discriminator keeps the schema compact
@@ -173,11 +173,24 @@ COMPUTER_USE_SCHEMA: dict[str, Any] = {
     "parameters": {"type": "object", "properties": _PROPERTIES, "required": ["action"]},
 }
 
+
+def _program_capable() -> bool:
+    """Whether the active provider opts into the notebook ``program`` action and ``run_steps``.
+
+    A capability flag, not the provider's name: any provider that declares ``supports_program`` gets
+    the program-first schema (the notebook worker runs locally; its inputs go through the same
+    backend the single actions do). An unloadable provider is simply not capable here."""
+    try:
+        return bool(getattr(get_active_provider(), "supports_program", False))
+    except Exception:  # a provider that cannot load offers no schema either
+        return False
+
+
 def program_schema() -> dict[str, Any]:
-    """Offer planning only with a local runtime and the built-in driver."""
+    """Offer planning when the active provider supports it and the local runtime is available."""
 
     props = dict(_PROPERTIES)
-    if configured_backend_name() != DEFAULT_BACKEND:
+    if not _program_capable():
         props.pop("steps")
         props["action"] = {**props["action"], "enum": [a for a in props["action"]["enum"] if a != "run_steps"]}
         return {"parameters": {**COMPUTER_USE_SCHEMA["parameters"], "properties": props}}

@@ -8,9 +8,12 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent.provider_base import ProviderBase
+
+if TYPE_CHECKING:
+    from tools.computer_use.notebook import Notebook
 
 
 @dataclass
@@ -112,6 +115,17 @@ class ComputerUseBackend(ABC):
     # call it after any device read or focus change they make before input.
     input_fence: Optional[Callable[[], None]] = None
 
+    def create_notebook(self) -> Optional[Notebook]:
+        """Optional notebook support (the ``program`` and ``run_steps`` actions).
+
+        Return a :class:`hermes_sdk.providers.Notebook` to let the dispatcher keep the notebook state
+        for this backend: it fills target/elements/windows from this backend's ``capture()`` results and
+        reads ``input_target()`` for the live target. ``None`` (the default) means the backend cannot
+        serve notebook actions and they are refused. The dispatcher owns the returned notebook and closes it
+        when the backend is stopped.
+        """
+        return None
+
     def input_target(self) -> InputTarget:
         """The application and window that will receive input after capture or focus."""
         target = getattr(self, "_last_target", None) or {}
@@ -204,6 +218,13 @@ class ComputerUseProvider(ProviderBase):
     the selected provider is imported and instantiated. The model-facing tool schema is identical for every backend:
     an action the driver cannot perform returns ``ActionResult(ok=False, code="unsupported_action", message=...)``
     rather than changing the schema."""
+
+    # Opt-in schema capability: the provider's backend serves the notebook ``program`` action and
+    # ``run_steps`` (see :func:`tools.computer_use.schema.program_schema`). Declared on the provider
+    # because the tool schema is built before any backend is started. It selects the offered schema
+    # only -- it is not an execution authorization boundary; approvals and the dispatcher still
+    # govern every input. A provider whose driver cannot run that workflow leaves it off.
+    supports_program: bool = False
 
     @abstractmethod
     def create_backend(self, *, permission_mode: str) -> ComputerUseBackend:

@@ -1,4 +1,5 @@
 """Window observation and JavaScript lifetime owned by one desktop backend."""
+import contextlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,7 +77,11 @@ def established(book, target):
 
 
 def binding(backend):
-    book = backend.notebook
-    if not book.target:
+    book = getattr(backend, "notebook", None)
+    if book is None or not book.target:
         return None
-    return lookup(book.windows, book.target) or {**book.target, "app": backend._last_app or ""}
+    app = getattr(backend, "_last_app", None)
+    if app is None:
+        with contextlib.suppress(Exception):
+            app = (backend.input_target() or {}).get("app")
+    return lookup(book.windows, book.target) or {**book.target, "app": app or ""}

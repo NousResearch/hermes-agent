@@ -808,13 +808,39 @@ class ComputerUseBackend(ABC):
 
 ### ComputerUseBackend.input_target [#computer-use-backend-input-target]
 
-The application and window that will receive input after capture or focus.
+The application and window that will receive input after capture or focus. The dispatcher reads it
+for notebook targets when the backend does not expose cua's internal `_last_target` attribute.
 
 ```python
 ComputerUseBackend.input_target() -> InputTarget
 ```
 
 See [`InputTarget`](./providers.md#input-target).
+
+### ComputerUseBackend.create_notebook [#computer-use-backend-create-notebook]
+
+Optional notebook support for the `program` and `run_steps` actions. Return a
+`hermes_sdk.providers.Notebook` and the dispatcher adopts it for this backend: it fills
+`target`/`elements`/`windows` from the backend's `capture()` results and reads `input_target()` for
+the live target. The dispatcher owns the notebook and closes it when the backend is stopped. The
+default returns `None`, meaning the backend cannot serve notebook actions (the dispatcher refuses
+them, whatever the provider's `supports_program` flag says). Notebook operations that need extra
+driver capabilities (window raising, native control waits, live AX re-reads, cursor moves, drag paths,
+label-capture presses) are refused with an explicit unsupported error when the backend lacks them.
+
+```python
+from hermes_sdk.providers import ComputerUseBackend, Notebook
+
+class MyBackend(ComputerUseBackend):
+    def create_notebook(self) -> Notebook | None:
+        return Notebook()
+```
+
+```python
+ComputerUseBackend.create_notebook() -> Optional[Notebook]
+```
+
+See [`Notebook`](./providers.md#notebook).
 
 ### ComputerUseBackend.start [#computer-use-backend-start]
 
@@ -972,7 +998,7 @@ See [`ActionResult`](./providers.md#action-result).
 
 ## ComputerUseProvider [#computer-use-provider]
 
-Factory for one computer_use driver, registered via `ctx.register_computer_use_provider` from a provider plugin whose directory name is the `computer_use.backend` value (built-in: `plugins/computer_use/cua`). Only the selected provider is imported and instantiated. The model-facing tool schema is identical for every backend: an action the driver cannot perform returns `ActionResult(ok=False, code="unsupported_action", message=...)` rather than changing the schema.
+Factory for one computer_use driver, registered via `ctx.register_computer_use_provider` from a provider plugin whose directory name is the `computer_use.backend` value (built-in: `plugins/computer_use/cua`). Only the selected provider is imported and instantiated. The single-action tool schema is the same for every backend: an action the driver cannot perform returns `ActionResult(ok=False, code="unsupported_action", message=...)` rather than changing the schema. Notebook actions (`program`, `run_steps`) are offered only when the provider declares the capability (below) and the backend supplies a notebook (see `ComputerUseBackend.create_notebook`).
 
 `from hermes_sdk.providers import ComputerUseProvider`
 
@@ -996,6 +1022,21 @@ Human-readable label shown in `hermes tools`. Defaults to `name`.
 
 ```python
 ComputerUseProvider.display_name: str
+```
+
+### ComputerUseProvider.supports_program [#computer-use-provider-supports-program]
+
+Opt-in schema capability (`bool`, default `False`): the provider's backend serves the notebook
+`program` action and `run_steps`. When `True` the tool schema leads with `program` (JavaScript plans
+queued over a captured window) alongside the single actions; when `False` those two actions are
+omitted from the schema. The schema is built before any backend starts, so the flag is declared on
+the provider. The built-in `cua` provider sets it. The flag only selects the offered schema — it is
+not an execution authorization boundary. A provider that sets it must also have its backend return a
+notebook from `create_notebook()`; without one the dispatcher refuses sequences rather than offering
+actions that cannot run.
+
+```python
+ComputerUseProvider.supports_program: bool = False
 ```
 
 ### ComputerUseProvider.get_setup_schema [#computer-use-provider-get-setup-schema]
@@ -1332,6 +1373,33 @@ class InputTarget(TypedDict):
     pid: int | None
     window_id: int | None
 ```
+
+## Notebook [#notebook]
+
+Notebook state for the `program` and `run_steps` actions: the captured window's element rows, the
+window inventory, the bound target, the JSON `state` bag that survives between `program` cells and
+the JavaScript runtime. Return one from `ComputerUseBackend.create_notebook()` to opt a backend into
+notebook actions; the dispatcher owns it and fills its fields from captures.
+
+`from hermes_sdk.providers import Notebook`
+
+```python
+@dataclass
+class Notebook:
+    owner: tuple[str, int | None] | None = None
+    state: dict[str, Any] = field(default_factory=dict)
+    target: dict[str, int] | None = None
+    elements: list[dict[str, Any]] = field(default_factory=list)
+    windows: list[dict[str, Any]] = field(default_factory=list)
+    observed: bool = False
+    hidden: dict[str, Any] | None = None
+    page: Page | None = None
+    dialog: Dialog | None = None
+```
+
+Backends that return a notebook should keep `input_target()` current after `capture()` and
+`focus_app()` (the dispatcher reads it for the live target) and may implement
+`still_shows(target, page)` for page-change detection.
 
 ## PageValue [#page-value]
 

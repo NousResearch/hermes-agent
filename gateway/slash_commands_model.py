@@ -1039,6 +1039,17 @@ class GatewayModelCommandsMixin:
         self._set_session_reasoning_override(session_key, value)
         self._evict_cached_agent(session_key)
 
+    def _reasoning_session_model(self, session_key: str) -> str:
+        """An empty name lets the resolver use the active profile's default model."""
+        route = (getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {}
+        return str(route.get("model") or "")
+
+    def _reasoning_model_override(self, session_key: str) -> dict | None:
+        from gateway.run import _load_gateway_config
+        from hermes_constants import configured_reasoning_override
+
+        return configured_reasoning_override(_load_gateway_config(), self._reasoning_session_model(session_key))
+
     def _reasoning_route(self, session_key: str) -> tuple:
         """``(provider, model, api_mode, base_url)`` this session's /reasoning applies to: the session
         /model override over config.yaml's model block (fail-open on config read errors)."""
@@ -1077,9 +1088,10 @@ class GatewayModelCommandsMixin:
         if value == "reset":
             if persist_global:
                 return t("gateway.reasoning.reset_global_unsupported")
-            self._set_session_reasoning_override(session_key, None)
-            self._reasoning_config = self._load_reasoning_config()
-            self._evict_cached_agent(session_key)
+            self._set_reasoning_override(session_key, None)
+            self._reasoning_config = self._load_reasoning_config(self._reasoning_session_model(session_key))
+            if live is None and (override := self._reasoning_model_override(session_key)) is not None:
+                return t("gateway.reasoning.reset_model", level=override.get("effort", "none"))
             return t("gateway.reasoning.reset_done")
 
         parsed = parse_reasoning_effort(value)
@@ -1098,6 +1110,9 @@ class GatewayModelCommandsMixin:
             if self._save_gateway_config_key("agent.reasoning_effort", value):
                 # A local session runs its frozen level, not config.yaml's: it takes the level too.
                 self._set_reasoning_override(session_key, parsed if live is not None else None)
+                if live is None and (override := self._reasoning_model_override(session_key)) is not None:
+                    self._reasoning_config = override
+                    return t("gateway.reasoning.set_global_model", effort=value, level=override.get("effort", "none"))
                 return t("gateway.reasoning.set_global", effort=value)
             self._set_reasoning_override(session_key, parsed)
             return t("gateway.reasoning.set_global_save_failed", effort=value)
@@ -1141,10 +1156,7 @@ class GatewayModelCommandsMixin:
         from gateway.session_setting_commands import local_live
         if (_live := local_live(self, event.source)) is not None:
             self._show_reasoning = getattr(_live, "show_reasoning", None) is True
-        # Effective model (session /model override wins) so per-model reasoning_overrides display.
-        _session_model = str(
-            ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {}).get("model") or ""
-        )
+        _session_model = self._reasoning_session_model(session_key)
         self._reasoning_config = self._resolve_session_reasoning_config(
             source=event.source, session_key=session_key, model=_session_model,
         )
@@ -1169,7 +1181,12 @@ class GatewayModelCommandsMixin:
         display_state = t("gateway.reasoning.display_on") if self._show_reasoning else t("gateway.reasoning.display_off")
         _rs_state = self._peek_session_state(session_key)
         has_session_override = _rs_state is not None and _rs_state.conversation.reasoning_override is not None
-        scope = t("gateway.reasoning.scope_session") if has_session_override else t("gateway.reasoning.scope_global")
+        if has_session_override:
+            scope = t("gateway.reasoning.scope_session")
+        elif _live is None and self._reasoning_model_override(session_key) is not None:
+            scope = t("gateway.reasoning.scope_model")
+        else:
+            scope = t("gateway.reasoning.scope_global")
 
         async def _on_reasoning_choice(_chat_id: str, value: str) -> str:
             def _apply() -> str:

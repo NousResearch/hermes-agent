@@ -1550,11 +1550,8 @@ def resolve_per_model_provider_routing(model: str, models: dict | None) -> dict:
     return {}
 
 
-def resolve_reasoning_config(cfg: dict | None, model: str = "") -> dict | None:
-    """Effective reasoning config for *model*: per-model override, then global ``agent.reasoning_effort``.
-
-    Single chokepoint for every surface (CLI, gateway, TUI, cron, ``/model``, fallback activation).
-    """
+def configured_reasoning_override(cfg: dict | None, model: str = "") -> dict | None:
+    """The matching model override, even when its value equals the global default."""
     cfg = cfg if isinstance(cfg, dict) else {}
     agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
 
@@ -1563,10 +1560,20 @@ def resolve_reasoning_config(cfg: dict | None, model: str = "") -> dict | None:
         if isinstance(model_cfg, dict):
             model_cfg = model_cfg.get("default") or model_cfg.get("model") or ""
         model = model_cfg.strip() if isinstance(model_cfg, str) else ""
-    per_model = resolve_per_model_reasoning_effort(model, agent_cfg.get("reasoning_overrides") or {})
+    return resolve_per_model_reasoning_effort(model, agent_cfg.get("reasoning_overrides"))
+
+
+def resolve_reasoning_config(cfg: dict | None, model: str = "") -> dict | None:
+    """Effective reasoning config for *model*: per-model override, then global ``agent.reasoning_effort``.
+
+    Single chokepoint for every surface (CLI, gateway, TUI, cron, ``/model``, fallback activation).
+    """
+    per_model = configured_reasoning_override(cfg, model)
     if per_model is not None:
         return per_model
 
+    cfg = cfg if isinstance(cfg, dict) else {}
+    agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
     # Keep the raw value: ``or ""`` would turn a YAML False into "" and silently re-enable thinking.
     effort = agent_cfg.get("reasoning_effort", "")
     result = parse_reasoning_effort(effort)

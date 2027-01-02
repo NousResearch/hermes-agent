@@ -24,6 +24,7 @@ from tools.results import (
     GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal,
     is_policy_stop, is_rate_limited, is_user_decline, tool_may_have_side_effect)
 from agent.redaction.cut import hidden_head, hidden_strings
+from agent.session_source import ATTENDED_SOURCES
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
@@ -94,7 +95,7 @@ _DEFAULT_MAX_SUBAGENTS_PER_TURN = 50
 
 # Interactive surfaces plus bounded supervised task loops (subagent stopped by its parent;
 # api_server has a live client) doing real edit -> re-run work keep the warn-only default.
-_ATTENDED_PLATFORMS = frozenset({"cli", "tui", "desktop", "acp", "subagent", "api_server"})
+_ATTENDED_PLATFORMS = ATTENDED_SOURCES | {"subagent", "api_server"}
 
 
 def is_stall_guard_repeatable(tool_name: str) -> bool:

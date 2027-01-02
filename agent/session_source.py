@@ -27,7 +27,7 @@ CLI_FAMILY_SOURCES = frozenset({"cli", ONESHOT_SOURCE})
 DAYBREAK_SOURCES = UI_TRANSPORT_SOURCES | {"cli"}
 
 # A person reads the turn as it runs: not cron, batch, a messaging chat, or a one-shot run.
-ATTENDED_SOURCES = UI_TRANSPORT_SOURCES | {"cli", "acp"}
+ATTENDED_SOURCES = UI_TRANSPORT_SOURCES | {"cli", "acp", "hermes-panel"}
 
 
 def create_surface(source: str) -> str:

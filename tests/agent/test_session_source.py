@@ -1,7 +1,7 @@
 import pytest
 
 from gateway.session_context import _UNSET, _VAR_MAP, clear_session_vars, set_session_vars
-from agent.session_source import session_source_for
+from agent.session_source import ATTENDED_SOURCES, session_source_for
 
 
 @pytest.fixture(autouse=True)
@@ -66,3 +66,7 @@ def test_oneshot_keeps_explicit_source_flag(monkeypatch, explicit):
     monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
 
     assert session_source_for("cli") == explicit
+
+
+def test_hermes_panel_is_attended():
+    assert "hermes-panel" in ATTENDED_SOURCES

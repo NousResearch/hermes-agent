@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "модель змінено"
     event_delegation_completed: "фонове делегування завершено"
     event_process_finished: "фоновий процес завершено"
+    event_agent_message: "Повідомлення від {sender}"
     event_resumed_interrupted: "перерваний хід відновлено"
     session_id_hint: "Використайте ID сеансу з попереднього запуску CLI (hermes sessions list)."
     session_not_found: "Сеанс не знайдено: {session_id}"

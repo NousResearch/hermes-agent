@@ -21,7 +21,7 @@ from agent.message_sanitization import _sanitize_surrogates
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from agent.compaction.context_accounting import release_discarded_reply
-from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS, PRESENTATION_KEY, USER_PRESENTATION
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS, PRESENTATION_KEY, USER_PRESENTATION, is_agent_message
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -67,7 +67,7 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
             continue
         if msg.get("role") == "tool":
             return False
-        if msg.get("role") == "user":
+        if msg.get("role") == "user" and not is_agent_message(msg):  # one of those only joins a running turn
             return msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
     return False
 
@@ -319,8 +319,8 @@ def recover_empty_response(
 
     # Prior turn had real content + ONLY housekeeping tools: model is done, reuse it.
     # With substantive tools it was mid-task narration and the empty reply is a choke;
-    # let the post-tool nudge handle it.
-    if (final := take_housekeeping_reply_line(agent)) is not None:
+    # let the post-tool nudge handle it. An answer older than another agent's message does not answer that one.
+    if not is_agent_message(messages[-1]) and (final := take_housekeeping_reply_line(agent)) is not None:
         _turn_exit_reason = "fallback_prior_turn_content"
         logger.info("Empty follow-up after tool calls — using prior turn content as final response")
         agent._emit_diagnostic_status("↻ Empty response after tool calls — using earlier content as final answer")

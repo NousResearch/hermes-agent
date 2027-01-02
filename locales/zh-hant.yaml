@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "模型已變更"
     event_delegation_completed: "背景委派已完成"
     event_process_finished: "背景程序已結束"
+    event_agent_message: "來自 {sender} 的訊息"
     event_resumed_interrupted: "已恢復被中斷的回合"
     session_id_hint: "請使用先前 CLI 執行的工作階段 ID（hermes sessions list）。"
     session_not_found: "找不到工作階段：{session_id}"

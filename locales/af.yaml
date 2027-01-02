@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "model verander"
     event_delegation_completed: "agtergrond-delegasie voltooi"
     event_process_finished: "agtergrondproses voltooi"
+    event_agent_message: "Boodskap van {sender}"
     event_resumed_interrupted: "onderbroke beurt hervat"
     session_id_hint: "Gebruik 'n sessie-ID van 'n vorige CLI-lopie (hermes sessions list)."
     session_not_found: "Sessie nie gevind nie: {session_id}"

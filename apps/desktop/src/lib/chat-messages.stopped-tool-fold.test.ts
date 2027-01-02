@@ -47,6 +47,39 @@ describe('stopped reply folded into its tool bubble', () => {
     expect(replies.map(message => [chatMessageText(message), message.interrupted])).toEqual([['Looking.', true]])
   })
 
+  it("keeps the stopped mark of a turn stopped right after another agent's message", () => {
+    const agentMessage: SessionMessage = {
+      id: 4,
+      role: 'user',
+      content: '[AGENT MESSAGE from reader, id m1.]\nport is 8443\n[/AGENT MESSAGE]',
+      display_kind: 'internal_notification',
+      display_metadata: {
+        presentation: 'notice',
+        display_text: 'Message from reader',
+        agent_message: { id: 'm1', sender: 'reader' }
+      } as SessionMessage['display_metadata'],
+      timestamp: 4
+    }
+
+    const closing: SessionMessage = {
+      id: 6,
+      role: 'assistant',
+      content: '',
+      display_kind: 'hidden',
+      timestamp: 6,
+      display_metadata: '{"interrupted": true}'
+    }
+
+    const shown = toChatMessages([...rows.slice(0, 3), agentMessage, { ...agentMessage, id: 5 }, closing])
+
+    expect(shown.map(message => [message.role, message.interrupted ?? false])).toEqual([
+      ['user', false],
+      ['assistant', true],
+      ['system', false],
+      ['system', false]
+    ])
+  })
+
   it('leaves a finished tool turn unmarked', () => {
     const finished = rows.map(row => (row.id === 4 ? { ...row, display_metadata: undefined } : row))
     const replies = toChatMessages(finished).filter(message => message.role === 'assistant')

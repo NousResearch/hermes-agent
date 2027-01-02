@@ -557,6 +557,10 @@ function messageInterrupted(metadata: SessionMessage['display_metadata']): boole
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
 
+// `session_rules/display_kinds.py::AGENT_MESSAGE_KEY`: another agent's message that joined a running turn.
+const isAgentMessage = (message: SessionMessage): boolean =>
+  Boolean(parseDisplayMetadata(message.display_metadata)?.agent_message)
+
 const resumesTurnField = (message: SessionMessage): Pick<ChatMessage, 'resumesTurn'> =>
   message.display_kind === 'auto_continue' ? { resumesTurn: true } : {}
 
@@ -730,6 +734,13 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   // (see ChatMessage.serverRowSpan).
   let pendingToolRows = 0
   let activeAssistantIndex: null | number = null
+  // The reply before another agent's message: a stop right after that message is that reply's stop.
+  let beforeAgentMessage: null | number = null
+
+  const passAgentMessage = (message: SessionMessage) => {
+    beforeAgentMessage = isAgentMessage(message) ? (activeAssistantIndex ?? beforeAgentMessage) : null
+  }
+
   // Todo history is stateful. Only a result from the nearest prior assistant
   // call in this turn may update it; a display-only orphan can still render.
   let nearestAssistant: null | SessionMessage = null
@@ -907,7 +918,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
 
     flushPendingTools(index)
-    const bubble = activeAssistantIndex === null ? undefined : result[activeAssistantIndex]
+    const bubble = result[activeAssistantIndex ?? beforeAgentMessage ?? -1]
 
     if (bubble?.role === 'assistant') {
       bubble.interrupted = true
@@ -1046,6 +1057,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       } else {
         flushPendingTools(index)
         activeAssistantIndex = null
+        beforeAgentMessage = null
         undrawnPrompt(rawDisplayContent, content)
         emptyRow(message)
       }
@@ -1138,6 +1150,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...contentRefused
     })
 
+    passAgentMessage(message)
     activeAssistantIndex = message.role === 'assistant' ? result.length - 1 : null
     drawnRow(result[result.length - 1])
   })

@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "モデルが変更されました"
     event_delegation_completed: "バックグラウンド委任が完了しました"
     event_process_finished: "バックグラウンドプロセスが終了しました"
+    event_agent_message: "{sender} からのメッセージ"
     event_resumed_interrupted: "中断されたターンを再開しました"
     session_id_hint: "以前の CLI 実行のセッション ID を使用してください (hermes sessions list)。"
     session_not_found: "セッションが見つかりません: {session_id}"

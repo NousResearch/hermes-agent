@@ -2650,6 +2650,7 @@ cli:
     event_model_changed: "modello cambiato"
     event_delegation_completed: "delega in background completata"
     event_process_finished: "processo in background terminato"
+    event_agent_message: "Messaggio da {sender}"
     event_resumed_interrupted: "turno interrotto ripreso"
     session_id_hint: "Usa l'ID di una sessione di un'esecuzione CLI precedente (hermes sessions list)."
     session_not_found: "Sessione non trovata: {session_id}"

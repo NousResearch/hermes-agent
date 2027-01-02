@@ -15,6 +15,7 @@
 // Ctrl/Cmd+Shift-clicked link, whose URL the host admits and routes through
 // the audited `hermes:openExternal` channel.
 
+import { removeAppBadge } from './preview-guest-badge'
 import { CAPTURE_CHANGED_CHANNEL, CAPTURE_STATE_CHANNEL, type CaptureState, installCaptureStatus } from './preview-guest-capture-status'
 import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, installGuestFind } from './preview-guest-find'
 import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
@@ -83,6 +84,7 @@ function installInFrame(): void {
 // The same file is the preload of the partition's service workers, which have no document.
 if (typeof document === 'undefined') {
   correctUserAgent(contextBridge)
+  removeAppBadge(contextBridge)
 } else {
   installInFrame()
 }

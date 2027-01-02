@@ -34,8 +34,8 @@ from hermes_cli.kanban_ops import (
     _cmd_daemon, _kanban_config, _cmd_dispatch, _cmd_gc, _cmd_repair, _cmd_tail, _cmd_watch,
 )
 from hermes_cli.kanban_parser import build_parser
-from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked
-from utils import is_truthy_value
+from hermes_cli.kanban_run_budget import release_refusal
+from hermes_cli.kanban_triage.hold import HELD_REASON, acts_for_a_person as _acts_for_a_person, is_loop_parked
 
 
 # --- Flag parsing helpers ---
@@ -410,7 +410,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             parents=tuple(args.parent or ()), triage=bool(getattr(args, "triage", False)),
             idempotency_key=getattr(args, "idempotency_key", None),
             max_runtime_seconds=max_runtime, skills=getattr(args, "skills", None) or None,
-            max_retries=max_retries, model_override=getattr(args, "model_override", None),
+            max_retries=max_retries, max_worker_runs=getattr(args, "max_worker_runs", None),
+            model_override=getattr(args, "model_override", None),
             provider_override=getattr(args, "provider_override", None),
             goal_mode=bool(getattr(args, "goal_mode", False)),
             goal_max_turns=getattr(args, "goal_max_turns", None),
@@ -547,6 +548,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
     print(f"Task {task.id}: {task.title}")
     field("status", task.status)
     field("assignee", task.assignee or "-")
+    cap = task.max_worker_runs if task.max_worker_runs is not None else "unlimited"
+    field("worker-runs", f"{task.worker_runs_used}/{cap} worker runs used")
     if task.tenant:
         field("tenant", task.tenant)
     field("workspace", f"{task.workspace_kind}" + (f" @ {task.workspace_path}" if task.workspace_path else ""))
@@ -999,19 +1002,25 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     title = getattr(args, "title", None)
     body = getattr(args, "body", None)
     priority = getattr(args, "priority", None)
+    max_worker_runs = getattr(args, "max_worker_runs", None)
+    clear_max_worker_runs = getattr(args, "clear_max_worker_runs", False)
     if result is None and (summary is not None or raw_metadata is not None):
         return _err("kanban edit: --summary and --metadata require --result", 2)
-    if all(value is None for value in (title, body, priority, result)):
-        return _err("kanban edit: provide --title, --body, --priority, or --result", 2)
+    if all(value is None for value in (title, body, priority, result, max_worker_runs)) and not clear_max_worker_runs:
+        return _err("kanban edit: provide --title, --body, --priority, --result, or a worker-run cap option", 2)
     metadata, rc = _parse_metadata_flag(raw_metadata)
     if rc:
         return rc
-    with kbc.connect_closing() as conn:
-        ok = kb.edit_task(
-            conn, args.task_id, title=title, body=body, priority=priority,
-            result=result, summary=summary, metadata=metadata,
-            **_handoff_files(args),
-        )
+    budget_args = {"max_worker_runs": max_worker_runs} if max_worker_runs is not None else {}
+    try:
+        with kbc.connect_closing() as conn:
+            ok = kb.edit_task(
+                conn, args.task_id, title=title, body=body, priority=priority,
+                result=result, summary=summary, metadata=metadata,
+                clear_max_worker_runs=clear_max_worker_runs, **budget_args, **_handoff_files(args),
+            )
+    except ValueError as exc:
+        return _err(f"kanban edit: {exc}", 2)
     return _ok_or_err(
         ok,
         f"cannot edit {args.task_id} (unknown id, or --result used on a task that is not done)",
@@ -1074,15 +1083,6 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
         return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
 
 
-def _acts_for_a_person() -> bool:
-    """False in a scheduled job, its script, anything they start, or a board worker: nobody is there to
-    decide about a held card."""
-    from agent.session_client_env import CRON_SCRIPT_ENV, session_env
-    from gateway.session_context import get_session_env
-    return not (os.environ.get("HERMES_KANBAN_TASK") or session_env(CRON_SCRIPT_ENV)
-                or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
-
-
 def _cmd_unblock(args: argparse.Namespace) -> int:
     if os.environ.get("HERMES_KANBAN_TASK"):
         return _err("kanban unblock is orchestrator-only; workers must hand off their assigned task")
@@ -1098,7 +1098,8 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
                         lambda tid: kb.unblock_task(conn, tid, allow_loop_parked=allow_loop_parked))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
                            lambda tid: f"cannot unblock {tid} ({HELD_REASON})" if is_loop_parked(conn, tid)
-                           else f"cannot unblock {tid} (not blocked/scheduled?)")
+                           else f"cannot unblock {tid} "
+                                f"({release_refusal(conn, tid, for_person=allow_loop_parked) or 'not blocked/scheduled?'})")
 
 
 def _cmd_request_review(args: argparse.Namespace) -> int:
@@ -1126,6 +1127,8 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
         persisted_run = kb.latest_run(conn, tid)
         display_summary = persisted_run.summary if persisted_run else None
         print(f"Requested review for {tid}" + (f": {display_summary}" if display_summary else ""))
+        if refusal := release_refusal(conn, tid, for_person=True):
+            print(f"The review cannot start yet ({refusal})")
     return 0
 
 

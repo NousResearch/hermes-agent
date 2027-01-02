@@ -1087,6 +1087,30 @@ mapping, or a cap that is not a whole number. So a `max_spawn: 0` pause holds th
 The interval, failure limit, stale timeout, orphan reconcile and default assignee settings are
 read once at gateway start.
 
+### Per-task worker-run budgets
+
+`max_worker_runs` is an optional cap on how many worker runs one card may use in total. It is
+separate from `max_retries`, which counts consecutive failures. Without it a card is unlimited, and
+`0` forbids any run.
+
+A run is spent when a worker claims the card, before it starts. Every claimed run counts, including
+rate-limited, failed-launch and review runs, and runs from before the cap was set. History entries
+for a card no worker had claimed (you blocked it yourself, for example) do not count.
+
+When the last run is spent, the card may finish that run. If it would run again, it is parked in
+`blocked` with the reason `run-budget-exhausted: used/cap`; an existing blocker keeps its own reason.
+To continue, raise or clear the cap **and then unblock** the card. Both steps need a person: board
+workers and scheduled jobs cannot change a cap or release the card, and neither a scheduled wake,
+`promote` nor reassignment starts it again. The card returns to the lane it left, ready or review.
+
+```bash
+hermes kanban create "One attempt" --assignee researcher --max-worker-runs 1
+hermes kanban show TASK_ID                          # worker runs used and the cap
+hermes kanban edit TASK_ID --max-worker-runs 4      # four in total, not four more
+hermes kanban unblock TASK_ID
+hermes kanban edit TASK_ID --clear-max-worker-runs  # back to unlimited
+```
+
 ### Scheduled parks wake on their deadline
 
 `hermes kanban schedule <id>` (or a worker's `kanban_schedule` tool call) parks a card in

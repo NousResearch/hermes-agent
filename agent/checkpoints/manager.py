@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- checkpoints.exclude_paths (#125623): the configured-root guard belongs at the two snapshot entry points (ensure_checkpoint and _take, which the protective pre-rollback snapshot also calls); the matcher lives in agent/checkpoints/exclusions.py
+
 """
 Checkpoint Manager — Transparent filesystem snapshots via a single shared
 shadow git store.
@@ -61,6 +63,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.exclusions import excluded_by_config, normalize_exclude_paths
 from agent.checkpoints.user_ignores import checkout_tree, config_ignored
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
@@ -998,6 +1001,9 @@ class CheckpointManager:
     max_file_size_mb : int
         Skip adding any single file larger than this to a checkpoint.
         (Implemented via pre-stage pathspec excludes + a post-stage size check.)
+    exclude_paths : list[str]
+        Configured path globs (``checkpoints.exclude_paths``).  A snapshot root that equals
+        or lives under one is never snapshotted, protective pre-rollback snapshots included.
     """
 
     def __init__(
@@ -1006,11 +1012,13 @@ class CheckpointManager:
         max_snapshots: int = 20,
         max_total_size_mb: int = 500,
         max_file_size_mb: int = 10,
+        exclude_paths: Optional[list[str]] = None,
     ):
         self.enabled = enabled
         self.max_snapshots = max(1, int(max_snapshots))
         self.max_total_size_mb = max(0, int(max_total_size_mb))
         self.max_file_size_mb = max(0, int(max_file_size_mb))
+        self.exclude_paths: list[str] = normalize_exclude_paths(exclude_paths)
         self._checkpointed_dirs: set[str] = set()
 
     # ------------------------------------------------------------------
@@ -1153,6 +1161,13 @@ class CheckpointManager:
         # Skip root, home, and other overly broad directories
         if _too_broad(abs_dir):
             logger.debug("Checkpoint skipped: directory too broad (%s)", abs_dir)
+            return False
+
+        # A configured excluded root is skipped before the file count walk: these are the
+        # directories big enough to balloon the store.
+        excluded = excluded_by_config(abs_dir, self.exclude_paths)
+        if excluded is not None:
+            logger.debug("Checkpoint skipped: %s matches checkpoints.exclude_paths (%s)", abs_dir, excluded)
             return False
 
         if abs_dir in self._checkpointed_dirs:
@@ -1657,6 +1672,12 @@ class CheckpointManager:
 
     def _take(self, working_dir: str, reason: str, *, oversized: bool, prune: bool = True) -> bool:
         """Take a snapshot.  Returns True on success."""
+        # The choke point every snapshot goes through, the protective pre-rollback snapshot included.
+        excluded = excluded_by_config(working_dir, self.exclude_paths)
+        if excluded is not None:
+            logger.debug("Checkpoint skipped: %s matches checkpoints.exclude_paths (%s)", working_dir, excluded)
+            return False
+
         store = _store_path()
 
         err = _init_store(store, working_dir)

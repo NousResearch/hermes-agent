@@ -719,6 +719,7 @@ def _make_agent(
             persistence=persistence if session_db is not None else _launch_persistence(),
             ephemeral_system_prompt=system_prompt or None,
             checkpoints_enabled=_resolve_checkpoints_enabled(cfg),
+            checkpoint_exclude_paths=_load_checkpoint_exclude_paths(cfg),
             pass_session_id=is_truthy_value(os.environ.get("HERMES_TUI_PASS_SESSION_ID")),
             skip_context_files=ignore_rules, skip_memory=ignore_rules, fallback_model=_load_fallback_model(),
             skip_memory_prompt=ignore_rules,

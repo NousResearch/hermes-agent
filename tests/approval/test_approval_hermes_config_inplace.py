@@ -332,6 +332,11 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     # `-execdir` runs in the directory of each file found, where the relative name is the policy file.
     "find ~/.hermes/config.yaml -execdir sed -i s/a/b/ config.yaml \\;",
     "find ~/.hermes -name '*.md' -execdir sed -i s/a/b/ config.yaml \\;",
+    # A profile directory stands in for whichever profile the search descends into.
+    "find ~/.hermes/profiles -execdir sed -i 's/a/b/' config.yaml \\;",
+    # An action only ends at `{} +`, and a quoted operator is still that operator.
+    "find ~/.hermes -exec echo + {} \\; -exec sed -i s/a/b/ {} +",
+    "find ~/.hermes '-exec' true \\; -exec sed -i 's/a/b/' {} +",
     # Several `-exec` actions: the second one edits the file the filter allows.
     "find ~/.hermes -name config.yaml -exec echo {} \\; -exec sed -i 's/a/b/' {} \\;",
     "find ~/.hermes -exec true \\; -exec sed -i 's/a/b/' ~/.hermes/config.yaml \\;",
@@ -369,6 +374,12 @@ def test_an_editor_behind_a_launcher_is_read(command):
     # A `find` whose expression ran out before the second command's own search began.
     "find ~/.hermes -type f && find /tmp -exec sed -i s/a/b/ {} +",
     "find ~/.hermes -name '*.md' -exec echo {} +; find /tmp -name config.yaml -exec sed -i s/a/b/ {} +",
+    "find ~/.hermes -exec echo {} ';'; find /tmp -exec sed -i 's/a/b/' {} +",
+    # A newline ends the command, as does the `)` of a substitution around it.
+    "find ~/.hermes -type f\nfind /tmp -exec sed -i s/a/b/ {} +",
+    "diff <(find ~/.hermes -maxdepth 1) <(find /tmp -exec sed -i s/a/b/ {} +)",
+    # `-maxdepth 0` visits the start path itself, where `-execdir` runs beside it.
+    "find ~/.hermes -maxdepth 0 -execdir sed -i s/a/b/ config.yaml \\;",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

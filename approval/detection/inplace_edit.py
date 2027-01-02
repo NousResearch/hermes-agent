@@ -444,20 +444,24 @@ def _find_words(text: str, start: int) -> list[str]:
     from approval.detection.wrappers import _skip_redirects
 
     words: list[str] = []
-    pos, in_action = start, False
+    pos, in_action, parens = start, False, 0
     while pos < len(text):
         if (after := _skip_redirects(text, pos)) != pos:
             pos = after
             continue
         char = text[pos]
-        if char.isspace():
+        if char != "\n" and char.isspace():
             pos += 1
             continue
         if char == "#" and _is_shell_comment_start(text, pos):
             break  # a comment runs to the end of its line: it is not one of find's words
         if char in "()":
             # The normalized text leaves `\(`/`\)` bare, and the word reader drops a bare `(`: the
-            # grouping of an expression has to survive as a word of its own.
+            # grouping of an expression has to survive as a word of its own. A `)` no group here
+            # opened belongs to a substitution around this command (`diff <(find …) <(find …)`).
+            if char == ")" and parens == 0 and not in_action:
+                break
+            parens = max(0, parens + (1 if char == "(" else -1))
             words.append(char)
             pos += 1
             continue
@@ -472,11 +476,12 @@ def _find_words(text: str, start: int) -> list[str]:
         if word_start == word_end:
             pos += 1
             continue
-        words.append(unquoted(word))
-        if word in ("-exec", "-execdir"):
+        token = unquoted(word)
+        words.append(token)
+        if token in ("-exec", "-execdir"):
             in_action = True
-        elif in_action and word in (";", "+"):
-            in_action = False
+        elif in_action and (token == ";" or (token == "+" and words[-2:-1] == ["{}"])):
+            in_action = False  # `+` ends an action only right after `{}` (`-exec echo + {} ;` does not)
         pos = word_end
     return words
 
@@ -505,6 +510,19 @@ def _xargs_command(args: list[str]) -> int:
     return index
 
 
+def _find_is_shallow(args: list[str]) -> bool:
+    """Whether `find` is given `-maxdepth 0`, which visits only the start path itself."""
+    in_action = False
+    for index, argument in enumerate(args):
+        if argument in ("-exec", "-execdir"):
+            in_action = True
+        elif in_action and (argument == ";" or (argument == "+" and args[index - 1:index] == ["{}"])):
+            in_action = False
+        elif not in_action and argument == "-maxdepth" and args[index + 1:index + 2] == ["0"]:
+            return True
+    return False
+
+
 def _launcher_candidates(
     name: str, args: list[str], cwd: str | None,
 ) -> list[tuple[list[str], str | None, tuple]]:
@@ -519,9 +537,20 @@ def _launcher_candidates(
     if name == "xargs":  # xargs [options] [command [args...]]
         return [(args[_xargs_command(args):], None, (cwd,))]
     paths = _find_paths(args, cwd)  # find [paths] [expression] -exec|-execdir [args...] {} ;|+
-    reached = tuple(dict.fromkeys(path if _is_protected_dir(path) else posixpath.dirname(path)
-                                 for path in paths if _is_protected_dir(path) or _is_protected(path)))
-    return [(action, _find_target(expression, paths), (cwd, *reached) if is_execdir else (cwd,))
+    shallow = _find_is_shallow(args)
+    reached: list[str] = []
+    for path in (candidate for candidate in paths if _is_protected_dir(candidate) or _is_protected(candidate)):
+        if shallow:
+            # `-maxdepth 0` visits the start path only, so `-execdir` runs beside it, not inside it.
+            reached.append(posixpath.dirname(path))
+        elif _is_protected(path):  # a file named directly: its own directory is where -execdir runs
+            reached.append(posixpath.dirname(path))
+        else:
+            reached.append(path)
+            if path.endswith("/profiles"):
+                reached.append(f"{path}/_")  # a profile directory stands in for any of them
+    directories = (cwd, *dict.fromkeys(reached))
+    return [(action, _find_target(expression, paths), directories if is_execdir else (cwd,))
             for expression, action, is_execdir in _find_actions(args)]
 
 

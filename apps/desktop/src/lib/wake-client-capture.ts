@@ -89,6 +89,11 @@ export interface ClientWakeCaptureHandle {
    *  chain to keep producing samples. Idempotent; `stop()` remains the full
    *  teardown. */
   pauseFeed: () => void
+  /** The latest completed `wake.feed` round trip in ms — how far the detection
+   *  event lags what was said. The wake look-back adds this to its base window
+   *  so the first utterance after the phrase is kept when the backend is slow.
+   *  `null` before any feed lands. */
+  feedRoundTripMs: () => null | number
 }
 
 /**
@@ -233,6 +238,10 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
   let silentFrames = 0
   let feedFailures = 0
   let stallTimer: ReturnType<typeof setTimeout> | undefined
+  // Recent wake.feed round trips (ms): the wake look-back adds the latest one
+  // to its base window, so a slow backend still keeps the first utterance.
+  const feedRoundTrips: number[] = []
+  const FEED_RTT_WINDOW = 5
 
   const handle: ClientWakeCaptureHandle = {
     get active() {
@@ -270,7 +279,8 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
       // and track-ended checks still cover a dead capture chain).
       feedPaused = true
       queue.length = 0
-    }
+    },
+    feedRoundTripMs: () => (feedRoundTrips.length === 0 ? null : feedRoundTrips[feedRoundTrips.length - 1])
   }
 
   // Fatal capture-chain failure: tear the graph down exactly once and report.
@@ -351,6 +361,7 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
   const sendBatch = async (batch: Float32Array[]) => {
     inFlight += 1
+    const sentAt = Date.now()
 
     try {
       const merged = new Float32Array(batch.length * frameLength)
@@ -360,6 +371,12 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
         pcm: bytesToBase64(floatToInt16LE(merged)),
         sample_rate: TARGET_RATE
       })) as { fed?: boolean; reason?: string | null } | null | undefined
+
+      feedRoundTrips.push(Date.now() - sentAt)
+
+      if (feedRoundTrips.length > FEED_RTT_WINDOW) {
+        feedRoundTrips.shift()
+      }
 
       // Absent on older backends that predate the {fed} envelope — only an
       // explicit fed:false counts as a refusal. Thrown RPC errors land below.

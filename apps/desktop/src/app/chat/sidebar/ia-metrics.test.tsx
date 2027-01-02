@@ -42,8 +42,8 @@ beforeEach(async () => {
   await setMetricsGate(captureDesktopMetricsGate, 'on')
   $fleetRoster.set(null)
   profile.$profiles.set([{ name: 'default', is_default: true }, { name: 'research' }] as typeof profile.$profiles.value)
-  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => {})
-  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => Promise.resolve())
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
 })
 afterEach(() => {
   vi.unstubAllGlobals()

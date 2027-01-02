@@ -178,7 +178,10 @@ export function offerWakeUtterance(
     return !offerHandled && activeOffer.lease.state === 'offered' ? activeOffer : null
   }
 
-  const lease = handoff.offer()
+  // The look-back covers the base window plus the measured wake.feed round
+  // trip: the detection event lags what was said by about one feed RTT, and
+  // that lag is exactly the speech the handoff must keep.
+  const lease = handoff.offer(capture.feedRoundTripMs() ?? 0)
 
   if (!lease) {
     return null

@@ -70,7 +70,7 @@ beforeEach(() => {
     primaryConnectionId: 'local',
     sources: []
   } as unknown as typeof $fleetRoster.value)
-  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
 })
 afterEach(() => {
   cleanup()

@@ -290,6 +290,11 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const leaseRef = useRef<LeasedTake | null>(null)
   const leasePcmRef = useRef<Int16Array[]>([])
   const leaseSamplesRef = useRef(0)
+  /** ALL audio samples in the leased take (prefix + utterance) — the WAV's length. */
+  const leaseAudioSamplesRef = useRef(0)
+  /** Leading samples of the leased snapshot that are the pre-wake look-back:
+   *  kept in the WAV, never metered as speech or silence. */
+  const leasePrefixRef = useRef(0)
 
   const cleanup = () => {
     generationRef.current += 1
@@ -306,6 +311,8 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
     leasePcmRef.current = []
     leaseSamplesRef.current = 0
+    leaseAudioSamplesRef.current = 0
+    leasePrefixRef.current = 0
     stopMeterRef.current?.()
     stopMeterRef.current = null
     offCaptureEndRef.current?.()
@@ -610,8 +617,21 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     // Keep the original samples intact for the WAV; meter chronologically in
     // short windows so a brief request among silence is still heard.
     leasePcmRef.current.push(chunk)
+    leaseAudioSamplesRef.current += chunk.length
 
-    for (let offset = 0; offset < chunk.length; offset += LEASE_METER_WINDOW_SAMPLES) {
+    // The pre-wake look-back (the wake phrase and anything said before it) is
+    // audio, not part of the utterance: it must never count as the user's
+    // speech or as silence. Skipping it keeps a 2 s pause after the phrase
+    // from ending the take, and a bare "Hey Hermes" from becoming a message.
+    let start = 0
+    const prefix = leasePrefixRef.current
+
+    if (prefix > 0) {
+      start = Math.min(prefix, chunk.length)
+      leasePrefixRef.current = prefix - start
+    }
+
+    for (let offset = start; offset < chunk.length; offset += LEASE_METER_WINDOW_SAMPLES) {
       const frame = chunk.subarray(offset, Math.min(chunk.length, offset + LEASE_METER_WINDOW_SAMPLES))
       meterLeasedWindow(frame, options)
     }
@@ -639,6 +659,8 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       silenceStartedAtRef.current = null
       leasePcmRef.current = []
       leaseSamplesRef.current = 0
+      leaseAudioSamplesRef.current = 0
+      leasePrefixRef.current = lease.prefixSamples
 
       // Subscribe in the same synchronous block as begin() — the handoff is
       // gapless only for listeners registered there.
@@ -767,7 +789,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         leased.unsubscribe()
 
         const chunks = leasePcmRef.current
-        const totalSamples = leaseSamplesRef.current
+        const totalSamples = leaseAudioSamplesRef.current
         const heardSpeech = heardSpeechRef.current
         const speechStartedAt = speechStartedAtRef.current
         const truncated = leased.take.truncated

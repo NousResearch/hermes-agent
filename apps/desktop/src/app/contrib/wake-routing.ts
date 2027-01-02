@@ -112,19 +112,24 @@ export function routeWakeDetection(payload: undefined | WakeDetectedPayload, con
     // Another backend's agent: open a fresh chat on THAT connection (a session there cannot
     // continue the one on screen), then start voice once its draft is served.
     // Spoken, not clicked: the keyboard stays where the user is typing.
-    newSessionInAgent({ connectionId, profile: normalizeProfileKey(targetProfile) }, { byHand: false })
-    void freshSessionServed().then(startVoiceOnOwner)
+    // The switch promise too, not just the fresh session: freshSessionServed() can settle
+    // before $activeGatewayProfile changes, and comparing the owner before the switch lands
+    // drops the wake meant for the agent being switched to.
+    const switched = newSessionInAgent({ connectionId, profile: normalizeProfileKey(targetProfile) }, { byHand: false })
+    void Promise.all([switched, freshSessionServed()]).then(startVoiceOnOwner)
 
     return
   }
 
   if (targetProfile && normalizeProfileKey(targetProfile) !== activeProfile) {
     if (payload?.start_new_session !== false) {
-      newSessionInProfile(targetProfile, { byHand: false })
+      const switched = newSessionInProfile(targetProfile, { byHand: false })
       // The woken agent's new chat replaces the on-screen draft a render later. A start
       // requested now is taken by the outgoing draft, and the composer ends a conversation
       // whose chat is switched away (HADESK-620): chime, agent switch, nobody listening.
-      void freshSessionServed().then(startVoiceOnOwner)
+      // Waiting on the switch promise (and not only the fresh session) keeps the owner
+      // check from reading the previous agent and dropping the wake.
+      void Promise.all([switched, freshSessionServed()]).then(startVoiceOnOwner)
 
       return
     }

@@ -4,7 +4,7 @@
 // chain) while the ear still showed "listening" and no error ever surfaced.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { WakeAudioHandoff } from './wake-audio-handoff'
+import { WAKE_SAMPLE_RATE, WakeAudioHandoff } from './wake-audio-handoff'
 import {
   type ClientWakeCaptureHandle,
   type ClientWakeCaptureOptions,
@@ -425,7 +425,10 @@ describe('startClientWakeCapture (issue #119089)', () => {
     const lease = handoff.offer()
     const snapshot = lease!.begin()
 
-    expect(snapshot![0]).toBe(0)
+    // Bounded look-back: 0.5 s (8000 samples) back from the 16320 samples the
+    // feed ever saw (102 frames of 160), not the whole capture.
+    expect(snapshot).toHaveLength(WAKE_SAMPLE_RATE * 0.5)
+    expect(snapshot![0]).toBe(102 * 160 - WAKE_SAMPLE_RATE * 0.5)
 
     const parts: Int16Array[] = [snapshot!]
 
@@ -438,7 +441,8 @@ describe('startClientWakeCapture (issue #119089)', () => {
 
     const all = flatten(parts)
 
-    expect(all).toHaveLength(153 * 160)
+    // The 8000-sample look-back plus every frame captured after it.
+    expect(all).toHaveLength(WAKE_SAMPLE_RATE * 0.5 + (153 * 160 - 102 * 160))
 
     const breaks: number[] = []
 

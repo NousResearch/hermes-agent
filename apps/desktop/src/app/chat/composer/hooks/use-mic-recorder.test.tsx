@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSharedMic } from '@/lib/voice-shared-mic'
-import { WakeAudioHandoff } from '@/lib/wake-audio-handoff'
+import { WAKE_SAMPLE_RATE, WakeAudioHandoff } from '@/lib/wake-audio-handoff'
 import { $voiceInputDevice } from '@/store/voice-prefs'
 import { fakeSharedMic } from '@/test/fake-shared-mic'
 
@@ -699,10 +699,12 @@ describe('useMicRecorder leased first-utterance take', () => {
     expect(Array.from(wav.samples)).toEqual(Array.from(ramp(1, 16)))
   })
 
-  it('hears a brief utterance surrounded by silence inside the retained prefix', async () => {
+  it('does not count a brief sound inside the pre-wake look-back as speech', async () => {
+    // The look-back is the wake phrase and what was said before it: it is audio
+    // carried for the transcript, never the user's speech. A "Hey Hermes!" with
+    // nothing after it must not become a message, and a loud word before the
+    // phrase must not count as the utterance.
     const handoff = new WakeAudioHandoff({ retentionSamples: 16_000, now: () => 0 })
-    // ~937 ms quiet + one 20 ms request (~0.19 on the meter) + ~42 ms quiet.
-    // The whole-prefix RMS would be ~0.026, below the 0.075 speech threshold.
     handoff.write(new Int16Array(15_000))
     handoff.write(Int16Array.from({ length: 320 }, () => 2000))
     handoff.write(new Int16Array(680))
@@ -715,6 +717,7 @@ describe('useMicRecorder leased first-utterance take', () => {
         captureLease: lease,
         onSilence,
         silenceLevel: 0.075,
+        idleSilenceMs: 60_000,
         silenceMs: 25
       })
     })
@@ -723,16 +726,19 @@ describe('useMicRecorder leased first-utterance take', () => {
     expect(result.current.recording).toBe(true)
     await flush()
 
+    expect(onSilence).not.toHaveBeenCalled()
+
     const recording = await stopTake(result.current.handle)
 
-    expect(onSilence).toHaveBeenCalledOnce()
-    expect(recording?.heardSpeech).toBe(true)
+    // The sound is in the WAV, but it was not heard as the user's speech.
+    expect(recording?.heardSpeech).toBe(false)
     expect(recording?.truncated).toBe(false)
   })
 
-  it('counts speech spoken wholly in the retained prefix and ends on trailing silence', async () => {
+  it('keeps the wake phrase audio but does not let it end the take as speech', async () => {
+    // Bare "Hey Hermes!": loud phrase in the look-back, then nothing. Counting
+    // the prefix as speech sent the phrase alone as a message.
     const handoff = new WakeAudioHandoff({ retentionSamples: 8, now: () => 0 })
-    // Loud prefix BEFORE the wake reaches the UI — the user already finished.
     handoff.write(Int16Array.from({ length: 8 }, () => 20_000))
     const lease = handoff.offer()!
     const onSilence = vi.fn()
@@ -744,18 +750,63 @@ describe('useMicRecorder leased first-utterance take', () => {
         captureLease: lease,
         onSilence,
         silenceLevel: 0.05,
+        idleSilenceMs: 60_000,
         silenceMs: 25
       })
     })
 
-    // Trailing silence after begin accrues on the audio timeline (400 samples
-    // = 25 ms at 16 kHz) and ends the take.
+    // Trailing silence after begin is post-wake: it accrues on the audio
+    // timeline, but with nobody having spoken it is idle listening, not the
+    // end of a turn.
     act(() => {
       handoff.write(new Int16Array(400))
     })
     await flush()
 
-    expect(onSilence).toHaveBeenCalledOnce()
+    expect(onSilence).not.toHaveBeenCalled()
+
+    const recording = await stopTake(result.current.handle)
+
+    // The phrase is in the audio for the transcript; it is not "speech heard".
+    expect(recording?.heardSpeech).toBe(false)
+  })
+
+  it('a 2 s pause after the phrase does not lose the question that follows', async () => {
+    // The reviewer's failing clip: phrase, 2 s pause, question → the pause used
+    // to end the take and the question was lost (only "Hey Hermes!" sent).
+    const handoff = new WakeAudioHandoff({ retentionSamples: 16_000, now: () => 0 })
+    handoff.write(Int16Array.from({ length: 8000 }, () => 20_000)) // the phrase
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.05,
+        silenceMs: 1_250
+      })
+    })
+
+    // 2 s of quiet AFTER the wake: longer than the 1.25 s end-of-speech hold,
+    // but nobody has spoken yet — the call is still listening, not ending.
+    act(() => {
+      handoff.write(new Int16Array(WAKE_SAMPLE_RATE * 2))
+    })
+    await flush()
+
+    expect(onSilence).not.toHaveBeenCalled()
+    expect(lease.truncated).toBe(false)
+
+    // The question arrives and is heard as the user's speech.
+    act(() => {
+      handoff.write(Int16Array.from({ length: 3200 }, () => 20_000))
+    })
+    await flush()
+
+    expect(result.current.recording).toBe(true)
 
     const recording = await stopTake(result.current.handle)
 

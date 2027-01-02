@@ -212,8 +212,8 @@ beforeEach(() => {
   onNewSessionSplit.mockReset()
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
-  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
-  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
+  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => Promise.resolve())
   $gatewayState.set('open')
   $connection.set({ connectionId: 'studio' } as never)
   $fleetRoster.set({

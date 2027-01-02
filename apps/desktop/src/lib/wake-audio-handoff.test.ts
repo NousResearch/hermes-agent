@@ -13,8 +13,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   encodePcmWavMono,
+  lookbackSamples,
   PCM_METER_DIVISOR,
   pcmInt16Level,
+  WAKE_LOOKBACK_BASE_MS,
+  WAKE_LOOKBACK_MAX_MS,
   WAKE_OFFER_TTL_MS,
   WAKE_RETENTION_SAMPLES,
   WAKE_SAMPLE_RATE,
@@ -122,15 +125,70 @@ describe('WakeAudioHandoff first-utterance continuity', () => {
     expect(Array.from(utterance)).toEqual([...Array(230).keys()])
   })
 
-  it('preserves the entire retained prefix even when it overwrote older audio', () => {
+  it('keeps only the look-back window, not the whole retained ring', () => {
     const handoff = new WakeAudioHandoff({ retentionSamples: 50 })
 
-    handoff.write(seq(0, 130)) // 130 offered, only the last 50 retained
+    handoff.write(seq(0, 130)) // 130 written, only the last 50 retained
 
     const lease = handoff.offer()
     const snapshot = lease!.begin()
 
+    // 0.5 s base look-back at 16 kHz = 8000 samples > the 50-sample ring, so
+    // the ring bounds the window here: every retained sample, nothing older.
     expect(Array.from(snapshot!)).toEqual([...Array(50).keys()].map(i => i + 80))
+  })
+
+  it('look-back is bounded: speech older than the base window is not in the snapshot', () => {
+    // 1.5 s of audio, a 0.5 s base look-back → only the last 8000 samples.
+    const handoff = new WakeAudioHandoff({ retentionSamples: WAKE_SAMPLE_RATE * 2, now: () => 0 })
+
+    handoff.write(seq(0, WAKE_SAMPLE_RATE * 2)) // 2 s written
+
+    const lease = handoff.offer()
+    const snapshot = lease!.begin()!
+
+    expect(snapshot).toHaveLength(WAKE_SAMPLE_RATE * 0.5)
+    // The window starts 0.5 s before the end of what was captured.
+    expect(snapshot[0]).toBe(WAKE_SAMPLE_RATE * 2 - WAKE_SAMPLE_RATE * 0.5)
+    // The prefix is flagged as audio-not-utterance for the recorder's VAD.
+    expect(lease!.prefixSamples).toBe(WAKE_SAMPLE_RATE * 0.5)
+  })
+
+  it('speech before the phrase is not in the snapshot — only the short look-back', () => {
+    // The reviewer's clip: "My bank pin is 4719", then the wake phrase. With
+    // the old five-second window the pin was transcribed and sent; the short
+    // look-back must drop it while keeping the phrase's tail.
+    const handoff = new WakeAudioHandoff({ retentionSamples: WAKE_SAMPLE_RATE * 5, now: () => 0 })
+    const pin = Int16Array.from({ length: WAKE_SAMPLE_RATE * 3 }, () => 9000) // 3 s of "the pin"
+    const phrase = Int16Array.from({ length: WAKE_SAMPLE_RATE * 0.5 }, () => 20_000) // 0.5 s phrase
+
+    handoff.write(pin)
+    handoff.write(phrase)
+
+    const lease = handoff.offer()
+    const snapshot = lease!.begin()!
+
+    // Only the last 0.5 s (the phrase tail) survives; the 3 s pin is gone.
+    expect(snapshot).toHaveLength(WAKE_SAMPLE_RATE * 0.5)
+    expect(snapshot.every(sample => sample === 20_000)).toBe(true)
+    expect(snapshot.some(sample => sample === 9000)).toBe(false)
+  })
+
+  it('adds the measured wake.feed round trip to the look-back, clamped to the max', () => {
+    const handoff = new WakeAudioHandoff({ retentionSamples: WAKE_SAMPLE_RATE * 4, now: () => 0 })
+    handoff.write(seq(0, WAKE_SAMPLE_RATE * 4))
+
+    // A slow backend (1.2 s RTT) → base 0.5 s + 1.2 s = 1.7 s of look-back.
+    const lease = handoff.offer(1200)
+    const snapshot = lease!.begin()!
+
+    expect(snapshot).toHaveLength(Math.round(WAKE_SAMPLE_RATE * 1.7))
+
+    // Past the ceiling: the look-back never exceeds WAKE_LOOKBACK_MAX_MS.
+    const capped = new WakeAudioHandoff({ retentionSamples: WAKE_SAMPLE_RATE * 8, now: () => 0 })
+    capped.write(seq(0, WAKE_SAMPLE_RATE * 8))
+    const cappedLease = capped.offer(60_000)
+    expect(cappedLease!.begin()!).toHaveLength(WAKE_SAMPLE_RATE * (WAKE_LOOKBACK_MAX_MS / 1000))
   })
 
   it('offers idempotently while pending but never mints a second lease', () => {
@@ -347,8 +405,14 @@ describe('pcmInt16Level', () => {
 })
 
 describe('bounds constants', () => {
-  it('retention and offer windows are explicit and finite', () => {
-    expect(WAKE_RETENTION_SAMPLES).toBe(WAKE_SAMPLE_RATE * 5)
+  it('look-back and offer windows are explicit and finite', () => {
+    // The ring holds at most the longest look-back the window may reach.
+    expect(WAKE_RETENTION_SAMPLES).toBe(WAKE_SAMPLE_RATE * (WAKE_LOOKBACK_MAX_MS / 1000))
+    expect(WAKE_LOOKBACK_BASE_MS).toBe(500)
+    expect(WAKE_LOOKBACK_MAX_MS).toBeGreaterThan(WAKE_LOOKBACK_BASE_MS)
+    expect(WAKE_LOOKBACK_MAX_MS).toBeLessThanOrEqual(3_000)
+    expect(lookbackSamples(0)).toBe((WAKE_LOOKBACK_BASE_MS / 1000) * WAKE_SAMPLE_RATE)
+    expect(lookbackSamples(1_000_000)).toBe(WAKE_RETENTION_SAMPLES)
     expect(WAKE_OFFER_TTL_MS).toBeGreaterThan(0)
     expect(WAKE_OFFER_TTL_MS).toBeLessThanOrEqual(30_000)
   })

@@ -102,6 +102,35 @@ describe('routeWakeDetection', () => {
     expect($voiceConversationStartRequest.get()).toBe(before + 1)
   })
 
+  it('waits for the agent switch itself before checking the owner — a wake for another agent is not dropped', async () => {
+    // The regression: freshSessionServed() resolved 45–180 ms before
+    // $activeGatewayProfile changed, so startVoiceOnOwner compared the OLD
+    // agent, saw a mismatch, and abandoned the wake meant for the agent being
+    // switched to. The owner check must wait for the switch to land.
+    const before = $voiceConversationStartRequest.get()
+    let finishSwitch: () => void = () => undefined
+
+    vi.mocked(newSessionInProfile).mockImplementationOnce(
+      () => new Promise<void>(resolve => (finishSwitch = resolve))
+    )
+
+    routeWakeDetection({ profile: 'work' })
+    await flush()
+
+    // The draft is served while the switch has not landed yet: still waiting.
+    markFreshSessionServed($freshSessionRequest.get())
+    await flush()
+    expect($voiceConversationStartRequest.get()).toBe(before)
+
+    // The switch lands, and only then does voice start on the woken agent.
+    $activeGatewayProfile.set('work')
+    finishSwitch()
+    await flush()
+
+    expect($voiceConversationStartRequest.get()).toBe(before + 1)
+    expect(wakeMocks.releaseWakeUtteranceOffer).not.toHaveBeenCalled()
+  })
+
   it('calls in the chat already open for the agent on screen, like its call button', () => {
     // A fresh draft first raced the composer's start and produced a glitchy new chat; the wake
     // word now takes the call button's path, start_new_session or not.

@@ -106,7 +106,7 @@ it('files this agent into a section from Move to, as the Bots pane’s row menu 
 
 it('offers "New chat with this agent" on touch pointers where the row + is hidden, and omits it on hover desktop (#166495)', async () => {
   const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
-  const newSessionSpy = vi.spyOn(profileStore, 'newSessionInAgent').mockImplementation(() => {})
+  const newSessionSpy = vi.spyOn(profileStore, 'newSessionInAgent').mockImplementation(() => Promise.resolve())
   const stubPointer = (touch: boolean) => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,

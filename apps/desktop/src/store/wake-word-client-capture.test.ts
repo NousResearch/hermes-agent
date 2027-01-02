@@ -25,7 +25,7 @@ vi.mock('@/lib/wake-client-capture', async () => ({
     capture.options = options
     capture.calls.push(options)
 
-    return { active: true, pauseFeed: capture.pauseFeed, stop: capture.stop }
+    return { active: true, feedRoundTripMs: () => 0, pauseFeed: capture.pauseFeed, stop: capture.stop }
   })
 }))
 
@@ -866,7 +866,7 @@ describe('one mic stream', () => {
     const gates: (() => void)[] = []
 
     const racing = async () => {
-      const handle = { active: true, pauseFeed: vi.fn(), stop: vi.fn() }
+      const handle = { active: true, feedRoundTripMs: () => 0, pauseFeed: vi.fn(), stop: vi.fn() }
       opened.push(handle)
       await new Promise<void>(resolve => gates.push(resolve))
 

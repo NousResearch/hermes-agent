@@ -1,20 +1,26 @@
 /**
- * Bounded pre-event audio retention + single-owner first-utterance handoff.
+ * Short wake look-back + single-owner first-utterance handoff.
  *
  * The wake detector runs remotely: the desktop streams 16 kHz frames to
  * `wake.feed`, and `wake.detected` arrives only after detector + network
- * latency — speech spoken in that window (and during desktop voice startup)
- * is lost if the mic stops at the event. This module keeps the loss out:
+ * latency — speech spoken in that window is lost if the mic stops at the event.
+ * This module keeps the loss out without keeping the speech from before the
+ * wake phrase:
  *
- *  - a bounded RING retains the locally captured samples before the feed
- *    queue (which drops old frames under latency) ever sees them;
+ *  - a bounded ring holds the last few seconds of locally captured samples
+ *    before the feed queue (which drops old frames under latency) sees them;
  *  - on a valid wake the source stream stays alive, detector feeding stops,
  *    and ONE capture lease is offered to the first voice utterance;
- *  - the utterance is a single continuous PCM segment — the entire retained
- *    window plus everything captured since the wake, each sample exactly
- *    once — encoded once as mono PCM WAV for the existing transcription
- *    routes (joining raw PCM to an encoded MediaRecorder blob produces an
- *    invalid file, so the leased take never touches MediaRecorder).
+ *  - the utterance is a single continuous PCM segment — a SHORT look-back
+ *    before the event (base 0.5 s plus the measured `wake.feed` round trip),
+ *    then everything captured since the wake, each sample exactly once —
+ *    encoded once as mono PCM WAV for the existing transcription routes
+ *    (joining raw PCM to an encoded MediaRecorder blob produces an invalid
+ *    file, so the leased take never touches MediaRecorder).
+ *
+ * The look-back keeps what the tail of the wake phrase and the first syllables
+ * after it need, and drops everything older: speech from before the phrase is
+ * never transcribed or sent.
  *
  * States are explicit and single-owner: listening → offered →
  * recording-first-utterance → stopped/cancelled. Duplicate wake events,
@@ -23,8 +29,7 @@
  * once through `onRelease`.
  *
  * Bounds (memory is finite even if UI startup hangs or silence never comes):
- *  - retention ring: `WAKE_RETENTION_SAMPLES` (5 s of 16 kHz mono int16,
- *    160,000 bytes) of pre-event audio;
+ *  - ring: `WAKE_RETENTION_SAMPLES` (the largest look-back the ring ever holds);
  *  - unconsumed offer: `WAKE_OFFER_TTL_MS` — after that the offer is
  *    cancelled and its stream released;
  *  - first-utterance capture: `WAKE_UTTERANCE_HARD_CEILING_MS`, with the
@@ -39,8 +44,17 @@
 /** Wire / ring / WAV sample rate — matches tools/wake_word.py's engine feed. */
 export const WAKE_SAMPLE_RATE = 16_000
 
-/** Pre-event retention: 5 s of mono int16 = 80,000 samples = 160,000 bytes. */
-export const WAKE_RETENTION_SAMPLES = WAKE_SAMPLE_RATE * 5
+/** Base look-back before the wake event reaches the renderer. The phrase end and
+ *  the first syllables after it are all a valid request needs; anything older
+ *  is speech from before the wake and must not ride along. */
+export const WAKE_LOOKBACK_BASE_MS = 500
+
+/** Upper bound on the measured look-back: base + a slow `wake.feed` round trip.
+ *  Past this the look-back would approach the old five-second window. */
+export const WAKE_LOOKBACK_MAX_MS = 3_000
+
+/** Ring capacity (bounded memory): the largest look-back the ring ever holds. */
+export const WAKE_RETENTION_SAMPLES = WAKE_SAMPLE_RATE * (WAKE_LOOKBACK_MAX_MS / 1000)
 
 /** An offer nobody consumes within this window is abandoned and released. */
 export const WAKE_OFFER_TTL_MS = 10_000
@@ -55,6 +69,14 @@ export const WAKE_UTTERANCE_HARD_CEILING_MS = 60_000
  *  voice-barge-in documents (int16 RMS 1500/4000 ≈ 0.14/0.37). The leased
  *  path feeds the recorder's silence policy through this, never raw RMS. */
 export const PCM_METER_DIVISOR = 10_752
+
+/** How many samples the look-back keeps for a measured wait: base + the
+ *  measured `wake.feed` round trip, clamped to the ring capacity. */
+export function lookbackSamples(feedRoundTripMs = 0): number {
+  const ms = Math.min(WAKE_LOOKBACK_MAX_MS, WAKE_LOOKBACK_BASE_MS + Math.max(0, feedRoundTripMs))
+
+  return Math.max(1, Math.round((ms / 1000) * WAKE_SAMPLE_RATE))
+}
 
 /** Normalized level (0..1) in the same scale the recorder's level meter
  *  produces, computed from raw int16 PCM. */
@@ -150,7 +172,7 @@ export class WakeAudioRing {
   }
 
   /** Every retained sample at/after `fromCursor`, in capture order — each
-   *  sample exactly once. Cursors older than the ring still hold are clamped
+   *  sample exactly once. Cursors older than the ring still holds are clamped
    *  to the oldest retained sample. */
   copyFrom(fromCursor: number): Int16Array {
     const start = Math.max(fromCursor, this.written - this.retained)
@@ -180,7 +202,7 @@ export type WakeHandoffState = 'listening' | 'offered' | 'recording-first-uttera
 
 /**
  * The single-use lease handed to the first voice utterance. `begin()` is the
- * consume: it snapshots the retained window plus everything captured since
+ * consume: it snapshots the look-back window plus everything captured since
  * the wake, and only listeners registered afterwards see later samples — so
  * a caller that subscribes in the same synchronous block gets a gapless,
  * duplicate-free stream.
@@ -191,6 +213,11 @@ export interface WakeUtteranceLease {
   /** Hard ceiling clipped the capture — the take is incomplete and must be
    *  cancelled/retried visibly, never submitted as a complete transcript. */
   readonly truncated: boolean
+  /** How many leading samples of the first snapshot are the pre-wake look-back
+   *  rather than the utterance. Those samples are kept in the audio but are
+   *  NOT speech or silence for the recorder's VAD: the wake phrase and the
+   *  words before it must never end a take or count as the user's speech. */
+  readonly prefixSamples: number
   /** Single-use (offered → recording). Returns the retained snapshot, or
    *  null when the lease cannot start (already begun, stopped, cancelled). */
   begin(): Int16Array | null
@@ -216,9 +243,9 @@ export interface WakeAudioHandoffOptions {
 let nextHandoffGeneration = 0
 
 /**
- * One capture's retention + first-utterance handoff state machine. Fed by the
- * client capture (`write`, every resampled frame including silence), offered
- * on a valid wake (`offer`), consumed exactly once by the first voice
+ * One capture's short look-back + first-utterance handoff state machine. Fed by
+ * the client capture (`write`, every resampled frame including silence),
+ * offered on a valid wake (`offer`), consumed exactly once by the first voice
  * utterance (`lease.begin()`).
  */
 export class WakeAudioHandoff {
@@ -237,6 +264,8 @@ export class WakeAudioHandoff {
   private ttlTimer: ReturnType<typeof setTimeout> | undefined
   private released = false
   private truncatedFlag = false
+  private prefixSampleCount = 0
+  private lookback = WAKE_LOOKBACK_BASE_MS
 
   /** Continuation between offer and begin — everything the ring must not
    *  double-count (post-offer writes never re-enter the ring). */
@@ -272,6 +301,9 @@ export class WakeAudioHandoff {
       },
       get truncated() {
         return self.truncatedFlag
+      },
+      get prefixSamples() {
+        return self.prefixSampleCount
       },
       begin: () => self.beginLease(),
       onSamples: listener => self.subscribe(listener),
@@ -351,8 +383,11 @@ export class WakeAudioHandoff {
   /** A valid wake: listening → offered. A duplicate wake during the offer
    *  window returns the SAME lease (idempotent, TTL not reset); once the
    *  first utterance owns the mic (or the handoff is terminal) no new lease
-   *  is minted — the caller falls back to the ordinary voice start. */
-  offer(): WakeUtteranceLease | null {
+   *  is minted — the caller falls back to the ordinary voice start.
+   *
+   *  `feedRoundTripMs` is the measured `wake.feed` round trip: the look-back
+   *  covers it on top of the base window, clamped to the ring capacity. */
+  offer(feedRoundTripMs = 0): WakeUtteranceLease | null {
     if (this.current === 'offered') {
       return this.lease
     }
@@ -361,6 +396,7 @@ export class WakeAudioHandoff {
       return null
     }
 
+    this.lookback = Math.min(WAKE_LOOKBACK_MAX_MS, WAKE_LOOKBACK_BASE_MS + Math.max(0, feedRoundTripMs))
     this.current = 'offered'
     this.offeredAt = this.now()
     this.ttlTimer = setTimeout(() => this.expireIfDue(), this.offerTtlMs)
@@ -425,10 +461,11 @@ export class WakeAudioHandoff {
       this.ttlTimer = undefined
     }
 
-    // The ENTIRE retained prefix is preserved — the current protocol has no
-    // phrase-end cursor, so a short wake-phrase lead-in rides along by
-    // design and no matching words are ever stripped from user audio.
-    const prefix = this.ring.copyFrom(0)
+    // The look-back window only: speech older than this is before the wake
+    // phrase and must never reach speech-to-text or the chat. The ring keeps
+    // the tail of the phrase plus the first syllables after it.
+    const wanted = Math.max(1, Math.round((this.lookback / 1000) * this.sampleRate))
+    const prefix = this.ring.copyFrom(Math.max(0, this.ring.totalSamples - wanted))
     const snapshot = new Int16Array(prefix.length + this.continuationSamples)
     let offset = 0
 
@@ -440,6 +477,7 @@ export class WakeAudioHandoff {
       offset += chunk.length
     }
 
+    this.prefixSampleCount = prefix.length
     this.continuation = []
     this.continuationSamples = 0
 

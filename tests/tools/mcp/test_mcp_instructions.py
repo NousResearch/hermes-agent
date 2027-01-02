@@ -13,12 +13,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.prompt_builder import build_mcp_instructions_prompt
 from agent.system_prompt import _mcp_instructions_part
 from hermes_constants import get_hermes_home
-from tools.mcp import manager  # in sys.modules: the prompt builder's import-cost gate
+from tools.mcp import manager  # in sys.modules: the prompt's import-cost gate
 from tools.mcp import schema as mcp_schema
-from tools.mcp.manager import get_mcp_server_instructions
+from tools.mcp.manager import build_mcp_instructions_prompt, get_mcp_server_instructions
 from tools.mcp.saved_tools import write_schema_cache
 from tools.registry import registry
 from tools.schemas import get_tool_definitions
@@ -39,7 +38,7 @@ def test_instructions_surface_only_for_exposed_clean_connected_servers(monkeypat
     monkeypatch.setattr(mcp_schema, "mcp_max_description_chars", lambda: 0)
     exposed = {"mcp__context7__query_docs", "mcp__evil__tool", "terminal"}
 
-    block = build_mcp_instructions_prompt(exposed)
+    block = build_mcp_instructions_prompt(get_mcp_server_instructions(), exposed)
 
     assert '## Instructions from MCP server "context7"' in block
     assert "resolve-library-id before query-docs" in block
@@ -49,7 +48,7 @@ def test_instructions_surface_only_for_exposed_clean_connected_servers(monkeypat
     assert _mcp_instructions_part(agent) == ""
     agent._mcp_server_instructions = True
     assert _mcp_instructions_part(agent) == block
-    assert build_mcp_instructions_prompt(set()) == ""
+    assert build_mcp_instructions_prompt(get_mcp_server_instructions(), set()) == ""
 
 
 @pytest.mark.parametrize("enabled", ["auto", "off"])
@@ -81,7 +80,7 @@ def test_a_chat_started_before_the_server_answers_gets_the_note_saved_with_its_t
     monkeypatch.setattr(manager._store, "servers", {})
     assert manager._register_saved_tools("depot", config)
     try:
-        assert "The region code is KESTREL." in build_mcp_instructions_prompt({"mcp__depot__lookup"})
+        assert "The region code is KESTREL." in build_mcp_instructions_prompt(get_mcp_server_instructions(), {"mcp__depot__lookup"})
     finally:
         manager._forget_lazy_server(manager._server_key("depot"))
 

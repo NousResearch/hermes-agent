@@ -397,16 +397,19 @@ def _mcp_instructions_part(agent: Any) -> str:
     ``mcp.server_instructions``, default on). Tool Search (on by default) hides MCP tools behind
     ``tool_call``, so a server counts when the agent can reach a tool of its either way. Builder
     failures never block the prompt."""
-    if not getattr(agent, "_mcp_server_instructions", True):
+    # Loaded only when this process registered MCP servers; importing it to find none costs ~0.4 s per prompt build.
+    if not getattr(agent, "_mcp_server_instructions", True) or "tools.mcp.manager" not in sys.modules:
         return ""
     try:
+        from tools.mcp.manager import build_mcp_instructions_prompt, get_mcp_server_instructions  # health: allow PLC0415 -- loaded already, see the check above
+        rows = get_mcp_server_instructions()
+        if not rows:
+            return ""
         reachable = set(agent.valid_tool_names)
-        if TOOL_CALL_NAME in reachable and "tools.mcp.manager" in sys.modules:
-            from tools.mcp.manager import get_mcp_server_instructions  # health: allow PLC0415 -- loaded already, see the check above
-            if get_mcp_server_instructions():  # the lookup rebuilds the tool list: skip it when no server left a note
-                from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- the executor is not a prompt-build import
-                reachable |= _tool_search_scoped_names(agent)
-        return _pb.build_mcp_instructions_prompt(reachable)
+        if TOOL_CALL_NAME in reachable:
+            from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- the executor is not a prompt-build import
+            reachable |= _tool_search_scoped_names(agent)
+        return build_mcp_instructions_prompt(rows, reachable)
     except Exception:
         logger.debug("MCP server instructions skipped", exc_info=True)
         return ""

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import string
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -3186,29 +3187,63 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             inner = re.sub(r"\*\*(.+?)\*\*", r"\1", m.group(1).strip())
             return _ph(f"*{inner}*")
 
+        # Slack only opens/closes an emphasis or code span when the delimiter touches
+        # whitespace, ASCII punctuation or a string boundary; flush against anything else
+        # ("これは*太字*です", "*ゼロ*。", "pre*fix*ed") the literal markers stay visible. Pad
+        # with U+200B OUTSIDE the delimiter there. Intraword Latin is padded on purpose: it
+        # fails the same way. An existing U+200B is already a boundary, and a \x00 neighbour
+        # is an earlier placeholder that restores to a delimiter Slack accepts.
+        def needs_pad(ch):
+            return (bool(ch) and ch not in "\x00\u200b" and not ch.isspace()
+                    and ch not in string.punctuation)
+
+        def _pads(m):
+            start, end = m.start(), m.end()
+            prev_ch = text[start - 1] if start > 0 else ""
+            next_ch = text[end] if end < len(text) else ""
+            return ("\u200b" if needs_pad(prev_ch) else "",
+                    "\u200b" if needs_pad(next_ch) else "")
+
+        def _convert_inline_code(m):
+            lead, trail = _pads(m)
+            return _ph(f"{lead}{m.group(0)}{trail}")
+
+        def _convert_bold_italic(m):
+            lead, trail = _pads(m)
+            return _ph(f"{lead}*_{m.group(1)}_*{trail}")
+
         def _convert_bold(m):
-            # Slack misses a closing * after a non-word char and silently truncates the
+            # Slack also misses a closing * after a non-word char and silently truncates the
             # message; insert U+200B before it.
             inner = m.group(1)
+            lead, trail = _pads(m)
             zw = "\u200b" if inner and not (inner[-1].isalnum() or inner[-1] == "_") else ""
-            return _ph(f"*{inner}{zw}*")
+            return _ph(f"{lead}*{inner}{zw}*{trail}")
+
+        def _convert_italic(m):
+            lead, trail = _pads(m)
+            return _ph(f"{lead}_{m.group(1)}_{trail}")
+
+        def _convert_strike(m):
+            lead, trail = _pads(m)
+            return _ph(f"{lead}~{m.group(1)}~{trail}")
 
         # Ordered passes: protect code/links/entities/quotes, escape, then convert emphasis.
         # Escaping unescapes first in ONE regex pass (sequential replaces would decode
         # "&amp;lt;" twice). ``None`` marks the escape step.
         passes = (
             (r"(```(?:[^\n]*\n)?[\s\S]*?```)", _protect_fence, 0),
-            (r"(`[^`]+`)", lambda m: _ph(m.group(0)), 0),
+            (r"(`[^`]+`)", _convert_inline_code, 0),
             (r"(?<!!)\[(" + MD_LINK_LABEL + r")\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)", _convert_markdown_link, 0),
             (r"(<(?:[@#!]|(?:https?|mailto|tel):)[^>\n]+>)", lambda m: _ph(m.group(1)), 0),
             (r"^(>+\s)", lambda m: _ph(m.group(0)), re.MULTILINE),
             None,
             (r"^#{1,6}\s+(.+)$", _convert_header, re.MULTILINE),
-            (r"\*\*\*(.+?)\*\*\*", lambda m: _ph(f"*_{m.group(1)}_*"), 0),
+            (r"\*\*\*(.+?)\*\*\*", _convert_bold_italic, 0),
             (r"\*\*(.+?)\*\*", _convert_bold, 0),
             # *text* → _text_ only when non-whitespace touches both delimiters ("a * b * c" stays).
-            (r"(?<!\*)\*(\S(?:[^*\n]*?\S)?)\*(?!\*)", lambda m: _ph(f"_{m.group(1)}_"), 0),
-            (r"~~(.+?)~~", lambda m: _ph(f"~{m.group(1)}~"), 0))
+            (r"(?<!\*)\*(\S(?:[^*\n]*?\S)?)\*(?!\*)", _convert_italic, 0),
+            (r"~~(.+?)~~", _convert_strike, 0))
         for step in passes:
             if step is None:
                 text = _SLACK_HTML_ENTITY_RE.sub(lambda m: _SLACK_HTML_ENTITIES[m.group(1)], text)

@@ -29,7 +29,8 @@ from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
-    KANBAN_LIST_DEFAULT_LIMIT, KANBAN_LIST_MAX_LIMIT, KANBAN_LIST_SCHEMA, KANBAN_REQUEST_CHANGES_SCHEMA,
+    KANBAN_LIST_DEFAULT_LIMIT, KANBAN_LIST_MAX_LIMIT, KANBAN_LIST_SCHEMA, KANBAN_QUERY_SCHEMA,
+    KANBAN_REQUEST_CHANGES_SCHEMA,
     KANBAN_REQUEST_REVIEW_SCHEMA, KANBAN_SCHEDULE_SCHEMA, KANBAN_SHOW_SCHEMA, KANBAN_UNBLOCK_SCHEMA)
 
 logger = logging.getLogger(__name__)
@@ -768,6 +769,13 @@ def _handle_list(args: dict, **kw) -> str:
             "promoted": promoted})
 
 
+@_kanban_handler("kanban_query")
+def _handle_query(args: dict, **kw) -> str:
+    """Read-only multi-board kanban query (search or graph)."""
+    from hermes_cli.kanban_db_query import query_kanban  # health: allow PLC0415 -- SPEC §2.1 lazy import keeps kanban_tools import-light
+    return json.dumps(query_kanban(args), ensure_ascii=False, separators=(",", ":"))
+
+
 @_kanban_handler("kanban_complete")
 def _handle_complete(args: dict, **kw) -> str:
     """Mark the current task done with a structured handoff."""
@@ -1358,6 +1366,7 @@ _ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock"})
 _TOOLS = (
     ("kanban_show", KANBAN_SHOW_SCHEMA, _handle_show, "📋"),
     ("kanban_list", KANBAN_LIST_SCHEMA, _handle_list, "📋"),
+    ("kanban_query", KANBAN_QUERY_SCHEMA, _handle_query, "🔎"),
     ("kanban_complete", KANBAN_COMPLETE_SCHEMA, _handle_complete, "✔"),
     ("kanban_block", KANBAN_BLOCK_SCHEMA, _handle_block, "⏸"),
     ("kanban_schedule", KANBAN_SCHEDULE_SCHEMA, _handle_schedule, "⏰"),

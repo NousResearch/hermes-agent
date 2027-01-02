@@ -1,6 +1,6 @@
 # Kanban tutorial
 
-A walkthrough of the four use-cases the Hermes Kanban system was designed for, with the dashboard open in a browser. If you haven't read the [Kanban overview](./kanban) yet, start there — this assumes you know what a task, run, assignee, and dispatcher are.
+A walkthrough of the four core use-cases the Hermes Kanban system was designed for, plus a fifth story on cross-board search and dependency tracing, with the dashboard open in a browser. If you haven't read the [Kanban overview](./kanban.md) yet, start there; this assumes you know what a task, run, assignee, and dispatcher are.
 
 ## Setup
 
@@ -10,11 +10,11 @@ hermes dashboard             # opens http://127.0.0.1:9119 in your browser
 # click Kanban in the left nav
 ```
 
-The dashboard is the most comfortable place for **you** to watch the system. Agent workers the dispatcher spawns never see the dashboard or the CLI — they drive the board through a dedicated `kanban_*` [toolset](./kanban#how-workers-interact-with-the-board) (`kanban_show`, `kanban_list`, `kanban_complete`, `kanban_request_review`, `kanban_request_changes`, `kanban_block`, `kanban_heartbeat`, `kanban_comment`, `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_create`, `kanban_link`, `kanban_unblock`). All three surfaces — dashboard, CLI, worker tools — route through the same per-board SQLite DB (`~/.hermes/kanban.db` for the default board, `~/.hermes/kanban/boards/<slug>/kanban.db` for any board you create later), so each board is consistent no matter which side of the fence a change came from.
+The dashboard is the most comfortable place for **you** to watch the system. Agent workers the dispatcher spawns never see the dashboard or the CLI — they drive the board through a dedicated `kanban_*` [toolset](./kanban.md#how-workers-interact-with-the-board) (`kanban_show`, `kanban_list`, `kanban_query`, `kanban_complete`, `kanban_request_review`, `kanban_request_changes`, `kanban_block`, `kanban_heartbeat`, `kanban_comment`, `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_create`, `kanban_link`, `kanban_unblock`). All three surfaces — dashboard, CLI, worker tools — route through the same per-board SQLite DB (`~/.hermes/kanban.db` for the default board, `~/.hermes/kanban/boards/<slug>/kanban.db` for any board you create later), so each board is consistent no matter which side of the fence a change came from.
 
-This tutorial uses the `default` board throughout. If you want multiple isolated queues (one per project / repo / domain), see [Boards (multi-project)](./kanban#boards-multi-project) in the overview — the same CLI / dashboard / worker flows apply per board, and workers physically cannot see tasks on other boards.
+Most of this tutorial uses the `default` board. Story 5 creates a second board to show cross-board queries. If you want multiple isolated queues (one per project / repo / domain), see [Boards (multi-project)](./kanban.md#boards-multi-project) in the overview — the same CLI / dashboard / worker flows apply per board, and workers physically cannot see tasks on other boards.
 
-Throughout the tutorial, **code blocks labelled `bash` are commands *you* run.** Code blocks labelled `# worker tool calls` are what the spawned worker's model emits as tool calls — shown here so you can see the loop end-to-end, not because you'd ever run them yourself.
+Throughout the tutorial, **code blocks labelled `bash` are commands *you* run.** Code blocks labelled `# worker tool calls` or `# orchestrator tool calls` are what a model emits as tool calls — shown here so you can see the loop end-to-end, not because you'd ever run them yourself.
 
 ## The board at a glance
 
@@ -258,6 +258,90 @@ The drawer shows the full two-attempt history:
 ![Crash and recovery — 1 crashed + 1 completed](/img/kanban-tutorial/06-drawer-crash-recovery.png)
 
 Run 1 — `crashed`, with the error `OOM kill at row 2.3M (process 99999 gone)`. Run 2 — `completed`, with `"strategy": "chunked with LIMIT + WHERE id > last_id"` in its metadata. The retrying worker saw the crash of run 1 in its context and picked a safer strategy; the metadata makes it obvious to a future observer (or postmortem writer) what changed.
+
+## Story 5 — Cross-board search and dependency tracing
+
+Stories 1 to 4 stayed on one board. Real projects often have one board per repository or team, and an orchestrator needs to find work across them without reading every board into its context. `kanban_query` is the read-only tool for that job. It is available to orchestrators that enable the `kanban` toolset and to dispatcher-spawned workers, whose scope is pinned to their own board.
+
+Create a second board and put a task on it:
+
+```bash
+hermes kanban boards create ops-sandbox --name "Ops sandbox"
+hermes kanban --board ops-sandbox create "Audit CVE-2025-1234 in the payment API" \
+    --assignee security --tenant security --priority 1
+```
+
+The dashboard shows the two boards separately. A chat orchestrator, or a worker on an orchestration card, can search both in one call:
+
+```python
+# orchestrator tool calls — NOT commands you run
+kanban_query(
+    boards="all",
+    status=["blocked", "todo", "ready"],
+    search="CVE",
+    fields=["title", "status", "assignee"],
+)
+```
+
+The result returns compact nodes with their board attached:
+
+```json
+{
+  "ok": true,
+  "pattern": "search",
+  "nodes": [
+    {"id": "t_0123abcd", "board": "ops-sandbox", "title": "Audit CVE-2025-1234 in the payment API", "status": "ready", "assignee": "security"}
+  ],
+  "edges": [],
+  "counts": {"total": 1, "returned": 1, "truncated": false},
+  "boards": {"default": 0, "ops-sandbox": 1},
+  "truncated": false,
+  "next_offset": null,
+  "errors": []
+}
+```
+
+`boards="all"` selects the active boards; naming an archived board returns an isolated `board is archived` error. The `boards` map lists every board that was read, including boards with zero matches. `include_archived` controls archived tasks. `search` matches the title or body and escapes SQL wildcards, so a literal `%` or `_` behaves as text. `status` accepts one status or a list. If a board cannot be read, its error appears under `errors` while the other boards still answer.
+
+Next, ask which tasks are waiting on unfinished parents. In the multi-board example a task's parents live on the same board as the task: `task_links` is stored per board, so a parent is never on a different board than its child:
+
+```python
+kanban_query(
+    boards="all",
+    status=["blocked", "todo", "ready", "triage"],
+    has_unsatisfied_parents=True,
+)
+```
+
+This is the SQL predicate a model would otherwise rebuild by fetching tasks and calling `kanban_show` on each parent. Setting it to `False` returns tasks whose parents are all `done`/`archived`, or which have no parent at all.
+
+Finally, trace the dependencies around an existing card. Use the id of the `API` card created in Story 1 here:
+
+```python
+kanban_query(
+    seed="t_0123abcd",       # replace with the API card id
+    depth=2,
+    direction="both",
+    fields=["title", "status", "assignee", "unsatisfied_parents"],
+)
+```
+
+The response has `pattern: "graph"`, plus `seed` and `board`. The seed is first, then the visited parents and children. `depth` accepts 0 to 3 and `direction` accepts `parents`, `children`, or `both`. The traversal stays inside the seed's board; a seed that exists on more than one selected board is refused until `boards` identifies one. Search filters are ignored when `seed` is present. Neighbour fields (`parents`, `children`, `unsatisfied_parents`) are computed from all board links and capped at 12 entries per list, independent of the returned page; `edges` covers only the nodes on the current page.
+
+What happens inside a dispatched worker is slightly different:
+
+```python
+# Inside a worker spawned by the dispatcher: no boards argument needed.
+kanban_query()
+# -> only the worker's pinned board is read
+
+kanban_query(boards="all")
+# -> {"ok": false, "error": "boards is restricted to the worker's pinned board (default)", "errors": []}
+```
+
+The restriction is deliberate: a worker cannot read another board, and the guard fires before any board is opened. A delegated descendant that inherits the dispatcher's `HERMES_KANBAN_DB` pin is held to the same restriction. Parameter validation still runs first, so a malformed `limit` or `seed` is reported as a validation error for everyone.
+
+For a single-board ready list, `kanban_list` is still the cheaper choice. `kanban_query` pays off when the task spans boards, filters on unsatisfied parents, or needs a bounded graph around a seed. In the benchmark summarized in [Choosing a read tool](./kanban.md#kanban-query), each question asked for the exact set of task ids matching its condition: the `kanban_query` arm matched the expected sets more reliably than the existing tools on multi-board and graph questions and used fewer prompt tokens, while on the simple ready-list scenario its extra schema surface cost more prompt tokens than `kanban_list`. The benchmark harness and raw results are not stored in this repository, so the exact figures are omitted.
 
 ## Structured handoff — why `summary` and `metadata` matter
 

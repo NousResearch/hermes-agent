@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hermes_cli.kanban_db_query import KANBAN_QUERY_FIELDS
 from hermes_cli.kanban_workflow import ARCHIVED, DEFAULT_WORKFLOW
 
 KANBAN_LIST_DEFAULT_LIMIT = 50
@@ -89,6 +90,61 @@ KANBAN_LIST_SCHEMA = _schema(
     },
     [],
 )
+
+KANBAN_QUERY_SCHEMA: dict[str, Any] = {
+    "name": "kanban_query",
+    "description": (
+        "Read-only kanban query across boards. Without seed: search tasks by "
+        "status, assignee, tenant, search text, include_archived or "
+        "has_unsatisfied_parents. With seed: dependency graph of the seed in "
+        "its own board (depth 0-3, direction parents|children|both). boards: "
+        "'current' (default), a slug, a list of slugs, or 'all'. Returns "
+        "{ok,pattern,nodes,edges,counts,boards,truncated,next_offset,errors}; "
+        "each node carries id and board, each edge board, parent and child."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "boards": {
+                "anyOf": [{"type": "string"},
+                          {"type": "array", "items": {"type": "string"}}],
+                "description": "Board scope: 'current' (default), slug, list of slugs, or 'all'.",
+            },
+            "seed": {"type": "string", "description": "Task id (t_...) for a graph query."},
+            "depth": {"type": "integer", "minimum": 0, "maximum": 3,
+                      "description": "Graph depth, default 1."},
+            "direction": {"type": "string", "enum": ["parents", "children", "both"],
+                          "description": "Graph direction, default both."},
+            "status": {
+                "anyOf": [{"type": "string"},
+                          {"type": "array", "items": {"type": "string"}}],
+                "description": "Status filter, one status or a list (search).",
+            },
+            "assignee": {"type": "string", "description": "Assignee filter (search)."},
+            "tenant": {"type": "string", "description": "Tenant filter (search)."},
+            "search": {"type": "string",
+                       "description": "Case-insensitive substring of title or body (search)."},
+            "include_archived": {"type": "boolean",
+                                 "description": "Include archived tasks, default false (search)."},
+            "has_unsatisfied_parents": {
+                "type": "boolean",
+                "description": "true: only tasks with an unfinished parent; false: only tasks without one (search).",
+            },
+            "fields": {
+                "type": "array",
+                "items": {"type": "string", "enum": list(KANBAN_QUERY_FIELDS)},
+                "description": "Node fields; default title,status,assignee,priority,block_kind,parents,children,unsatisfied_parents.",
+            },
+            "include_edges": {"type": "boolean",
+                              "description": "Return edges between returned nodes, default true."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100,
+                      "description": "Page size, default 25."},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 10000,
+                       "description": "Page offset, default 0."},
+        },
+        "required": [],
+    },
+}
 
 KANBAN_COMPLETE_SCHEMA = _schema(
     "kanban_complete",

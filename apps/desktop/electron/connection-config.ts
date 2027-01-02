@@ -37,7 +37,7 @@ import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 //     (POST /api/auth/ws-ticket), so the session is still LIVE even with no
 //     AT cookie. A liveness check that looked only at the AT cookie would
 //     force a needless full re-login every ~15 min — hence cookiesHaveLiveSession.
-import { readStatusCode } from './api-transport'
+import { readJsonErrorBody, readStatusCode } from './api-transport'
 import { cloudSignInIpcSentinelOf } from './cloud-auth-errors'
 import { sharesHostBackend } from './host-backend-singleton'
 import { namesCatalogCopy, profileCollectionRoute, profileRouteSuffix } from './profile-routes'
@@ -164,15 +164,81 @@ export function gatewayTicketTransportMessage(error: unknown): string {
   return 'Could not reach the remote Hermes gateway while refreshing its WebSocket ticket. Try reconnecting.'
 }
 
+const RETRYABLE_4XX_STATUS_CODES = new Set([408, 425, 429])
+const MAX_GATEWAY_ERROR_DETAIL_CHARS = 200
+
+/**
+ * Non-auth 4xx responses (excluding retryable 408/425/429) are deterministic
+ * rejections from the gateway rather than transport blips.
+ */
+function isGatewayTerminalRejection(error: unknown): boolean {
+  if (isGatewayAuthRejection(error)) {
+    return false
+  }
+
+  const status = readStatusCode(error)
+
+  return Number.isInteger(status) && status >= 400 && status < 500 && !RETRYABLE_4XX_STATUS_CODES.has(status)
+}
+
+function capGatewayErrorDetail(detail: string): string {
+  const trimmed = detail.trim()
+
+  if (!trimmed) {
+    return ''
+  }
+
+  return trimmed.length > MAX_GATEWAY_ERROR_DETAIL_CHARS
+    ? `${trimmed.slice(0, MAX_GATEWAY_ERROR_DETAIL_CHARS)}…`
+    : trimmed
+}
+
+/**
+ * Extract a bounded human-readable explanation from a gateway HTTP error
+ * (structured JSON `detail` / `error` / `message` or raw response body).
+ */
+function gatewayErrorDetail(error: unknown): string {
+  const parsed = readJsonErrorBody(error)
+
+  if (parsed) {
+    const candidate = parsed.detail ?? parsed.error ?? parsed.message
+
+    if (typeof candidate === 'string') {
+      return capGatewayErrorDetail(candidate)
+    }
+
+    if (candidate !== undefined && candidate !== null) {
+      try {
+        return capGatewayErrorDetail(JSON.stringify(candidate))
+      } catch {
+        // Fall through to raw message extraction.
+      }
+    }
+  }
+
+  const rawMessage = error instanceof Error ? error.message : ''
+  const stripped = rawMessage.replace(/^\d{3}\s*:\s*/, '')
+
+  return capGatewayErrorDetail(stripped)
+}
+
 function gatewayTicketFailure(error, authMessage, transportMessage) {
   const needsOauthLogin = isGatewayAuthRejection(error)
+
+  const isTerminalRejection = !needsOauthLogin && isGatewayTerminalRejection(error)
+  const terminalStatus = isTerminalRejection ? readStatusCode(error) : NaN
+  const terminalDetail = isTerminalRejection ? gatewayErrorDetail(error) : ''
 
   const message = needsOauthLogin
     ? isStaleAppTokenRejection(error)
       ? 'Reached the gateway over HTTP, but the app token is invalid. ' +
         "The app's saved gateway bearer is no longer valid. Sign out in the app and sign in again to replace it."
       : authMessage
-    : transportMessage
+    : isTerminalRejection
+      ? terminalDetail
+        ? `Remote gateway rejected the request (HTTP ${terminalStatus}): ${terminalDetail}`
+        : `Remote gateway rejected the request (HTTP ${terminalStatus}).`
+      : transportMessage
 
   const err = new Error(message)
 
@@ -1444,10 +1510,12 @@ export {
   connectionScopeKey,
   cookiesHaveLiveSession,
   cookiesHaveSession,
+  gatewayErrorDetail,
   gatewayTicketFailure,
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
+  isGatewayTerminalRejection,
   isSessionTokenCookieName,
   isUrlOverrideBackend,
   localProfileEntry,

@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import { httpStatusError } from './api-transport'
+import { resolveRemoteOauthTicket } from './remote-oauth-ticket'
 import {
   apiRequestRegistryConnectionId,
   authModeFromStatus,
@@ -22,9 +23,11 @@ import {
   buildGatewayWsUrlWithTicket,
   cookiesHaveLiveSession,
   cookiesHaveSession,
+  gatewayErrorDetail,
   gatewayTicketFailure,
   gatewayWsUrlIpcResult,
   isGatewayAuthRejection,
+  isGatewayTerminalRejection,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeRemoteBaseUrl,
@@ -1841,4 +1844,87 @@ test('FIX #95701: transport and server failures at the ticket mint stay retryabl
     assert.equal(wrapped.needsOauthLogin, undefined)
     assert.equal(wrapped.isReauthRequired, undefined)
   }
+})
+
+test('non-auth 4xx is a terminal rejection, not a transport blip', () => {
+  assert.equal(isGatewayTerminalRejection({ statusCode: 400 }), true)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 404 }), true)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 422 }), true)
+
+  // 401/403 stay on the existing sign-in-again path.
+  assert.equal(isGatewayTerminalRejection({ statusCode: 401 }), false)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 403 }), false)
+  assert.equal(isGatewayTerminalRejection({ needsOauthLogin: true }), false)
+
+  // Retryable 4xx, 5xx, and transport failures stay untouched.
+  assert.equal(isGatewayTerminalRejection({ statusCode: 408 }), false)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 425 }), false)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 429 }), false)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 500 }), false)
+  assert.equal(isGatewayTerminalRejection({ statusCode: 503 }), false)
+  assert.equal(isGatewayTerminalRejection(new Error('network timeout')), false)
+})
+
+test('gatewayErrorDetail unwraps and consistently caps JSON and raw gateway errors', () => {
+  assert.equal(
+    gatewayErrorDetail(httpStatusError(404, '{"detail":"Unknown provider: \'\'"}')),
+    "Unknown provider: ''"
+  )
+  assert.equal(gatewayErrorDetail(httpStatusError(400, '{"error":"bad request"}')), 'bad request')
+  assert.equal(
+    gatewayErrorDetail(httpStatusError(422, '{"detail":[{"loc":["body","code"],"msg":"field required"}]}')),
+    '[{"loc":["body","code"],"msg":"field required"}]'
+  )
+  assert.equal(gatewayErrorDetail(httpStatusError(404, 'Not Found')), 'Not Found')
+  assert.equal(gatewayErrorDetail(new Error('404: ')), '')
+  assert.equal(gatewayErrorDetail(undefined), '')
+
+  // Both raw text and JSON string details are capped at 200 chars + ellipsis.
+  const longRaw = gatewayErrorDetail(httpStatusError(500, 'x'.repeat(400)))
+  assert.equal(longRaw.length, 201)
+  assert.ok(longRaw.endsWith('…'))
+
+  const longJson = gatewayErrorDetail(httpStatusError(400, JSON.stringify({ detail: 'y'.repeat(400) })))
+  assert.equal(longJson.length, 201)
+  assert.ok(longJson.endsWith('…'))
+})
+
+test('terminal ticket rejection surfaces HTTP detail through resolveRemoteOauthTicket and IPC envelope', async () => {
+  const rejection = httpStatusError(404, '{"detail":"WebSocket tickets disabled"}')
+
+  await assert.rejects(
+    () =>
+      resolveRemoteOauthTicket('https://gateway.example.com', {}, {
+        hasNativeSession: () => true,
+        mintGatewayWsTicket: async () => {
+          throw rejection
+        }
+      }),
+    (err: any) => {
+      assert.equal(err.message, 'Remote gateway rejected the request (HTTP 404): WebSocket tickets disabled')
+      assert.equal(err.statusCode, 404)
+      assert.equal(err.needsOauthLogin, undefined)
+      assert.equal(err.isReauthRequired, undefined)
+      assert.equal(err.cause, rejection)
+      return true
+    }
+  )
+
+  const ipc = await gatewayWsUrlIpcResult(async () => {
+    await resolveRemoteOauthTicket('https://gateway.example.com', {}, {
+      hasNativeSession: () => true,
+      mintGatewayWsTicket: async () => {
+        throw rejection
+      }
+    })
+    return 'wss://gateway.example.com/ws'
+  })
+
+  assert.deepEqual(ipc, {
+    hermesIpc: 'ok',
+    value: {
+      error: 'Remote gateway rejected the request (HTTP 404): WebSocket tickets disabled',
+      ok: false
+    }
+  })
 })

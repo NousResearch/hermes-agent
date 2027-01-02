@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """X Search tool backed by xAI's built-in ``x_search`` Responses API tool.
 
-Registers when either xAI credential path is available (``XAI_API_KEY`` or ``hermes auth add
-xai-oauth``). When ``x_search.provider`` is unset or ``"xai"``, an explicit ``XAI_API_KEY`` wins
+Registers when the selected backend is usable. ``gateway`` requires its own bearer and URL.
+When ``x_search.provider`` is unset or ``"xai"``, an explicit ``XAI_API_KEY`` wins
 (``prefer_api_key=True``) because OAuth answers ``/v1/responses`` without citations (#88040);
 setting ``x_search.provider: "xai-oauth"`` honors OAuth first.
 Date filters are validated client-side so malformed windows fail fast instead of burning a
@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from agent.web_search_provider import resolve_search_gateway
 from tools.registry import tool_error
 from hermes_cli.auth_xai import resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
@@ -38,14 +39,14 @@ MAX_HANDLES = 10
 def _load_x_search_config() -> dict[str, Any]:
     try:
         from hermes_cli.config import load_config
-        raw = load_config().get("x_search")
-        return raw if isinstance(raw, dict) else {}
+        config = load_config()
+        return config if isinstance(config.get("x_search"), dict) else {}
     except Exception:
         return {}
 
 
-def _get_x_search_reasoning_effort() -> Optional[str]:
-    raw_value = _load_x_search_config().get("reasoning_effort")
+def _get_x_search_reasoning_effort(config: dict[str, Any]) -> Optional[str]:
+    raw_value = config.get("reasoning_effort")
     effort = str(raw_value).strip().lower() if raw_value is not None else ""
     if effort and effort not in X_SEARCH_REASONING_EFFORTS:
         allowed = ", ".join(X_SEARCH_REASONING_EFFORTS)
@@ -53,14 +54,22 @@ def _get_x_search_reasoning_effort() -> Optional[str]:
     return effort or None
 
 
-def _get_x_search_int(key: str, default: int, floor: int) -> int:
+def _get_x_search_int(config: dict[str, Any], key: str, default: int, floor: int) -> int:
     try:
-        return max(floor, int(_load_x_search_config().get(key, default)))
+        return max(floor, int(config.get(key, default)))
     except Exception:
         return default
 
 
-def _resolve_xai_bearer() -> tuple[str, str, str]:
+def _resolve_x_search_transport(config: dict[str, Any], section: dict[str, Any]) -> tuple[str, str, str, Optional[str]]:
+    if str(section.get("provider") or "").strip().lower() == "gateway":
+        gateway = resolve_search_gateway(config, "x_search", official_env="XAI_API_KEY", official_providers=("xai", "xai-oauth"))
+        return gateway.api_key, gateway.base_url, "gateway", gateway.model
+    api_key, base_url, source = _resolve_xai_bearer(section)
+    return api_key, base_url, source, None
+
+
+def _resolve_xai_bearer(config: Optional[dict[str, Any]] = None) -> tuple[str, str, str]:
     """Return ``(api_key, base_url, source)``; ``source`` is ``"xai-oauth"`` or ``"xai"``. Raises RuntimeError
     when no credential is usable (expiry between registration and call -> clean tool error, not a 401).
 
@@ -70,7 +79,8 @@ def _resolve_xai_bearer() -> tuple[str, str, str]:
     real posts (#88040). When the user explicitly selects ``x_search.provider: "xai-oauth"``, honor
     that choice (``prefer_api_key=False``) so OAuth is tried first.
     """
-    configured_provider = str(_load_x_search_config().get("provider") or "").strip().lower()
+    config = _load_x_search_config().get("x_search", {}) if config is None else config
+    configured_provider = str(config.get("provider") or "").strip().lower()
     creds = resolve_xai_http_credentials(prefer_api_key=configured_provider != "xai-oauth")
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
@@ -84,7 +94,12 @@ def _resolve_xai_bearer() -> tuple[str, str, str]:
 
 def check_x_search_requirements() -> bool:
     """True when xAI credentials resolve to a non-empty bearer (OAuth auto-refreshed)."""
-    return bool(str(resolve_xai_http_credentials().get("api_key") or "").strip())
+    try:
+        config = _load_x_search_config()
+        _resolve_x_search_transport(config, config.get("x_search", {}))
+    except (RuntimeError, ValueError):
+        return False
+    return True
 
 
 def _normalize_handles(handles: Optional[list[str]], field_name: str) -> list[str]:
@@ -174,24 +189,44 @@ def _error_json(error: str, exc: BaseException) -> str:
     return json.dumps({**body, "error_type": type(exc).__name__}, ensure_ascii=False)
 
 
-def _post_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any]) -> requests.Response:
+class _GatewayRedirectError(RuntimeError):
+    pass
+
+
+def _keep_gateway_bearer(request):
+    # Explicit Requests auth suppresses ambient .netrc credentials without disabling TLS/proxy settings.
+    return request
+
+
+def _post_with_retries(
+    url: str, headers: dict[str, str], payload: dict[str, Any], config: dict[str, Any], *, gateway: bool,
+) -> requests.Response:
     """POST with retries on 5xx / timeout / connection errors; re-raises the last failure."""
-    timeout_seconds = _get_x_search_int("timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
-    max_retries = _get_x_search_int("retries", DEFAULT_X_SEARCH_RETRIES, 0)
+    timeout_seconds = _get_x_search_int(config, "timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
+    max_retries = _get_x_search_int(config, "retries", DEFAULT_X_SEARCH_RETRIES, 0)
     for attempt in range(max_retries + 1):
         try:
-            response = requests.post(url, headers=headers, json=payload, timeout=timeout_seconds)
+            options = {"allow_redirects": False, "auth": _keep_gateway_bearer} if gateway else {}
+            if gateway and url.startswith("http://"):
+                # The plaintext exception is loopback-only, never a proxy hop.
+                with requests.Session() as direct:
+                    direct.trust_env = False
+                    response = direct.post(url, headers=headers, json=payload, timeout=timeout_seconds, **options)
+            else:
+                response = requests.post(url, headers=headers, json=payload, timeout=timeout_seconds, **options)
+            if gateway and 300 <= getattr(response, "status_code", 200) < 400:
+                raise _GatewayRedirectError("x_search gateway redirected the request; configure its final Responses URL")
             response.raise_for_status()
             return response
         except requests.HTTPError as e:
             status_code = getattr(getattr(e, "response", None), "status_code", None)
             if status_code is None or status_code < 500 or attempt >= max_retries:
                 raise
-            kind, detail = "upstream", _http_error_message(e)
+            kind, detail = "upstream", status_code if gateway else _http_error_message(e)
         except (requests.ReadTimeout, requests.ConnectionError) as e:
             if attempt >= max_retries:
                 raise
-            kind, detail = "transient", e
+            kind, detail = "transient", type(e).__name__ if gateway else e
         logger.warning("x_search %s failure on attempt %s/%s: %s", kind, attempt + 1, max_retries + 1, detail)
         time.sleep(min(5.0, 1.5 * (attempt + 1)))
     raise RuntimeError("x_search request did not return a response")
@@ -234,22 +269,24 @@ def x_search_tool(
 ) -> str:
     if not query or not query.strip():
         return tool_error("query is required for x_search")
+    snapshot = _load_x_search_config()
+    config = snapshot.get("x_search", {})
     try:
-        api_key, base_url, source = _resolve_xai_bearer()
-    except RuntimeError as exc:
+        api_key, base_url, source, gateway_model = _resolve_x_search_transport(snapshot, config)
+    except (RuntimeError, ValueError) as exc:
         return tool_error(str(exc))
     try:
         tool_def, active_filters = _build_x_search_tool_def(
             allowed_x_handles, excluded_x_handles, from_date, to_date,
             enable_image_understanding, enable_video_understanding,
         )
-        reasoning_effort = _get_x_search_reasoning_effort()
+        reasoning_effort = _get_x_search_reasoning_effort(config)
     except ValueError as exc:
         return tool_error(str(exc))
 
     try:
         payload = {
-            "model": str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL,
+            "model": gateway_model or str(config.get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL,
             "input": [{"role": "user", "content": query.strip()}],
             "tools": [tool_def],
             "store": False,
@@ -260,7 +297,7 @@ def x_search_tool(
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
             "User-Agent": hermes_user_agent("Hermes-Agent"),
         }
-        data = _post_with_retries(f"{base_url}/responses", headers, payload).json()
+        data = _post_with_retries(f"{base_url}/responses", headers, payload, config, gateway=source == "gateway").json()
         citations = list(data.get("citations") or [])
         inline_citations = _extract_inline_citations(data)
         # xAI returns 200 with a synthesized answer even when no posts match the narrowing
@@ -275,14 +312,23 @@ def x_search_tool(
             ),
         }
         return json.dumps(result, ensure_ascii=False)
+    except _GatewayRedirectError as e:
+        return _error_json(str(e), e)
     except requests.HTTPError as e:
+        if source == "gateway":
+            status = getattr(e.response, "status_code", "unknown")
+            return _error_json(f"x_search gateway request failed (HTTP {status})", e)
         logger.error("x_search failed: %s", e, exc_info=True)
         return _error_json(_http_error_message(e), e)
     except requests.ReadTimeout as e:
+        if source == "gateway":
+            return _error_json("x_search gateway request timed out", e)
         logger.error("x_search timed out: %s", e, exc_info=True)
-        timeout = _get_x_search_int("timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
+        timeout = _get_x_search_int(config, "timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
         return _error_json(f"xAI x_search timed out after {timeout} seconds", e)
     except Exception as e:
+        if source == "gateway":
+            return _error_json("x_search gateway response could not be read", e)
         logger.error("x_search failed: %s", e, exc_info=True)
         return _error_json(str(e), e)
 
@@ -295,7 +341,7 @@ X_SEARCH_SCHEMA = {
         "pages. Do not use it to post, reply, like, DM, upload media, delete, "
         "or inspect the user's authenticated X account — those require a "
         "separate authenticated X API surface outside this tool. Available "
-        "when xAI credentials are configured (SuperGrok OAuth or XAI_API_KEY)."
+        "when the selected backend is configured (xAI OAuth/API key or a self-hosted Responses gateway)."
     ),
     "parameters": {
         "type": "object",

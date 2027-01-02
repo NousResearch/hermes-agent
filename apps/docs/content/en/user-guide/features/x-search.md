@@ -41,28 +41,29 @@ The tool's `check_fn` runs the xAI credential resolver every time the model's to
 
 ## Enabling the tool
 
-Auto-enables when xAI credentials (OAuth token or `XAI_API_KEY`) are present. Disable explicitly via `hermes tools` → Search → x_search if you don't want this.
+Auto-enables when the selected backend is configured. With no selection, the existing xAI OAuth or `XAI_API_KEY` check still applies. Disable explicitly via `hermes tools` → Search → x_search if you don't want this.
 
 ```bash
 hermes tools
 # → 🐦 X (Twitter) Search   (press space to toggle on)
 ```
 
-The picker offers two credential choices:
+The picker offers three backends:
 
 1. **xAI Grok OAuth (SuperGrok / Premium+)** — opens the browser to `accounts.x.ai` if you're not already logged in
 2. **xAI API key** — prompts for `XAI_API_KEY`
 
-Either choice satisfies the gating and saves `x_search.provider` (`xai-oauth` or `xai`). If `x_search.provider` is unset and both credentials exist, `XAI_API_KEY` is preferred at call time; selecting a source pins whichever credential you want preferred.
+3. **Self-hosted gateway** — uses an OpenAI-compatible Responses gateway instead of either official credential source. Fill in `x_search.gateway` in `config.yaml` as shown below. The picker writes `x_search.provider: gateway` but does not edit the gateway settings.
+
+With `x_search.provider` unset, Hermes prefers `XAI_API_KEY` when both official credentials are available. Picking an official source restores that official route without deleting the gateway settings.
 
 ## Configuration
 
 ```yaml
 # ~/.hermes/config.yaml
 x_search:
-  # Optional credential source preference: "xai-oauth" (SuperGrok/Premium+ OAuth),
-  # "xai" (XAI_API_KEY), or null (auto: prefers XAI_API_KEY when both exist).
-  # provider: xai
+  # Choose xai-oauth, xai, or gateway. Omit for automatic xAI credential selection.
+  # provider: gateway
 
   # xAI model used for the Responses call.
   # grok-4.5 is the recommended default; any Grok model
@@ -81,7 +82,17 @@ x_search:
   # Number of automatic retries on 5xx / ReadTimeout / ConnectionError.
   # Each retry backs off (1.5x attempt seconds, capped at 5s).
   retries: 2
+
+  # The gateway block is ignored unless provider is set to gateway above.
+  # It needs its own key; never put XAI_API_KEY in key_env. Use HTTPS except
+  # for loopback development endpoints. Hermes appends /responses.
+  # gateway:
+  #   base_url: https://search-gateway.example/v1
+  #   key_env: X_SEARCH_GATEWAY_KEY
+  #   model: your-search-enabled-model
 ```
+
+Put the dedicated gateway key (for example `X_SEARCH_GATEWAY_KEY`) in the profile environment or `.env`, not in `config.yaml`. Selecting a broken or incomplete gateway reports a configuration error and never falls back to either official source. Switching to an official source ignores even an invalid gateway block.
 
 `reasoning_effort` is sent to the xAI Responses API as
 `reasoning: {effort: ...}`. Leave it unset for models that do not support

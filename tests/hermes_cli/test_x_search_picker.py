@@ -137,3 +137,69 @@ def test_codex_worker_preserves_existing_active_provider(tmp_path, monkeypatch):
     finally:
         with oauth_router._oauth_sessions_lock:
             oauth_router._oauth_sessions.pop(sid, None)
+
+
+
+def test_gateway_picker_readback_and_request_routing(tmp_path, monkeypatch):
+    import json
+
+    from hermes_cli.config import save_config
+    from plugins.web.xai import x_search
+    from tools.toolsets import _get_platform_tools
+
+    gateway_row = "Self-hosted gateway"
+    api_row = "xAI API key"
+    oauth_row = "xAI Grok OAuth (SuperGrok / Premium+)"
+    gateway = {"base_url": "https://gateway.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY", "model": "gw-model"}
+    client = _make_client(tmp_path, monkeypatch)
+    auth = ("api-fixture", "oauth-fixture")
+    calls = []
+
+    def credentials(*, prefer_api_key=False):
+        secret = auth[0] if prefer_api_key else auth[1]
+        assert secret, "gateway mode must not call the official resolver"
+        return {"api_key": secret, "provider": "xai" if prefer_api_key else "xai-oauth"}
+
+    def post(url, *, headers, json, timeout, **_kwargs):
+        calls.append((url, headers["Authorization"], json["model"]))
+        from types import SimpleNamespace
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"output_text": "ok"})
+
+    monkeypatch.setattr(x_search, "resolve_xai_http_credentials", credentials)
+    monkeypatch.setattr(x_search.requests, "post", post)
+    monkeypatch.setattr("tools.toolsets._xai_credentials_present", lambda: False)
+    xcfg = {"x_search": {"gateway": gateway}}
+    save_config(xcfg)
+    for label, provider, host, expected in (
+        (gateway_row, "gateway", "gateway.example", "gateway-fixture"),
+        (api_row, "xai", "api.x.ai", "api-fixture"),
+        (oauth_row, "xai-oauth", "api.x.ai", "oauth-fixture"),
+        (gateway_row, "gateway", "gateway.example", "gateway-fixture"),
+    ):
+        response = client.put("/api/tools/toolsets/x_search/provider", json={"provider": label})
+        assert response.status_code == 200, response.text
+        config = load_config()
+        assert config["x_search"]["provider"] == provider
+        assert config["x_search"]["gateway"] == gateway
+        if provider == "gateway":
+            auth = (None, None)
+            before = client.get("/api/tools/toolsets/x_search/config").json()
+            assert before["active_provider"] == gateway_row
+            assert next(p for p in before["providers"] if p["name"] == gateway_row)["status"] == "needs_setup"
+            assert _toolset_needs_configuration_prompt("x_search", config) is True
+            monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-fixture")
+            assert x_search.check_x_search_requirements() is True
+            assert _toolset_needs_configuration_prompt("x_search", config) is False
+            assert "x_search" in _get_platform_tools(config, "cli")
+            opted_out = {**config, "platform_toolsets": {"cli": []}}
+            assert "x_search" not in _get_platform_tools(opted_out, "cli")
+            after = client.get("/api/tools/toolsets/x_search/config").json()
+            assert after["active_provider"] == gateway_row
+            assert next(p for p in after["providers"] if p["name"] == gateway_row)["status"] == "ready"
+        result = json.loads(x_search.x_search_tool(query="latest posts"))
+        assert result["success"] is True, result
+        assert calls[-1][:2] == (f"https://{host}/v1/responses", f"Bearer {expected}")
+        if provider == "gateway":
+            assert calls[-1][2] == "gw-model"
+            monkeypatch.delenv("X_SEARCH_GATEWAY_KEY")
+            auth = ("api-fixture", "oauth-fixture")

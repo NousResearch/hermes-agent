@@ -11,6 +11,7 @@ Covers:
 
 import json
 
+import pytest
 import requests
 
 class _FakeResponse:
@@ -389,8 +390,8 @@ def test_x_search_honors_explicit_oauth_provider_selection(monkeypatch):
 
     monkeypatch.setenv("XAI_API_KEY", paid_key)
     monkeypatch.setattr(
-        "plugins.web.xai.x_search._load_x_search_config",
-        lambda: {"provider": "xai-oauth"},
+        "hermes_cli.config.load_config",
+        lambda: {"x_search": {"provider": "xai-oauth"}},
     )
     _install_fake_oauth_pool(monkeypatch, oauth_token)
 
@@ -400,3 +401,290 @@ def test_x_search_honors_explicit_oauth_provider_selection(monkeypatch):
         "https://api.x.ai/v1",
         "xai-oauth",
     )
+
+
+def test_x_search_gateway_uses_only_dedicated_key_and_config(monkeypatch):
+    """Opt-in gateway mode never consults or sends xAI credentials."""
+    from plugins.web.xai.x_search import check_x_search_requirements, x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    monkeypatch.setenv("XAI_API_KEY", "xai-secret")
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"x_search": {"provider": "gateway", "gateway": {
+            "base_url": "https://gateway.example/v1",
+            "key_env": "X_SEARCH_GATEWAY_KEY",
+            "model": "custom-search-model",
+        }}},
+    )
+    captured = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None, **_kwargs):
+        captured.update(url=url, headers=headers, json=json)
+        return _FakeResponse({"output_text": "gateway result"})
+
+    monkeypatch.setattr("requests.post", _fake_post)
+    assert check_x_search_requirements() is True
+    result = json.loads(x_search_tool(query="latest posts"))
+
+    assert result["success"] is True
+    assert result["credential_source"] == "gateway"
+    assert captured["url"] == "https://gateway.example/v1/responses"
+    assert captured["headers"]["Authorization"] == "Bearer gateway-secret"
+    assert "xai-secret" not in str(captured)
+    assert captured["json"]["model"] == "custom-search-model"
+
+
+def test_x_search_gateway_model_comes_from_the_same_snapshot_as_its_endpoint(monkeypatch):
+    """A config change mid-call never pairs gateway A's key and endpoint with gateway B's model."""
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    snapshots = iter([
+        {"provider": "gateway", "gateway": {"base_url": "https://gateway-a.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY",
+                     "model": "a-only"}},
+    ])
+    later = {"provider": "gateway", "gateway": {"base_url": "https://gateway-b.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY",
+                         "model": "b-only"}}
+    reads = []
+
+    def load():
+        reads.append(None)
+        return {"x_search": next(snapshots, later)}
+
+    monkeypatch.setattr("hermes_cli.config.load_config", load)
+    captured = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None, **_kwargs):
+        captured.update(url=url, json=json)
+        return _FakeResponse({"output_text": "ok"})
+
+    monkeypatch.setattr("requests.post", _fake_post)
+    result = json.loads(x_search_tool(query="latest posts"))
+
+    assert result["success"] is True
+    assert captured["url"] == "https://gateway-a.example/v1/responses"
+    assert captured["json"]["model"] == "a-only"
+    assert len(reads) == 1
+
+
+def test_x_search_gateway_rejects_plain_http_except_loopback(monkeypatch):
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"x_search": {"provider": "gateway", "gateway": {
+            "base_url": "http://gateway.example/v1",
+            "key_env": "X_SEARCH_GATEWAY_KEY",
+            "model": "custom-search-model",
+        }}},
+    )
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert "error" in result
+    assert "HTTPS" in result["error"]
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        pytest.param("https://user:secret@gateway.example/v1", id="userinfo"),
+        pytest.param("https://gateway.example/v1?token=x", id="query"),
+        pytest.param("https://gateway.example/v1#frag", id="fragment"),
+        pytest.param("https://.gateway.example/v1", id="invalid-host"),
+    ],
+)
+def test_x_search_gateway_rejects_userinfo_query_and_fragment(monkeypatch, base_url):
+    """The bearer only goes to a plain origin + path; ``/responses`` is appended to it."""
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"x_search": {"provider": "gateway", "gateway": {"base_url": base_url, "key_env": "X_SEARCH_GATEWAY_KEY", "model": "m"}}},
+    )
+    monkeypatch.setattr("requests.post", lambda *a, **k: pytest.fail("no request may be sent"))
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert "error" in result
+    assert "secret" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("scheme", ["http", "HTTP"])
+def test_x_search_gateway_allows_plain_http_on_loopback(monkeypatch, scheme):
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"x_search": {"provider": "gateway", "gateway": {
+            "base_url": f"{scheme}://127.0.0.1:20128/v1",
+            "key_env": "X_SEARCH_GATEWAY_KEY",
+            "model": "custom-search-model",
+        }}},
+    )
+    captured = {}
+
+    def _fake_post(session, url, headers=None, json=None, timeout=None, **_kwargs):
+        assert session.trust_env is False
+        captured["url"] = url
+        return _FakeResponse({"output_text": "loopback"})
+
+    monkeypatch.setattr("requests.Session.post", _fake_post)
+    monkeypatch.setattr("requests.post", lambda *a, **k: pytest.fail("loopback HTTP must bypass proxy settings"))
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert result["success"] is True
+    assert captured["url"] == "http://127.0.0.1:20128/v1/responses"
+
+
+def _fail_if_xai_resolved(*_a, **_k):
+    raise AssertionError("gateway mode must never resolve xAI credentials")
+
+
+@pytest.mark.parametrize(
+    "gateway",
+    [
+        pytest.param({"base_url": "https://gateway.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY_UNSET",
+                      "model": "m"}, id="missing-key"),
+        pytest.param({"base_url": "https://gateway.example/v1", "model": "m"}, id="missing-key-env"),
+        pytest.param("https://gateway.example/v1", id="not-a-mapping"),
+        pytest.param(None, id="missing-gateway"),
+        pytest.param({"base_url": "https://gateway.example/v1", "key_env": "XAI_API_KEY", "model": "m"}, id="official-key"),
+    ],
+)
+def test_x_search_misconfigured_gateway_fails_closed(monkeypatch, gateway):
+    """A selected-but-broken gateway is a tool error: no xAI fallback, no request sent."""
+    from plugins.web.xai.x_search import check_x_search_requirements, x_search_tool
+
+    monkeypatch.delenv("X_SEARCH_GATEWAY_KEY_UNSET", raising=False)
+    monkeypatch.setenv("XAI_API_KEY", "xai-secret")
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"x_search": {"provider": "gateway", "gateway": gateway}})
+    monkeypatch.setattr("hermes_cli.auth_xai._resolve_explicit_xai_api_key", _fail_if_xai_resolved)
+    monkeypatch.setattr("requests.post", lambda *a, **k: pytest.fail("no request may be sent"))
+
+    assert check_x_search_requirements() is False
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert "error" in result
+    assert "xai-secret" not in json.dumps(result)
+
+
+def test_x_search_gateway_never_sends_oauth_bearer(monkeypatch):
+    """Even with a live xAI OAuth credential, gateway mode sends only the gateway key."""
+    from plugins.web.xai.x_search import x_search_tool
+
+    oauth_token = _xcred("oauth")
+    _install_fake_oauth_pool(monkeypatch, oauth_token)
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"x_search": {"provider": "gateway", "gateway": {
+            "base_url": "https://gateway.example/v1",
+            "key_env": "X_SEARCH_GATEWAY_KEY",
+            "model": "custom-search-model",
+        }}},
+    )
+    monkeypatch.setattr("hermes_cli.auth_xai._resolve_explicit_xai_api_key", _fail_if_xai_resolved)
+    captured = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None, **_kwargs):
+        captured.update(url=url, headers=headers, json=json)
+        return _FakeResponse({"output_text": "gateway result"})
+
+    monkeypatch.setattr("requests.post", _fake_post)
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert result["success"] is True
+    assert captured["headers"]["Authorization"] == "Bearer gateway-secret"
+    assert oauth_token not in str(captured)
+
+
+@pytest.mark.parametrize("key_env", ["OFFICIAL_X_KEY", "HERMES_GATEWAY_LOCK_DIR"])
+def test_x_search_rejects_credential_names_reserved_outside_gateway(monkeypatch, key_env):
+    from hermes_cli.profile_env import is_global_env
+    from plugins.web.xai import x_search
+
+    if key_env != "OFFICIAL_X_KEY":
+        assert is_global_env(key_env)
+    monkeypatch.setenv(key_env, "not-a-gateway-key")
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+        "providers": {"xai": {"base_url": "https://api.x.ai/v1", "key_env": "OFFICIAL_X_KEY"}},
+        "x_search": {"provider": "gateway", "gateway": {
+            "base_url": "https://gateway.example/v1", "key_env": key_env, "model": "m",
+        }},
+    })
+    monkeypatch.setattr(requests, "post", lambda *a, **k: pytest.fail("no request may be sent"))
+    assert x_search.check_x_search_requirements() is False
+    result = json.loads(x_search.x_search_tool(query="latest posts"))
+    assert "dedicated gateway environment variable" in result["error"]
+
+
+def test_x_search_gateway_is_default_off(monkeypatch):
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("XAI_API_KEY", "xai-secret")
+    monkeypatch.setattr("hermes_cli.config.load_config", dict)
+    captured = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None, **_kwargs):
+        captured["url"] = url
+        return _FakeResponse({"output_text": "xai"})
+
+    monkeypatch.setattr("requests.post", _fake_post)
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert result["credential_source"] == "xai"
+    assert result["success"] is True
+    assert captured["url"].startswith("https://api.x.ai/")
+
+
+@pytest.mark.parametrize("provider", [None, "xai", "xai-oauth"])
+def test_unselected_x_search_gateway_is_ignored(monkeypatch, provider):
+    from plugins.web.xai import x_search
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"x_search": {
+        "provider": provider, "gateway": "this is deliberately malformed",
+    }})
+    calls = []
+
+    def credentials(*, prefer_api_key):
+        return {"api_key": "api-fixture" if prefer_api_key else "oauth-fixture",
+                "provider": "xai" if prefer_api_key else "xai-oauth"}
+
+    def post(url, *, headers, json, timeout):
+        calls.append((url, headers["Authorization"]))
+        return _FakeResponse({"output_text": "ok"})
+
+    monkeypatch.setattr(x_search, "resolve_xai_http_credentials", credentials)
+    monkeypatch.setattr(x_search.requests, "post", post)
+    assert json.loads(x_search.x_search_tool(query="latest posts"))["success"] is True
+    assert calls == [("https://api.x.ai/v1/responses", "Bearer " + (
+        "oauth-fixture" if provider == "xai-oauth" else "api-fixture"
+    ))]
+
+
+def test_x_search_gateway_uses_configured_bearer_and_refuses_redirect(monkeypatch, tmp_path):
+    from io import BytesIO
+
+    from urllib3.response import HTTPResponse
+
+    from plugins.web.xai import x_search
+
+    netrc = tmp_path / "fixture.netrc"
+    netrc.write_text("machine gateway.example login unrelated password fixture-password\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-fixture")
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"x_search": {
+        "provider": "gateway", "gateway": {
+            "base_url": "https://gateway.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY", "model": "m",
+        },
+    }})
+    requests_sent = []
+
+    def send(adapter, request, **_kwargs):
+        requests_sent.append((request.url, request.headers["Authorization"]))
+        raw = HTTPResponse(body=BytesIO(), status=307, headers={"Location": "/other"})
+        return adapter.build_response(request, raw)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    result = json.loads(x_search.x_search_tool(query="latest posts"))
+    assert not result["success"]
+    assert "redirected" in result["error"], result
+    assert requests_sent == [("https://gateway.example/v1/responses", "Bearer gateway-fixture")]

@@ -249,13 +249,13 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
         ],
     },
     "x_search": {
-        "name": "X (Twitter) Search", "setup_title": "Select xAI Credential Source",
+        "name": "X (Twitter) Search", "setup_title": "Select X Search Backend",
         "setup_note": (
             "Hermes routes X searches through xAI's built-in x_search Responses tool for read-only public X "
             "discovery. Use the xurl skill for authenticated X API reads and account actions. Both credential "
             "sources hit the same https://api.x.ai/v1/responses endpoint — pick whichever you already have. "
             "When unset, XAI_API_KEY is preferred if both are configured (better citation fidelity); "
-            "selecting a source here pins which credential x_search prefers."
+            "select either official source or a self-hosted gateway configured under x_search.gateway in config.yaml."
         ),
         "icon": "🐦",
         "providers": [
@@ -264,6 +264,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row("xAI API key", "paid", "Direct xAI API billing via XAI_API_KEY",
                  [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")],
                  x_search_provider="xai"),
+            _row("Self-hosted gateway", "self-hosted", "Set base_url, key_env and model under x_search.gateway in config.yaml",
+                 x_search_provider="gateway"),
         ],
     },
     "browser": {
@@ -492,6 +494,9 @@ def _toolset_has_keys(
     """Check if a toolset's required API keys are configured."""
     if config is None:
         config = load_config()
+    if ts_key == "x_search":
+        from tools.toolsets import _x_search_credentials_present
+        return _x_search_credentials_present(config)
     if ts_key == "vision":
         try:
             from agent.auxiliary_client import resolve_vision_provider_client

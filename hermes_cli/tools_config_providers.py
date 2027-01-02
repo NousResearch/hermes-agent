@@ -184,6 +184,12 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
     from hermes_cli.tools_config import _POST_SETUP_READY, _provider_env_ready, get_nous_subscription_features
     from hermes_cli.tools_config_post_setup import _POST_SETUP_AUTH_READY
 
+    if provider.get("x_search_provider") == "gateway":
+        from tools.toolsets import _x_search_credentials_present  # health: allow PLC0415 -- tools_config imports the picker
+        if not _is_provider_active(provider, config):
+            return "needs_setup"
+        return "ready" if _x_search_credentials_present(config) else "needs_setup"
+
     # A plugin TTS/STT row answers through its provider's own probe, keyed or not: its keys can be
     # set while its SDK or engine is missing, and transcription would still refuse it.
     voice_plugin = _voice_plugin_readiness(provider)
@@ -271,6 +277,9 @@ def _toolset_needs_configuration_prompt(ts_key: str, config: dict, *, force_fres
     if not cat:
         return not _toolset_has_keys(ts_key, config, force_fresh=force_fresh)
 
+    if ts_key == "x_search":
+        return not _toolset_has_keys(ts_key, config, force_fresh=force_fresh)
+
     # An unsatisfied post_setup install-state check (e.g. cua-driver not on PATH yet) forces the
     # configuration flow so `_configure_provider` runs the hook and the install actually happens.
     for provider in _visible_providers(cat, config, force_fresh=force_fresh):
@@ -289,9 +298,6 @@ def _toolset_needs_configuration_prompt(ts_key: str, config: dict, *, force_fres
         return not fal_key_is_configured() and not _any_plugin_provider_available("agent.image_gen_registry")
     if ts_key == "video_gen":  # no in-tree fallback — every video backend is a plugin
         return not _any_plugin_provider_available("agent.video_gen_registry")
-    if ts_key == "x_search":
-        from tools.toolsets import _xai_credentials_present
-        return not _xai_credentials_present()
 
     return not _toolset_has_keys(ts_key, config, force_fresh=force_fresh)
 

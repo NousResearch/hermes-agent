@@ -750,7 +750,7 @@ CONFIGURABLE_TOOLSETS = [
 
 
 # OFF by default for new installs (still in _HERMES_CORE_TOOLS; the checklist won't pre-select them). x_search
-# auto-enables when xAI creds exist; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
+# auto-enables when its selected backend is configured; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
 # toolsets (catalog / bundled plugin) that stay opt-in once installed.
 _DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
 
@@ -777,6 +777,19 @@ def _xai_credentials_present() -> bool:
     except ImportError:  # pragma: no cover — secret_scope is in-repo
         get_secret = os.environ.get
     return bool(str(get_secret("XAI_API_KEY") or "").strip())
+
+
+def _x_search_credentials_present(config: dict) -> bool:
+    from agent.web_search_provider import resolve_search_gateway  # health: allow PLC0415 -- no requests import while discovering toolsets
+    from hermes_cli.config import cfg_get  # health: allow PLC0415 -- config loader also builds toolset defaults
+
+    if str(cfg_get(config, "x_search", "provider") or "").strip().lower() == "gateway":
+        try:
+            resolve_search_gateway(config, "x_search", official_env="XAI_API_KEY", official_providers=("xai", "xai-oauth"))
+        except (ValueError, RuntimeError):
+            return False
+        return True
+    return _xai_credentials_present()
 
 
 # A classic CLI on a gateway session reads plugin toolsets from the gateway instead of loading plugins
@@ -949,14 +962,14 @@ def _explicit_toolsets(
     return enabled
 
 
-def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_configured: bool) -> set[str]:
+def _composite_toolsets(toolset_names: list[str], config: dict, platform: str, explicitly_configured: bool) -> set[str]:
     """Enabled set inferred from composite names by reverse-mapping tool names (only while no explicit list is
-    saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off."""
+    saved). ``x_search`` is not in any composite, so inject it when the selected source is ready and exempt it from default-off."""
 
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
-    if _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
+    if toolset_names and _toolset_allowed_for_platform("x_search", platform) and _x_search_credentials_present(config):
         enabled.add("x_search")
         default_off.discard("x_search")
     return enabled - default_off
@@ -1051,7 +1064,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     if any(ts in explicit_known_keys for ts in toolset_names):
         enabled_toolsets = _explicit_toolsets(toolset_names, explicit_known_keys, config, platform, explicitly_configured)
     else:
-        enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
+        enabled_toolsets = _composite_toolsets(toolset_names, config, platform, explicitly_configured)
 
     _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
     if plugin_ts_keys:

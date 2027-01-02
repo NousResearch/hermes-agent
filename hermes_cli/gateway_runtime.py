@@ -540,6 +540,30 @@ def _upgrade_sessions_only(home: Path, observed: GatewayDiscovery, deadline: flo
     return GatewayDiscovery("draining", reason_code="replaced")
 
 
+def _upgrade_older_package(home: Path, observed: GatewayDiscovery, deadline: float,
+                           replaced: set[Path] | None, *, full: bool,
+                           windows: bool = _NATIVE_WINDOWS) -> GatewayDiscovery:
+    """A full-gateway caller on a packaged Windows install found a ready owner running from an
+    older version of the same MSIX package family: stop it once when idle (via the planned stop)
+    so ensure starts a gateway from the active package instead of attaching to an orphaned one.
+    A busy owner, a newer package, another family/install, or a refused stop stays attached."""
+    endpoint = observed.endpoint
+    if not windows or not full or replaced is None or home in replaced:
+        return observed
+    if observed.state != "ready" or endpoint is None:
+        return observed
+    from hermes_cli import gateway_runtime_replace as replace
+    control = control_home_for(home, endpoint)
+    if not replace.owner_runs_older_package(control, deadline=deadline):
+        return observed
+    if _owner_has_live_work(control):
+        return observed
+    replaced.add(home)
+    if replace.replace_incompatible_owner(home, deadline=deadline) is not None:
+        return observed
+    return GatewayDiscovery("draining", reason_code="replaced")
+
+
 def _owner_has_live_work(control_home: Path) -> bool:
     """The ``active-work`` answer the lifecycle stop guard refuses on: live units, or no answer (unknown)."""
     from hermes_cli.gateway_lifecycle_guards import live_work
@@ -685,6 +709,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
             # The home as given too: resolving a link can lead out of the root, past its marker.
             observed = run_elsewhere_verdict(profile_home) or _observe_replacing_stale(home, deadline, replaced)
             observed = _upgrade_sessions_only(home, observed, deadline, replaced, full=not (idle_exit or sessions_only))
+            observed = _upgrade_older_package(home, observed, deadline, replaced, full=not (idle_exit or sessions_only))
             if observed.reason_code == "control_timeout":
                 continue  # the probe used its whole budget; the next one raises unless extended
             if observed.state == "draining" and observed.reason_code in _RETIRING:

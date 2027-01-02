@@ -423,6 +423,30 @@ def _resolve_cron_interpreter(interpreter: str) -> tuple[Optional[str], Optional
     return str(resolved), None
 
 
+def _missing_windows_python_error(python_exe: str, script_name: str) -> Optional[str]:
+    """Actionable error when the default Windows cron interpreter is missing (e.g. a gateway
+    orphaned on a replaced MSIX package folder), else None."""
+    try:
+        if _sched.Path(python_exe).is_file():
+            return None
+    except OSError:
+        pass
+    from hermes_platform.resolver.windows_package import package_full_name
+
+    pkg = package_full_name(python_exe, os.environ)
+    if pkg:
+        return (
+            f"Cannot run Python script {script_name!r}: interpreter not found at {python_exe}. "
+            f"This gateway is still running from outdated app package {pkg}. "
+            "Restart the gateway (`hermes gateway restart`) or reopen Hermes so it starts "
+            "from the active package."
+        )
+    return (
+        f"Cannot run Python script {script_name!r}: Python interpreter not found at {python_exe}. "
+        "Restart the gateway (`hermes gateway restart`) and verify the installation."
+    )
+
+
 def _script_argv(
     path: Path, interpreter: Optional[str] = None,
 ) -> tuple[Optional[list[str]], dict[str, str], Optional[str]]:
@@ -450,6 +474,8 @@ def _script_argv(
         argv, env_overlay = _posix_cron_script_argv(path)
         return argv, env_overlay, None
     python_exe, env_overlay = _windows_cron_python_invocation(sys.executable)
+    if missing_err := _missing_windows_python_error(python_exe, path.name):
+        return None, {}, missing_err
     if env_overlay:
         return _windows_cron_bootstrap_argv(python_exe, env_overlay, str(path)), env_overlay, None
     return [python_exe, str(path)], env_overlay, None

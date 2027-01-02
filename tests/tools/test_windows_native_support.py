@@ -719,3 +719,42 @@ class TestCronSchedulerBashResolution:
         assert argv is None
         assert "bash not found" in error
         assert "job.sh" in error
+
+
+class TestCronSchedulerWindowsPythonValidation:
+    """cron.scheduler_script must report an actionable error instead of raw [WinError 2] when the
+    default Windows Python interpreter is missing (e.g. gateway orphaned on an outdated MSIX bundle)."""
+
+    def test_missing_packaged_python_reports_outdated_package(self, monkeypatch):
+        from cron import scheduler_script
+
+        old_pkg = "NousResearch.HermesBundled_2026.8665.2170.0_arm64__e60prshbsznhj"
+        stale_exe = rf"C:\Program Files\WindowsApps\{old_pkg}\app\resources\agent-payload\tools\python\python.exe"
+        monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+
+        error = scheduler_script._missing_windows_python_error(stale_exe, "daily.py")
+
+        assert error is not None
+        assert "daily.py" in error
+        assert old_pkg in error
+        assert "hermes gateway restart" in error
+
+    def test_missing_non_packaged_python_reports_missing_interpreter(self, tmp_path):
+        from cron import scheduler_script
+
+        missing_exe = str(tmp_path / "gone" / "python.exe")
+
+        error = scheduler_script._missing_windows_python_error(missing_exe, "daily.py")
+
+        assert error is not None
+        assert "daily.py" in error
+        assert missing_exe in error
+        assert "hermes gateway restart" in error
+
+    def test_existing_python_returns_none(self, tmp_path):
+        from cron import scheduler_script
+
+        present_exe = tmp_path / "python.exe"
+        present_exe.write_text("", encoding="utf-8")
+
+        assert scheduler_script._missing_windows_python_error(str(present_exe), "daily.py") is None

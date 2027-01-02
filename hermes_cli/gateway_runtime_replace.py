@@ -23,9 +23,11 @@ Refused, never stopped:
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -192,6 +194,47 @@ def retire_sessions_only_owner(home: Path | None = None, pid: int | None = None,
         return False
     print("↻ Replacing the dashboard's sessions-only gateway with the full gateway")
     return replace_incompatible_owner(target, deadline=time.monotonic() + seconds) is None
+
+
+def _older_same_package(owner_exe: str | None, own_exe: str, environ: Mapping[str, str]) -> bool:
+    """True when *owner_exe* runs from an older version of *own_exe*'s MSIX package family."""
+    from hermes_platform.resolver.windows_package import (
+        _version_key, package_full_name, same_family_packages,
+    )
+    own_pkg = package_full_name(own_exe, environ)
+    owner_pkg = package_full_name(owner_exe, environ) if owner_exe else None
+    if not own_pkg or not owner_pkg or own_pkg.casefold() == owner_pkg.casefold():
+        return False
+    if not same_family_packages(own_pkg, [owner_pkg]):
+        return False
+    own_ver = _version_key(own_pkg.split("_")[1])
+    owner_ver = _version_key(owner_pkg.split("_")[1])
+    return bool(own_ver and owner_ver and owner_ver < own_ver)
+
+
+def owner_runs_older_package(control: Path, *, deadline: float, own_exe: str | None = None) -> bool:
+    """True when the verified gateway answering *control* runs from an older version of this
+    install's MSIX package family (so its bundled interpreter and tools point at an old package)."""
+    from hermes_platform.resolver.windows_package import package_full_name
+    exe = sys.executable if own_exe is None else own_exe
+    if package_full_name(exe, os.environ) is None:
+        return False
+    budget = deadline - time.monotonic()
+    if budget <= 0:
+        return False
+    try:
+        found = _identify(control, timeout=min(2.0, budget))
+    except (OSError, ValueError, TypeError):
+        return False
+    if found is None:
+        return False
+    resolved_control, payload = found
+    verdict = _verified_owner(resolved_control, payload)
+    if isinstance(verdict, str):
+        return False
+    pid, _start_time = verdict
+    from hermes_cli.windows_package_update_gateways import _process_exe
+    return _older_same_package(_process_exe(pid), exe, os.environ)
 
 
 def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:

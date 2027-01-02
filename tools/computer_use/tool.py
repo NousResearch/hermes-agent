@@ -12,7 +12,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sys
 import threading
 import time
@@ -27,10 +26,11 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
-from tools.computer_use import observation, program
+from tools.computer_use import app_blocklist, observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
+from tools.computer_use.hard_blocks import _BLOCKED_KEY_COMBOS, _BLOCKED_TYPE_PATTERNS, _canon_key_combo
 from tools.computer_use.notebook import Dialog, Notebook, binding, established, lookup
 
 if TYPE_CHECKING:
@@ -49,27 +49,10 @@ def set_approval_callback(cb) -> None:
     global _approval_callback
     _approval_callback = cb
 
-# Hard-blocked regardless of approval level (e.g. logout kills the session Hermes runs in). Alt is
-# canonicalized to option, so the Windows variants are blocked before any backend sees them.
-# See #4562.
-_BLOCKED_KEY_COMBOS = {
-    frozenset({"cmd", "shift", "backspace"}), frozenset({"cmd", "option", "backspace"}),  # empty trash / force delete
-    frozenset({"cmd", "ctrl", "q"}), frozenset({"cmd", "shift", "q"}),                    # lock screen / log out
-    frozenset({"cmd", "option", "shift", "q"}), frozenset({"win", "l"}),                  # force log out / lock
-    frozenset({"ctrl", "option", "delete"}), frozenset({"ctrl", "option", "del"}), frozenset({"option", "f4"}),
-}
-_KEY_ALIASES = {"command": "cmd", "control": "ctrl", "alt": "option", "⌘": "cmd", "⌥": "option",
-                "windows": "win", "super": "win", "meta": "win"}
-_BLOCKED_TYPE_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (  # dangerous shell patterns for `type` (last one: fork bomb)
-    r"curl\s+[^|]*\|\s*bash", r"curl\s+[^|]*\|\s*sh", r"wget\s+[^|]*\|\s*bash",
-    r"\bsudo\s+rm\s+-[rf]", r"\brm\s+-rf\s+/\s*$", r":\s*\(\)\s*\{\s*:\|:\s*&\s*\}")]
-
-def _canon_key_combo(keys: str) -> frozenset:
-    # Split on "+" AND "-": cua-driver accepts hyphenated combos, so "ctrl-alt-delete" would bypass otherwise.
-    return frozenset(_KEY_ALIASES.get(p, p) for p in (q.strip().lower() for q in re.split(r"\s*[+\-]\s*", keys)) if p)
-
 def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     """JSON error for hard-blocked input, else None. Runs BEFORE the approval prompt."""
+    if (err := app_blocklist.denial(args.get("app"), "explicit app= target")) is not None:
+        return err
     if action == "type" and (pat := next((p.pattern for p in _BLOCKED_TYPE_PATTERNS if p.search(args.get("text", ""))), None)):
         return json.dumps({"error": f"blocked pattern in type text: {pat!r}",
                            "hint": "Dangerous shell patterns cannot be typed via computer_use."})
@@ -183,6 +166,12 @@ def _input_target(backend: ComputerUseBackend) -> InputTarget:
     if isinstance(backend, ComputerUseBackend):
         return backend.input_target()
     return ComputerUseBackend.input_target(backend)
+
+
+def _sticky_target_denial(backend) -> Optional[str]:
+    """Input lands on the last captured/focused app even without app=, so refuse when THAT app is blocklisted
+    (an unknown target fails open; the next capture names it)."""
+    return app_blocklist.denial(_input_target(backend).get("app"), "current sticky target")
 
 
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
@@ -610,6 +599,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         if session_id:
             _reset_screenshot_dedup(_scoped_sid(session_id))
         return _refused(e)
+    except app_blocklist.AppBlocked as e:
+        return str(e)
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
@@ -915,7 +906,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         return result
     except Exception as exc:  # health: allow BLE001 -- never mask already dispatched input on a lost follow-up
         fence()  # a takeover must discard both the observation and receipt
-        return _observation_failure(backend, report, type(exc).__name__)
+        return _observation_failure(backend, report, str(exc) if isinstance(exc, app_blocklist.AppBlocked) else type(exc).__name__)
 
 
 def _bind_window(backend, args, step, fence, session_id, state, output):
@@ -1230,7 +1221,9 @@ def _step_stops(payload: dict[str, Any]) -> bool:
                 and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
 
 def _send_step(backend, step, fence, session_id, capture_after):
-    if step["action"] == "move" or "path" in step:
+    if step["action"] == "move" or "path" in step:  # these never reach _dispatch's guards
+        if (refusal := _sticky_target_denial(backend)) is not None:
+            return refusal
         target = backend._last_target
         bound = _input_target(backend) if capture_after else None
 
@@ -1420,6 +1413,8 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     if spec is None:
         return json.dumps({"error": f"unknown action {action!r}" + (f" — did you mean {hint!r}? See the action enum in the tool schema."
                                                                  if (hint := _ACTION_SUGGESTIONS.get(str(action))) else "")})
+    if spec.input and (refusal := _sticky_target_denial(backend)) is not None:
+        return refusal
     # app= guard: input goes to the sticky target from the last capture/focus_app and the backend drops app=
     # silently — refuse a clear mismatch rather than type into the wrong window while reporting ok:true.
     if (spec.input and isinstance(requested_app := args.get("app"), str) and requested_app.strip()
@@ -1753,6 +1748,10 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
             cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"], **lost)
         else:
             cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
+    except app_blocklist.AppBlocked as e:  # the input landed; its window may not be shown
+        refusal = json.loads(str(e))
+        return json.dumps({**_action_payload(res), "code": refusal["code"], "observation_error": refusal["error"],
+                           "hint": f"The input was already delivered; do not repeat it. {refusal['hint']}"})
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
         return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")

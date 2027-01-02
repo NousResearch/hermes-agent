@@ -598,7 +598,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     def clear_selected_status():
         _store.connecting.difference_update(selected_status)
         for key in selected_status:
-            _store.connect_errors.pop(key, None)
+            _store.clear_connect_error(key)
             _store.scope_keys.pop(key, None)
             _store.tool_scopes.pop(key, None)
             _store.adopted_identities.pop(key, None)

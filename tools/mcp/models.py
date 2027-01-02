@@ -37,6 +37,8 @@ class MCPRuntimeStore:
     adopted_identities: dict[ServerKey, dict[Optional[str], Optional[str]]] = field(default_factory=dict)
     connecting: set[ServerKey] = field(default_factory=set)
     connect_errors: dict[ServerKey, str] = field(default_factory=dict)
+    # The class the raise site tagged (``failure_class``) on the error above; untagged errors have no entry.
+    connect_error_classes: dict[ServerKey, str] = field(default_factory=dict)
     orphaned_adopters: dict[str, set[str]] = field(default_factory=dict)
     lazy_configs: dict[ServerKey, dict[str, Any]] = field(default_factory=dict)
     lazy_fingerprints: dict[ServerKey, str] = field(default_factory=dict)
@@ -64,6 +66,11 @@ class MCPRuntimeStore:
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
     loop_borrowers: int = 0  # one-off connections (tests, single reads) running on the loop unregistered
+
+    def clear_connect_error(self, key: ServerKey) -> None:
+        """Drop *key*'s recorded connect error and its class together (under ``lock``)."""
+        self.connect_errors.pop(key, None)
+        self.connect_error_classes.pop(key, None)
 
 
 _RUNTIME_STORE = MCPRuntimeStore()
@@ -474,7 +481,7 @@ def _check_call_admission(server) -> None:
 
 _KEYED_LEDGERS = (
     "servers", "scope_keys", "tool_scopes", "adopted_identities",
-    "connect_errors", "breaker_application_tool",
+    "connect_errors", "connect_error_classes", "breaker_application_tool",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
     "connect_retry_after", "connect_failures", "connect_retry_identity", "error_counts",
     "breaker_opened_at", "errors_all_application", "trust_levels",

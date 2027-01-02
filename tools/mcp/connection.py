@@ -1589,7 +1589,7 @@ class MCPServerTask:
         with _store.lock:
             for key in owned:
                 if _store.servers.get(key) is self:
-                    _store.connect_errors.pop(key, None)
+                    _store.clear_connect_error(key)
 
 
 _OSV_MALWARE_CHECK_TIMEOUT_S = 5.0

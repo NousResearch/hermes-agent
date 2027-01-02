@@ -360,6 +360,8 @@ def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[
             entry["next_action"] = next_action
         if row.get("error"):
             entry["error"] = str(row["error"])
+        if row.get("failure_class"):
+            entry["failure_class"] = row["failure_class"]
         out.append(entry)
     return out
 

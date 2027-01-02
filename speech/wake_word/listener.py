@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from speech.audio_import_guard import CAPTURE, ENGINE, audio_import_problem, require_safe_audio_import
 # The engine classes are re-exported on purpose: _build_engine resolves the
 # _PROVIDERS names on THIS module so a test (or plugin) can swap one engine.
 from speech.portaudio_device import resolve_device
@@ -197,6 +198,7 @@ def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> 
 # ── Audio capture (lazy — never import sounddevice at module load) ──
 
 def _import_audio():
+    require_safe_audio_import(CAPTURE)
     import numpy as np
     from tools.tts_tool import _import_sounddevice
 
@@ -347,6 +349,8 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
     deps_ok = pm.available(feature)
     platform_ok = deps_ok or supported(feature)
     lazy_ok = lazy_installs_allowed()
+    capture_mode = resolve_capture_mode(cfg)
+    local_capture = capture_mode == "local"
     # The audio probe imports sounddevice + numpy — two of the very packages
     # the lazy installer would fetch — so it can only be trusted once the
     # feature's deps are installed. On a fresh install (deps missing, lazy
@@ -354,7 +358,9 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
     # ``pm.ensure_import()`` and the stream-open surfaces any real audio
     # problem. Gating ``available`` on the probe here made the lazy-install
     # path unreachable (the probe always failed before ensure() could run).
-    audio_ok = _audio_available() if deps_ok else False
+    audio_ok = _audio_available() if deps_ok and local_capture else False
+    # Client capture loads NumPy here too: the engine is fed NumPy frames.
+    crash = audio_import_problem(CAPTURE if local_capture else ENGINE) if deps_ok else ""
     key_ok = True
     # The full wake loop is wake → record → STT → agent → TTS. Arming without
     # either end configured gives a mic that hears you and then does nothing
@@ -374,7 +380,9 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
         hint = "Set PORCUPINE_ACCESS_KEY (free key at https://console.picovoice.ai)."
     elif not deps_ok and not lazy_ok:
         hint = install_hint(feature)
-    elif deps_ok and not audio_ok and resolve_capture_mode(cfg) == "local":
+    elif crash:
+        hint = crash
+    elif deps_ok and local_capture and not audio_ok:
         hint = "Microphone capture needs sounddevice + numpy and a working audio device."
     elif not stt_ok or not tts_ok:
         missing = " and ".join(
@@ -382,8 +390,6 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
         )
         hint = (f"Wake word needs {missing} configured — run `hermes tools` "
                 f"(Voice section) or see the voice-mode docs.")
-
-    capture_mode = resolve_capture_mode(cfg)
 
     # Client capture needs deps (engine) but not a server-side PortAudio device.
     if capture_mode == "client":
@@ -396,9 +402,9 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
                     "build with client-capture wake support.")
 
     return {
-        "available": platform_ok and key_ok and stt_ok and tts_ok and mic_ok, "provider": provider,
+        "available": platform_ok and key_ok and stt_ok and tts_ok and mic_ok and not crash, "provider": provider,
         "deps_available": deps_ok, "audio_available": audio_ok,
-        "local_input_available": _local_input_device_ready() if deps_ok else False,
+        "local_input_available": _local_input_device_ready() if deps_ok and local_capture else False,
         "capture": capture_mode, "access_key_set": key_ok, "stt_available": stt_ok, "tts_available": tts_ok,
         "phrase": wake_phrase(cfg), "hint": hint,
     }
@@ -908,10 +914,14 @@ def engine_error() -> str:
 
 
 def get_input_device_status(cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Return configured/active PortAudio input diagnostics for status UIs."""
+    """Return active input details, or configured local diagnostics unless capture is client."""
     if (det := _current_detector()) is not None:
         return dict(det.input_device_details)
-    return _describe_input_device(_input_device(cfg if cfg is not None else load_wake_word_config()))
+    resolved_cfg = cfg if cfg is not None else load_wake_word_config()
+    selector = _input_device(resolved_cfg)
+    if str(_get(resolved_cfg, "capture") or "auto").strip().lower() in ("client", "remote", "external"):
+        return {"selector": selector}
+    return _describe_input_device(selector)
 
 
 def get_last_match() -> Optional[tuple[str, str]]:

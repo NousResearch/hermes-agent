@@ -972,6 +972,19 @@ def test_resolve_capture_mode_auto_and_prefer_client(monkeypatch):
     assert ww.resolve_capture_mode({"capture": "client"}, prefer_client=True) == "client"
 
 
+def test_get_input_device_status_skips_portaudio_for_client_capture(monkeypatch):
+    monkeypatch.setattr(ww, "_current_detector", lambda: None)
+    monkeypatch.setattr(
+        ww,
+        "_import_audio",
+        lambda: pytest.fail("client capture must not import sounddevice"),
+    )
+
+    assert ww.get_input_device_status({"capture": "client", "input_device": "mic-1"}) == {
+        "selector": "mic-1"
+    }
+
+
 def test_client_capture_feed_fires(monkeypatch, tmp_path):
     np = pytest.importorskip("numpy")
 

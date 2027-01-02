@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from persistence.core.errors import PermanentStoreError
 from tests.persistence_sqlite.authority._support import counted_transactions, dump
 from tests.persistence_sqlite.authority._admission_support import (
     EPOCH, admit, assert_rolls_back, begin_epoch, claim, register, settle, steer,
@@ -168,6 +169,36 @@ def test_unheld_media_is_one_write_that_writes_nothing(seeded):
         store.admissions.unheld_media([v["reference"]], after_id=0, retain_history=True, media_root="/media")
     assert counts == {"write": 1, "read": 0}
     assert dump(path) == before
+
+
+@pytest.mark.parametrize("request_id, group, media", [
+    ("x2", "attachments_v1", {}),
+    ("x2", "native_text_v1", [{"path": None}]),
+    ("x1", "api_turn_v1", False),
+])
+def test_a_corrupt_hold_never_releases_a_candidate(seeded, request_id, group, media):
+    path, store, v = seeded(_media_seed)
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE session_admissions SET payload_json=? WHERE request_id=?",
+        (json.dumps({group: {"media": media}}), request_id)))
+    before = dump(path)
+    with pytest.raises(PermanentStoreError):
+        store.admissions.unheld_media([v["reference"]], after_id=0, retain_history=False, media_root="/media")
+    assert dump(path) == before
+
+
+@pytest.mark.parametrize("media", ["not a list", ["not a reference"], [{}]])
+def test_a_bad_settled_projection_does_not_hide_other_rows(seeded, media):
+    def seed(db, epoch):
+        values = _media_seed(db, epoch)
+        settle(db, claim(db, "m2"))
+        return values
+
+    _, store, v = seeded(seed)
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE session_admissions SET payload_json=? WHERE request_id='x1'",
+        (json.dumps({"attachments_v1": {"media": media}}),)))
+    assert store.admissions.settled_media() == [[v["live"]]]
 
 
 def _candidate_seed(db, epoch):

@@ -1,8 +1,11 @@
+import { stripAnsi } from '@hermes/shared/ansi'
 import type {
   MessageCompletePayload,
   SubagentEventPayload,
   ToolCompletePayload,
-  ToolLabel
+  ToolLabel,
+  ToolProgressPayload,
+  ToolStartPayload
 } from '@hermes/shared/gateway-events'
 import type { SessionInterruptResponse } from '@hermes/shared/gateway-types'
 
@@ -20,6 +23,7 @@ import { hasReasoningTag, openReasoningBlock, splitReasoning } from '../lib/reas
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
   boundedLiveRenderText,
+  compactPreview,
   estimateTokensRough,
   formatToolCall,
   formatToolLabel,
@@ -1083,6 +1087,31 @@ class TurnController {
     this.activeTools = [...this.activeTools, { context, id: toolId, labels, name, startedAt: Date.now(), verboseArgs }]
 
     patchTurnState({ toolTokens: this.toolTokenAcc, tools: this.activeTools })
+  }
+
+  /** `tool.start` as the gateway sends it; the verbose args lose their escape sequences. */
+  recordToolStartEvent({ args_text, context, labels, name, tool_id }: ToolStartPayload) {
+    this.recordToolStart(
+      tool_id,
+      name ?? 'tool',
+      context ?? '',
+      args_text ? stripAnsi(String(args_text)) : undefined,
+      labels ?? undefined
+    )
+  }
+
+  recordToolProgress({ message, percent, tool_id: toolId }: ToolProgressPayload) {
+    // A third-party server's text, of any length: cut first (stripping escapes from an unbounded
+    // message can block the UI for seconds), then one line without escape sequences.
+    const status = compactPreview(stripAnsi((message ?? '').slice(0, 512)), 64)
+    const progress = [percent == null ? '' : `${Math.round(percent)}%`, status].filter(Boolean).join(' · ')
+
+    if (!progress || !this.activeTools.some(tool => tool.id === toolId && tool.progress !== progress)) {
+      return
+    }
+
+    this.activeTools = this.activeTools.map(tool => (tool.id === toolId ? { ...tool, progress } : tool))
+    patchTurnState({ tools: this.activeTools })
   }
 
   reset() {

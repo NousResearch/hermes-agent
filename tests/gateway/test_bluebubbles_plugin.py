@@ -50,6 +50,94 @@ class TestBlueBubblesConfigLoading:
         assert bc.extra["mention_patterns"] == ["(?i)^amos\\b"]
 
 
+class TestIMessageAvailability:
+    chat = "iMessage;-;person+test@example.org"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("response", [
+        {"data": {"available": False}}, {"data": {"available": "false"}},
+        {"data": {"available": 1}}, {"data": None}, {"status": 403, "data": {"available": True}},
+        httpx.ReadTimeout("private diagnostics"),
+    ])
+    async def test_no_text_post_on_unavailable_or_uncertain_handle(self, monkeypatch, response):
+        adapter = _make_adapter(monkeypatch, check_imessage_availability=True)
+        adapter._private_api_enabled = adapter._helper_connected = True
+        get = AsyncMock(side_effect=[response])
+        post = AsyncMock(return_value={"status": 200})
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(adapter, "_api_post", post)
+
+        result = await adapter._send_with_retry(self.chat, "hello")
+        assert not result.success and "private diagnostics" not in result.error
+        assert "person" not in result.error
+        post.assert_not_awaited()
+        get.assert_awaited_once_with("/api/v1/handle/availability/imessage?address=person%2Btest%40example.org")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target", ["SMS;-;person@example.org", "any;-;person@example.org",
+                                        "iMessage;-;", "person@example.org"])
+    async def test_no_service_downgrade_or_new_chat(self, monkeypatch, target):
+        adapter = _make_adapter(monkeypatch, check_imessage_availability=True)
+        adapter._private_api_enabled = adapter._helper_connected = True
+        post = AsyncMock(return_value={"data": []})
+        monkeypatch.setattr(adapter, "_api_post", post)
+        result = await adapter._send_with_retry(target, "hello")
+        assert not result.success
+        assert all(call.args[0] == "/api/v1/chat/query" for call in post.await_args_list)
+
+    @pytest.mark.asyncio
+    async def test_rechecks_on_next_send_and_pins_resolved_chat(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch, check_imessage_availability=True)
+        adapter._private_api_enabled = adapter._helper_connected = True
+        get = AsyncMock(side_effect=[{"data": {"available": ok}} for ok in (False, True)])
+        post = AsyncMock(return_value={"data": {"guid": "ok"}})
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(adapter, "_api_post", post)
+        adapter._guid_cache["person+test@example.org"] = self.chat
+        assert not (await adapter.send(self.chat, "first")).success
+        assert (await adapter.send("person+test@example.org", "a\n\nb", reply_to="original")).success
+        assert get.await_count == 2
+        assert [call.args[1]["message"] for call in post.await_args_list] == ["a", "b"]
+        for call in post.await_args_list:
+            payload = call.args[1]
+            assert payload["method"] == "private-api" and payload["chatGuid"] == self.chat
+            assert payload["selectedMessageGuid"] == "original"
+
+    @pytest.mark.asyncio
+    async def test_does_not_probe_a_different_resolved_handle(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch, check_imessage_availability=True)
+        adapter._private_api_enabled = adapter._helper_connected = True
+        adapter._guid_cache["another@example.org"] = self.chat
+        get, post = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(adapter, "_api_post", post)
+        assert not (await adapter.send("another@example.org", "hello")).success
+        get.assert_not_awaited()
+        post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_helper_refuses_dm_but_not_group(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch, check_imessage_availability=True)
+        post = AsyncMock(return_value={"data": {"guid": "sent"}})
+        get = AsyncMock()
+        monkeypatch.setattr(adapter, "_api_post", post)
+        monkeypatch.setattr(adapter, "_api_get", get)
+        assert not (await adapter._send_with_retry(self.chat, "private")).success
+        assert (await adapter.send("iMessage;+;group", "group")).success
+        get.assert_not_awaited()
+        post.assert_awaited_once()
+        assert post.await_args.args[1]["chatGuid"] == "iMessage;+;group"
+
+    @pytest.mark.asyncio
+    async def test_disabled_by_default(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        get = AsyncMock()
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(adapter, "_api_post", AsyncMock(return_value={"status": 200}))
+        assert (await adapter.send(self.chat, "hello")).success
+        get.assert_not_awaited()
+
+
 class TestBlueBubblesHelpers:
 
 

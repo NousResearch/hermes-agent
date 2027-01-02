@@ -63,6 +63,25 @@ platforms:
         - '(?<![\w@])@?amos\b[,:\-]?'
 ```
 
+#### Optional: Check iMessage availability before sending text
+
+For an iMessage-only setup with the BlueBubbles Private API and helper connected:
+
+```yaml
+platforms:
+  bluebubbles:
+    extra:
+      check_imessage_availability: true
+```
+
+Hermes checks the exact address of an existing iMessage DM before sending the first bubble.
+If the server cannot confirm availability, Hermes sends no text. A later attempt by the
+gateway delivery ledger checks again. A stale negative can therefore delay a reply.
+The option does not create new chats or select SMS or an ambiguous service. Existing
+iMessage groups skip the single-handle check. Attachments are unaffected.
+
+This check is off by default. Availability does not confirm delivery after submission.
+
 ### 4. Authorize Users
 
 Choose one approach:

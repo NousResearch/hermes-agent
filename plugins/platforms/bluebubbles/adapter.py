@@ -182,6 +182,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         path = str(_extra_or_secret(extra, "webhook_path", "BLUEBUBBLES_WEBHOOK_PATH", DEFAULT_WEBHOOK_PATH))
         self.webhook_path = path if path.startswith("/") else f"/{path}"
         self.send_read_receipts = bool(extra.get("send_read_receipts", True))
+        self.check_imessage_availability = str(extra.get("check_imessage_availability", "")).strip().lower() in TRUTHY_STRINGS
         _require_mention = extra.get("require_mention")
         if _require_mention is None:
             _require_mention = _get_scoped_secret("BLUEBUBBLES_REQUIRE_MENTION")
@@ -469,12 +470,34 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 return guid
         return None
 
+    async def _available_imessage_chat(self, target: str) -> Optional[str]:
+        """Probe the exact DM that will receive the text, never a group member or a different service."""
+        if re.fullmatch(r"iMessage;\+;[^;\s]+", target):
+            return target
+        if not (self._private_api_enabled and self._helper_connected):
+            return None
+        guid = await self._resolve_chat_guid(target)
+        match = re.fullmatch(r"iMessage;-;([^;\s]+)", guid or "")
+        if not match or target not in (guid, match[1]):
+            return None
+        try:
+            data = await self._api_get("/api/v1/handle/availability/imessage?address=" + quote(match[1], safe=""))
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("status", 200) != 200:
+            return None
+        handle = data.get("data")
+        return guid if isinstance(handle, dict) and handle.get("available") is True else None
+
     async def _create_chat_for_handle(self, address: str, message: str) -> SendResult:
         """Create a new chat by sending the first message to *address*."""
         return await self._post_message(
             "/api/v1/chat/new", {"addresses": [address], "message": message, "tempGuid": _temp_guid()})
 
     # --- Text sending ---
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        return isinstance(result.raw_response, dict) and result.raw_response.get("no_resend") is True
 
     @staticmethod
     def truncate_message(content: str, max_length: int = MAX_TEXT_LENGTH) -> list[str]:
@@ -486,6 +509,13 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         text = self.format_message(content)
         if not text:
             return SendResult(success=False, error="BlueBubbles send requires text")
+        if self.check_imessage_availability:
+            checked = await self._available_imessage_chat(chat_id)
+            if not checked:
+                # No POST: let the bounded delivery ledger recheck later, never try a plain-text copy.
+                return SendResult(success=False, error="BlueBubbles iMessage availability not confirmed",
+                                  raw_response={"no_resend": True})
+            chat_id = checked
         # Each paragraph becomes its own iMessage bubble; truncate any still too long.
         paragraphs = [p.strip() for p in re.split(r'\n\s*\n', text) if p.strip()] or [text]
         chunks = [c for para in paragraphs for c in (
@@ -498,6 +528,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                     return await self._create_chat_for_handle(chat_id, chunk)
                 return SendResult(success=False, error=f"BlueBubbles chat not found for target: {chat_id}")
             payload: dict[str, Any] = {"chatGuid": guid, "tempGuid": _temp_guid(), "message": chunk}
+            if self.check_imessage_availability and guid.startswith("iMessage;-;"):
+                payload["method"] = "private-api"
             if reply_to and self._private_api_enabled and self._helper_connected:
                 payload.update(method="private-api", selectedMessageGuid=reply_to, partIndex=0)
             if not (last := await self._post_message("/api/v1/message/text", payload)).success:

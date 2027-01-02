@@ -105,7 +105,8 @@ class DispatchResult:
     no DB writes; the lock holder is making progress on the same board."""
     memory_pressure: Optional[str] = None
     """Memory pressure that restricted this tick: ``"critical"`` (no new
-    workers), ``"elevated"`` (at most one), ``None`` (no restriction).
+    workers), ``"elevated"`` (at most one), ``"low_headroom"`` (free memory
+    holds fewer workers than the caps allowed), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
 
 
@@ -1646,11 +1647,13 @@ def review_dispatch_enabled() -> bool:
         return True
 
 
-# Memory-aware dispatch guard: an uncapped board once OOM'd a 1 GiB host. Two
+# Memory-aware dispatch guard: an uncapped board once OOM'd a 1 GiB host. Three
 # safeguards — a memory-DERIVED default cap when none is configured
-# (``resolve_max_in_progress``) and a live memory-PRESSURE guard inside the
+# (``resolve_max_in_progress``), a live memory-PRESSURE guard inside the
 # tick (``_memory_pressure_level``) because a static cap can't see other
-# tenants. Both fail open: non-Linux / read error → no cap / "unknown".
+# tenants, and a HEADROOM guard (``_memory_room_for_workers``) because free
+# memory above the pressure thresholds is still not room for every ready task.
+# All fail open: non-Linux / read error → no cap / "unknown" / no limit.
 
 # Assumed per-worker footprint for the derived cap; deliberately conservative
 # so the cap errs toward fewer workers on small VMs.
@@ -1792,6 +1795,21 @@ def _memory_pressure_level(sample: Optional[Mapping[str, Any]] = None) -> str:
         return classify_pressure(sample.get("mem_available_kib"), sample.get("mem_total_kib"))
     except Exception:
         return "unknown"
+
+
+def _memory_room_for_workers(sample: Optional[Mapping[str, Any]] = None) -> Optional[int]:
+    """How many more workers fit in free memory at ``MEMORY_GUARD_MB_PER_WORKER`` each.
+
+    ``None`` when free memory is unknown (non-Linux, read failure): no limit, like an unknown
+    pressure level. The pressure levels only say how little is free; a 2 GiB host with 700 MB
+    free reads ``ok`` and still has room for one worker, not for every ready task.
+    """
+    if sample is None:
+        sample = _system_memory_sample()
+    available_kib = sample.get("mem_available_kib") if sample else None
+    if isinstance(available_kib, bool) or not isinstance(available_kib, int) or available_kib < 0:
+        return None
+    return (available_kib // 1024) // MEMORY_GUARD_MB_PER_WORKER
 
 
 def dispatch_once(
@@ -2038,6 +2056,7 @@ def _tick_spawn_budget(
     # per-tick budget: "running" tasks stay running until the worker makes a terminal
     # board call (kanban_complete/kanban_block/kanban_request_review) or the TTL reclaims them.
     running_count = 0
+    total_running: Optional[int] = None  # host-wide; counted only when a cap or the headroom guard needs it
     spawn_budget: Optional[int] = None
     if max_spawn is not None or max_in_progress is not None:
         running_count = count_running_tasks(conn)
@@ -2076,6 +2095,26 @@ def _tick_spawn_budget(
                 "limiting to at most 1 new worker this tick"
             )
             spawn_budget = 1
+
+    # Headroom guard: the levels above compare free memory with fixed thresholds, which is
+    # not room for the workers this tick would start. Start only as many as fit. A worker
+    # that just died gave its memory back, so its retry passes the same test as any ready task.
+    room = _memory_room_for_workers()
+    if room is not None and (spawn_budget is None or spawn_budget > room):
+        if room == 0:
+            if total_running is None:
+                total_running = count_running_tasks(conn) + count_running_tasks_other_boards(board)
+            # Running workers hold the memory: wait for one to finish (deferred, not dropped).
+            # With nothing running, waiting frees nothing: the smallest VM must still progress.
+            room = 0 if total_running else 1
+        waiting = conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE status IN ('ready', 'review') AND claim_lock IS NULL"
+        ).fetchone()[0]
+        if waiting > room:  # report the hold only when it keeps work waiting
+            result.memory_pressure = result.memory_pressure or "low_headroom"
+        if room == 0:
+            return False, None
+        spawn_budget = room
     return True, spawn_budget
 
 

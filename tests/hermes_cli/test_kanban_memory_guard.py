@@ -13,6 +13,8 @@ Covers the two safeguards added in response:
 2. The live memory-pressure guard inside ``dispatch_once`` — critical
    pressure spawns nothing; elevated pressure spawns at most one; unknown
    imposes no restriction (fail-open).
+3. The headroom guard inside ``dispatch_once`` — a tick starts only as many
+   workers as free memory holds, and one at a time while nothing is running.
 """
 
 from __future__ import annotations
@@ -216,3 +218,123 @@ def test_dispatch_critical_pressure_still_runs_reclaim_bookkeeping(
     assert res.memory_pressure == "critical"
     assert row is not None
     assert row.status == "ready"
+
+
+# ---------------------------------------------------------------------------
+# dispatch_once: room for the workers it starts
+# ---------------------------------------------------------------------------
+#
+# The pressure levels compare free memory with fixed thresholds. Free memory above them is not
+# room for every ready task: on a 2 GiB hosted VM the dispatcher started two workers in one tick
+# with no pressure warning, the gateway stopped answering them, and it started both again the
+# moment they gave up, 12 seconds before the gateway's last heartbeat recorded 59 MB free.
+
+
+class _SmallVm:
+    """A VM whose free memory falls by one worker's footprint for each live worker."""
+
+    def __init__(self, idle_free_mb: int, total_mb: int = 2018):
+        self.total_kib = total_mb * 1024
+        self.idle_free_kib = idle_free_mb * 1024
+        self.live: set[int] = set()
+        self._last_pid = 70000
+
+    def sample(self) -> dict:
+        used = len(self.live) * kbd.MEMORY_GUARD_MB_PER_WORKER * 1024
+        return {"mem_available_kib": max(self.idle_free_kib - used, 0), "mem_total_kib": self.total_kib}
+
+    def room(self) -> int:
+        """How many more workers fit in what is free right now."""
+        return self.sample()["mem_available_kib"] // (kbd.MEMORY_GUARD_MB_PER_WORKER * 1024)
+
+    def spawn(self, task, workspace, board=None) -> int:
+        self._last_pid += 1
+        self.live.add(self._last_pid)
+        return self._last_pid
+
+
+@pytest.fixture
+def small_vm(monkeypatch):
+    """Factory for a :class:`_SmallVm` the dispatcher samples and whose workers it can see die."""
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    kbd._recent_worker_exits.clear()
+
+    def make(idle_free_mb: int) -> _SmallVm:
+        vm = _SmallVm(idle_free_mb)
+        monkeypatch.setattr(kbd, "_system_memory_sample", vm.sample)
+        monkeypatch.setattr(kb, "_pid_alive", lambda pid: pid in vm.live)
+        return vm
+
+    return make
+
+
+def _statuses(conn, task_ids) -> list[str]:
+    return sorted(kb.get_task(conn, tid).status for tid in task_ids)
+
+
+def test_dispatch_starts_no_more_workers_than_free_memory_holds(
+    kanban_home, all_assignees_spawnable, small_vm,
+):
+    """Room for one worker starts one, and the other waits for room instead of being dropped."""
+    vm = small_vm(idle_free_mb=kbd.MEMORY_GUARD_MB_PER_WORKER + 200)
+    assert kbd._memory_pressure_level(vm.sample()) == "ok"  # above both thresholds, and still room for one only
+    assert vm.room() == 1
+
+    with kbc.connect() as conn:
+        tasks = [kb.create_task(conn, title=title, assignee="alice") for title in ("a", "b")]
+
+        first = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert len(first.spawned) == 1
+        assert first.memory_pressure == "low_headroom"  # the hold is reported, not silent
+        assert _statuses(conn, tasks) == ["ready", "running"]
+
+        # The worker now holds its memory: what is left is less than one more worker needs.
+        assert vm.room() == 0
+        second = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert not second.spawned
+        assert _statuses(conn, tasks) == ["ready", "running"]
+
+        vm.idle_free_kib += kbd.MEMORY_GUARD_MB_PER_WORKER * 1024  # memory came back
+        third = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert len(third.spawned) == 1
+        assert third.memory_pressure is None  # nothing was kept waiting
+        assert _statuses(conn, tasks) == ["running", "running"]
+
+
+def test_dispatch_restarts_crashed_workers_only_into_free_memory(
+    kanban_home, all_assignees_spawnable, small_vm,
+):
+    """Workers that died gave their memory back, which is not room to restart all of them at once."""
+    vm = small_vm(idle_free_mb=3 * kbd.MEMORY_GUARD_MB_PER_WORKER)
+
+    with kbc.connect() as conn:
+        tasks = [kb.create_task(conn, title=title, assignee="alice") for title in ("a", "b")]
+        started = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert len(started.spawned) == 2
+
+        # Something else on the VM grew (a long chat turn), then both workers died.
+        vm.idle_free_kib = (kbd.MEMORY_GUARD_MB_PER_WORKER + 200) * 1024
+        vm.live.clear()
+        assert kbd._memory_pressure_level(vm.sample()) == "ok"
+        assert vm.room() == 1
+
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+
+        assert sorted(res.crashed) == sorted(tasks)
+        assert len(res.spawned) == 1
+        assert _statuses(conn, tasks) == ["ready", "running"]  # the other one waits: not blocked, not lost
+        assert [kb.get_task(conn, tid).consecutive_failures for tid in tasks] == [1, 1]
+
+
+def test_dispatch_with_room_for_two_starts_both_in_one_tick(
+    kanban_home, all_assignees_spawnable, small_vm,
+):
+    vm = small_vm(idle_free_mb=2 * kbd.MEMORY_GUARD_MB_PER_WORKER + 300)
+    assert vm.room() == 2
+
+    with kbc.connect() as conn:
+        tasks = [kb.create_task(conn, title=title, assignee="alice") for title in ("a", "b", "c")]
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+
+        assert len(res.spawned) == 2
+        assert _statuses(conn, tasks) == ["ready", "running", "running"]

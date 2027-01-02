@@ -495,6 +495,25 @@ class TestUpdateJob:
         fetched = get_job(job["id"])
         assert fetched["name"] == "New Name"
 
+    @pytest.mark.parametrize("schedule", ["every 24h", "0 9 * * *"])
+    @pytest.mark.parametrize("minutes", [10, -1], ids=["upcoming", "due"])
+    def test_saving_the_same_schedule_keeps_the_pending_run(self, hermes_home, schedule, minutes):
+        """A form that re-sends every field renames the job; the run about to happen still happens (#55313)."""
+        job = create_job(prompt="Report", schedule=schedule)
+        pending = (_hermes_now() + timedelta(minutes=minutes)).isoformat()
+        update_job(job["id"], {"next_run_at": pending})
+        sent = {"name": "Renamed", "prompt": "Report", "schedule": schedule}
+        assert update_job(job["id"], sent)["next_run_at"] == pending
+        assert get_job(job["id"])["name"] == "Renamed"
+        assert update_job(job["id"], {"schedule": "every 2h"})["next_run_at"] != pending
+
+    def test_same_schedule_still_releases_a_quota_hold(self, hermes_home):
+        job = create_job(prompt="Report", schedule="every 1h")
+        parked = (_hermes_now() + timedelta(days=5)).isoformat()
+        update_job(job["id"], {"next_run_at": parked, "quota_hold_until": parked})
+        updated = update_job(job["id"], {"schedule": "every 1h", "model": "other/model"})
+        assert updated["next_run_at"] < parked and "quota_hold_until" not in updated
+
 
 class TestPauseResumeJob:
     def test_pause_sets_state(self, hermes_home):

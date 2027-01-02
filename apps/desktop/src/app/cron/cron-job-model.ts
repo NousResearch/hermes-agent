@@ -163,3 +163,28 @@ export function cronEditorUpdates(values: CronEditorSaveValues, options: { scrip
 
   return updates
 }
+
+/** What a save sends: only the fields that differ from *before*, the job as the editor opened it. Sending
+ *  the rest would put old values back over a change made meanwhile (chat, `hermes cron edit`). */
+export function cronEditorChanges(
+  values: CronEditorSaveValues,
+  before: CronEditorSaveValues,
+  options: { quotaHeld: boolean; scriptOnlyJob: boolean }
+): CronJobUpdates {
+  const next = cronEditorUpdates(values, options)
+  const opened = cronEditorUpdates(before, options)
+  const keys = Object.keys(next) as (keyof CronJobUpdates)[]
+  const changed = new Set(keys.filter(key => next[key] !== opened[key]))
+
+  // One choice in the form, two fields in the job.
+  if (changed.has('model') || changed.has('provider')) {
+    changed.add('model').add('provider')
+
+    // Re-sending the schedule is what releases a job parked on its old provider's usage limit.
+    if (options.quotaHeld) {
+      changed.add('schedule')
+    }
+  }
+
+  return Object.fromEntries(keys.filter(key => changed.has(key)).map(key => [key, next[key]]))
+}

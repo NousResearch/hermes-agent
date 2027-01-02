@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
+from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS, is_recurring
 from cron.env_settings import cron_env_setting
 from cron.output_retention import prune_job_output
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
@@ -2100,6 +2100,22 @@ def _fill_missing_next_run(updated: dict[str, Any]) -> None:
     updated["next_run_at"] = next_run
 
 
+def _resends_same_schedule(job: dict[str, Any], updates: dict[str, Any]) -> bool:
+    """Whether *updates* carries the schedule an active recurring job already has: a form that saves every
+    field, not an edit. Jobs parked off their schedule (quota hold, pending re-run) are still re-planned."""
+    from cron import quota_hold, unreachable_retry
+
+    if ("schedule" not in updates or {"timezone", "next_run_at", "enabled", "state"}.intersection(updates)
+            or not is_recurring(job) or not job.get("next_run_at") or not job.get("enabled", True)
+            or job.get("state", "scheduled") != "scheduled"
+            or job.get(quota_hold.STATE_KEY) or job.get(unreachable_retry.STATE_KEY)):
+        return False
+    sent, stored = updates["schedule"], job["schedule"]
+    if isinstance(sent, str):
+        sent = parse_schedule(sent, timezone=job)
+    return all(sent.get(key) == stored.get(key) for key in ("kind", "minutes", "expr"))
+
+
 def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
                      shown_next_run: Optional[str] = None) -> dict[str, Any]:
     """*job* with *updates* applied and every update rule checked (ValueError when one fails), without
@@ -2110,6 +2126,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     bad_fields = _IMMUTABLE_JOB_FIELDS.intersection(updates or {})
     if bad_fields:
         raise ValueError(f"Cron job field(s) cannot be updated: {', '.join(sorted(bad_fields))}")
+    if _resends_same_schedule(job, updates):
+        del updates["schedule"]  # nothing to re-plan: the pending run stays where it is
     _rederive_repeat_for_schedule_change(job, updates)
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)

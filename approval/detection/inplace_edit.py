@@ -191,8 +191,29 @@ def _resolve(word: str, cwd: str | None) -> str | None:
     return None if path.startswith("..") else path
 
 
+def _brace_branches(word: str) -> list[str]:
+    """The spellings a brace list names (`config.yaml{,.bak}` -> `config.yaml`, `config.yaml.bak`).
+
+    A `{…}` list holding a comma is what a shell expands; any other word, and a word whose braces do
+    not form one (`config.yaml{a}`), comes back as it is."""
+    start = word.find("{")
+    end = word.find("}", start + 1) if start >= 0 else -1
+    if end < 0:
+        return [word]
+    items = word[start + 1:end].split(",")
+    if len(items) < 2:
+        return [word]
+    prefix, suffix = word[:start], word[end + 1:]
+    return [prefix + item + suffix for item in items]
+
+
 def _protected_word(word: str, cwd: str | None) -> bool:
-    """Whether an operand is the Hermes policy/credential path, or a word that can expand into it.
+    """Whether an operand names the Hermes policy/credential path, or expands to one."""
+    return any(_protected_operand(branch, cwd) for branch in _brace_branches(word))
+
+
+def _protected_operand(word: str, cwd: str | None) -> bool:
+    """Whether one spelling is the Hermes policy/credential path, or a word that expands into it.
 
     The whole resolved path counts first, so a profile may be a glob
     (`~/.hermes/profiles/*/config.yaml`) and an env file may carry one (`profiles/work*/.env`). Then
@@ -481,65 +502,86 @@ def _mid_word_paren(text: str, index: int, start: int, opening: bool = False) ->
     and closes nothing. A quote after a `)` is not a continuation, the `)"` of
     `echo "$(cd ~/.hermes && sed -i … config.yaml)"` closes the substitution, and a `(` a `$` or `<`
     precedes is a substitution's, not a word's."""
-    before, after = (";|&(<>$", ";|&)'\"") if opening else (";|&(<", ";|&)>'\"")
+    before, after = (";|&(<>$=", ";|&)'\"") if opening else (";|&(<", ";|&)>'\"")
     return (index > start and not text[index - 1].isspace() and text[index - 1] not in before
             and index + 1 < len(text) and not text[index + 1].isspace()
             and text[index + 1] not in after)
 
 
-def _scope_closer(text: str, opener: int, outer_depth: int = 0) -> int | None:
-    """Index of the `)` (or backtick) that closes the scope opened at *opener*, else ``None``.
+def _line_end(text: str, index: int) -> int:
+    """The index of the newline ending the line *index* is on (the text's length when there is none)."""
+    newline = text.find("\n", index)
+    return len(text) if newline < 0 else newline
 
-    A `)` its word continues past (`(sed -i s/\\)x\\)/y/ config.yaml)`) closes this scope only when no
-    parentheses left after it cannot be the ones that close it: a later `)` is a closer, a
-    later `(` of a group takes one, and the enclosing *outer_depth* scopes each need one of
-    their own (`echo $(sed -i … README.md).bak … $(true)` ends at `.bak`). The scan does not
-    take a nested `$(` as one span: a
-    raw-character depth count is what finds the closer of the outer scope (`$( (a) && b )`)."""
-    unquoted = [(index, text[index]) for kind, index, _next_index, quote in
-                _scan_shell(text, opener, comments=True) if kind == "char" and quote is None]
-    opens_after = [0] * (len(unquoted) + 1)
-    closers_after = [0] * (len(unquoted) + 1)
-    for position in range(len(unquoted) - 1, -1, -1):
-        at, char = unquoted[position]
+
+def _scope_closers(text: str) -> dict[int, int]:
+    r"""The closer of every `(`/`$(`/backtick scope in *text*, in one forward pass.
+
+    One pass keeps the state a shell does: a `(` of a word opens nothing (`s/(/x/`), a quote inside a
+    substitution does not end it (`"$(sed -i …)"`), a `${…}` expansion holds no scope of its own
+    (`${u:+ )}`), a `)` a word continues past (`s/\)/x/`) belongs to that word while the parentheses
+    left after it can still close every scope that is open, and a backtick scope ends on a backtick.
+    Returning the whole table at once is what keeps a command of many scopes linear."""
+    events = list(_scan_shell(text, comments=True))
+    significant: list[tuple[int, str]] = []  # (index, char) of the `(`/`)` that can open or close
+    expansion_until = -1
+    for kind, index, _next_index, quote in events:
+        if kind != "char" or quote == "'" or index < expansion_until:
+            continue
+        char = text[index]
+        if char == "$" and text.startswith("${", index) and quote in (None, '"'):
+            close = text.find("}", index + 2)
+            if 0 <= close < _line_end(text, index):
+                expansion_until = close + 1  # a `(`/`)` of the expansion is the expansion's own
+            continue
+        if char not in "()":
+            continue
+        if quote == '"' and char == "(" and not (index and text[index - 1] == "$"):
+            continue  # a `(` of a double-quoted string is literal unless it is a `$(`
+        significant.append((index, char))
+    opens_after = [0] * (len(significant) + 1)
+    closers_after = [0] * (len(significant) + 1)
+    for position in range(len(significant) - 1, -1, -1):
+        index, char = significant[position]
         opens_after[position] = opens_after[position + 1] + (
-            char == "(" and not _mid_word_paren(text, at, opener, opening=True))
+            char == "(" and not _mid_word_paren(text, index, 0, opening=True))
         closers_after[position] = closers_after[position + 1] + (char == ")")
-    depth, backtick = 0, False
-    for position, (index, char) in enumerate(unquoted):
-        if backtick:
-            if char == "`":
-                return index
-            continue
-        if char == "`" and index == opener:
-            backtick = True
-            continue
+    closers: dict[int, int] = {}
+    openers: list[tuple[int, str]] = []  # (opener index, its kind), outermost first
+    for position, (index, char) in enumerate(significant):
         if char == "(":
-            if not _mid_word_paren(text, index, opener, opening=True):
-                depth += 1  # a `(` of the word (`s/(/x/`) opens nothing
+            if not _mid_word_paren(text, index, 0, opening=True):
+                substitution = index > 0 and text[index - 1] == "$"
+                openers.append((index - 1 if substitution else index, "$(" if substitution else "("))
             continue
-        if char != ")" or not depth:
+        if not openers:
             continue
-        if _mid_word_paren(text, index, opener) \
-                and closers_after[position + 1] - opens_after[position + 1] >= depth + outer_depth:
+        open_parens = sum(kind != "`" for _at, kind in openers)
+        if _mid_word_paren(text, index, 0) \
+                and closers_after[position + 1] - opens_after[position + 1] >= open_parens:
             continue  # this `)` is the word's own, and the scopes still open do not need it
-        depth -= 1
-        if depth == 0 and index > opener:
-            return index
-    return None
+        opener, kind = openers[-1]
+        if kind != "`":
+            openers.pop()
+            closers[opener] = index
+    for kind, index, _next_index, quote in events:  # the backtick scopes, in the same order
+        if kind != "char" or quote == "'" or text[index] != "`":
+            continue
+        if openers and openers[-1][1] == "`":
+            opener, _kind = openers.pop()
+            closers[opener] = index
+        else:
+            openers.append((index, "`"))
+    return closers
 
 
 def _scope_cap(
-    text: str, scope: tuple[int, ...], closers: dict[int, int | None], word_start: int,
+    text: str, scope: tuple[int, ...], closers: dict[int, int], word_start: int,
 ) -> int | None:
     """The closer of the scope a word sits in, when it can bound that word's command."""
     if not scope:
         return None
-    opener = scope[-1]
-    if opener not in closers:
-        closers[opener] = _scope_closer(
-            text, opener, sum(text[parent] != "`" for parent in scope[:-1]))
-    cap = closers[opener]
+    cap = closers.get(scope[-1])
     return cap if cap is not None and cap > word_start else None
 
 
@@ -555,17 +597,30 @@ def _segment(text: str, start: int, cap: int | None = None) -> str:
     (`(sed -i -e $(echo s/\)/x/) ~/.hermes/config.yaml)`)."""
     end, redirect_end = min(len(text), cap) if cap is not None else len(text), -1
     bounded = text[:end] if end < len(text) else text
+    # The groups of this command, counted over its own characters: the scanner hands a `$(…)` back as
+    # one span, whose `(` still ends nothing (and whose misjudged end must not look like a closer).
+    depths = _segment_depths(bounded, start, end)
+    expansion_until = -1
     for kind, index, next_index, quote in _scan_shell(
-            bounded, start, end, subst="uq", brace=True, comments=True):
-        if kind == "subst" or quote is not None:
+            bounded, start, end, subst="uq", comments=True):
+        char = bounded[index]
+        if char == "$" and text.startswith("${", index) and quote in (None, '"') and index >= start:
+            close = bounded.find("}", index + 2)
+            if 0 <= close < _line_end(bounded, index):
+                expansion_until = close + 1  # a `(`/`)` of the expansion is the expansion's own
+        if kind == "subst" or quote is not None or index < expansion_until:
             continue
-        char = text[index]
         if char in "<>":
             redirect_end = next_index
             continue
+        if char == ")":
+            if _mid_word_paren(bounded, index, start):
+                continue  # a `)` the word continues past is the word's own character
+            if depths.get(index):
+                continue  # a group of this command: its `)` ends the group, not the command
+            end = index  # a `)` no group of this command opened ends it
+            break
         if char == "`":
-            # A `)` inside the command is a substitution's or a group's own end, not this command's:
-            # the enclosing scope's closer (*cap*) is the one that ends it.
             end = index
             break
         if kind == "comment" or char in ";&|\n":
@@ -579,7 +634,35 @@ def _segment(text: str, start: int, cap: int | None = None) -> str:
     return text[start:end].strip()
 
 
-def _shell_word(text: str, pos: int, end: int) -> tuple[str, int]:
+def _segment_depths(bounded: str, start: int, end: int) -> dict[int, int]:
+    r"""How many groups of a command are open at each of its `)`, the ones of a word excluded.
+
+    Read over the command's own characters, so a `$(…)` the scanner hands back as one span still counts
+    the `(` it opens: `(sed -i -e $(echo s/\)/x/) ~/.hermes/config.yaml)` keeps its path argument,
+    where the span's own misjudged `)` would otherwise look like the end of the command."""
+    depths: dict[int, int] = {}
+    depth = 0
+    expansion_until = -1
+    for kind, index, _next_index, quote in _scan_shell(bounded, start, end, comments=True):
+        if kind != "char" or quote == "'" or index < expansion_until:
+            continue
+        char = bounded[index]
+        if char == "$" and bounded.startswith("${", index) and quote in (None, '"'):
+            close = bounded.find("}", index + 2)
+            if 0 <= close < _line_end(bounded, index):
+                expansion_until = close + 1  # a `(`/`)` of the expansion is the expansion's own
+            continue
+        if char == "(":
+            if not _mid_word_paren(bounded, index, start, opening=True):
+                depth += 1
+        elif char == ")":
+            depths[index] = depth
+            if depth and not _mid_word_paren(bounded, index, start):
+                depth -= 1
+    return depths
+
+
+def _shell_word(text: str, pos: int, end: int, *, parens: bool = False) -> tuple[str, int]:
     r"""The whole word at *pos*, through the substitutions and quoted spaces it carries.
 
     A shell word is not what its parts look like: `$(echo 1)0` is one word to `xargs`, `s/\)/x/` is
@@ -587,25 +670,47 @@ def _shell_word(text: str, pos: int, end: int) -> tuple[str, int]:
     those back in pieces, so the word is taken from the text between its own word boundaries - which a
     redirection ends (`~/.hermes/config.yaml</dev/null` names the file, not its redirect). A `${...}`
     is not read as a span: an unclosed one would swallow the words after it (`-name ${x -exec sed …`),
-    where a shell word ends at the whitespace no parameter expansion may contain."""
+    where a shell word ends at the whitespace no parameter expansion may contain. *parens* ends it at
+    an unquoted `(`/`)` too, which a `find` expression spells as its own operator; a value keeps them
+    (`-regex \(.*config.yaml\)`)."""
     from approval.detection.shell_commands import unquoted
 
+    stop = "\n;&|<>()" if parens else "\n;&|<>"
     for kind, index, _next_index, quote in _scan_shell(
             text, pos, end, subst="uq", comments=True):
         if kind == "char" and quote is None and (
-                text[index].isspace() or text[index] in "\n;&|<>"):
+                text[index].isspace() or text[index] in stop):
             return unquoted(text[pos:index]), index
     return unquoted(text[pos:end]), end
 
 
-def _word_at(text: str, pos: int, end: int) -> tuple[str, int]:
+def _word_at(text: str, pos: int, end: int, *, parens: bool = False) -> tuple[str, int]:
     """The word at *pos* and the position after it, which is never *pos* itself.
 
     A word reader stops at a character it cannot start a word with (a `<`/`>` the redirect skipper has
     left, a quote the scanner cannot close): that character is a word of its own, so the walk moves on
     instead of reading it again forever."""
-    word, next_pos = _shell_word(text, pos, end)
+    word, next_pos = _shell_word(text, pos, end, parens=parens)
     return (word, next_pos) if next_pos > pos else (text[pos], pos + 1)
+
+
+def _skip_redirect(text: str, pos: int, end: int) -> int:
+    """The offset after a redirection at *pos*, its target read without a `${…}` span.
+
+    ``wrappers._skip_redirects`` reads the target with the shell word reader, which takes `${…}` as one
+    span: in `find 2>/tmp/${ ~/.hermes -exec sed -i …` it jumps from `${` to the `}` of a later `{}`
+    and swallows the directory between them."""
+    from approval.detection.wrappers import _LEADING_REDIRECT_RE
+
+    while (match := _LEADING_REDIRECT_RE.match(text, pos)) and match.end() < end:
+        target = match.end()
+        while target < end and text[target].isspace():
+            target += 1
+        _, next_pos = _word_at(text, target, end)
+        if next_pos <= target:
+            return pos
+        pos = next_pos
+    return pos
 
 
 def _launcher_words(segment: str) -> list[str]:
@@ -614,12 +719,10 @@ def _launcher_words(segment: str) -> list[str]:
     `shell_commands._words` hands a substitution back in pieces (`$`, `(`, `echo`, …), which would
     split `xargs -n $(echo 1)0 sed -i … ~/.hermes/config.yaml`'s own value away from its option, so the
     segment is read word by word with the redirects skipped first (`xargs < files.txt sed -i …`)."""
-    from approval.detection.wrappers import _skip_redirects
-
     words: list[str] = []
     pos, end = 0, len(segment)
     while pos < end:
-        if (after := _skip_redirects(segment, pos)) != pos:
+        if (after := _skip_redirect(segment, pos, end)) != pos:
             pos = after
             continue
         if segment[pos].isspace():
@@ -638,16 +741,14 @@ def _find_words(text: str, start: int, cap: int | None = None) -> list[str]:
     operators that end the command — a `#` comment, `&&`, `||`, a pipe, a newline, and a `;` outside an
     open action — honors the `&`/`|` of a redirection (`2>&1`, `&>`, `>|`) the way a command segment
     does, and reads each word with the same redirect-aware reader, a `(`/`)` as its own word."""
-    from approval.detection.patterns import _is_shell_comment_start, _read_shell_word
-    from approval.detection.shell_commands import unquoted
-    from approval.detection.wrappers import _skip_redirects
+    from approval.detection.patterns import _is_shell_comment_start
 
     words: list[str] = []
     pos, in_action, parens, values_left = start, False, 0, 0
     end = min(len(text), cap) if cap is not None else len(text)
     bounded = text[:end] if end < len(text) else text  # a backtick scope ends where the cap does
     while pos < end:
-        if (after := _skip_redirects(bounded, pos)) != pos:
+        if (after := _skip_redirect(bounded, pos, end)) != pos:
             pos = after
             continue
         char = bounded[pos]
@@ -688,11 +789,10 @@ def _find_words(text: str, start: int, cap: int | None = None) -> list[str]:
             words.append(char)
             pos += 1
             continue
-        word_start, word_end, word = _read_shell_word(bounded, pos)
-        if word_start == word_end:
+        token, word_end = _word_at(bounded, pos, end, parens=True)
+        if word_end <= pos:
             pos += 1
             continue
-        token = unquoted(word)
         is_value = not in_action and values_left > 0  # a test's own word, whatever it spells
         values_left = (values_left - 1 if is_value else _find_value_arity(token)) if not in_action else 0
         words.append(token)
@@ -791,8 +891,9 @@ def _launcher_candidates(
             reached.append(path)  # depth-1 entries live directly in the start directory
             if path == f"{_HERMES_HOME}/profiles" and (maxdepth is None or maxdepth >= 2):
                 reached.append(f"{path}/_")  # a deeper entry lives inside one profile directory
-    directories = (cwd, *dict.fromkeys(reached))
-    return [(action, _find_target(expression, paths), directories if is_execdir else (cwd,))
+    # `-execdir` runs in the directory of each file found, so the caller's own directory says nothing
+    # about the operand (`cd ~/.hermes && find /tmp/project/config.yaml -execdir sed -i … config.yaml`).
+    return [(action, _find_target(expression, paths), tuple(dict.fromkeys(reached)) if is_execdir else (cwd,))
             for expression, action, is_execdir in _find_actions(args)]
 
 
@@ -890,7 +991,7 @@ class InPlaceHermesEditMatcher:
         # Each word's own enclosing `(`/`$(`/backtick: an assignment or an option value before it
         # (`FOO=$(true) cd X`, `sudo -u $(whoami) cd X`) opened and closed its own scope.
         scopes = _scope_keys(text, [word_start for word_start, _end, _word in spans])
-        closers: dict[int, int | None] = {}  # the closer of each scope an opener here belongs to
+        closers = _scope_closers(text)  # every scope's closer, in one pass over the command
         directories: dict[tuple[int, ...], str | None] = {(): None}  # what each shell scope reached
         pending: dict[tuple[int, ...], str | None] = {}  # the `cd` its next command will see
         last_end: dict[tuple[int, ...], int] = {}  # end of the last command read in that scope

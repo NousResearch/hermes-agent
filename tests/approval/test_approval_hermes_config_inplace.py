@@ -421,6 +421,26 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     r"echo `cd ~/.hermes && (sed -i s/\)/x/ config.yaml)`",
     # A real empty quoted word keeps the option's value out of the command: `-I` takes `""`.
     "xargs -I '\"\"' sed -i s/a/b/ ~/.hermes/config.yaml",
+    # One pass holds the whole closer table, so a command of many scopes stays cheap and its own
+    # groups decide where it ends: an assignment's `(`, a case pattern's `)` and a `${…}` expansion's
+    # `)` are not the command's own closers.
+    "(arr=(a b) && sed -i s/a/b/ ~/.hermes/config.yaml)",
+    "(sed -i s/a/b/ ${u:+ )} ~/.hermes/config.yaml)",
+    "(case x in x) true;; esac; sed -i s/a/b/ ~/.hermes/config.yaml)",
+    r"(sed -i -e $(echo s/\)/x/) ~/.hermes/config.yaml)",
+    # A quote inside the substitution does not open a phantom one around it.
+    r'(echo "$(sed -i s/\)/x/ ~/.hermes/config.yaml)")',
+    r'echo $(echo "$(sed -i s/\)/x/ ~/.hermes/config.yaml)" && echo done)',
+    # A `${` left open is plain text, so the words after it stay words.
+    "echo ${ && cd ~/.hermes && sed -i s/a/b/ config.yaml && echo }",
+    "find ${ ~/.hermes -exec sed -i s/a/b/ {} +",
+    "find 2>/tmp/${ ~/.hermes -exec sed -i s/a/b/ {} +",
+    "xargs -I {} 2>/tmp/${ sed -i s/a/b/ ~/.hermes/config.yaml {}",
+    # A `)` of an earlier group ends the editor's own command, and its path is a later command's.
+    "(sed -i s/\\)/x/ README.md && sed -i s/a/b/ ~/.hermes/config.yaml)",
+    # A brace list is expanded, not stripped: the list has to name the file.
+    'cd ~/.hermes && sed -i "s/a/b/" config.yaml{,.bak}',
+    'cd ~/.hermes && sed -i "s/a/b/" config.{yaml,yml}',
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -486,6 +506,12 @@ def test_an_editor_behind_a_launcher_is_read(command):
     'echo $(sed -i s/${/x/ README.md; cat ~/.hermes/config.yaml) && echo "}"',
     # A process substitution after the editor is not its operand either.
     "echo $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml >(cat)",
+    # A brace list of backups names no policy file, wherever the editor runs.
+    'cd ~/.hermes && sed -i "s/a/b/" config.yaml{.bak,.orig}',
+    # An unmatched `)` ends the editor's command, so the path after it is that command's argument.
+    # (`(case x in x) true;; esac; sed … ~/.hermes/config.yaml)` above: bash reads that `)` as a case
+    # pattern and the spellings are the same, so this one is gated rather than left to the text.)
+    r"echo $(echo \) && sed -i s/a/b/ README.md) ~/.hermes/config.yaml",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command
@@ -539,6 +565,22 @@ def test_a_mid_word_paren_keeps_the_operand_of_its_command(command):
 def test_a_mid_word_paren_only_closes_when_no_closer_is_left():
     """Two of the pattern's own `)`s stay open while the group's closer is still ahead."""
     assert _hit(r"(sed -i s/\)x\)/y/ ~/.hermes/config.yaml)") == DESCRIPTION
+
+
+@pytest.mark.parametrize("command", [
+    # One pass over the closers keeps a long run of them linear: no parser-limit warning either way.
+    "; ".join(["(sed -n p input.txt)"] * 500),
+    "cd ~/.hermes && find /tmp/project/config.yaml -execdir sed -i s/a/b/ config.yaml \\;",
+    r"(echo \) && sed -i s/a/b/ ~/.hermes/config.yaml)",
+])
+def test_the_closer_table_stays_linear_and_ends_its_commands(command):
+    """The run of scopes is read in one pass, and an `-execdir` action runs beside its own file."""
+    if command.startswith("(sed -n p"):
+        assert _hit(command) is None, command  # no parser-limit finding either, which is a key of its own
+    elif command.startswith("cd "):
+        assert _hit(command) is None, command
+    else:
+        assert _hit(command) == DESCRIPTION, command
 
 
 def test_a_later_substitution_keeps_a_mid_word_paren_from_closing():

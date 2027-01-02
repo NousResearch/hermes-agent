@@ -87,6 +87,42 @@ describe('delegateRowsFromCall', () => {
     ])
   })
 
+  it('shows the digest of a condensed batch on the rows that carry no text of their own', () => {
+    const digest = [
+      '--- RESULT ---',
+      'Died: 1',
+      '',
+      '✗ died',
+      '  Error: HTTP 401: key revoked',
+      '<subagent_result>',
+      'Self-reported output of a subagent.',
+      '',
+      '✓ Task 2 (3s): B — all good | full report: /r/2.txt',
+      '</subagent_result>'
+    ].join('\n')
+
+    const rows = delegateRowsFromCall(
+      { tasks: [{ goal: 'A' }, { goal: 'B' }] },
+      {
+        digest,
+        results: [
+          { task_index: 0, status: 'failed', duration_seconds: 2 },
+          { task_index: 1, status: 'completed', duration_seconds: 3 }
+        ]
+      }
+    )
+
+    expect(rows.map(r => r.status)).toEqual(['failed', 'completed'])
+    expect(rows[0].activity).toEqual([
+      '--- RESULT ---',
+      'Died: 1',
+      '✗ died',
+      '  Error: HTTP 401: key revoked',
+      '✓ Task 2 (3s): B — all good | full report: /r/2.txt'
+    ])
+    expect(rows[1].activity).toEqual(rows[0].activity)
+  })
+
   it('takes status, model and duration from each settled result', () => {
     const rows = delegateRowsFromCall(
       { tasks: [{ goal: 'A' }, { goal: 'B' }] },

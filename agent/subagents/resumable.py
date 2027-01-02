@@ -279,7 +279,8 @@ def record_start(run: Any) -> None:
         return
     path = _db_path_for(run.parent_agent)
     cwd = _child_cwd(run)
-    from agent.subagents.registry import _recent_subagents, _active_subagents_lock, ancestor_session_ids
+    from agent.subagents.registry import (
+        _active_subagents, _active_subagents_lock, _recent_subagents, ancestor_session_ids, delegation_ids)
     owners = {str(getattr(child, "_parent_session_id", "") or "") or str(getattr(run.parent_agent, "session_id", "")
                                                                          or "")}
     # The git probes run before the write transaction (seconds on a slow repo; no state.db lock held through them).
@@ -306,6 +307,8 @@ def record_start(run: Any) -> None:
             prev = _as_record(stored) or {}
             with _active_subagents_lock:
                 owners.update((_recent_subagents.get(sid) or {}).get("ancestor_owner_session_ids") or ())
+                known = _active_subagents.get(sid) or {}
+                group, ids = known.get("group") or prev.get("group"), delegation_ids(known) | delegation_ids(prev)
             owners.update(prev.get("owners") or ())
             owners.update(ancestor_session_ids(child))
             owners.discard("")
@@ -313,6 +316,8 @@ def record_start(run: Any) -> None:
                       "delegation_id": getattr(child, "_delegation_id", None), "owners": sorted(owners),
                       # The async unit whose ledger row reports this run (``<call>-k`` with independent completions).
                       "unit_id": getattr(child, "_delegation_unit_id", None),
+                      # What its parent may still call it by: ``list`` and ``stop`` find it waiting, also after a restart.
+                      "group": group, "delegation_ids": sorted(ids),
                       "task_index": getattr(run, "task_index", None),
                       "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": run.worktree_info
                       or prev.get("worktree"), "outcome": "running", "resume_mode": None,

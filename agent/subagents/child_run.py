@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
+from agent.turn_explainers import is_turn_explainer_reply
 from agent.turn_failure_copy import is_max_iteration_handoff
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
@@ -501,7 +502,7 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any, status: str = "running", task_index: int = 0,
+    owner_session_record: Any, status: str = "running", task_index: int = 0, group: Optional[str] = None,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
     ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them.
@@ -520,13 +521,16 @@ def _register_child(
     # polls never rescan prompts or run Path.resolve() while holding the registry lock.
     goal_preview = _preview_goal(goal)
     owner_profile_home = _derive_owner_profile_home(child, parent_agent, owner_session_record)
+    known_as = getattr(child, "_delegate_known_as", None)  # a continued child: the group and ids of its earlier runs
     _register_subagent({
+        **(known_as if isinstance(known_as, dict) else {}),
         "subagent_id": _subagent_id,
         "parent_id": _str_or_none(getattr(child, "_parent_subagent_id", None)),
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
         "goal_preview": goal_preview,
         "task_index": task_index,
+        **({"group": group} if group else {}),  # kept by the run's own registration
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
         "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,
@@ -872,6 +876,9 @@ def _build_result_entry(
     summary = result.get("final_response") or ""
     # "(empty)" is run_agent's give-up sentinel after repeated empty LLM
     # responses (usually a transport bug) — a failure, not a success.
+    if result.get("turn_exit_reason") == "empty_response_exhausted" and is_turn_explainer_reply(
+            summary, "empty_response_exhausted"):
+        summary = ""  # the loop's "No reply: ..." notice to a user stands where the answer would be: same give-up
     usable_summary = bool(summary) and summary.strip() != "(empty)"
     interrupt_note = ""
     # Stamped by ``registry._request_stop``; anything else (absent, a Mock, a stale-heartbeat stop) is not deliberate.
@@ -1384,8 +1391,7 @@ class _ChildRun:
             )
             if entry.get("summary"):
                 entry["summary"] = entry["summary"] + reminder
-            else:
-                entry["stale_paths"] = mod_paths
+            entry["stale_paths"] = mod_paths  # a digest cuts the summary, so it reads the list from here
 
     def account_background_processes(self, entry: dict[str, Any]) -> None:
         """Name the child's background processes on the result BEFORE ``cleanup`` kills them: handed-off ones now

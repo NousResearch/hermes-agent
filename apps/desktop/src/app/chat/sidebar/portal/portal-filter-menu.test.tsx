@@ -84,6 +84,23 @@ describe('portal-session-filter (HADESK-247)', () => {
 })
 
 describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
+  it('marks the statuses as the chat rows do: unread in the text color, idle without a dot', async () => {
+    render(
+      <RootTooltipProvider>
+        <PortalFilterMenu />
+      </RootTooltipProvider>
+    )
+    openMenu()
+
+    const mark = async (name: string) =>
+      (await screen.findByRole('menuitemcheckbox', { name })).querySelector('span.shrink-0[aria-hidden]')!.className
+
+    // `.portal-indicator-dot--unread` paints the rows' dot with the same token.
+    expect(await mark(en.sidebar.filter.unread)).toContain('bg-(--portal-text-primary)')
+    expect(await mark(en.sidebar.filter.unread)).not.toContain('--ui-success')
+    expect(await mark(en.sidebar.filter.idle)).not.toMatch(/\b(bg|border)-/)
+  })
+
   it('sets sort order, status filters, and archived toggle while updating the active bar and resetting cleanly', async () => {
     render(
       <RootTooltipProvider>

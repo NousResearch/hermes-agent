@@ -96,9 +96,11 @@ export function PortalFilterMenu() {
   const statuses: FilterOption<SessionStatusBucket>[] = [
     { dot: sessionDotClassName('needs-input'), id: 'needs-input', label: f.needsInput },
     { dot: sessionDotClassName('working'), id: 'working', label: f.working },
-    { dot: sessionDotClassName('unread'), id: 'unread', label: f.unread },
+    // As the rows mark them: unread in the text color, and a settled chat with an empty slot. A dot here for
+    // idle reads as the rows' unread one.
+    { dot: cn(sessionDotClassName('unread'), 'bg-(--portal-text-primary)'), id: 'unread', label: f.unread },
     { dot: sessionDotClassName('draft'), id: 'draft', label: f.draft },
-    { dot: cn(sessionDotClassName('idle'), 'bg-muted-foreground'), id: 'idle', label: f.idle }
+    { dot: 'size-1.5', id: 'idle', label: f.idle }
   ]
 
   return (

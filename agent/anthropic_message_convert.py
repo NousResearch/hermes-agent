@@ -313,7 +313,9 @@ def _replay_text(b: dict[str, Any]) -> Optional[dict[str, Any]]:
     # model-visible noise next to real blocks.
     if _is_blank_text_block(b):
         return None
-    return _carry_cache_control(_text_block_with_citations(b["text"], b.get("citations")), b)
+    # Storage strips assistant text; strip the live sidecar too so a resumed session rebuilds
+    # the same request prefix instead of losing the prompt cache on the first replayed turn.
+    return _carry_cache_control(_text_block_with_citations(b["text"].strip(), b.get("citations")), b)
 
 
 def _replay_thinking(b: dict[str, Any]) -> dict[str, Any]:

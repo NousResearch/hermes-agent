@@ -1,0 +1,20 @@
+name: usenadia
+title: Nadia Social Media Assistant
+repo: https://github.com/usenadia/agent-plugin
+sha: f15df6c22656690a75945cc944f1b45c6d5fa56d
+version: "1.0.0"
+description: "Schedule social media posts and reply to comments and DMs from Hermes Agent. Works with Instagram, TikTok, LinkedIn, X, Facebook, Threads, Pinterest, Bluesky, Mastodon, Telegram, Discord and Google Business Profile, and prepares YouTube posts for your approval. Includes one skill and UseNadia's hosted MCP server, with no local code. Disclosure — every tool call goes to https://app.usenadia.com, run by Consulting Web3 & Data VV Limited in Malta, and acts on your UseNadia account and the social accounts connected to it. You need a UseNadia account, which is free with no time limit, but X, more accounts and team members require a paid plan. The tools can publish, edit and delete posts (a published post is deleted on its network too), send DMs, answer Google reviews, and post, hide, delete and reply to comments. They can also manage team members, channels, workspaces, webhooks and share links. Files you upload go to upload.usenadia.com. Scheduled posts and comment-to-DM automations keep running on UseNadia's servers after the chat ends. On X, once you go past your monthly allowance for posts and replies with links, each one uses prepaid X credits, and your balance can drop below zero. The server sends its own tool list, so tools can change without a new version of this plugin. The server is marked untrusted, so Hermes asks before it runs a tool, even one that only reads. Only tools you've set to Always can run unattended."
+maintainer: usenadia
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://usenadia.com/docs/mcp/setup#hermes-agent
+image: https://raw.githubusercontent.com/usenadia/agent-plugin/f15df6c22656690a75945cc944f1b45c6d5fa56d/images/card.png
+screenshots:
+  - https://raw.githubusercontent.com/usenadia/agent-plugin/f15df6c22656690a75945cc944f1b45c6d5fa56d/images/calendar.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

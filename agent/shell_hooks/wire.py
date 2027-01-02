@@ -77,16 +77,28 @@ def _is_unfinished_object(text: str) -> bool:
 
 
 def _block_message(primary: Any, secondary: Any) -> str:
-    """Validated string block message (primary wins), falling back to the default."""
-    raw = primary or secondary
-    return raw if isinstance(raw, str) and raw else _DEFAULT_BLOCK_MESSAGE
+    """First non-blank string (primary wins), else the default. A blank message must not reach the
+    ``pre_llm_call`` consumer: it drops a block without text, so the turn would run."""
+    return next((m for m in (primary, secondary) if isinstance(m, str) and m.strip()), _DEFAULT_BLOCK_MESSAGE)
 
 # pre_tool_call dialects in check order — Hermes ``action`` then Claude-Code ``decision`` — as (verb key,
 # block-message primary, secondary, modify payload key); both translate to the canonical Hermes shape.
 _PRE_TOOL_DIALECTS = (("action", "message", "reason", "args"), ("decision", "reason", "message", "tool_input"))
 
 
+def _says_stop(data: dict[str, Any]) -> bool:
+    """Claude Code's common output ``{"continue": false, "stopReason": ...}``: stop, whatever
+    ``decision`` says (it takes precedence there). Ignoring it ran the very call the hook stopped."""
+    return data.get("continue") is False
+
+
+def _stop_block(data: dict[str, Any]) -> dict[str, Any]:
+    return {"action": "block", "message": _block_message(data.get("stopReason"), data.get("reason"))}
+
+
 def _parse_pre_tool_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
+    if _says_stop(data):
+        return _stop_block(data)
     for verb, primary, secondary, _ in _PRE_TOOL_DIALECTS:
         if data.get(verb) == "block":
             return {"action": "block", "message": _block_message(data.get(primary), data.get(secondary))}
@@ -107,6 +119,9 @@ def _parse_pre_tool_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 def _parse_pre_verify(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     # "continue" (Hermes) / "block" (Claude-Code Stop) both mean keep going; no message is a no-op.
+    # Claude-Code ``continue: false`` lets the turn end even beside ``decision: block``.
+    if _says_stop(data):
+        return None
     action = str(data.get("action") or data.get("decision") or "").strip().lower()
     message = data.get("message") or data.get("reason")
     if action in {"continue", "block"} and isinstance(message, str) and message.strip():
@@ -121,6 +136,8 @@ def _parse_context(data: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 def _parse_pre_llm_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     # A turn veto before any inference request, in either dialect (as for pre_tool_call); else context.
+    if _says_stop(data):
+        return _stop_block(data)
     for verb, primary, secondary, _ in _PRE_TOOL_DIALECTS:
         if data.get(verb) == "block":
             return {"action": "block", "message": _block_message(data.get(primary), data.get(secondary))}

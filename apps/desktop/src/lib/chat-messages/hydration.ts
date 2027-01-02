@@ -56,8 +56,13 @@ const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'
 
 // Native ingress persists the image-routing hints followed by one placeholder
 // per flattened image part. Recognize that suffix only, not quoted caption prose.
+// A legacy row can also carry a model-facing memory-context block after that
+// suffix; it is not part of what the user wrote, so it stays out of the bubble.
+// Match the memory block only after the native suffix so a literal block the
+// user typed in the caption is never mistaken for model scaffolding.
 function persistedImageRefs(text: string) {
-  const suffix = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)$/.exec(text)
+  const suffix =
+    /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)[ \t\r\n]*(?:<memory-context>[\s\S]*?<\/memory-context>[ \t\r]*(?:\r?\n)*)?$/i.exec(text)
 
   if (!suffix) { return extractImageRefs(text) }
   const paths = [...suffix[1].matchAll(/^\[Image attached(?: at)?: (.+)\]$/gm)].map(match => match[1])

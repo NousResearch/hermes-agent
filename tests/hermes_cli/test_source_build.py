@@ -333,6 +333,22 @@ def test_update_recompiles_only_products_whose_inputs_changed(source_products):
 
 
 @pytest.mark.platforms("linux")
+def test_low_memory_update_does_not_start_the_dashboard_compile(source_products, monkeypatch):
+    from hermes_cli import prebuilt_frontend
+    from hermes_cli.source_build import ProductBuildError, build_update_products
+
+    root, _acquired = source_products
+    monkeypatch.setattr(prebuilt_frontend, "install_prebuilt_frontend", lambda _root: False)
+    monkeypatch.setattr(prebuilt_frontend, "refuse_web_compile_reason", lambda memory_mb=None: "too small")
+    with pytest.raises(ProductBuildError, match="too small"):
+        build_update_products(root, desktop=False)
+    steps = [event["step"] for event in _events(root)]
+    assert "tui" in steps
+    assert "web" not in steps
+    assert not (root / "hermes_cli/web_dist/index.html").exists()
+
+
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("step", ["tui", "web", "desktop"])
 def test_update_failure_raises_without_retries_or_replacing_live_app(source_products, step):
     from hermes_cli.source_build import ProductBuildError, build_update_products

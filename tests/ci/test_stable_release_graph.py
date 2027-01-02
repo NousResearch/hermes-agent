@@ -368,7 +368,7 @@ def test_canary_publication_follows_its_claims_green_policy_and_never_touches_st
     jobs = workflow("stable-release.yml")["jobs"]
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
     publish = jobs["publish-canary"]
-    assert publish["needs"] == ["admit", "candidate-manifest", "acceptance"]
+    assert publish["needs"] == ["admit", "candidate-manifest", "acceptance", "frontend-assets"]
     # Custody re-checks the same flag the job's `if` reads.
     assert publish["env"]["REQUIRE_GREEN"] == "${{ needs.admit.outputs.require-green }}"
     assert jobs["admit"]["outputs"]["require-green"] == "${{ steps.admit.outputs.require-green }}"
@@ -379,7 +379,8 @@ def test_canary_publication_follows_its_claims_green_policy_and_never_touches_st
                                                  "require-green": green}}
 
     for green, red_suite_publishes in (("false", True), ("true", False)):
-        needs = {"admit": admit_with(green), "candidate-manifest": manifest}
+        needs = {"admit": admit_with(green), "candidate-manifest": manifest,
+                 "frontend-assets": {"result": "success"}}
         # Without require-green a red suite reports in the same run and does not hold the canary
         # back; with it, publication waits for acceptance exactly as a stable release does.
         assert gate(publish["if"], {}, {**needs, "acceptance": {"result": "failure"}}) is red_suite_publishes
@@ -393,7 +394,8 @@ def test_canary_publication_follows_its_claims_green_policy_and_never_touches_st
     # A stable release never runs it, and a canary never runs stable publication (Store included).
     stable_admit = {"result": "success", "outputs": {"jobs": json.dumps(lane_set.jobs_to_run(lane_set.NAMES))}}
     assert not gate(publish["if"], {}, {"admit": stable_admit, "candidate-manifest": manifest,
-                                        "acceptance": {"result": "success"}})
+                                        "acceptance": {"result": "success"},
+                                        "frontend-assets": {"result": "success"}})
     bundles = jobs["publish-bundles"]
     accepted = {"admit": admit, "acceptance": {"result": "success"}, "candidate-manifest": manifest}
     assert not gate(bundles["if"], {}, accepted)

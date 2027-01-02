@@ -69,3 +69,49 @@ async def test_canonical_result_validation_catches_a_handler_contract_violation(
             await viewer.dispatch({'id': 1, 'method': 'ping', 'params': {}})
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('location', [
+    {},
+    {'runs_on': 'local'},
+    {'runs_on': 'local', 'boundary': {
+        'host': 'tool_host', 'availability': 'configured',
+        'mounts': {'scope': 'host', 'source': 'configured'},
+        'network': {'policy': 'unrestricted', 'source': 'configured'}}},
+    {'runs_on': 'device', 'boundary': {
+        'host': 'device', 'availability': 'verified',
+        'mounts': {'scope': 'device', 'source': 'verified'},
+        'network': {'policy': 'unknown', 'source': 'unknown'}}},
+], ids=['old-prompt', 'backend-only', 'local-boundary', 'device-boundary'])
+async def test_canonical_resume_preserves_pending_approval_location(tmp_path, monkeypatch, location):
+    """A reconnect must accept the approval projection that the live producer publishes."""
+    from tui_gateway.contracts import registry
+    monkeypatch.setattr(registry, 'STRICT', True)
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='test')
+        authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test', epoch=epoch,
+                                     persistence=db)
+        live = authority.sessions['s'] = LiveSession(None, 'route')
+        db.admissions.admit(epoch=epoch, principal_id='human', session_id='s',
+                            request_id='input', payload={'text': 'question'})
+        claim = db.admissions.claim(epoch=epoch, session_id='s')
+        data = {'request_id': 'approval', 'command': 'echo example', 'allow_session': False,
+                'allow_permanent': False, **location}
+        # No tool is run; model a parked managed-worker approval, which remains live on attach.
+        published = live.controls.register('s', live.route, claim.generation, data)
+        live.controls.remote_responders['approval'] = lambda *_: pytest.fail('resume must not answer a prompt')
+        viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
+        try:
+            result = await viewer.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
+            snapshot = CANONICAL_METHODS['session.resume'].result.model_validate(result['result'])
+            assert len(snapshot.prompts) == 1
+            prompt = snapshot.prompts[0]
+            assert prompt.prompt_id == published['prompt_id']
+            assert prompt.execution_generation == claim.generation
+            assert prompt.choices == ['once', 'deny']
+            wire_prompt = result['result']['prompts'][0]
+            assert {key: wire_prompt[key] for key in ('runs_on', 'boundary') if key in wire_prompt} == location
+        finally:
+            await viewer.close()

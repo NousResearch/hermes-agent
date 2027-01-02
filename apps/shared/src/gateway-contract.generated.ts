@@ -6060,6 +6060,8 @@ export interface CanonicalPendingPrompt {
   deadline_at?: number | null
   remaining_s?: number | null
   restored?: boolean | null
+  runs_on?: string | null
+  boundary?: ApprovalBoundary | null
   why?: string | null
   effect?: Record<string, unknown> | null
   file_diff?: ApprovalFileDiff | null

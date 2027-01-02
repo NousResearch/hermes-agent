@@ -249,13 +249,24 @@ function asksStatus(sentence: string): boolean {
 }
 
 /** True when the utterance only asks how the running task is going: one question, or several said
- *  back to back ("还要多久？进度怎么样？", "How's it going? Are you done yet?"). Every one of them is
- *  the voice's to answer from the task's state, so none of them is a request — an utterance that
- *  also says what to change ("换成星期三。还要多久？") is a request. */
+ *  back to back ("还要多久？进度怎么样？", "How's it going? Are you done yet?"), a reaction in front of
+ *  them included ("Thanks. How's it going?"). Every part of it is the voice's to answer from the
+ *  task's state, so none of it is a request — an utterance with anything else in it ("换成星期三。
+ *  还要多久？") is a request. */
 export function isVoiceStatusQuestion(transcript: string): boolean {
-  const sentences = transcript.split(SENTENCE_END).filter(sentence => sentence.trim().length > 0)
+  // One question with its reaction attached ("Thanks. How's it going?") already reads whole: the
+  // English patterns allow the reaction in front of them.
+  if (asksStatus(transcript)) {
+    return true
+  }
 
-  return sentences.length > 0 && sentences.every(asksStatus)
+  const sentences = transcript.split(SENTENCE_END).filter(sentence => normalize(sentence).length > 0)
+
+  return (
+    sentences.length > 0 &&
+    sentences.some(asksStatus) &&
+    sentences.every(sentence => asksStatus(sentence) || onlyReactions(sentence))
+  )
 }
 
 /** "Okay." / "Thanks!" is a reaction: fewer words than this never make a request. */

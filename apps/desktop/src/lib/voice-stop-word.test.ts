@@ -208,6 +208,22 @@ describe('isVoiceStatusQuestion', () => {
     expect(isVoiceStatusQuestion(said)).toBe(false)
     expect(isVoiceRequestWords(said)).toBe(true)
     expect(withoutStatusQuestions(said)).toBe('换成星期三。')
+
+    expect(isVoiceStatusQuestion("Thanks. Swap Paris for Rome. How's it going?")).toBe(false)
+  })
+
+  it('matches a status question said after a reaction or stray punctuation (HADESK-1410)', () => {
+    for (const said of [
+      "Thanks. How's it going?",
+      'Okay. How is it going?',
+      '好的。还要多久？',
+      "... How's it going?",
+      '还要多久？ ...',
+      '。还要多久？'
+    ]) {
+      expect(isVoiceStatusQuestion(said)).toBe(true)
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
   })
 })
 

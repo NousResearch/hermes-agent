@@ -3,6 +3,7 @@
 Pure display functions with no AIAgent dependency; used for CLI feedback.
 """
 
+import json
 import logging
 import os
 import re
@@ -11,13 +12,14 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
 from utils import safe_json_loads
 from utils.line_diff import unified_diff
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
+from agent.redaction.url_display import drop_url_logins
 from tools.results import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
 
@@ -140,7 +142,6 @@ def verbose_tool_args_text(args: dict, max_len: int, code_block: bool) -> str:
     platforms it goes in a code block so the formatter keeps it verbatim (``**x**``/``a_b`` are
     otherwise rendered as markup), with JSON's ``\\n``/``\\t`` shown as real line breaks. Args
     holding ``` stay plain: Slack and Discord end a code block at any ``` inside it."""
-    import json
     text = json.dumps(args, ensure_ascii=False, default=str)
     if max_len > 0 and len(text) > max_len:
         text = text[:max_len - 3] + "..."
@@ -328,8 +329,35 @@ def _read_file_line_label(args: dict) -> str:
     return f"L{offset}-{offset + limit - 1}" if isinstance(limit, int) and limit > 1 else f"L{offset}"
 
 
+def _redact_json_for_display(value: Any, redact: Callable[[Any], Any]) -> Any:
+    """``redact(value)``; a model may also send *value* as JSON text, which then stays text."""
+    if not isinstance(value, str):
+        return redact(value)
+    try:
+        parsed = json.loads(value, strict=False)
+    except ValueError:
+        return value
+    shown = redact(parsed)
+    return value if shown == parsed else json.dumps(shown)
+
+
+def _redact_wrapped_call(entry: Any) -> Any:
+    """One ``{"name", "arguments"}`` entry of a ``tool_call``, shown as the named tool's own arguments would be."""
+    if not isinstance(entry, dict):
+        return entry
+    name = str(entry.get("name") or "").strip()
+    # Models also put the parameters beside "name" (normalize_tool_call_entries).
+    shown = entry if name == "tool_call" else redact_tool_args_for_display(name, entry) or entry
+    return {**shown, **{key: _redact_json_for_display(entry[key], lambda args: redact_tool_args_for_display(name, args))
+                        for key in ("arguments", "parameters", "args", "input") if key in entry}}
+
+
+def _redact_wrapped_calls(calls: Any) -> Any:
+    return [_redact_wrapped_call(entry) for entry in calls] if isinstance(calls, list) else _redact_wrapped_call(calls)
+
+
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
-    """Return a copy of tool args safe for logs/progress UI (masks typed browser secrets)."""
+    """Return a copy of tool args safe for logs/progress UI (masks typed browser secrets, drops URL logins)."""
     if not isinstance(args, dict):
         return args
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
@@ -337,6 +365,11 @@ def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | No
     if tool_name == "browser_exec" and isinstance(args.get("code"), str):
         from agent.redact_browser_input import mask_typed_browser_text
         return {**args, "code": redact_sensitive_text(mask_typed_browser_text(args["code"]), force=True)}
+    if tool_name in ("browser_navigate", "web_extract"):
+        return {k: drop_url_logins(v) if k in ("url", "urls") else v for k, v in args.items()}
+    if tool_name == "tool_call":  # kept as the name when the call is refused or batched
+        shown = _redact_wrapped_call(args)
+        return {**shown, "calls": _redact_json_for_display(args["calls"], _redact_wrapped_calls)} if "calls" in args else shown
     return args
 
 

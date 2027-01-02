@@ -33,6 +33,8 @@ AGENT_MESSAGE_KEY = "agent_message"
 # a completion retried across an upgrade). Any other generic internal row is a person's words.
 NOTICE_PRODUCERS = frozenset({"completion", "watch_match", "watch_disabled", "heartbeat", "async_delegation",
                               "hook_wake", "kanban-wake", "cron", "chat-message"})
+# The one of them whose row keeps the title it was given: the others' titles are the first line of their text.
+CHAT_MESSAGE_PRODUCER = "chat-message"
 
 
 def identity_producer(identity: object) -> str | None:

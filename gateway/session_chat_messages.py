@@ -18,10 +18,10 @@ from gateway.config import Platform
 from gateway.session_contract import SessionActor, SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
+from session_rules.display_kinds import CHAT_MESSAGE_PRODUCER
 
 logger = logging.getLogger(__name__)
 
-WAKE_PRODUCER = 'chat-message'
 _KINDS = frozenset({'message', 'ask', 'watch'})
 _LOOK_AGAIN_SECONDS = 5.0
 _LOOKS = {}  # (profile, chat) -> timer of the next look at a watched chat's background work
@@ -86,7 +86,7 @@ def _locked(authority, operation, *args):
 
 async def _wake(authority, ref, record):
     """Start a turn in the idle chat *ref* with *record* as its prompt. False leaves it waiting in the mailbox."""
-    from agent.peer_messages import render
+    from agent.peer_messages import message_row
     from gateway.session_automation import admit_route_wake
 
     def mark(base, status):
@@ -99,11 +99,14 @@ async def _wake(authority, ref, record):
     if not await _locked(authority, mark, box.WOKEN):
         return True
     live = authority.sessions[ref.session_id]
+    row = message_row(box.peer_message(record))  # the same text and title as when a running turn reads it
     author = {'id': f"chat:{record['from']}", 'name': record['from_title'], 'is_bot': True, 'hops': record['hops']}
     try:
         admitted = await admit_route_wake(
             authority.runner, authority.runner._adapter_for_source(live.source), live.source,
-            render(box.peer_message(record)), WAKE_PRODUCER, {'turn_author': author}, request_id=record['id'])
+            row['content'], CHAT_MESSAGE_PRODUCER, {
+                'turn_author': author, 'display_kind': row['display_kind'],
+                'display_text': row['display_metadata']['display_text']}, request_id=record['id'])
     except AuthorityRefusal as exc:
         logger.info('Chat message %s could not start a turn yet: %s', record['id'], exc.reason)
         admitted = False
@@ -272,7 +275,7 @@ def _wake_row(authority, ref, record):
     """The admission *record* was handed to, or None when a stop came before it was made."""
     from gateway.session_automation import route_wake_identity
     source = authority.sessions[ref.session_id].source
-    identity = route_wake_identity(authority.runner, source, WAKE_PRODUCER, record['id'])
+    identity = route_wake_identity(authority.runner, source, CHAT_MESSAGE_PRODUCER, record['id'])
     return next(iter(authority_persistence(authority).admissions.match(request_id=identity)), None)
 
 

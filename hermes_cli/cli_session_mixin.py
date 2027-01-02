@@ -453,7 +453,7 @@ class CLISessionMixin:
         """Display conversation history."""
         from cli import _cli_visible_print
         from hermes_cli.cli_agent_setup_mixin import _user_row_text
-        from session_rules.display_kinds import is_agent_message
+        from session_rules.agent_message_view import agent_message_view
         if not self.conversation_history:
             if not self._show_recent_sessions(reason="history"):
                 _cli_visible_print(t("cli.session.history_empty"))
@@ -500,8 +500,8 @@ class CLISessionMixin:
             if role == "user" and content is None:
                 continue  # a row only the model reads
             flush_tool_summary()
-            if is_agent_message(msg):  # another agent's words, never under the "You" header
-                _cli_visible_print(f"\n  {msg['display_metadata']['display_text']}{_ts_suffix(msg)}")
+            if notice := agent_message_view(msg):  # another agent's words, never under the "You" header
+                _cli_visible_print(f"\n  {notice['display_metadata']['display_text']}{_ts_suffix(msg)}")
                 continue
             visible_index += 1
 

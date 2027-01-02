@@ -21,6 +21,7 @@ from typing import Any, Iterator, Optional
 
 from hermes_cli.active_sessions import _FileLock
 from hermes_dir_acl import make_user_dir
+from session_rules.agent_message_view import ASK_NOTE
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -183,8 +184,7 @@ def peer_message(record: dict[str, Any]):
     from agent.peer_messages import PeerMessage
     body = record["body"]
     if record["kind"] == "ask":
-        body += ("\n\n(That chat asked you this. Your final reply of this turn is sent back to it as the answer, "
-                 "so answer it there.)")
+        body += f"\n\n{ASK_NOTE}"
     elif question := record.get("question"):
         more = "..." if len(question) > _QUESTION_CHARS else ""
         body = f"Answer to your earlier question \"{question[:_QUESTION_CHARS]}{more}\":\n\n{body}"

@@ -979,6 +979,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     """
     from agent.compaction.ui.display import project_compaction_message_for_display
     from cron.bot_chat_provenance import declare_delivered_reports
+    from session_rules.agent_message_view import agent_message_view
     from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.reply_media import auto_media_lines
     from session_rules.typed_ask import job_prompt_view, typed_ask_view
@@ -1032,7 +1033,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
                 message = {**message, "display_content": projected_compaction["content"]}
         if sent is not None:
             message = {**message, "display_content": sent["content"]}
-        if (notice := cron_notice_view(message)) is not None:
+        if (notice := cron_notice_view(message) or agent_message_view(message)) is not None:
             message = {**notice, "content": message["content"], "display_content": notice["content"]}
         # A /skill, /plan, /learn, /init or /blueprint turn shows the command, not its prompt (same as session.resume).
         if message.get("role") == "user" and (command := describe_skill_invocation(

@@ -163,6 +163,10 @@ def test_a_message_reaches_a_running_chat_mid_turn_and_an_idle_one_as_asked(chat
             woken = chats.rows("Release")[len(running):]
             assert len(_labelled(woken, "no hurry")) == len(_labelled(woken, "act now")) == 1
             assert woken[-1][:2] == ("assistant", "ACK")
+            # Read mid-turn, before a prompt, or as the start of a turn: the same title is stored.
+            titles = [json.loads(metadata)["display_text"] for (metadata,) in chats.sql(
+                "SELECT display_metadata FROM messages WHERE session_id=? AND content LIKE '[AGENT MESSAGE%'", chats.ids["Release"])]
+            assert titles == ['Message from chat "Alpha"'] * 3
     with chats.gateway() as (_owner, desc):
         asyncio.run(run(desc))
 
@@ -210,6 +214,8 @@ def test_each_question_to_a_busy_chat_gets_a_turn_and_an_answer_of_its_own(chats
                 await chats.open(ws, name)
             await chats.hold(ws, "Release", "47 passed")
             await chats.say(ws, "Alpha", {"chat": "Release", "message": 'port? PLAY:["8443"]', "wait_seconds": 60}, "ok", settle=False)
+            await async_wait_until(lambda: list((chats.home / "runtime").glob("chat_messages/*/*.json")), timeout=30,
+                                   interval=.1, what="the first question to be filed")
             await chats.say(ws, "Beta", {"chat": "Release", "message": 'host? PLAY:["example"]', "wait_seconds": 60}, "ok", settle=False)
             await async_wait_until(lambda: len(list((chats.home / "runtime").glob("chat_messages/*/*.json"))) == 2, timeout=30,
                                    interval=.1, what="both questions to be filed")

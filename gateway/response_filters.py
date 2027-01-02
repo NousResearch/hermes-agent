@@ -15,6 +15,7 @@ from agent.turn_explainers import TurnExplainersMixin
 
 # Only these machinery kinds may vanish on a bare silence marker.
 from session_rules.display_kinds import (
+    CHAT_MESSAGE_PRODUCER,
     INTERNAL_NOTIFICATION_DISPLAY_KIND,
     MACHINERY_DISPLAY_KINDS,
     NOTICE_PRESENTATION,
@@ -350,7 +351,9 @@ def display_kind_for_event(event: Any) -> str | None:
 def _producer_card(event: Any) -> dict:
     metadata = getattr(event, "metadata", None) or {}
     text = metadata.get("display_text")
-    if (getattr(event, "internal", False) and metadata.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS
+    titled = (metadata.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS
+              or identity_producer(getattr(event, "message_id", None)) == CHAT_MESSAGE_PRODUCER)
+    if (getattr(event, "internal", False) and titled
             and isinstance(text, str) and text.strip()):
         return {"display_text": text, **({"work_succeeded": True} if metadata.get("completion_succeeded") is True else {})}
     return {}

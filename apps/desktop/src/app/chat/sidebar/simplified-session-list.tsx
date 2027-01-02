@@ -44,6 +44,7 @@ import { proseLanguage } from '@/lib/prose-language'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { filedSource, messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
+import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
@@ -86,6 +87,7 @@ import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-proj
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
+  closeSubagentPopover,
   isSubagentPopoverEligible,
   noteSubagentPopoverPointer,
   releaseSubagentPopoverAnchor,
@@ -549,6 +551,7 @@ interface SessionRowTrailingMetaProps {
   dotState: SessionDotState
   mode: InterfaceMode
   now: number
+  onStatusClick?: (event: MouseEvent<HTMLButtonElement>) => void
   onTransitionStart: (revealAtMs: number) => void
   pinned: boolean
   row: SessionInfo
@@ -591,6 +594,7 @@ function SessionRowTrailingMeta({
   dotState,
   mode,
   now,
+  onStatusClick,
   onTransitionStart,
   pinned,
   row,
@@ -629,7 +633,17 @@ function SessionRowTrailingMeta({
       )}
       {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
       {messagingSource && <SessionSourceBadge source={messagingSource} />}
-      {live ? (
+      {onStatusClick ? (
+        <button
+          aria-label={segments.map(segment => segment.text).join('')}
+          data-slot="subagent-popover-trigger"
+          onClick={onStatusClick}
+          tabIndex={-1}
+          type="button"
+        >
+          {label}
+        </button>
+      ) : live ? (
         label
       ) : (
         <time aria-label={absolute && `${age}, ${absolute}`} dateTime={iso} title={absolute}>
@@ -905,6 +919,20 @@ function StoredSessionRow({
     }
   }, [])
 
+  const onStatusClick = (event: MouseEvent<HTMLButtonElement>) => {
+    const { nativeEvent, currentTarget: tapTrigger } = event
+    if (event.detail !== 0 && !isTouchInteraction(nativeEvent)) {
+      return
+    }
+
+    event.stopPropagation()
+    if ($subagentPopoverTarget.get()?.tapTrigger === tapTrigger) {
+      closeSubagentPopover()
+    } else if (rowRef.current) {
+      scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id, tapTrigger }, true)
+    }
+  }
+
   // The Pinned section never lists an archived chat, so only its own flag tells it is pinned.
   const pinned = props.pinnedIds.has(sessionRowKey(row)) || Boolean(row.archived && row.pinned)
   const ambiguous = props.ambiguousIds.has(row.id)
@@ -981,20 +1009,6 @@ function StoredSessionRow({
           }
         })
       }
-      onMouseEnter={event => {
-        noteSubagentPopoverPointer(event.currentTarget)
-
-        if (popoverEligible) {
-          scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
-        }
-      }}
-      onMouseLeave={event => {
-        noteSubagentPopoverPointer(null)
-
-        if (popoverEligible) {
-          scheduleSubagentPopoverHide()
-        }
-      }}
       // The row is the drag handle for both gestures at once, as the classic row is
       // (session-row.tsx): the list's own reorder (dnd-kit), and the shared session drag that
       // carries a chat into a pane — or, the other way, lands it back in a list as a pin · unpin.
@@ -1023,6 +1037,16 @@ function StoredSessionRow({
           reorderHandle: sortable?.dragHandleProps
         })
       }
+      onPointerEnter={event => {
+        if (noteSubagentPopoverPointer(event.pointerType, event.currentTarget) && popoverEligible) {
+          scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
+        }
+      }}
+      onPointerLeave={event => {
+        if (noteSubagentPopoverPointer(event.pointerType, null) && popoverEligible) {
+          scheduleSubagentPopoverHide()
+        }
+      }}
       ref={attachRow}
     >
       <SessionRowMark row={row} state={dotState} />
@@ -1043,9 +1067,13 @@ function StoredSessionRow({
           }
         }}
         onFocus={event => {
+          if (!isKeyboardFocusVisible(event.currentTarget)) {
+            return
+          }
+
           // The branch pill is a visual duplicate of the row's accessible name, so it is not its
           // own tab stop. Keyboard focus on the row reveals its worktree tip instead.
-          if (branchTag && isKeyboardFocusVisible(event.currentTarget)) {
+          if (branchTag) {
             setBranchTipOpen(true)
           }
 
@@ -1087,6 +1115,7 @@ function StoredSessionRow({
         dotState={dotState}
         mode={mode}
         now={now}
+        onStatusClick={popoverEligible ? onStatusClick : undefined}
         onTransitionStart={onTransitionStart}
         pinned={pinned}
         row={row}
@@ -1419,10 +1448,7 @@ export function SimplifiedSessionList({
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
     props.showAgent
       ? [clusters]
-      : [
-          clusters.filter(cluster => isPinned(cluster.parent)),
-          clusters.filter(cluster => !isPinned(cluster.parent))
-        ]
+      : [clusters.filter(cluster => isPinned(cluster.parent)), clusters.filter(cluster => !isPinned(cluster.parent))]
 
   const orderedClusters = partitionClusters(allClusters).flat()
 

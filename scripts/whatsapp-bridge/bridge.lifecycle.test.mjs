@@ -20,7 +20,8 @@ async function startBridge(t, { holdVersion = false } = {}) {
   writeFileSync(stub, `
     export * from ${JSON.stringify(baileys)};
     import { EventEmitter } from 'node:events';
-    let socket, releaseVersion, releaseMetadata, holdMetadata = false;
+    let socket, releaseVersion, holdMetadata = false;
+    const pendingMetadata = [];
     let subject = 'Family', failMetadata = false, metadataCalls = 0;
     export async function useMultiFileAuthState() {
       return { state: { creds: { me: { id: '${SENDER}' } } }, saveCreds() {} };
@@ -32,6 +33,9 @@ async function startBridge(t, { holdVersion = false } = {}) {
       }
       return { version: [2, 3000, 1] };
     }
+    export async function fetchLatestWaWebVersion() {
+      return { version: [2, 3000, 1] };
+    }
     export function makeWASocket({ auth }) {
       socket = {
         ev: new EventEmitter(), ws: new EventEmitter(), authState: auth, user: { id: '${SENDER}' },
@@ -40,7 +44,7 @@ async function startBridge(t, { holdVersion = false } = {}) {
           if (failMetadata) throw new Error('metadata unavailable');
           const snapshot = subject;
           if (holdMetadata) {
-            await new Promise(resolve => { releaseMetadata = resolve; process.send({ type: 'metadata-pending' }); });
+            await new Promise(resolve => { pendingMetadata.push(resolve); process.send({ type: 'metadata-pending' }); });
           }
           return { subject: snapshot, participants: [] };
         },
@@ -57,12 +61,14 @@ async function startBridge(t, { holdVersion = false } = {}) {
       });
       return socket;
     }
-    process.on('message', async ({ id, event, data, name, fail, release, hold, releaseGroupMetadata }) => {
+    process.on('message', async ({ id, event, data, name, fail, release, hold, releaseGroupMetadata, flush, linger }) => {
       if (release) releaseVersion();
       if (hold !== undefined) holdMetadata = hold;
-      if (releaseGroupMetadata) { holdMetadata = false; releaseMetadata(); }
+      if (releaseGroupMetadata) { holdMetadata = false; for (const resolve of pendingMetadata.splice(0)) resolve(); }
       if (name !== undefined) subject = name;
       if (fail !== undefined) failMetadata = fail;
+      if (linger) setInterval(() => {}, 30000);
+      if (flush) await new Promise(resolve => setImmediate(resolve));
       if (event) for (const listener of socket.ev.listeners(event)) await listener(data);
       process.send({ id, metadataCalls });
     });
@@ -156,10 +162,18 @@ test('shutdown during startup never creates a replacement socket', {
   assert.ok(!bridge.notifications.includes('ready'));
 });
 
-test('inbound group subjects are cached, refreshed on rename, and used for poll votes', { timeout: 15000 }, async t => {
+test('inbound group subjects are cached, shared while pending, refreshed on rename, and used for poll votes', { timeout: 15000 }, async t => {
   const bridge = await startBridge(t);
-  await bridge.command(inbound('first'));
-  assert.equal((await bridge.request('messages'))[0].chatName, 'Family');
+  await bridge.command({ hold: true });
+  const firstPaused = once(bridge.child, 'message');
+  const firstArrival = bridge.command(inbound('overlap-1'));
+  assert.equal((await firstPaused)[0].type, 'metadata-pending');
+  const secondArrival = bridge.command(inbound('overlap-2'));
+  await bridge.command({ flush: true });
+  await bridge.command({ releaseGroupMetadata: true });
+  await Promise.all([firstArrival, secondArrival]);
+  const initial = (await bridge.request('messages')).filter(msg => !msg.event);
+  assert.deepEqual(initial.map(msg => msg.chatName), ['Family', 'Family']);
   assert.equal((await bridge.command(inbound('cached'))).metadataCalls, 1);
   await bridge.request('messages');
   await bridge.command({ name: 'Friends', event: 'groups.update', data: [{ id: GROUP, subject: 'Friends' }] });
@@ -170,7 +184,7 @@ test('inbound group subjects are cached, refreshed on rename, and used for poll 
     key: { id: 'sent-poll', remoteJid: GROUP, participant: SENDER },
     update: { pollUpdates: [{ selectedOptions: ['Yes'], pollUpdateMessageKey: { participant: SENDER } }] },
   }] });
-  const votes = await bridge.request('messages');
+  const votes = (await bridge.request('messages')).filter(msg => msg.mediaType === 'poll_update');
   assert.equal(votes.length, 1);
   assert.equal(votes[0].chatName, 'Friends');
 
@@ -213,4 +227,14 @@ test('signals close the socket without logout or reconnect and exit successfully
       assert.equal(bridge.notifications.filter(type => type === 'ready').length, 1);
     });
   }
+  await t.test('SIGTERM with lingering handle exits via backstop', async t => {
+    const bridge = await startBridge(t);
+    await bridge.command({ linger: true });
+    const started = Date.now();
+    const exited = once(bridge.child, 'exit');
+    bridge.child.kill('SIGTERM');
+    assert.deepEqual(await exited, [0, null]);
+    assert.ok(Date.now() - started < 5000);
+    assert.equal(bridge.notifications.filter(type => type === 'socket-ended').length, 1);
+  });
 });

@@ -460,31 +460,38 @@ const groupSubjectCache = new Map();
 async function getGroupSubject(socket, chatId) {
   const cached = groupSubjectCache.get(chatId);
   if (cached?.subject) return cached.subject;
+  if (cached?.pending) return cached.pending;
   const entry = {};
   groupSubjectCache.set(chatId, entry);
   if (groupSubjectCache.size > 256) groupSubjectCache.delete(groupSubjectCache.keys().next().value);
-  let timer;
-  try {
-    // Metadata is optional context: a stalled lookup must not stop inbound delivery.
-    const metadata = await Promise.race([
-      socket.groupMetadata(chatId),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('group metadata timed out')), 5000); }),
-    ]);
-    const subject = metadata?.subject;
-    if (typeof subject === 'string' && subject.trim()) {
-      // A rename or socket replacement may have invalidated this lookup while it was in flight.
-      if (groupSubjectCache.get(chatId) === entry) entry.subject = subject;
-      return subject;
+  entry.pending = (async () => {
+    let timer;
+    try {
+      // Metadata is optional context: a stalled lookup must not stop inbound delivery.
+      const metadata = await Promise.race([
+        socket.groupMetadata(chatId),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('group metadata timed out')), 5000); }),
+      ]);
+      const subject = metadata?.subject;
+      if (typeof subject === 'string' && subject.trim()) {
+        // A rename or socket replacement may have invalidated this lookup while it was in flight.
+        if (groupSubjectCache.get(chatId) === entry) entry.subject = subject;
+        return subject;
+      }
+    } catch {
+      // A transient metadata failure must not discard the message or cache the fallback forever.
+    } finally {
+      clearTimeout(timer);
+      entry.pending = null;
+      if (!entry.subject && groupSubjectCache.get(chatId) === entry) groupSubjectCache.delete(chatId);
     }
-  } catch {
-    // A transient metadata failure must not discard the message or cache the fallback forever.
-  } finally {
-    clearTimeout(timer);
-    if (!entry.subject && groupSubjectCache.get(chatId) === entry) groupSubjectCache.delete(chatId);
-  }
-  return null;
+    return null;
+  })();
+  return entry.pending;
 }
 // Preserve the linked session when the gateway stops us: close the socket, never log out.
+// Stay under WhatsAppAdapter.disconnect()'s 1s SIGTERM grace before forced termination.
+const SHUTDOWN_DEADLINE_MS = 500;
 let shuttingDown = false;
 let httpServer = null;
 
@@ -494,18 +501,21 @@ function shutdown(signal) {
   console.log(`🛑 ${signal} received — closing WhatsApp socket and HTTP server`);
   try {
     httpServer?.close();
+    httpServer?.closeIdleConnections?.();
   } catch (err) {
     console.error(`http server close failed: ${err?.message || err}`);
   }
   try {
     // end(undefined) closes the websocket WITHOUT logging the session out, so the
     // stored creds stay valid on the next start.
-    sock?.end?.(undefined);
+    Promise.resolve(sock?.end?.(undefined)).catch((err) => {
+      console.error(`socket end failed: ${err?.message || err}`);
+    });
   } catch (err) {
     console.error(`socket end failed: ${err?.message || err}`);
   }
-  // Let pending I/O drain, but bound the stop even if a socket or reconnect timer stays open.
-  setTimeout(() => process.exit(0), 2000).unref();
+  // Let pending I/O drain, but finish within the adapter's 1s grace even if a handle stays open.
+  setTimeout(() => process.exit(0), SHUTDOWN_DEADLINE_MS).unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));

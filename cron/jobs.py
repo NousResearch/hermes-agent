@@ -2414,6 +2414,21 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
     return _with_job(job_id, apply, False)
 
 
+def note_stale_inflight(job_id: str, detail: str) -> bool:
+    """Record a leaked local registration without completing a different worker's occurrence.
+
+    The sweep runs after the due scan. A new pending slot, manual trigger or fire claim can
+    already be on the row. Only the diagnostic belongs to the released registration.
+    """
+    def apply(jobs, _i, job):
+        job["last_error"] = jobs_error_text.sanitize_persisted_error(detail)
+        job["last_failure"] = {"at": _hermes_now().isoformat(), "detail": job["last_error"]}
+        save_jobs(jobs)
+        return True
+
+    return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
+
+
 def _record_run_outcome(
     job: dict[str, Any], success: bool, error: Optional[str], delivery_error: Optional[str],
     status: Optional[str], now: str, *, silent: bool = False,
@@ -2761,6 +2776,8 @@ def _machine_id() -> str:
 def claim_job_for_fire(
     job_id: str, *, claim_ttl_seconds: int = FIRE_CLAIM_TTL_SECONDS, force: bool = False,
     manual: bool = False, return_job: bool = False, occurrence: Optional[str] = None,
+    expected_pending_slot: Optional[dict[str, Any]] = None,
+    expected_manual_run_at: Optional[str] = None,
 ) -> bool | dict[str, Any]:
     """Atomically claim a job for one external 'fire' (multi-machine at-most-once); True iff THIS
     caller won (``CronScheduler.fire_due``: exactly one of N replicas runs a job). Under the
@@ -2770,13 +2787,23 @@ def claim_job_for_fire(
     resume: no occurrence stamp, so the still-pending ``next_run_at`` slot is not skipped. Lose if a claim younger than
     ``claim_ttl_seconds`` exists (the TTL lets another fire reclaim after a crash; mark_job_run
     clears the claim). Otherwise stamp ``fire_claim`` and, for recurring jobs, advance
-    ``next_run_at``; a re-delivery naming a slot a run already took (``occurrence``) loses too."""
+    ``next_run_at``; a re-delivery naming a slot a run already took (``occurrence``) loses too.
+    A queued worker must still own the pending slot or manual trigger its scan saw."""
     def apply(jobs, _i, job):
         if is_terminal_job(job) and not _is_recoverable_error_job(job):
             return False
         # Both enabled and pause markers must clear — a half-paused record must not claim. ``force``
         # (Trigger-now on a paused job) bypasses the gate and atomically resumes the job below.
         if not force and not is_job_runnable(job):
+            return False
+        # A pool worker can outwait its lease. A second tick may have recovered even the
+        # same scheduled instant, claimed it and finished before this worker starts.
+        if expected_pending_slot is not None and job.get("pending_slot") != expected_pending_slot:
+            return False
+        # A claim can restore next_run_at before completion clears manual_run_at.
+        if expected_manual_run_at is not None and (
+            job.get("manual_run_at") != expected_manual_run_at or not extra_fire.queued(job)
+        ):
             return False
         now = _hermes_now()
         if _claim_is_live(job.get("fire_claim"), now, claim_ttl_seconds):
@@ -3198,7 +3225,9 @@ def _restore_unclaimed_slot(job: dict[str, Any], scan: _DueScan) -> Optional[str
         "(scheduler stopped before dispatch); restoring it as the due instant (was %s).",
         job.get("name", job.get("id")), job.get("id"), slot, job.get("next_run_at"))
     job["next_run_at"] = slot
-    job.pop("pending_slot", None)
+    # If saving the recovery fails, both workers must still compete for the
+    # same durable stamp. A successful scan replaces it on the dispatch copy.
+    job["_expected_pending_slot"] = job.pop("pending_slot")
     rj = scan.find(job["id"])
     if rj is not None:
         rj.pop("pending_slot", None)
@@ -3221,7 +3250,14 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     ):
         return False
 
-    next_run = _restore_unclaimed_slot(job, scan) or job.get("next_run_at") or _recover_missing_next_run(job, scan)
+    from cron.occurrences import pending_slot_instant
+
+    restored = _restore_unclaimed_slot(job, scan)
+    # A shorter interval can come due while the previous dispatch is still queued.
+    # Don't replace its live stamp and invalidate the very worker about to claim it.
+    if pending_slot_instant(job) is not None:
+        return False
+    next_run = restored or job.get("next_run_at") or _recover_missing_next_run(job, scan)
     if not next_run:
         return False
     # A pinned job's stored instant must be normalized into ITS zone: the cron repair and
@@ -3294,9 +3330,10 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
         # stamp survives a process death in that window so the slot is restored, not lost.
         from cron.occurrences import pending_slot_stamp
 
-        scan.persist(
-            job["id"], last_dispatch=dispatch_stamp,
-            pending_slot=pending_slot_stamp(next_run, now))
+        pending = pending_slot_stamp(next_run, now)
+        scan.persist(job["id"], last_dispatch=dispatch_stamp, pending_slot=pending)
+        # Bind the worker to the new stamp only once the scan has persisted it.
+        scan.on_saved.append(lambda: job.update(_expected_pending_slot=pending))
     return True
 
 

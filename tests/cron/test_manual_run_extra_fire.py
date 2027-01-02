@@ -96,23 +96,73 @@ def test_second_trigger_before_the_claim_keeps_the_original_slot(clock):
     assert after["repeat"] == {"times": 1, "completed": 0}
 
 
-def test_forwarded_recurring_run_survives_the_tick_advance(clock):
-    """The gateway-forwarded run goes through the tick: get_due_jobs, then advance_next_runs
-    for the whole due set, THEN the worker's plain claim. The queued manual intent must survive
-    that advance, so the run spends no repeat budget and the schedule does not shift."""
-    job = create_job("digest", "every 60m", name="digest", repeat=1)
+@pytest.mark.parametrize("retrigger", [False, True], ids=["same-trigger", "newer-trigger"])
+def test_forwarded_recurring_run_survives_the_tick_advance(clock, tmp_path, monkeypatch, retrigger):
+    """A delayed dispatch must neither replay a completed trigger nor claim its replacement."""
+    from cron import executions, scheduler
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "executions.db")
+    effects = tmp_path / "effects.txt"
+    script = tmp_path / "scripts" / "digest.py"
+    script.parent.mkdir()
+    script.write_text(f"with open({str(effects)!r}, 'a') as f: f.write('ran\\n')\nprint('done')\n")
+    job = create_job(None, "every 60m", name="digest", repeat=1, script=str(script), no_agent=True, deliver="local")
     slot = job["next_run_at"]
     clock["now"] += timedelta(minutes=20)
     trigger_job(job["id"])
 
-    due = get_due_jobs()
-    assert [d["id"] for d in due] == [job["id"]]
-    advance_next_runs([d["id"] for d in due])
-    _fire(job["id"])  # the worker: claim_job_for_fire with neither manual nor force
+    def queue():
+        [due] = get_due_jobs()
+        assert due["id"] == job["id"]
+        advance_next_runs([due["id"]])
+        receipt = executions.create_execution(
+            due["id"], source="builtin", scheduled_instant=due["_scheduled_instant"],
+        )
+        return dict(due, execution_id=receipt["id"])
 
+    first = queue()
+    if retrigger:
+        clock["now"] += timedelta(seconds=20)
+        trigger_job(job["id"])
+    second = queue()
+    winner = second if retrigger else first
+    for dispatch in (first, second):
+        before = get_job(job["id"])
+        scheduler._process_due_job(dispatch, None, None, False)
+        receipt = executions.get_execution(dispatch["execution_id"])
+        if dispatch is winner:
+            assert receipt["status"] == "completed"
+            assert receipt["scheduled_instant"] is None
+        else:
+            assert receipt["status"] == "failed"
+            assert get_job(job["id"]) == before
+
+    assert effects.read_text().splitlines() == ["ran"]
     after = get_job(job["id"])
     assert (after["state"], after["next_run_at"]) == ("scheduled", slot)
     assert after["repeat"] == {"times": 1, "completed": 0}
+
+
+def test_queued_manual_worker_cannot_take_a_rescheduled_slot(clock, tmp_path, monkeypatch):
+    """Editing next_run_at invalidates a trigger even if its old marker is still stored."""
+    from cron import executions, jobs, scheduler
+
+    monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "executions.db")
+    job_id = create_job("digest", "every 60m", name="digest", repeat=1)["id"]
+    trigger_job(job_id)
+    [queued] = get_due_jobs()
+    advance_next_runs([job_id])
+    receipt = executions.create_execution(job_id, source="builtin")
+    jobs.update_job(job_id, {"next_run_at": (clock["now"] + timedelta(hours=2)).isoformat()})
+    edited = get_job(job_id)
+    assert edited["manual_run_at"] == queued["manual_run_at"]
+    monkeypatch.setattr(scheduler, "run_one_job", lambda *a, **kw: pytest.fail("stale dispatch ran"))
+
+    scheduler._process_due_job(dict(queued, execution_id=receipt["id"]), None, None, False)
+
+    assert executions.get_execution(receipt["id"])["status"] == "failed"
+    assert get_job(job_id) == edited
 
 
 def test_manual_run_does_not_spend_a_recurring_repeat_budget_or_shift_the_schedule(clock):

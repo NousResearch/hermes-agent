@@ -37,8 +37,10 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
 from utils import file_signature, mtime_is_racy
+from agent.completion_notices.rendering import format_manual_continue_hint
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
+from agent.subagents.resumable import AUTO_ON_BOOT, continuable_of
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
@@ -325,12 +327,38 @@ def recover_abandoned_delegations() -> int:
             recoveries=recoveries, subagent_recoveries=subagent_recoveries(recovered, promised), limits=_limits())
 
 
+def _stamp_manual_recovery_slots(
+    records: dict[str, dict[str, Any]],
+    recovered_results: Optional[list[dict[str, Any]]],
+    promised: dict[str, Any],
+    owed_unit: dict[str, Any],
+    now: float,
+) -> list[str]:
+    """Attach manual-continue metadata to cut-off batch slots (or return per-ID hints when no results exist)."""
+    slots = {r["task_index"]: r for r in recovered_results or ()}
+    hints: list[str] = []
+    for sid, record in records.items():
+        expires = record.get("expires_at")
+        if record.get("resume_mode") != AUTO_ON_BOOT or not isinstance(expires, (int, float)) or expires <= now:
+            continue
+        has_wt = bool(record.get("worktree"))
+        if entry := slots.get(record.get("task_index")):
+            # A worker can outlive its recorded timeout. Keep that outcome, even in the unit error.
+            if entry.get("status") != "unknown" and entry.get("resume_mode") != AUTO_ON_BOOT:
+                continue
+            entry.update(subagent_id=sid, resume_mode=AUTO_ON_BOOT, resumable_until=expires)
+            if has_wt:
+                entry["has_worktree"] = True
+        elif sid not in promised and sid not in owed_unit:
+            hints.append(format_manual_continue_hint(sid, until=expires, has_worktree=has_wt))
+    return hints
+
+
 def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, Any]) -> tuple[list[Any], set[str]]:
     """``(recoveries, promised ids)``: the ``unknown`` outcome of every ``running`` unit whose owner
     is gone, and the subagents among *recovered* the scheduler will report on (``boot_notice``)."""
     from persistence import DelegationId
     from persistence.authority.coordination import DelegationRecovery
-    from agent.subagents.resumable import continuable_of
     now = time.time()
     recoveries, promised_ids = [], set()
     # Expiry ends manual continuation, not the scheduler's obligation to report once.
@@ -369,10 +397,10 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             from agent.subagents.auto_resume import boot_notice
             notice, promised = boot_notice(records, recovered)
             promised_ids.update(promised)
-            error += notice or (
-                " Its subagents can be continued on their own conversation and worktree: "
-                "delegate_task(action='continue', subagent_id=..., message=...); check git state and the "
-                "last tool before re-running side effects.")
+            manual_hints = _stamp_manual_recovery_slots(
+                records, recovered_results, promised, owed.get(delegation_id, {}), now,
+            )
+            error += notice or ((" " + " ".join(manual_hints)) if manual_hints else "")
         reports = {**owed.get(delegation_id, {}), **{sid: records[sid] for sid in promised}}
         if reports:
             # A child still running at owner exit has no partial to identify its slot.

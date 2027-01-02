@@ -269,6 +269,33 @@ def _auto_resume_lines(r: dict) -> list[str]:
     return [notice_line(str(r["subagent_id"]), r["auto_resume"])]
 
 
+def format_manual_continue_hint(sid: str, *, until: float, has_worktree: bool = False) -> str:
+    """One-sentence manual continuation hint naming the exact subagent_id and optional UTC expiry."""
+    kept = "kept its conversation and worktree" if has_worktree else "kept its conversation"
+    try:
+        limit = time.strftime(" until %Y-%m-%d %H:%M UTC", time.gmtime(until))
+    except (OverflowError, OSError, ValueError):
+        limit = ""
+    return (
+        f"Subagent {sid} {kept} and can be continued{limit}: "
+        f"delegate_task(action='continue', subagent_id='{sid}', message=...); "
+        "check git state and the last tool before re-running side effects."
+    )
+
+
+def _manual_continue_lines(r: dict) -> list[str]:
+    """Continue hint only for restart/crash-cut children (AUTO_ON_BOOT) with a live record and no auto-resume."""
+    from agent.subagents.resumable import AUTO_ON_BOOT
+    sid, until = r.get("subagent_id"), r.get("resumable_until")
+    if (not sid or r.get("resume_mode") != AUTO_ON_BOOT or r.get("waiting_to_resume")
+            or r.get("status") == "waiting_to_resume" or isinstance(r.get("auto_resume"), dict)
+            or r.get("auto_gave_up")):
+        return []
+    if not isinstance(until, (int, float)) or until <= time.time():
+        return []
+    return [format_manual_continue_hint(str(sid), until=until, has_worktree=bool(r.get("worktree") or r.get("has_worktree")))]
+
+
 def _schema_lines(entry: dict, status: str) -> list[str]:
     """Name a failed output_schema verdict: a "completed" child whose answer broke the declared
     contract must not read as a clean result to a parent that gates on the schema. A child that never
@@ -407,7 +434,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
         lines += _missed_steer_lines(r)
         if r_status not in _DONE:
-            lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
+            lines += _auto_resume_lines(r) or _failure_recovery_lines(r) or _manual_continue_lines(r)
         if r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += receipt_lines(r) + _process_accounting_lines(r)

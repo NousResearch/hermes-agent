@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Atlas Omnia
+name: omnia-tasks
+title: "Omnia Tasks"
+repo: https://github.com/AtlasOmnia/omnia-tasks-by-atlas-omnia
+sha: "6de14e99c5a85d455e57647297f530f2b5cb0ff1"
+version: "0.2.1"
+description: >-
+  Omnia Tasks by Atlas Omnia — a task manager page for Hermes Desktop. Inbox, Today and Upcoming,
+  projects shown as a list, board or calendar, plain-words quick add, sub-tasks, labels, filters,
+  comments, attachments and reminders. Tasks stay on the computer running Hermes by default;
+  two-way Todoist sync is optional. It is a page for you and adds no agent tools.
+  Disclosure — Local mode sends no task data to third parties. If you choose Sync with Todoist, the
+  backend talks to api.todoist.com with your API token, which gives full access to that account, and
+  your changes, including deletions, are made in Todoist too. Attachments that came from Todoist load
+  from Todoist's file servers, including in tasks copied into Local. Tasks, attachments and the
+  Todoist copy are stored unencrypted in plugin-data/omnia-tasks in the Hermes profile. No shell
+  commands, telemetry or self-updater. Independent; not affiliated with Doist or Nous Research.
+maintainer: AtlasOmnia
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/AtlasOmnia/omnia-tasks-by-atlas-omnia#readme
+readme: true
+platforms: [macos, windows, linux]
+screenshots:
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-tasks-by-atlas-omnia/6de14e99c5a85d455e57647297f530f2b5cb0ff1/docs/images/today.png
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-tasks-by-atlas-omnia/6de14e99c5a85d455e57647297f530f2b5cb0ff1/docs/images/quick-add.png
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-tasks-by-atlas-omnia/6de14e99c5a85d455e57647297f530f2b5cb0ff1/docs/images/board.png
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-tasks-by-atlas-omnia/6de14e99c5a85d455e57647297f530f2b5cb0ff1/docs/images/calendar.png
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-tasks-by-atlas-omnia/6de14e99c5a85d455e57647297f530f2b5cb0ff1/docs/images/detail.png
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-tasks-by-atlas-omnia/6de14e99c5a85d455e57647297f530f2b5cb0ff1/docs/images/settings.png
+known_issues:
+  - After installing, switch on the plugin's Desktop page; Hermes keeps new plugin pages off until you do.
+  - Local reminders show only while Hermes is open, and do not repeat.
+  - Each Hermes profile has its own copy and its own tasks.
+  - Screenshots show the real plugin with made-up tasks, in a test page outside Hermes.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  # TODOIST_API_KEY is optional: plugin.yaml declares it as config_schema secret todoist_token with
+  # required: false, read through agent.secret_scope.get_secret. Nothing is asked for at install.
+  requires_env: []

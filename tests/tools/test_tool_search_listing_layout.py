@@ -58,3 +58,19 @@ def test_single_tool_groups_render_without_a_count_heading():
         "- layoutpair_a: First paired tool.",
         "- layoutpair_b: Second paired tool.",
     ]
+
+
+def test_listing_refreshes_same_server_after_tool_changes():
+    from tools.tool_search_catalog import build_catalog_listing_with_form
+
+    defs = _register("mcp-layoutrefresh", [("layoutrefresh_get", "Fetch the current item.")])
+    first, _ = build_catalog_listing_with_form(defs)
+    assert first is not None and "- layoutrefresh_get: Fetch the current item." in first
+
+    defs += _register("mcp-layoutrefresh", [("layoutrefresh_add", "Create an item.")])
+    second, _ = build_catalog_listing_with_form(defs)
+    assert second is not None and second.splitlines()[1:] == [
+        "layoutrefresh tools (2):",
+        "- layoutrefresh_add: Create an item.",
+        "- layoutrefresh_get: Fetch the current item.",
+    ]

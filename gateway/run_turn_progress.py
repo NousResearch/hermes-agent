@@ -1397,6 +1397,9 @@ class GatewayTurnProgressMixin:
         if not automatic_notices_allowed(ctx.source):
             logger.debug("status_callback suppressed for bot-authored message: %s", event_type)
             return
+        # A cancelled native compaction resets local status chrome; it is not chat prose.
+        if event_type == "ready" and message == "ready" and not local_viewer_turn(self):
+            return
         prepared = _prepare_gateway_status_message(ctx.source.platform, event_type, message, status_chat_type(ctx.source))
         if prepared is None:
             logger.debug(

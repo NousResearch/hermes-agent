@@ -222,6 +222,7 @@ class CodexAppServerSession:
         codex_home: Optional[str] = None, permission_profile: Optional[str] = None,
         approval_callback: Optional[Callable[..., str]] = None,
         on_event: Optional[Callable[[dict], None]] = None,
+        on_turn_exit: Optional[Callable[[], None]] = None,
         request_routing: Optional[_ServerRequestRouting] = None,
         client_factory: Optional[Callable[..., CodexAppServerClient]] = None,
         model: Optional[str] = None, model_provider: Optional[str] = None,
@@ -254,6 +255,7 @@ class CodexAppServerSession:
         )
         self._approval_callback = approval_callback
         self._on_event = on_event  # Display hook (kawaii spinner ticks etc.)
+        self._on_turn_exit = on_turn_exit
         self._routing = request_routing or _ServerRequestRouting()
         self._client_factory = client_factory or CodexAppServerClient
 
@@ -602,13 +604,20 @@ class CodexAppServerSession:
                 result.context_window_exceeded = result.context_window_exceeded or _names_context_overflow(turn_obj["error"])
             return True
 
-        self._drive_turn(
-            result, turn_timeout=turn_timeout, notification_poll_timeout=notification_poll_timeout,
-            timeout_label="turn", before_poll=warn_if_quiet, on_server_request=on_server_request,
-            on_note=on_note, accept_final_text_at_deadline=True,
-        )
-        with self._active_turn_lock:
-            self._active_turn_id = None
+        try:
+            self._drive_turn(
+                result, turn_timeout=turn_timeout, notification_poll_timeout=notification_poll_timeout,
+                timeout_label="turn", before_poll=warn_if_quiet, on_server_request=on_server_request,
+                on_note=on_note, accept_final_text_at_deadline=True,
+            )
+        finally:
+            with self._active_turn_lock:
+                self._active_turn_id = None
+            if self._on_turn_exit is not None:
+                try:
+                    self._on_turn_exit()
+                except Exception:
+                    logger.debug("on_turn_exit callback raised", exc_info=True)
 
     def _drive_turn(
         self, result: TurnResult, *, turn_timeout: float, notification_poll_timeout: float,
@@ -881,7 +890,8 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
             if isinstance(window, int) and window > 0:
                 result.model_context_window = window
         return
-    item = params.get("item") if method in {"item/started", "item/completed"} else None
+    # A start is display progress, not proof the provider committed a compaction.
+    item = params.get("item") if method == "item/completed" else None
     if method == "thread/compacted" or (isinstance(item, dict) and item.get("type") == "contextCompaction"):
         result.compacted = True
         result.thread_id = params.get("threadId") or result.thread_id

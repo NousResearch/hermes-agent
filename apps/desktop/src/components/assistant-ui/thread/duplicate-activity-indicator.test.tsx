@@ -13,6 +13,7 @@ import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-
 import { en } from '@/i18n/en'
 import { setSessionCompacting } from '@/store/compaction'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $activeSessionId, $busy, $currentModel, $selectedStoredSessionId, $turnStartedAt } from '@/store/session'
 
 import { stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
@@ -122,12 +123,34 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
 
   afterEach(() => {
     cleanup()
+    clearAllPrompts(sessionId)
     setSessionCompacting(sessionId, false)
     $busy.set(false)
     $activeSessionId.set(null)
     $turnStartedAt.set(null)
     __resetElapsedTimerRegistryForTests()
     vi.useRealTimers()
+  })
+
+  it('keeps the compaction indicator visible above a still-running tool', () => {
+    $busy.set(true)
+    const toolTail = {
+      ...runningAssistantMessage('assistant-1', ''),
+      content: [{ type: 'tool-call', toolCallId: 'terminal-1', toolName: 'terminal', args: {}, argsText: '{}' }]
+    } as ThreadMessage
+
+    render(<Harness messages={[userMessage('user-1', 'Keep going'), toolTail]} />)
+    expect(screen.getAllByRole('status', { name: 'Summarizing thread' })).toHaveLength(1)
+  })
+
+  it('gives compaction precedence over a stale awaiting-input card', () => {
+    $busy.set(true)
+    setApprovalRequest({ command: 'npm test', description: 'run tests', requestId: 'approval-1', sessionId })
+
+    render(
+      <Harness messages={[userMessage('user-1', 'Keep going'), runningAssistantMessage('assistant-1', 'Working')]} />
+    )
+    expect(screen.getAllByRole('status', { name: 'Summarizing thread' })).toHaveLength(1)
   })
 
   it('waits for the session to finish before offering Review on a settled tail', () => {
@@ -314,6 +337,7 @@ describe('wait row under a running tool', () => {
 
   afterEach(() => {
     cleanup()
+    setSessionCompacting(sessionId, false)
     $busy.set(false)
     $currentModel.set('')
     vi.restoreAllMocks()
@@ -337,6 +361,21 @@ describe('wait row under a running tool', () => {
 
     await wait(60)
     expect(waits()).toEqual([SLOW])
+  })
+
+  it.each([
+    ['a review note', REVIEW],
+    ['a message sent mid-turn', userMessage('user-2', 'also check lint')]
+  ])('shows compaction over a running tool under %s, then clears without a duplicate', async (_, below) => {
+    render(chat(toolReply(), below))
+    await wait(1)
+    expect(waits()).toEqual([])
+
+    act(() => setSessionCompacting(sessionId, true))
+    expect(waits()).toEqual(['Summarizing thread'])
+
+    act(() => setSessionCompacting(sessionId, false))
+    expect(waits()).toEqual([])
   })
 
   it('times a steered turn from its last result, not from the start of the turn', async () => {

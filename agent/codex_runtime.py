@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
@@ -289,10 +290,6 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
     thread_id, turn_id = getattr(turn, "thread_id", None) or "", getattr(turn, "turn_id", None) or ""
     logger.info("codex app-server compaction observed: session=%s thread=%s turn=%s force=%s",
                 getattr(agent, "session_id", None) or "none", thread_id, turn_id, force)
-    if not force:
-        with suppress(Exception):
-            from agent.compaction.conversation_compression import COMPACTION_STATUS
-            agent._emit_status(COMPACTION_STATUS)
     compressor = getattr(agent, "context_compressor", None)
     if compressor is not None:
         compressor.compression_count = getattr(compressor, "compression_count", 0) + 1
@@ -455,7 +452,20 @@ def _stable_call_id(item: dict, name: str) -> str:
     return _deterministic_call_id(prefix or _STABLE_ID_PREFIXES.get(item_type, name), item.get("id") or "")
 
 
-def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
+# Hermes-initiated compact_thread already owns its status lifecycle.
+_explicit_codex_compaction = contextvars.ContextVar("explicit_codex_compaction", default=False)
+
+
+@dataclass(frozen=True)
+class _CodexAppServerEventBridge:
+    handle: Callable[[dict], None]
+    turn_exited: Callable[[], None]
+
+    def __call__(self, note: dict) -> None:
+        self.handle(note)
+
+
+def make_codex_app_server_event_bridge(agent) -> _CodexAppServerEventBridge:
     """Build the ``on_event`` callback for ``CodexAppServerSession(on_event=...)``.
 
     Tool items fire ``tool_progress_callback`` plus the stable-ID ``tool_start_callback`` /
@@ -465,6 +475,8 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     without display hooks. Every callback is guarded so a buggy display hook cannot tear down the turn loop."""
     # item_id -> (tool_name, args, started_monotonic); duration even when codex omits durationMs.
     started: dict[str, tuple[str, dict, float]] = {}
+    compacting: set[str] = set()
+    compacted: set[str] = set()
     # The last agentMessage of the turn ``followup`` belongs to, and whether a tool ran before it. Its phase says
     # whether it is an update or the answer; without one, a tool coming next proves it was an update. Only
     # updates are offered to the chat's title.
@@ -545,12 +557,40 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
         # re-delivered with already_streamed=False as a second copy (#74248 boundary 2).
         agent._current_streamed_assistant_text = ""
 
+    def _compaction_item(item: dict, completed: bool) -> None:
+        if _explicit_codex_compaction.get():
+            return
+        from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id or item_id in compacted:
+            return
+        if completed:
+            compacted.add(item_id)
+            compacting.discard(item_id)
+            if not compacting:
+                agent_cb("status_callback", "native compaction completion callback raised",
+                         args=("compacted", COMPACTION_DONE_STATUS))
+        elif item_id not in compacting:
+            if not compacting:
+                agent_cb("_emit_status", "native compaction start callback raised", args=(COMPACTION_STATUS,))
+            compacting.add(item_id)
+
+    def _reset_compaction(_params: dict | None = None) -> None:
+        # A turn can end/retire without an item completion. Clear the phase, not a success notice.
+        if compacting:
+            agent_cb("status_callback", "native compaction reset callback raised", args=("ready", "ready"))
+        compacting.clear()
+        compacted.clear()
+
     def _on_item(params: dict, completed: bool) -> None:
         item = params.get("item")
         if not isinstance(item, dict):
             return
         item_type = item.get("type") or ""
-        if item_type in _CODEX_TOOL_ITEM_TYPES:
+        if item_type == "contextCompaction":
+            _compaction_item(item, completed)
+        elif item_type in _CODEX_TOOL_ITEM_TYPES:
             (_fire_tool_completed if completed else _fire_tool_started)(item)
         elif completed and item_type == "agentMessage":
             _fire_agent_message_completed(item)
@@ -559,6 +599,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     }
     handlers["item/started"] = lambda p: _on_item(p, completed=False)
     handlers["item/completed"] = lambda p: _on_item(p, completed=True)
+    handlers["turn/completed"] = _reset_compaction
 
     def on_event(note: dict) -> None:
         if not isinstance(note, dict):
@@ -580,7 +621,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
         handler = handlers.get(method)
         if handler is not None:
             handler(params)
-    return on_event
+    return _CodexAppServerEventBridge(on_event, _reset_compaction)
 
 
 # --- Codex app-server turn ----------------------------------------------------
@@ -790,11 +831,12 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     history_seed = render_history_seed(messages) or None
     # The model always rides along: codex's home is shared, while the Hermes model is per profile/session,
     # so omitting it ran codex's own default instead of the selection.
+    bridge = make_codex_app_server_event_bridge(agent)
     agent._codex_session = CodexAppServerSession(
         cwd=getattr(agent, "session_cwd", None) or str(resolve_agent_cwd()), approval_callback=approval_callback,
         codex_bin=get_configured_codex_binary(load_config()),
         request_routing=_ServerRequestRouting(auto_approve_exec=auto_approve_requests, auto_approve_apply_patch=auto_approve_requests),
-        on_event=make_codex_app_server_event_bridge(agent),
+        on_event=bridge, on_turn_exit=bridge.turn_exited,
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
         resume_thread_id=resume_thread_id, history_seed=history_seed,

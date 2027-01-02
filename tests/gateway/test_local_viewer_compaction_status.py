@@ -3,6 +3,7 @@ real compaction. A warning that mentions compression drew a "Compacting context"
 compaction that never ran."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 from gateway.config import Platform
@@ -36,3 +37,41 @@ def test_only_a_real_compaction_reaches_local_viewers_as_compacting():
     assert [(kind, payload['kind']) for kind, payload in published] == [
         ('status.update', 'lifecycle'), ('status.update', 'compacting')]
     assert published[1][1]['text'] == COMPACTION_STATUS.strip()
+
+
+def test_native_compaction_cancel_reset_is_local_viewer_only():
+    published = []
+    turn = _local_turn(published)
+    turn._status_callback_sync("ready", "ready")
+    assert published == [("status.update", {"kind": "ready", "text": "ready"})]
+
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session import SessionSource
+    from gateway.turn_context import TurnContext
+
+    delivered = []
+
+    class Adapter:
+        async def send(self, chat_id, text, metadata=None):
+            delivered.append(text)
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        ctx = TurnContext(
+            source=SessionSource(platform=Platform.TELEGRAM, chat_id="chat", chat_type="dm"),
+            user_config={}, _run_still_current=lambda: True, _loop_for_step=loop,
+        )
+        ctx._status_adapter = Adapter()
+        ctx._status_chat_id = "chat"
+        ctx._status_thread_metadata = {}
+        runner = TurnRunner(None, ctx)
+
+        def emit():
+            runner._status_callback_sync("ready", "ready")
+            runner._status_callback_sync("lifecycle", "Ordinary status")
+            asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(timeout=5)
+
+        await asyncio.to_thread(emit)
+
+    asyncio.run(exercise())
+    assert delivered == ["Ordinary status"]

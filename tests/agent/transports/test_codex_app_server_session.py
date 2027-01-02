@@ -1327,3 +1327,46 @@ def test_server_interrupted_turn_without_usage_is_reported_interrupted():
     r = make_session(client).run_turn("hi", turn_timeout=2.0)
     assert r.interrupted is True
     assert r.token_usage_last is None
+
+
+@pytest.mark.parametrize("exit_mode", ["interrupt", "subprocess_death"])
+def test_native_compaction_clears_on_actual_turn_exit(monkeypatch, exit_mode):
+    from agent.codex_runtime import _ensure_codex_session
+    from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+
+    client = FakeClient()
+    monkeypatch.setattr(session_mod, "CodexAppServerSession",
+                        lambda **kw: CodexAppServerSession(**kw, client_factory=lambda **_: client))
+    events = []
+    agent = SimpleNamespace(_codex_session=None, session_cwd="/tmp", provider="openai-codex",
+                            model="gpt-5.4", status_callback=lambda k, t: events.append((k, t)))
+
+    def start(message):
+        events.append(("lifecycle", message))
+        if exit_mode == "interrupt":
+            agent._codex_session.request_interrupt()
+        else:
+            client.close()
+
+    agent._emit_status = start
+    _ensure_codex_session(agent)
+    item = {"id": "compaction", "type": "contextCompaction"}
+    client.queue_notification("item/started", threadId="t", turnId="tu1", item=item)
+    result = agent._codex_session.run_turn("work", turn_timeout=2)
+    assert result.interrupted if exit_mode == "interrupt" else result.should_retire
+    assert not result.compacted
+    assert events == [("lifecycle", COMPACTION_STATUS), ("ready", "ready")]
+
+    # Reuse the interrupted session; retire a dead one as the production runtime does.
+    if exit_mode == "subprocess_death":
+        from agent.codex_runtime import _close_codex_session
+        _close_codex_session(agent)
+        client = FakeClient()
+        _ensure_codex_session(agent)
+    agent._emit_status = lambda msg: events.append(("lifecycle", msg))
+    client.queue_notification("item/started", threadId="t", turnId="tu1", item=item)
+    client.queue_notification("item/completed", threadId="t", turnId="tu1", item=item)
+    client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "completed"})
+    result = agent._codex_session.run_turn("continue", turn_timeout=2)
+    assert not result.interrupted and result.error is None and result.compacted
+    assert events[2:] == [("lifecycle", COMPACTION_STATUS), ("compacted", COMPACTION_DONE_STATUS)]

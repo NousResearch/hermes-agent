@@ -31,7 +31,13 @@ import { sessionCompacting } from '@/store/compaction'
 import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
-import { parseModelLoadWait, parseNetworkWait, sessionFinishing, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
+import {
+  parseModelLoadWait,
+  parseNetworkWait,
+  sessionFinishing,
+  sessionModelThinking,
+  sessionProviderWait
+} from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -354,8 +360,15 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean; toolsEndedAt?: n
  *  model is only waited on from that tool's end. */
 export const PendingReplyIndicator: FC = () => {
   const tools = useAuiState(s => toolsAbove(s.thread.messages))
+  const sessionId = useStore(useSessionView().$runtimeId)
+  const compacting = useStore(useMemo(() => sessionCompacting(sessionId), [sessionId]))
 
-  return tools === 'running' ? null : <ResponseLoadingIndicator toolsEndedAt={tools} />
+  if (tools === 'running') {
+    // The running tool carries ordinary wait time, but not the compaction phase.
+    return compacting ? <TurnActivityIndicator /> : null
+  }
+
+  return <ResponseLoadingIndicator toolsEndedAt={tools} />
 }
 
 const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking: hiddenText }) => {
@@ -579,7 +592,10 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // A live local-model load is a named wait too — it must not wait out the
   // quiet window (the load IS the story from second one).
   const active =
-    working && !awaitingInput && !toolNarrating && (Boolean(hint) || localLoad !== null || quietSince !== undefined)
+    working &&
+    (!awaitingInput || compacting) &&
+    (!toolNarrating || compacting) &&
+    (Boolean(hint) || localLoad !== null || quietSince !== undefined)
 
   // Compaction owns the whole turn, so it keeps counting from the turn's start;
   // anything else counts from the moment the turn last produced something — the

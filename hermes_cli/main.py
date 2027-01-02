@@ -124,12 +124,7 @@ def _warn_if_unsupervised_pid1(pid: int | None = None) -> None:
 
 
 def _set_process_title() -> None:
-    """Cosmetic: show 'hermes' instead of 'python3.xx' in ps/top/htop.
-
-    Order: opt-in ``setproctitle`` dep; ctypes ``prctl(PR_SET_NAME)`` (Linux,
-    15-char limit); ``pthread_setname_np`` (macOS — lldb/top only, not ``ps
-    aux``); no-op on Windows (the .exe is already ``hermes.exe``). Never fatal.
-    """
+    """Best-effort cosmetic title for processes without a native Hermes image."""
     try:
         import setproctitle  # type: ignore[import-untyped]
 
@@ -445,6 +440,10 @@ if __name__ == "__main__" and getattr(sys.modules.get("__main__"), "__file__", N
     # override on the stripped argv, and `--profile default` would fall to the sticky profile.
     sys.modules.setdefault("hermes_cli.main", sys.modules["__main__"])
 _apply_profile_override()
+_named_gateway = False
+if sys.platform == "darwin" and sys.argv[1:3] == ["gateway", "run"]:
+    from hermes_cli.macos_identity import enter_gateway
+    _named_gateway = enter_gateway()  # after profile selection, before dotenv or CLI side effects
 if sys.argv[1:3] == ["gateway", "service-status"]:  # read-only probe: answer before any home writes
     from hermes_cli.gateway_runtime_cli import answer_service_status_early
     answer_service_status_early(sys.argv[1:])
@@ -3020,7 +3019,8 @@ def _default_to_chat(args) -> None:
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
-    _set_process_title()
+    if not _named_gateway:
+        _set_process_title()
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()
 

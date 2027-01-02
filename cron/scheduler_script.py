@@ -26,6 +26,8 @@ from typing import Any, Callable, Optional, TYPE_CHECKING
 
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.macos_identity import background_argv, named_python
+from hermes_platform.host.facts import os_family
 
 if TYPE_CHECKING:
     from cron.cancellation import _CancelEventLike
@@ -448,6 +450,13 @@ def _script_argv(
         return ([python_exe, str(path)] if python_exe else None), {}, err
     if sys.platform != "win32":
         argv, env_overlay = _posix_cron_script_argv(path)
+        if os_family() == "darwin":
+            # argv starts with the selected Python; Popen adds nice later.
+            # Explicit interpreters above never get an image or overlay.
+            exe = named_python("cron", _sched._get_hermes_home(), argv[0])
+            if exe is not None:
+                env_overlay["__PYVENV_LAUNCHER__"] = argv[0]
+                argv = background_argv(exe, [str(exe), *argv[1:]])
         return argv, env_overlay, None
     python_exe, env_overlay = _windows_cron_python_invocation(sys.executable)
     if env_overlay:

@@ -59,6 +59,63 @@ def test_cronjob_tool_rejects_stale_past_one_shot(cron_env, monkeypatch):
 class TestRunJobScript:
     """Test the _run_job_script() function."""
 
+    @pytest.mark.platforms("macos")
+    def test_native_image_only_for_default_python(self, cron_env, monkeypatch):
+        from cron.scheduler_script import _run_job_script
+
+        monkeypatch.setattr("hermes_cli._launchers.resolve_store_python", lambda repo: None)
+        script = cron_env / "scripts" / "image.py"
+        script.write_text("import psutil, sys; print(psutil.Process().exe()); print(sys.executable)\n")
+        ok, output = _run_job_script(str(script))
+        assert ok, output
+        image, selected = output.splitlines()
+        assert Path(image).name.startswith("Hermes Cron") and selected == sys.executable
+        ok, explicit = _run_job_script(str(script), interpreter=sys.executable)
+        assert ok and "Hermes Cron" not in explicit, explicit
+
+        def unavailable():
+            raise OSError("missing asset")
+
+        monkeypatch.setattr("hermes_cli.macos_identity._icon", unavailable)
+        assert _run_job_script(str(script)) == (True, explicit)
+
+    @pytest.mark.platforms("macos")
+    @pytest.mark.parametrize("managed", [False, True])
+    def test_cron_check_in_survives_exec(self, cron_env, monkeypatch, managed):
+        import ctypes
+        import os
+
+        from cron.scheduler_script import _script_argv
+
+        services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        serial = (ctypes.c_uint32 * 2)()
+        if services.GetCurrentProcess(ctypes.byref(serial)) != 0:
+            pytest.skip("Process Manager unavailable in this session")
+        python = Path(sys.executable)
+        monkeypatch.setattr("hermes_cli._launchers.resolve_store_python", lambda repo: python if managed else None)
+        monkeypatch.setattr("pm.environments.project_python", lambda repo: python)
+        script = cron_env / "scripts" / "check in.py"
+        script.write_text(
+            "import json, os, sys\n"
+            "print(json.dumps([os.getpid(), sys.executable, sys.argv, "
+            "os.getenv('__PYVENV_LAUNCHER__'), os.getenv('MARKER')]), flush=True)\n"
+            "sys.stdin.readline()\n"
+        )
+        argv, overlay, error = _script_argv(script)
+        assert argv and not error
+        env = {**os.environ, **overlay, "MARKER": "kept"}
+        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            try:
+                import select
+
+                assert select.select([proc.stdout], [], [], 10)[0]
+                assert json.loads(proc.stdout.readline()) == [proc.pid, str(python), [str(script)], None, "kept"]
+                assert services.GetProcessForPID(proc.pid, ctypes.byref(serial)) == 0
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=10)
+        assert proc.returncode == 0
+
     def test_successful_script(self, cron_env):
         from cron.scheduler_script import _run_job_script
 

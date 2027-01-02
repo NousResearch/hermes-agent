@@ -117,7 +117,8 @@ def start_gateway_job(command: list[str], *, env: dict[str, str], cwd: str | Pat
             plistlib.dump({
                 "Label": label,
                 "ProgramArguments": launchd_program_arguments(wrapped, log_path, log_path),
-                "EnvironmentVariables": dict(env),
+                # The restart watcher, unlike Desktop, may not have set the detached marker.
+                "EnvironmentVariables": {**env, "HERMES_GATEWAY_DETACHED": "1"},
                 "WorkingDirectory": str(cwd),
                 "RunAtLoad": True,
             }, handle)

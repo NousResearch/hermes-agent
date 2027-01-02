@@ -302,6 +302,7 @@ def _spawn_detached_gateway() -> bool:
     log_dir.mkdir(parents=True, exist_ok=True)
     child_env = gateway_child_env(get_hermes_home())
     child_env.pop("_HERMES_GATEWAY", None)
+    child_env["HERMES_GATEWAY_DETACHED"] = "1"
     try:
         with open(log_dir / "gateway.log", "ab") as out:
             # detached-spawn: ok — foreground-less gateway launch, a service meant to outlive the CLI

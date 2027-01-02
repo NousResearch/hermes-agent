@@ -647,7 +647,12 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
 
 
 def hydrate_pool_rows(
-    provider: str, entries: list[PooledCredential], disk_ids: set[str], *, offline: bool = False,
+    provider: str,
+    entries: list[PooledCredential],
+    disk_ids: set[str],
+    *,
+    offline: bool = False,
+    inherited_rows_repaired_in_memory: bool = False,
 ) -> tuple[bool, Optional[bool]]:
     """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes. *offline* answers Z.AI's
     endpoint from its cache instead of probing; a profile that seeds its own rows must be left out by the caller."""
@@ -665,7 +670,9 @@ def hydrate_pool_rows(
     changed |= _prune_stale_seeded_entries(candidates, sources | env_sources, prune_env_sources=False)
     if owns_provider is False:
         entries[:] = [e for e in entries if e.id in disk_ids] + candidates
-    changed |= _normalize_pool_priorities(provider, entries)
+    priorities_changed = _normalize_pool_priorities(provider, entries)
+    # Malformed inherited priorities must not trigger a root-store rewrite.
+    changed |= priorities_changed and not (inherited_rows_repaired_in_memory and owns_provider is False)
     return changed, owns_provider
 
 
@@ -684,14 +691,16 @@ def load_pool(provider: str) -> CredentialPool:
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
     reordered = _normalize_pool_priorities(provider, list(entries))  # the stored order itself needs fixing
-    raw_needs_auth_normalization = any(
+    raw_needs_normalization = any(
         isinstance(payload, dict)
-        and _normalize_pool_auth_type(
+        and (_normalize_pool_auth_type(
             provider, payload.get("access_token"), payload.get("auth_type", AUTH_TYPE_API_KEY),
         ) != payload.get("auth_type", AUTH_TYPE_API_KEY)
+            or not isinstance(payload.get("priority", 0), int))
         for payload in raw_entries
     )
-    if raw_needs_auth_normalization:
+    if raw_needs_normalization:
+        # Legacy auth_type labels / string-or-None priorities are healed in memory above.
         # A profile may be reading this provider from the global-root fallback.
         # Keep that fallback read-only: only the owning store may rewrite these
         # rows; loading the default/root profile heals global rows.
@@ -700,7 +709,13 @@ def load_pool(provider: str) -> CredentialPool:
         changed |= bool(active_entries)
 
     read_tokens = {entry.id: entry.access_token for entry in entries}
-    seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
+    seeded, owns_provider = hydrate_pool_rows(
+        provider, entries, disk_ids,
+        inherited_rows_repaired_in_memory=any(
+            isinstance(payload, dict) and not isinstance(payload.get("priority", 0), int)
+            for payload in raw_entries
+        ),
+    )
     changed |= seeded
 
     pool = CredentialPool(provider, entries)

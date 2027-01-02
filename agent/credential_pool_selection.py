@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
-from agent.credential_persistence import fingerprint_secret_value
+from agent.credential_persistence import coerce_credential_priority, fingerprint_secret_value
 from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home
 
@@ -797,8 +797,9 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
             updates["status_cleared_at"] = cleared
     if int(row.get("request_count") or 0) > entry.request_count:  # counts only grow: never write older ones back
         updates["request_count"] = int(row["request_count"])
-    if counters and int(row.get("priority", entry.priority) or 0) != entry.priority:  # unchanged: keep the live object
-        updates["priority"] = int(row.get("priority", entry.priority) or 0)
+    priority = coerce_credential_priority(row.get("priority", entry.priority))  # the row may be hand-written
+    if counters and priority != entry.priority:  # unchanged: keep the live object
+        updates["priority"] = priority
     saved_url = row.get("base_url") or ""  # another process may have detected the address since
     if entry.saved_base_url not in (None, saved_url) and row.get("secret_fingerprint") == fingerprint_secret_value(entry.access_token):
         updates["saved_base_url"] = saved_url

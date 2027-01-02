@@ -19,9 +19,16 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any 
   section and resolved by the same credential resolver ``delegation.*`` uses (empty route = the
   child inherits the parent's route, like an empty ``delegation`` section). An unknown
   ``reasoning_effort`` refuses the task.
+* ``model_alias`` - the name of a ``model_aliases`` entry in config.yaml. Core reads the entry when the child is
+  spawned and fills in its model, provider, endpoint and key, so the route follows later edits and the
+  provider never handles the key. An unknown name refuses the task, and so does ``model``, ``provider``,
+  ``base_url`` or ``api_key`` beside it. A plain ``model`` is never read as an alias.
 * ``service_tier`` - ``normal``, ``fast`` or ``ultrafast``, checked like ``/fast`` against the
   resolved route (and, for ultrafast, the Codex account); a tier the route does not offer refuses
   the task, and the tier is re-applied after the child is built.
+* ``daybreak`` - ``True`` runs the child with OpenAI Daybreak, whatever ``agent.daybreak`` says. Any backend
+  may ask. Core refuses the task unless the delegating chat is the owner's own (never cron), the route resolves
+  to ``openai-codex`` and the account's Codex catalog lists Daybreak for the model. Refused beside ``profile``.
 * ``profile`` - the name of a Hermes profile. Core runs the child as that profile: its config,
   primary model and credentials, skills, ``SOUL.md`` and terminal policy, bound through the same
   scope helpers a multiplexed gateway uses for a routed turn. A profile route ignores the other
@@ -60,8 +67,9 @@ RESERVED_TASK_PARAMETERS = frozenset({
 
 #: Keys a route may carry; anything else in a provider's answer is ignored.
 ROUTE_KEYS = frozenset({
-    "model", "provider", "base_url", "api_key", "api_mode", "request_overrides",
-    "reasoning_effort", "service_tier", "fallback_providers", "profile", "label", "instructions", "toolsets",
+    "model", "model_alias", "provider", "base_url", "api_key", "api_mode", "request_overrides",
+    "reasoning_effort", "service_tier", "daybreak", "fallback_providers", "profile", "label", "instructions",
+    "toolsets",
 })
 
 
@@ -105,9 +113,10 @@ class DelegationProvider(ProviderBase):
 
     @property
     def route_keys(self) -> tuple[str, ...]:
-        """Keys of this backend's own route entries, beyond core's route fields, that settings editors may write and
-        must keep (e.g. a per-route ``daybreak`` opt-in). Editors offer a control only when its key is listed here,
-        so an older plugin never gets a setting it would ignore. The backend validates their values itself."""
+        """Keys of this backend's own route entries, beyond the route fields every editor shows, that settings
+        editors may write and must keep (e.g. the per-route ``daybreak`` opt-in). Editors offer a control only when
+        its key is listed here, so an older plugin never gets a setting it would ignore. The backend validates
+        their values itself."""
         return ()
 
     def is_available(self) -> bool:

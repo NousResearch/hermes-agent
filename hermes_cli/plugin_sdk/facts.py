@@ -347,6 +347,24 @@ class HostModels:
             offered = resolve_fast_mode_overrides(model, provider=route, base_url=url, tier=wire)
         return service_tier_word(wire) if offered else None
 
+    def daybreak_offered(self, provider: str, model: str, *, base_url: str | None = None) -> bool:
+        from agent.codex_headers import is_official_codex_base_url
+        from agent.codex_service_tiers import daybreak_offered
+        from hermes_cli.config import load_config_readonly
+
+        with _serving_scope(self._home()):
+            config = load_config_readonly() or {}
+            # The Codex app-server runtime never sends the request field.
+            if str(_main_model(config).get("openai_runtime") or "").strip().lower() == "codex_app_server":
+                return False
+            route = self.normalize_provider(provider)
+            if route in ("", "custom") and is_official_codex_base_url(base_url or ""):
+                route = "openai-codex"  # what the endpoint alone resolves to
+            if route != "openai-codex":
+                return False
+            return daybreak_offered(
+                model, provider=route, base_url=base_url or _builtin_endpoint(route, model, config)[1])
+
     def route(self) -> "ModelRoute":
         from agent.auxiliary_client import _read_main_model, _read_main_provider, _runtime_main_value
         from hermes_cli.config import load_config_readonly
@@ -363,6 +381,18 @@ class HostModels:
                 config = load_config_readonly() or {}
                 url = _address(preview_base_url(provider, model, {**config, "model": _main_model(config)}))
         return ModelRoute(provider, model, url if url.startswith(("http://", "https://")) else "")
+
+    def alias(self, name: str) -> "ModelRoute | None":
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.model_switch_providers import configured_alias
+        from hermes_sdk.models import ModelRoute
+
+        with _serving_scope(self._home()):
+            alias = configured_alias(name, dict(load_config_readonly() or {}))
+        if alias is None:
+            return None
+        # An endpoint speaks for itself: Hermes resolves it by its host, never by the entry's provider label.
+        return ModelRoute("custom" if alias.base_url else alias.provider, alias.model, _address(alias.base_url))
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from agent.account_usage import fetch_account_usage
@@ -418,11 +448,22 @@ class _Models:
         offered = self._ctx.models.service_tier(provider, model, tier, base_url=base_url)
         return None if offered is None else str(offered)
 
+    def daybreak_offered(self, provider: str, model: str, *, base_url: str | None = None) -> bool:
+        self._check()
+        return self._ctx.models.daybreak_offered(provider, model, base_url=base_url) is True
+
     def route(self) -> "ModelRoute":
         from hermes_sdk.models import ModelRoute
 
         self._check()
         return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def alias(self, name: str) -> "ModelRoute | None":
+        from hermes_sdk.models import ModelRoute
+
+        self._check()
+        found = self._ctx.models.alias(name)
+        return None if found is None else _rebuilt(ModelRoute, found)
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from hermes_sdk.models import AccountUsage, UsageWindow

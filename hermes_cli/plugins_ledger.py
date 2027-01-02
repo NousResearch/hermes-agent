@@ -74,6 +74,7 @@ class PluginRegistration:
 
 
 class PluginLedgerMixin:
+    _plugins: dict[str, LoadedPlugin]
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _unload_generation: int
@@ -98,6 +99,17 @@ class PluginLedgerMixin:
         if not persistent:
             self._registration_order.append(registration)
         return registration
+
+    def active_registration(self, kind: str, key: str) -> Optional[PluginRegistration]:
+        """The registration that serves *key* now: the latest one still active."""
+        return next((r for r in reversed(self._registration_order)
+                     if r.active and r.kind == kind and r.key == key), None)
+
+    def provider_manifest(self, kind: str, key: str) -> Optional[PluginManifest]:
+        """The manifest of the plugin whose provider serves *key* now."""
+        owner = self.active_registration(kind, key)
+        loaded = self._plugins.get(owner.plugin_key) if owner else None
+        return loaded.manifest if loaded else None
 
     def _track_scoped_registration(
         self, manifest: PluginManifest, kind: str, name: str, registry: Any, current: Any,

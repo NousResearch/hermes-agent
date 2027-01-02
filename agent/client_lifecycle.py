@@ -258,6 +258,9 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 
 
 class ClientLifecycleMixin:
+    _fallback_activated: bool  # set at construction
+    _own_route_key: bool = False  # a delegated child: its route brought this key (a model alias's own)
+
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
         from run_agent import _quietly
@@ -834,11 +837,18 @@ class ClientLifecycleMixin:
                 return False
         return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
+    def _holds_own_route_key(self) -> bool:
+        """A delegated child running on its route's own key: a provider-wide login must not replace it, not even
+        after a 401, or the subagent bills the shared account. A fallback runs on its own credentials."""
+        return self._own_route_key and not self._fallback_activated
+
     @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
         # Portal serves anthropic/* on the native Messages route, so either client kind may hold the expiring JWT.
         if self.provider != "nous" or self.api_mode not in ("chat_completions", "anthropic_messages"):
             return False
+        if require_account is None and self._holds_own_route_key():
+            return False  # renewed before it expires, by its own account only
         try:
             from hermes_cli.auth import resolve_nous_runtime_credentials
             timeout = env_float("HERMES_NOUS_TIMEOUT_SECONDS", 15)
@@ -1066,6 +1076,8 @@ class ClientLifecycleMixin:
         ``unauthorized`` (401) or ``stale`` (a non-auth error the profile reads as a stale credential)."""
         from agent.conversation_loop import _credential_refresh_profile
         from agent.provider_route_hooks import ask_on_error_path
+        if self._holds_own_route_key():
+            return False
         profile = _credential_refresh_profile(self)
         refreshed = ask_on_error_path(profile, "refresh_runtime_credentials", None, reason=reason) if profile else None
         if not (isinstance(refreshed, (tuple, list)) and len(refreshed) == 2 and refreshed[0]):

@@ -82,6 +82,21 @@ describe('route editing keeps a default while routes exist', () => {
     })
   })
 
+  it('keeps a stored model alias until the draft picks a provider or model of its own', () => {
+    const stored = { name: 'coder', description: 'Code', model_alias: 'lab' }
+    const draft = { ...draftFromRoute(stored), reasoning_effort: 'high' }
+
+    expect(validateRouteDraft(draft, [], false, true)).toEqual({})
+    expect(routeFromDraft(draft, stored)).toEqual({
+      name: 'coder',
+      original_name: 'coder',
+      description: 'Code',
+      model_alias: 'lab',
+      reasoning_effort: 'high'
+    })
+    expect(routeFromDraft({ ...draft, provider: 'anthropic', model: 'm' }, stored)).not.toHaveProperty('model_alias')
+  })
+
   it('stores Daybreak only as true, and turning it off drops the key', () => {
     const stored = route('daybreak', { provider: 'openai-codex', model: 'gpt-6-sol', daybreak: true })
     const draft = draftFromRoute(stored)

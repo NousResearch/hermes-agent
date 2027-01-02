@@ -18,6 +18,7 @@ from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
 from terminal_backends.local import LocalEnvironment as _LocalEnvironment
 from terminal_backends.managed_modal import ManagedModalEnvironment as _ManagedModalEnvironment
 from terminal_backends.modal import ModalEnvironment as _ModalEnvironment
+from terminal_backends.sandbox_mounts import SkillCopies, mount_arguments
 from terminal_backends.ssh import SSHEnvironment as _SSHEnvironment
 from tools.managed_tool_gateway import is_managed_tool_gateway_ready
 from terminal_backends.config import _get_plugin_env_provider
@@ -276,24 +277,26 @@ def _stamp_plugin_env(env_obj, provider, cwd):
 def _build_plugin_env(*, task_id, **options):
     from terminal_backends.lifecycle import retire_env  # health: allow PLC0415 -- lifecycle imports this module
     share = retire_env(task_id)  # first: the new sandbox may resume the same container
-    env_obj = None
+    env_obj, copies = None, SkillCopies()
     try:
-        env_obj = _open_plugin_env(task_id=task_id, **options)
+        env_obj = _open_plugin_env(task_id=task_id, copies=copies, **options)
         return env_obj
     finally:
         if share is not None and getattr(env_obj, "_closing", None) is not None:
             env_obj._closing = share
         elif share is not None:
             share.leave()
+        copies.hand_to(env_obj)  # last: it follows the share set above
 
 
-def _open_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
+def _open_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, copies, probe_only=False, **_):
     provider = _get_plugin_env_provider(env_type)
     if provider is not None:
         if is_hosted_object(provider) and not getattr(provider, "_hermes_host_sandbox", False):
             _refuse_plugin_host_provider(provider, env_type)
         env_obj = provider.create_environment(cwd=cwd, timeout=timeout, task_id=task_id, image=image,
-                                              container_config=cc)
+                                              container_config=cc,
+                                              **mount_arguments(provider, copies, probe_only=probe_only))
         if is_hosted_object(provider):
             env_obj = hosted_shell(env_obj)
         return _stamp_plugin_env(env_obj, provider, cwd)

@@ -23,6 +23,7 @@ class TerminalEnvironmentProvider(ProviderBase):
     is_container: bool = True
     session_isolated_when_nonpersistent: bool = False
     supports_streams: bool = False
+    wants_mounts: bool = False
     serves_hosted_scopes: bool = False
 ```
 
@@ -162,15 +163,15 @@ TerminalEnvironmentProvider.doctor_checks() -> list[tuple[bool, str, str]]
 
 ### TerminalEnvironmentProvider.create_environment [#terminal-environment-provider-create-environment]
 
-Create a terminal session. MUST accept `**kwargs` and ignore unknown keys so the factory can evolve without breaking older plugins. `task_id` keys reuse/persistence; `container_config` carries `container_cpu/memory/disk/persistent` when `is_container`. Inside a hosted scope (only for `serves_hosted_scopes`) it also receives `scope` and `sandbox`; the sandbox to create or resume is `sandbox` alone.
+Create a terminal session. MUST accept `**kwargs` and ignore unknown keys so the factory can evolve without breaking older plugins. `task_id` keys reuse/persistence; `container_config` carries `container_cpu/memory/disk/persistent` when `is_container`. `mounts` is passed only when `wants_mounts` is set: bind each one read-only, in order. Credential files are included only for a bundled plugin or a catalog install at tier verified or official. Inside a hosted scope (only for `serves_hosted_scopes`) it also receives `scope` and `sandbox`; the sandbox to create or resume is `sandbox` alone, and no `mounts` are passed.
 
 Required in subclasses.
 
 ```python
-TerminalEnvironmentProvider.create_environment(*, cwd: str, timeout: int, task_id: str = 'default', image: str | None = None, container_config: dict[str, object] | None = None, **kwargs: object) -> TerminalEnvironment
+TerminalEnvironmentProvider.create_environment(*, cwd: str, timeout: int, task_id: str = 'default', image: str | None = None, container_config: dict[str, object] | None = None, mounts: tuple[SandboxMount, ...] = (), **kwargs: object) -> TerminalEnvironment
 ```
 
-See [`TerminalEnvironment`](./terminal.md#terminal-environment).
+See [`SandboxMount`](./terminal.md#sandbox-mount), [`TerminalEnvironment`](./terminal.md#terminal-environment).
 
 ## DEFAULT_SANDBOX_IMAGE [#default-sandbox-image]
 
@@ -331,6 +332,16 @@ The exit status, or `None` while the script runs.
 
 ```python
 ProcessHandle.returncode: int | None
+```
+
+## SandboxMount [#sandbox-mount]
+
+A host file or folder to bind read-only into a sandbox.
+
+`from hermes_sdk.terminal import SandboxMount`
+
+```python
+SandboxMount(kind: Literal['skills', 'credential'], host_path: str, container_path: str)
 ```
 
 ## ScriptBackend [#script-backend]

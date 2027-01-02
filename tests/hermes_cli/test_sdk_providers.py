@@ -60,8 +60,8 @@ def test_public_contracts_are_the_host_types() -> None:
 def test_terminal_exports() -> None:
     assert terminal.transform_output is hooks.terminal.transform_output
     for name in (
-        "HostLaunch", "HostSandbox", "ProcessHandle", "ScriptBackend", "ShellBackend", "ShellPolicy", "ShellScript",
-        "TerminalEnvironment", "TerminalEnvironmentProvider",
+        "HostLaunch", "HostSandbox", "ProcessHandle", "SandboxMount", "ScriptBackend", "ShellBackend", "ShellPolicy",
+        "ShellScript", "TerminalEnvironment", "TerminalEnvironmentProvider",
     ):
         assert getattr(terminal, name) is getattr(terminal_env_provider, name)
     for module, names in (

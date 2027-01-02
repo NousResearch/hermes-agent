@@ -27,6 +27,7 @@ import { RouteFallbacks } from './route-fallbacks'
 import {
   draftFromRoute,
   emptyRouteDraft,
+  followedAlias,
   type ModelRouteDraft,
   type RouteField,
   routeFromDraft,
@@ -56,10 +57,13 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   const r = t.settings.model.subagents.routing
   const { providers, refreshModels } = useOwnerCatalog(scope)
   const [draft, setDraft] = useState<ModelRouteDraft>(() => (route ? draftFromRoute(route) : emptyRouteDraft()))
+  // A route opened with Daybreak on keeps the control for the whole edit, so turning it off can be undone.
+  const [storedDaybreak] = useState(draft.daybreak)
   const [submitted, setSubmitted] = useState(false)
   const [touched, setTouched] = useState<Partial<Record<RouteField, boolean>>>({})
   const [busy, setBusy] = useState(false)
-  const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url))
+  const alias = followedAlias(draft, route)
+  const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url), Boolean(alias))
 
   const resolveProvider = (provider: string) =>
     resolveCatalogProvider(providers, provider, provider === (route?.provider ?? '') ? route?.base_url : undefined)
@@ -73,7 +77,8 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   const daybreakFor = (provider: string, model: string) =>
     daybreakSupported && resolveProvider(provider)?.capabilities?.[model]?.daybreak === true
 
-  const daybreakOffered = daybreakFor(draft.provider, draft.model)
+  // An alias route shows no model to look up, so a stored opt-in stands; Hermes checks it when a subagent starts.
+  const daybreakOffered = alias ? daybreakSupported && storedDaybreak : daybreakFor(draft.provider, draft.model)
 
   const daybreakHint = !daybreakSupported
     ? r.daybreakNeedsPlugin
@@ -210,8 +215,11 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   ))}
                 </SelectContent>
               </Select>
-              {errorFor('provider') && <FieldHint error>{errorFor('provider')}</FieldHint>}
-              {route?.base_url && !draft.provider && <FieldHint>{r.baseUrlRoute(route.base_url)}</FieldHint>}
+              <ProviderHints
+                alias={alias}
+                baseUrl={draft.provider ? undefined : route?.base_url}
+                error={errorFor('provider')}
+              />
             </Field>
             <Field htmlFor="delegation-route-model" label={r.modelLabel}>
               <div className="min-w-0" id="delegation-route-model">
@@ -283,6 +291,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
               onChange: on => setDraft(current => ({ ...current, daybreak: on }))
             }}
             onChooseModel={chooseModel}
+            storedDaybreak={storedDaybreak}
           />
 
           <RouteFallbacks
@@ -306,6 +315,19 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   )
 }
 
+/** What stands in for a provider the route does not name: the alias it follows, or its own endpoint. */
+function ProviderHints({ alias, baseUrl, error }: { alias?: string; baseUrl?: string; error: null | string }) {
+  const r = useI18n().t.settings.model.subagents.routing
+
+  return (
+    <>
+      {error && <FieldHint error>{error}</FieldHint>}
+      {alias && <FieldHint>{r.aliasRoute(alias)}</FieldHint>}
+      {baseUrl && <FieldHint>{r.baseUrlRoute(baseUrl)}</FieldHint>}
+    </>
+  )
+}
+
 interface DaybreakFieldProps {
   hint: string
   listed: boolean
@@ -318,13 +340,15 @@ interface DaybreakFieldProps {
 function RouteExtrasRow({
   choice,
   daybreak,
-  onChooseModel
+  onChooseModel,
+  storedDaybreak
 }: {
   choice: RouteModelChoice
   daybreak: DaybreakFieldProps
   onChooseModel: (model: string) => void
+  storedDaybreak: boolean
 }) {
-  const showDaybreak = daybreak.listed || daybreak.on
+  const showDaybreak = daybreak.listed || daybreak.on || storedDaybreak
 
   if (!showDaybreak && !choice.contextId) {
     return null

@@ -53,6 +53,7 @@ export const ruDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `Это основной маршрут, поэтому основным станет «${name}».`,
   deleteConfirmAction: 'Удалить маршрут',
   saveFailed: 'Не удалось сохранить маршруты',
+  aliasRoute: name => `псевдоним модели ${name}`,
   baseUrlRoute: url => `эндпоинт ${url}`,
 
   dialogNew: 'Новый маршрут модели',

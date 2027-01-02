@@ -12,11 +12,14 @@ import os
 import time
 import threading as _threading
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
 from hermes_cli.catalog_reach import watch_catalog_requests
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
 from utils import base_url_host_matches, same_base_url_origin
+
+if TYPE_CHECKING:
+    from hermes_cli.model_switch import DirectAlias
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.model_switch")
@@ -1714,6 +1717,13 @@ def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]
                 or (isinstance(value, str) and value.strip())):
             table[key] = ("model.aliases", value)
     return table
+
+
+def configured_alias(name: str, config: dict[str, Any]) -> Optional[DirectAlias]:
+    """The ``model_aliases`` / ``model.aliases`` entry *name* means in *config* (any case), else None. Nothing else
+    resolves here: no built-in shortcut, no ``provider:model`` form."""
+    from hermes_cli.model_switch import _load_direct_aliases
+    return _load_direct_aliases(config).get(name.strip().lower())
 
 
 def _default_alias(config: Any) -> Optional[tuple]:

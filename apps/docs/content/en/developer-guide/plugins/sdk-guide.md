@@ -346,6 +346,9 @@ Use `hermes_sdk.context` for turn snapshots and compaction events, and
 A terminal provider can return `HostSandbox.open(...)` from `create_environment`
 in either mode. Import it from `hermes_sdk.terminal`. A `ScriptBackend` owns live
 process handles and requires `in_process`.
+Set `wants_mounts = True` on the provider to receive the user's skill folders as
+read-only [`mounts`](../terminal-environment-plugin.md#skill-and-credential-mounts).
+Bundled, verified and official plugins also receive credential files.
 
 `BrowserPageBackend` requires `in_process` and a bundled, verified or official
 plugin. Its `evaluate` method returns a `PageValue`.

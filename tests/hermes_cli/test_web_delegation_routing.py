@@ -194,6 +194,26 @@ def test_a_declared_route_key_round_trips_and_removing_it_turns_it_off(client, h
     assert "daybreak" not in _delegation(work)["backends"]["model_map"]["options"][0]
 
 
+def test_a_route_that_follows_a_model_alias_round_trips_without_a_provider(client, homes):
+    _root, work = homes
+    route = {"name": "coder", "description": "Code", "model_alias": "lab"}
+
+    def save(**extra):
+        return client.put("/api/delegation/backends/model_map?profile=work", json={"options": [{**route, **extra}]})
+
+    assert save().status_code == 200
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    assert shown == route
+    assert save(**{**shown, "original_name": "coder"}, reasoning_effort="high").status_code == 200
+    stored = {**route, "reasoning_effort": "high"}
+    assert _delegation(work)["backends"]["model_map"]["options"] == [stored]
+    # The alias decides the route, so a provider, endpoint or key beside it is refused before anything is written.
+    for own in ({"model": "m", "provider": "p"}, {"base_url": "http://127.0.0.1:9/v1"}, {"api_key": "k"}):
+        resp = save(**own)
+        assert resp.status_code == 400 and "model alias 'lab'" in resp.json()["detail"]
+    assert _delegation(work)["backends"]["model_map"]["options"] == [stored]
+
+
 def test_an_undeclared_key_survives_only_an_untouched_round_trip(client, homes):
     _root, work = homes
     stored = {"name": "deep", "description": "Careful", "provider": "anthropic", "model": "m-deep", "legacy": {"a": 1}}

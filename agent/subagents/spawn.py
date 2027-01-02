@@ -39,7 +39,7 @@ from agent.subagents.config import (
     _get_max_concurrent_children,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
-    _resolve_child_runtime,
+    _resolve_child_runtime, surface_api_key,
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import (
@@ -61,7 +61,9 @@ from tools.delegate_tool_tasks import (
     continue_route_refusal,
 )
 from agent.inline_tool_executors import share_preview_bridge
+from agent.session_source import agent_daybreak_surface
 from agent.subagents.resumable import refused_start
+from agent.subagents.route_daybreak import pin_child_daybreak
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
@@ -254,6 +256,7 @@ def _build_child_agent(
     override_reasoning_effort: Any = None,
     profile_home: Optional[Path] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
+    override_own_key: bool = False,  # the route's key is its own (a model alias's): no pool key replaces it
     route_instructions: Optional[str] = None,  # a route's standing instructions (system prompt addendum)
     route_toolsets: Optional[list[str]] = None,  # a route's toolset cap, used when no explicit toolsets are given
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
@@ -310,9 +313,6 @@ def _build_child_agent(
     )
     if route_instructions:
         child_prompt += f"\n\nSTANDING INSTRUCTIONS FOR THIS SUBAGENT:\n{route_instructions}"
-    parent_api_key = getattr(parent_agent, "api_key", None)
-    if (not parent_api_key) and hasattr(parent_agent, "_client_kwargs"):
-        parent_api_key = parent_agent._client_kwargs.get("api_key")
 
     # Shared ref: session_id once the child exists, delegation_id once
     # delegate_task stamps it — both ride on every relayed event.
@@ -349,7 +349,7 @@ def _build_child_agent(
     )
     with delegated_profile_scope(profile_home):
         rt = _resolve_child_runtime(
-            parent_agent, delegation_cfg, parent_api_key, model=model, override_provider=override_provider,
+            parent_agent, delegation_cfg, surface_api_key(parent_agent), model=model, override_provider=override_provider,
             override_base_url=override_base_url, override_api_key=override_api_key, override_api_mode=override_api_mode,
             override_acp_command=override_acp_command,
             override_acp_args=override_acp_args,
@@ -365,6 +365,8 @@ def _build_child_agent(
             )
         if override_service_tier:
             rt["service_tier"] = override_service_tier
+        if override_own_key:  # no pool speaks for it: a fallback neither swaps it nor waits on the shared account
+            rt["credential_source"] = "explicit"
         if override_request_overrides is not None:
             # honored whenever set, incl. the inherit branch where
             # _resolve_delegation_credentials already merged OVER the parent's
@@ -413,13 +415,15 @@ def _build_child_agent(
                 raise
         # Shared pool lets children rotate credentials on rate limits. A profile child loads ITS profile's pool
         # (inside the scope) and never shares the launching parent's.
-        child_pool = _resolve_child_credential_pool(
+        child_pool = None if override_own_key else _resolve_child_credential_pool(
             rt["provider"], None if profile_home is not None else parent_agent, rt["base_url"],
             effective_requested_provider=rt.get("requested_provider"),
         )
     child._print_fn = getattr(parent_agent, "_print_fn", None)
-    # An inherited launch key stays the child's credential too (#142362); a different key never matches it.
-    child._launch_api_key = getattr(parent_agent, "_launch_api_key", None)
+    # An inherited launch key stays the child's credential too (#142362); a different key never matches it. A route's
+    # own key is this child's launch key: no refresh replaces it with the provider's shared account.
+    child._launch_api_key = override_api_key if override_own_key else getattr(parent_agent, "_launch_api_key", None)
+    child._own_route_key = override_own_key
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
         child._owns_session_db = True  # released by the child's close(), never by the parent
@@ -437,6 +441,7 @@ def _build_child_agent(
     # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
     if not leaves_profile(profile_home):
         share_preview_bridge(parent_agent, child)
+    child.daybreak_surface = agent_daybreak_surface(parent_agent)  # the child's own subagents answer to the same chat
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,
@@ -577,7 +582,7 @@ def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) ->
         "override_acp_command": creds.get("command"),
         "override_acp_args": creds.get("args"),
         "override_service_tier": creds.get("service_tier"),
-        "routing_cfg": routing_cfg,
+        "routing_cfg": routing_cfg, **({"override_own_key": True} if creds.get("own_key") else {}),
     }
 
 
@@ -632,6 +637,7 @@ def _build_children(
             # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
             children.append((i, t, child))
             pin_child_service_tier(child, route.creds)
+            pin_child_daybreak(child, route.creds)
             if isinstance(getattr(child, "_delegate_resume", None), dict):
                 child._delegate_resume["route"] = route
             if _task_schema is not None:

@@ -1132,7 +1132,7 @@ DelegationProvider.summary: str
 
 ### DelegationProvider.route_keys [#delegation-provider-route-keys]
 
-Keys of this backend's own route entries, beyond core's route fields, that settings editors may write and must keep (e.g. a per-route `daybreak` opt-in). Editors offer a control only when its key is listed here, so an older plugin never gets a setting it would ignore. The backend validates their values itself.
+Keys of this backend's own route entries, beyond the route fields every editor shows, that settings editors may write and must keep (e.g. the per-route `daybreak` opt-in). Editors offer a control only when its key is listed here, so an older plugin never gets a setting it would ignore. The backend validates their values itself.
 
 ```python
 DelegationProvider.route_keys: tuple[str, ...]

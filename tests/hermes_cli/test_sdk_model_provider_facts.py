@@ -266,6 +266,19 @@ def test_a_routed_profile_sees_the_qwen_variable_the_runtime_reads(home, tmp_pat
     assert HostModels(lambda: sibling).route().base_url == _qwen_base_url() == _PROXY
 
 
+def test_an_alias_of_a_served_profile_reads_that_profiles_variables(home, tmp_path, monkeypatch) -> None:
+    """Multiplexing off: a dashboard or Desktop backend answers for a second profile."""
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    (sibling / "config.yaml").write_text(yaml.safe_dump({"model_aliases": {
+        "lab": {"model": "${LAB_MODEL}", "base_url": "${LAB_URL}"}}}))
+    (sibling / ".env").write_text("LAB_MODEL=sibling-model\nLAB_URL=https://sibling.example/v1\n")
+    monkeypatch.setenv("LAB_MODEL", "launch-model")
+    monkeypatch.setenv("LAB_URL", "https://launch.example/v1")
+    found = HostModels(lambda: sibling).alias("lab")
+    assert found is not None and (found.model, found.base_url) == ("sibling-model", "https://sibling.example/v1")
+
+
 @pytest.mark.parametrize(("provider", "key_name", "key"), [
     ("kimi-coding", "KIMI_API_KEY", "sk-kimi-0000"), ("zai", "GLM_API_KEY", "glm-0000")])
 def test_a_saved_url_does_not_settle_an_endpoint_the_key_picks(home, monkeypatch, provider, key_name, key) -> None:

@@ -765,6 +765,21 @@ def test_sandbox_dir_name_never_resolves_to_the_sandbox_root():
 
 
 @pytest.mark.require_symlinks
+def test_docker_keeps_both_skill_roots_when_both_need_copies(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("skills:\n  external_dirs: [shared]\n")
+    for root in (tmp_path / "skills", tmp_path / "shared"):
+        root.mkdir()
+        (root / "SKILL.md").write_text("# demo")
+        (root / "current.md").symlink_to("SKILL.md")
+
+    args = docker_env._readonly_skill_mount_args(include_caches=False)
+    targets = [arg.rsplit(":", 2)[1] for arg in args if arg.endswith(":ro")]
+    assert "/root/.hermes/skills" in targets
+    assert "/root/.hermes/external_skills/0" in targets
+
+
+@pytest.mark.require_symlinks
 def test_symlinked_skills_tree_reuses_container_across_processes(monkeypatch, tmp_path):
     """A symlink under ``skills/`` makes the skills mount a fresh mkdtemp copy per
     process (and even per DockerEnvironment construction — ``_safe_skills_path``

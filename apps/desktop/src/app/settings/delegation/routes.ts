@@ -80,12 +80,18 @@ export function routeModelChoice(provider: ModelOptionProvider | undefined, mode
   }
 }
 
+/** The model alias a stored route keeps following: until the draft picks a provider or model of its own. */
+export const followedAlias = (draft: ModelRouteDraft, route?: DelegationModelRoute | null): string =>
+  draft.provider.trim() || draft.model.trim() ? '' : (route?.model_alias ?? '')
+
 /** Field → problem, empty when the draft can be saved. `taken` = names of the OTHER routes.
- *  A stored route with only a base_url (hand-written YAML) keeps it and needs no provider. */
+ *  A stored route with only a base_url (hand-written YAML) keeps it and needs no provider; one that follows a
+ *  model alias needs neither provider nor model. */
 export function validateRouteDraft(
   draft: ModelRouteDraft,
   taken: readonly string[],
-  hasBaseUrl = false
+  hasBaseUrl = false,
+  followsAlias = false
 ): Partial<Record<RouteField | 'fallbacks', RouteError>> {
   const errors: Partial<Record<RouteField | 'fallbacks', RouteError>> = {}
   const name = draft.name.trim()
@@ -98,13 +104,15 @@ export function validateRouteDraft(
     errors.name = 'duplicate'
   }
 
-  for (const field of ['description', 'model'] as const) {
-    if (!draft[field].trim()) {
-      errors[field] = 'required'
-    }
+  if (!draft.description.trim()) {
+    errors.description = 'required'
   }
 
-  if (!draft.provider.trim() && !hasBaseUrl) {
+  if (!draft.model.trim() && !followsAlias) {
+    errors.model = 'required'
+  }
+
+  if (!draft.provider.trim() && !hasBaseUrl && !followsAlias) {
     errors.provider = 'required'
   }
 
@@ -150,6 +158,10 @@ export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationMode
     } else {
       delete next[field]
     }
+  }
+
+  if (!followedAlias(draft, previous)) {
+    delete next.model_alias
   }
 
   if (draft.daybreak) {

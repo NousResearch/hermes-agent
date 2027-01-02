@@ -275,8 +275,25 @@ class ModelFacts(Protocol):
         """
         ...
 
+    def daybreak_offered(self, provider: str, model: str, *, base_url: str | None = None) -> bool:
+        """Whether a delegation route on *provider* and *model* may set `daybreak`: the ChatGPT/Codex subscription,
+        when the signed-in account's Codex catalog lists OpenAI Daybreak for the model.
+
+        Any plugin may ask, about the profile it runs in. False when the catalog cannot be read. Hermes checks
+        again when the subagent starts, and then also that the chat is the owner's own.
+        """
+        ...
+
     def route(self) -> ModelRoute:
         """The profile's main provider and model."""
+        ...
+
+    def alias(self, name: str) -> ModelRoute | None:
+        """What the `model_aliases` entry *name* runs on now (any letter case), or None when there is no such entry.
+
+        `provider` is `custom` for an entry with its own endpoint. The answer never includes the entry's key: a
+        delegation route that should follow the entry returns `{"model_alias": name}`, and Hermes adds the key.
+        """
         ...
 
     def account_usage(self, provider: str) -> AccountUsage | None:

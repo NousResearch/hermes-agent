@@ -956,5 +956,5 @@ def test_a_capped_route_builds_a_briefed_leaf_and_the_default_backend_never_caps
     assert "delegation" in seen["enabled_toolsets"]
 
     routed = DefaultDelegationProvider().route_task(
-        {"goal": "g"}, {"model": "m", "instructions": "x", "toolsets": ["file"], "service_tier": "fast"})
+        {"goal": "g"}, {"model": "m", "model_alias": "a", "instructions": "x", "toolsets": ["file"], "service_tier": "fast"})
     assert routed == {"model": "m"}

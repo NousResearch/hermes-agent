@@ -56,6 +56,7 @@ export const frDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `C'est la route par défaut : « ${name} » devient donc la route par défaut.`,
   deleteConfirmAction: 'Supprimer la route',
   saveFailed: "Impossible d'enregistrer les routes",
+  aliasRoute: name => `alias de modèle ${name}`,
   baseUrlRoute: url => `point de terminaison ${url}`,
 
   dialogNew: 'Nouvelle route de modèle',

@@ -6655,6 +6655,7 @@
     "settings.model.subagents.parentModelWarning",
     "settings.model.subagents.providerLabel",
     "settings.model.subagents.routing.addRoute",
+    "settings.model.subagents.routing.aliasRoute",
     "settings.model.subagents.routing.baseUrlRoute",
     "settings.model.subagents.routing.blockedDetail",
     "settings.model.subagents.routing.blockedDisabled",

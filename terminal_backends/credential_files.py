@@ -7,10 +7,13 @@ dirs, and host cache dirs to mount or sync in, at creation and before each comma
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import posixpath
+import shutil
 import stat
+import tempfile
 import time
 from contextvars import ContextVar
 from pathlib import Path
@@ -218,9 +221,18 @@ def _load_config_files() -> list[dict[str, str]]:
     return result
 
 
-def get_credential_file_mounts() -> list[dict[str, str]]:
-    """Skill-registered + config credential files as ``host_path``/``container_path`` dicts (re-checked for existence)."""
-    mounts = {cp: hp for cp, hp in _get_registered().items() if Path(hp).is_file()}
+def _names_file_of(home: Path, container_path: str, host_path: str) -> bool:
+    """Whether a registration at ``/root/.hermes/<rel>`` names *home*'s own ``<rel>``."""
+    return (home / container_path.removeprefix("/root/.hermes/")).resolve() == Path(host_path)
+
+
+def get_credential_file_mounts(*, home: Path | None = None) -> list[dict[str, str]]:
+    """Skill-registered + config credential files as ``host_path``/``container_path`` dicts (re-checked for existence).
+
+    Registrations live in the context, which work for another profile can inherit. With *home*, the active
+    profile's, those that name another home's files are left out before they can hide this profile's own."""
+    mounts = {cp: hp for cp, hp in _get_registered().items()
+              if Path(hp).is_file() and (home is None or _names_file_of(home, cp, hp))}
     for entry in _load_config_files():
         cp, hp = entry["container_path"], entry["host_path"]
         if cp not in mounts and Path(hp).is_file():
@@ -263,39 +275,54 @@ def _walk_skill_tree(root: Path) -> Iterator[tuple[Path, list[Path]]]:
         yield base, [f for f in (base / n for n in filenames) if not f.is_symlink() and f.is_file()]
 
 
-def get_skills_directory_mount(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
+def get_skills_directory_mount(
+    container_base: str = "/root/.hermes", *, new_copy_dir: Callable[[], Path] | None = None,
+) -> list[dict[str, str]]:
     """Directory mount entries for all skill dirs (local + external + project).
 
     Bind mounts follow symlinks, so a dir containing any symlink is replaced by a sanitized
     temp copy (regular files only); symlink-free dirs are returned directly, zero overhead.
+    *new_copy_dir* makes the empty directory for each copy, for a caller that owns their lifetime; by
+    default one process-wide batch is kept and the next batch replaces it.
     """
-    return [_mount(_safe_skills_path(d), cp) for d, cp in _skill_dir_roots(container_base)]
+    batch: Path | None = None
+
+    def shared_copy() -> Path:
+        # Docker consumes the whole list after construction. Keep every source in this batch alive.
+        nonlocal batch
+        if batch is None:
+            batch = _shared_copy_dir()
+        return Path(tempfile.mkdtemp(dir=batch))
+
+    allocate = new_copy_dir or shared_copy
+    return [_mount(_safe_skills_path(d, allocate), cp) for d, cp in _skill_dir_roots(container_base)]
 
 
-def _safe_skills_path(skills_dir: Path) -> str:
-    """Return *skills_dir* if symlink-free, else a sanitized temp copy (same exclusions as sync)."""
+def _shared_copy_dir() -> Path:
+    """The process-wide directory for a batch of sanitized copies, replacing the previous one."""
     global _safe_skills_tempdir
 
+    if _safe_skills_tempdir and _safe_skills_tempdir.is_dir():
+        shutil.rmtree(_safe_skills_tempdir, ignore_errors=True)
+    safe_dir = _safe_skills_tempdir = Path(tempfile.mkdtemp(prefix="hermes-skills-safe-"))
+    atexit.register(lambda: safe_dir.is_dir() and shutil.rmtree(safe_dir, ignore_errors=True))
+    return safe_dir
+
+
+def _safe_skills_path(skills_dir: Path, new_copy_dir: Callable[[], Path]) -> str:
+    """Return *skills_dir* if symlink-free, else a sanitized temp copy (same exclusions as sync)."""
     symlinks = [p for p in skills_dir.rglob("*") if p.is_symlink()]
     if not symlinks:
         return str(skills_dir)
     for link in symlinks:
         logger.warning("credential_files: skipping symlink in skills dir: %s -> %s", link, os.readlink(link))
 
-    import atexit
-    import shutil
-    import tempfile
-
-    if _safe_skills_tempdir and _safe_skills_tempdir.is_dir():
-        shutil.rmtree(_safe_skills_tempdir, ignore_errors=True)
-    safe_dir = _safe_skills_tempdir = Path(tempfile.mkdtemp(prefix="hermes-skills-safe-"))
-
+    safe_dir = new_copy_dir()
     for base, files in _walk_skill_tree(skills_dir):
         (safe_dir / base.relative_to(skills_dir)).mkdir(parents=True, exist_ok=True)
         for item in files:
             shutil.copy2(str(item), str(safe_dir / item.relative_to(skills_dir)))
 
-    atexit.register(lambda: safe_dir.is_dir() and shutil.rmtree(safe_dir, ignore_errors=True))
     logger.info("credential_files: created symlink-safe skills copy at %s", safe_dir)
     return str(safe_dir)
 

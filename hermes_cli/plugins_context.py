@@ -253,8 +253,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def _owns_provider(self, kind: str, key: str) -> bool:
         """Whether this plugin holds the current active ``kind`` registration of ``key``."""
-        owner = next((r for r in reversed(self._manager._registration_order)
-                      if r.active and r.kind == kind and r.key == key), None)
+        owner = self._manager.active_registration(kind, key)
         return owner is not None and owner.plugin_key == self.plugin_id
 
     def provider_setting(self, family: str, name: str, key: str, default: object = None) -> object:

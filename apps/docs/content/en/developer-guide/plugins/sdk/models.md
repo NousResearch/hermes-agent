@@ -395,12 +395,37 @@ refuse `ultrafast` to an account without it. `base_url` is the endpoint of a rou
 ModelFacts.service_tier(provider: str, model: str, tier: str, *, base_url: str | None = None) -> str | None
 ```
 
+### ModelFacts.daybreak_offered [#model-facts-daybreak-offered]
+
+Whether a delegation route on *provider* and *model* may set `daybreak`: the ChatGPT/Codex subscription,
+when the signed-in account's Codex catalog lists OpenAI Daybreak for the model.
+
+Any plugin may ask, about the profile it runs in. False when the catalog cannot be read. Hermes checks
+again when the subagent starts, and then also that the chat is the owner's own.
+
+```python
+ModelFacts.daybreak_offered(provider: str, model: str, *, base_url: str | None = None) -> bool
+```
+
 ### ModelFacts.route [#model-facts-route]
 
 The profile's main provider and model.
 
 ```python
 ModelFacts.route() -> ModelRoute
+```
+
+See [`ModelRoute`](./models.md#model-route).
+
+### ModelFacts.alias [#model-facts-alias]
+
+What the `model_aliases` entry *name* runs on now (any letter case), or None when there is no such entry.
+
+`provider` is `custom` for an entry with its own endpoint. The answer never includes the entry's key: a
+delegation route that should follow the entry returns `{"model_alias": name}`, and Hermes adds the key.
+
+```python
+ModelFacts.alias(name: str) -> ModelRoute | None
 ```
 
 See [`ModelRoute`](./models.md#model-route).

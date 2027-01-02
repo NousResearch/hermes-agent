@@ -11,6 +11,7 @@ from hermes_cli.config import resolve_turn_limit
 from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
 from hermes_cli.fallback_config import scoped_fallback_chain
 from hermes_cli.providers import nous_api_mode
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER, _KEYLESS_API_MODES
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -459,7 +460,21 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_bas
         configured_provider=v["provider"] if provider == _RUNTIME_PROVIDER_CUSTOM else None,
     )
 
-def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None) -> dict:
+
+def _accepts_alias_key(runtime: dict, key: str) -> bool:
+    """Whether the child on *runtime* runs on the alias's own *key*, not on a login or another key."""
+    from hermes_cli.auth import has_usable_secret  # health: allow PLC0415 -- keep model_tools startup lazy (~55 ms)
+    if runtime.get("api_mode") in _KEYLESS_API_MODES:
+        return False
+    if runtime.get("api_key") == key:
+        return True
+    # A named local endpoint swaps a dummy key for its own placeholder: no other account is chosen.
+    return (runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM
+            and runtime.get("api_key") == NO_KEY_PLACEHOLDER and not has_usable_secret(key))
+
+
+def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None,
+                                  explicit_api_key: Optional[str] = None) -> dict:
     """``delegation.provider`` branch: full bundle via the runtime provider system. ``explicit_base_url`` is handed
     to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it."""
     configured_provider = v["provider"]
@@ -467,7 +482,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
         from hermes_cli.runtime_provider import _is_other_provider_inference_host, resolve_runtime_with_fallback  # health: allow PLC0415 -- keep model_tools startup lazy (~150 ms)
         runtime, backup = resolve_runtime_with_fallback(
             {"fallback_providers": v.get("fallback_providers")}, requested=configured_provider,
-            target_model=v["model"], explicit_base_url=explicit_base_url)
+            target_model=v["model"], explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key)
         if backup:
             configured_provider = backup["provider"]
             v = backup
@@ -487,6 +502,10 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
             f"Delegation provider '{configured_provider}' resolved but has no API key. "
             f"Set the appropriate environment variable or run 'hermes auth'{endpoint_hint}."
         )
+    if explicit_api_key and not backup and not _accepts_alias_key(runtime, explicit_api_key):
+        raise ValueError(
+            f"Provider '{configured_provider}' does not take a key of its own here and would run on its saved login. "
+            f"Remove the key to use that login, or name a provider or base_url that accepts the key.")
     # A pinned ACP transport command must exist — refuse the spawn loudly rather than letting the child
     # silently fall back to another transport (#80450).
     pinned_command = runtime.get("command")
@@ -544,13 +563,14 @@ def _resolver_kept_endpoint(named: dict, configured_url: str) -> bool:
         return (url or "").rstrip("/").removesuffix("/v1")
     return sans_version(named["base_url"]) == sans_version(expected)
 
-def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
+def _resolve_delegation_credentials(cfg: dict, parent_agent, *, provider_api_key: Optional[str] = None) -> dict:
     """Child credential bundle from the ``delegation`` config section. Three branches: ``base_url`` set → direct
     endpoint (``api_key`` None means inherit the parent's key, so providers keyed outside OPENAI_API_KEY work; a
     named provider instead resolves its own key with base_url as the explicit endpoint);
     ``provider`` set → full bundle via the runtime provider system (same path as CLI/gateway startup); neither →
-    None values, child inherits everything. ``request_overrides`` is honored on every branch. Raises ValueError
-    with a user-facing message."""
+    None values, child inherits everything. ``request_overrides`` is honored on every branch.
+    ``provider_api_key`` is a model alias's own key for the ``provider`` branch, which otherwise uses the provider's
+    (``delegation.api_key`` counts only beside ``base_url``). Raises ValueError with a user-facing message."""
     values = {k: str(cfg.get(k) or "").strip() or None for k in ("model", "provider", "base_url", "api_key")}
     values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
@@ -571,7 +591,7 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             values["model"], None, None, None, None,
             _merge_request_overrides(getattr(parent_agent, "request_overrides", None), explicit_request_overrides),
         )
-    return _runtime_provider_credentials(values, explicit_request_overrides)
+    return _runtime_provider_credentials(values, explicit_request_overrides, explicit_api_key=provider_api_key)
 
 class UnreadableDelegationConfig(dict):
     """The ``delegation`` section served when config.yaml exists but could not be read and nothing of it was
@@ -722,6 +742,24 @@ def child_api_mode(parent_agent, provider: Optional[str], model: Any, override_a
     if provider != _parent_provider:
         return None  # force re-derivation from provider's defaults
     return getattr(parent_agent, "api_mode", None)
+
+
+def surface_api_key(parent_agent) -> Any:
+    """The parent's own key, for :func:`child_endpoint`, which prefers the live client's."""
+    key = getattr(parent_agent, "api_key", None)
+    if not key and hasattr(parent_agent, "_client_kwargs"):
+        key = parent_agent._client_kwargs.get("api_key")
+    return key
+
+
+def child_connection(parent_agent, creds: dict[str, Any]) -> dict[str, Any]:
+    """The model, provider, endpoint, key and wire a child on route *creds* starts with: what the route leaves unset
+    comes from the parent, by the rules its construction applies."""
+    return _resolve_child_runtime(
+        parent_agent, {}, surface_api_key(parent_agent), model=creds.get("model"),
+        override_provider=creds.get("provider"), override_base_url=creds.get("base_url"),
+        override_api_key=creds.get("api_key"), override_api_mode=creds.get("api_mode"),
+        override_acp_command=creds.get("command"), override_acp_args=creds.get("args"))
 
 
 def _resolve_child_runtime(

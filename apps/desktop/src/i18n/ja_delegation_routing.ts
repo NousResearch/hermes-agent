@@ -53,6 +53,7 @@ export const jaDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `既定のルートのため、「${name}」が新しい既定になります。`,
   deleteConfirmAction: 'ルートを削除',
   saveFailed: 'ルートを保存できませんでした',
+  aliasRoute: name => `モデルエイリアス ${name}`,
   baseUrlRoute: url => `エンドポイント ${url}`,
 
   dialogNew: '新しいモデルルート',

@@ -23,6 +23,8 @@ from agent.delegation_provider import (
 from hermes_cli.fallback_config import get_fallback_chain
 from hermes_cli.model_normalize import startup_model, startup_spelling
 from agent.subagents.config import _resolve_delegation_credentials, child_api_mode, child_endpoint
+from agent.subagents.route_alias import alias_credentials, names_alias
+from agent.subagents.route_daybreak import daybreak_credentials, wants_daybreak
 from tools.delegate_tool_tasks import named_route_fields, names_route
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -261,14 +263,18 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
 
 
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
+    daybreak = wants_daybreak(route)
     if route.get("profile"):
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
     instructions, toolsets = _route_persona(route)
-    creds = _resolve_delegation_credentials(route, parent_agent)
+    creds = (alias_credentials(route, parent_agent) if names_alias(route)
+             else _resolve_delegation_credentials(route, parent_agent))
     configured_provider = creds.pop("configured_provider", None)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
+    if daybreak:
+        creds = daybreak_credentials(creds, route_context(parent_agent), parent_agent)
     return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
                      instructions=instructions, toolsets=toolsets, configured_provider=configured_provider)
 
@@ -332,14 +338,16 @@ def _undeclared_error(provider: DelegationProvider, index: int, names: list[str]
             f"{listed}; if this session's delegate_task tool offers {listed}, {fix}.")
 
 
-def route_context() -> RouteContext:
-    """The delegating turn's :class:`RouteContext`, read in the process running the turn."""
-    from agent.session_source import session_source_for, turn_daybreak_surface
+def route_context(agent: Any = None) -> RouteContext:
+    """The delegating turn's :class:`RouteContext`, read in the process running the turn. The verdict on the chat is
+    *agent*'s own: a subagent started between turns (the gateway's ``/review``) has no running turn to ask."""
+    from agent.session_source import agent_daybreak_surface, session_source_for, turn_daybreak_surface
     from gateway.session_context import get_session_env
     from utils import is_truthy_value
     cron = is_truthy_value(get_session_env("HERMES_CRON_SESSION", ""))
     source = "cron" if cron else session_source_for(get_session_env("HERMES_SESSION_PLATFORM", "") or None)
-    return RouteContext(source, turn_daybreak_surface(), cron)
+    owner_chat = turn_daybreak_surface() if agent is None else agent_daybreak_surface(agent)
+    return RouteContext(source, owner_chat, cron)
 
 
 def _takes_context(provider: DelegationProvider) -> bool:
@@ -488,7 +496,7 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
     except DelegationRouteError as exc:
         return [], str(exc)
     declared = _declared_parameters(provider, config)
-    context = route_context() if _takes_context(provider) else None
+    context = route_context(parent_agent) if _takes_context(provider) else None
     cache: dict[str, TaskRoute] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):

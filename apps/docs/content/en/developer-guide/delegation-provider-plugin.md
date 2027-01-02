@@ -113,10 +113,21 @@ A route is a dict with any of:
   A `reasoning_effort` that is not a known level (`none`, `minimal`, `low`, `medium`, `high`,
   `xhigh`, ...) refuses the task with a tool error instead of falling back to the parent's level; the
   `delegation.reasoning_effort` value itself keeps its usual warn-and-inherit rule.
+- `model_alias`: the name of a `model_aliases` entry in `config.yaml` (any letter case). Core reads the entry
+  when the child is spawned and fills in its model, provider, endpoint and key, so the route follows later
+  edits and your plugin never handles the key. A name that is not configured refuses the task, and so does
+  `model`, `provider`, `base_url` or `api_key` beside it. A plain `model` is never read as an alias. To show
+  or check what a name runs on, SDK plugins call `ctx.services.models.alias(name)`.
 - `service_tier`: `normal`, `fast` or `ultrafast`. Core checks it against the resolved route with the
   same gates as `/fast` (and, for `ultrafast`, the signed-in Codex account's catalog). A tier the
   route does not offer refuses the task; otherwise it applies to that child only and is re-applied
   after the child is built, so a custom provider's `extra_body` cannot restore another tier.
+- `daybreak`: `True` runs the child with OpenAI Daybreak, independent of the main chat's `agent.daybreak`
+  switch. Any backend may ask, wherever its plugin was installed from. Core refuses the task unless the
+  delegating chat is the owner's own CLI, TUI or Desktop chat (never cron, messaging or a hosted room), the route resolves to `openai-codex`, and the
+  account's Codex catalog lists Daybreak for the model. A child that later falls back to a model or account
+  without Daybreak continues without it, as a chat does. An agent route with `daybreak` is refused. SDK
+  plugins call `ctx.services.models.daybreak_offered(provider, model)` before offering the switch.
 - `profile`: the name of a Hermes agent. The child runs **as that agent**: its `config.yaml`,
   primary model and credentials (a `model.default` alias or named provider resolves exactly as at
   CLI startup), credential pool, fallback chain, reasoning (`agent.reasoning_effort` and

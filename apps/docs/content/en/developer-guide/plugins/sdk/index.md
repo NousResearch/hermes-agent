@@ -153,9 +153,9 @@ Public imports from `hermes_sdk` and its submodules.
 [`SCRATCH_TMP_ENV_VARS`](./terminal.md#scratch-tmp-env-vars),
 [`EnvironmentConnectionError`](./terminal.md#environment-connection-error),
 [`HostLaunch`](./terminal.md#host-launch), [`HostSandbox`](./terminal.md#host-sandbox),
-[`ProcessHandle`](./terminal.md#process-handle), [`ScriptBackend`](./terminal.md#script-backend),
-[`ShellBackend`](./terminal.md#shell-backend), [`ShellPolicy`](./terminal.md#shell-policy),
-[`ShellScript`](./terminal.md#shell-script),
+[`ProcessHandle`](./terminal.md#process-handle), [`SandboxMount`](./terminal.md#sandbox-mount),
+[`ScriptBackend`](./terminal.md#script-backend), [`ShellBackend`](./terminal.md#shell-backend),
+[`ShellPolicy`](./terminal.md#shell-policy), [`ShellScript`](./terminal.md#shell-script),
 [`TerminalEnvironment`](./terminal.md#terminal-environment),
 [`sanitize_task_id_for_path`](./terminal.md#sanitize_task_id_for_path),
 [`transform_output`](./terminal.md#transform_output)
